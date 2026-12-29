@@ -29,7 +29,7 @@
              (((Ok (Comparisons $tail $sorts))
                (Ok (Comparisons (cek:eq-pair $s (fvar $first) (fvar $fresh) $tail) (cek:add-unique $s $sorts))))
               ($bad $bad)))
-           (cek:refused "a repeated pattern variable has incompatible sorts" $x))))))
+           (tcalc:cek-invalid "a repeated pattern variable has incompatible sorts" $x))))))
 
 (= (cek:root-has-repeat LNil) False)
 (= (cek:root-has-repeat (LCons (rewrite $n $ctx $ps $lhs $rhs $binding) $rs))

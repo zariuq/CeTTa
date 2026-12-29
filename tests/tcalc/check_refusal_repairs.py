@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair each expected source refusal with a successful, minimally changed reading."""
+"""Pair each expected source diagnostic with a successful, minimally changed reading."""
 
 import argparse
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
-from direct_cases import REFUSALS
+from direct_cases import INVALID_CASES
 
 
 # Fix the invalid declaration in place. Keep the original module entry,
@@ -101,7 +101,7 @@ def main():
     here = Path(__file__).parent.resolve()
     library = here.parents[1] / "lib/tcalc_gslt_transform.metta"
     (work / "Missing.module").write_text("Module Missing { Theory Supplied() { Types { Data; } } theory Supplied() }\n")
-    assert CHANGES.keys() == REFUSALS.keys(), (CHANGES.keys() ^ REFUSALS.keys())
+    assert CHANGES.keys() == INVALID_CASES.keys(), (CHANGES.keys() ^ INVALID_CASES.keys())
     commands = [f'!(import! &self {json.dumps(str(library))})']
     labels = list(CHANGES)
     for key, edits in CHANGES.items():

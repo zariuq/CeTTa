@@ -1,0 +1,58 @@
+Module CompatibleObservations {
+  Theory Main() {
+    Types { T; Tape; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Box . v:T |- "box" v : T;
+      Focus . v:T |- "focus" v : T;
+      Lam . ^x.b:[T -> T] |- "lam" b : T;
+      Values . items:Vec(T) |- "[" items sep(",") "]" : Tape;
+    }
+    Judgments { seen(T); local(T); }
+    Inferences { Local . x:T | with seen(x) in {seen(x)} |- local(x); }
+    Rewrites {
+      Next : "A" ~> "B";
+      End : "B" ~> "C";
+      Here : "Focus"("A") ~> "C";
+      OnlyDeclared . | "Box"("A") ~> "Box"("B") |- "Focus"("C") ~> "A";
+    }
+  }
+  Theory Proofs() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Gate . v:T |- "gate" v : T;
+      Again . v:T |- "again" v : T;
+      Box . v:T |- "box" v : T;
+      Lam . ^x.b:[T -> T] |- "lam" b : T;
+    }
+    Judgments { given(T); valid(T); key(T); }
+    Inferences {
+      Known . |- key((A));
+      Check . x:T | given(x) |- valid(x);
+      Local . x:T | with given(x) in {valid(x)} |- key((Again x));
+    }
+    Rewrites {
+      Pass . x:T | key(x) |- (Gate x) ~> x;
+      Descend : if x ~> y then (Box x) ~> (Box y);
+      Under : if x ~> y then (Lam ^i.x) ~> (Lam ^i.y);
+    }
+  }
+  Theory Observed() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Run . x:T |- "run" x : T;
+    }
+    Judgments { motion(T) ~> (T); same(T) == (T); }
+    Rewrites {
+      Act : "A" ~> "B";
+      Start . x:T | same(x, (A)), motion(x, (B)) |- (Run x) ~> (B);
+    }
+  }
+  theory Main()
+}

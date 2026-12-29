@@ -53,7 +53,7 @@ def check_application_roles(binary, work, library):
     answers = run(binary, driver).splitlines()
     expected = ["true", *['(compiled "Operators" 6 0)'] * len(names)]
     for role in ("invoke", "open-body"):
-        expected.extend([f'(gslt:refused "a notation head must be a constructor name" {role})', '(ok 6 0)'])
+        expected.extend([f'(gslt:invalid "a notation head must be a constructor name" {role})', '(ok 6 0)'])
     assert answers == expected, answers
 
     def prove(program, left, actual, wrong, label):
@@ -101,8 +101,8 @@ def check_scope_rules(binary, work, library):
     driver.write_text("\n".join(calls) + "\n")
     output = run(binary, driver).splitlines()
     assert output[:3] == ["true", '(compiled "Use" 2 0)', '(compiled "Lexical" 3 0)'], output
-    assert output[3].startswith('(gslt:refused "a local freshness subject contains '), output
-    assert output[4].startswith('(gslt:refused "a binder argument disagrees with '), output
+    assert output[3].startswith('(gslt:invalid "a local freshness subject contains '), output
+    assert output[4].startswith('(gslt:invalid "a binder argument disagrees with '), output
     assert output[5:] == ['(compiled "Functions" 2 0)', '(compiled "Related" 2 0)', '(compiled "Use" 2 0)'], output
 
     def prove(program, left, right, succeeds, op="~>"):
@@ -478,7 +478,7 @@ def check_schematic_freshness(binary, work, lib):
         if case[2]:
             assert answer == "(map-ok)", (case, answer)
         else:
-            assert answer.startswith(("(gslt:refused \"the target cannot derive ", "(TransportPending rewrite-premises ",
+            assert answer.startswith(("(gslt:invalid \"the target cannot derive ", "(TransportPending rewrite-premises ",
                                       "(TransportPending context-image ")), (case, answer)
     print("Schematic freshness checked on concrete proofs, equations, rewrites and one-hole contexts.")
 

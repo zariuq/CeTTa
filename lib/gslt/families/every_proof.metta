@@ -13,80 +13,49 @@
 (= (every:retry $n)
    (if (or (<= $n 1) (== (% $n 2) 1)) 1 (+ 1 (every:retry (floor-math (/ $n 2))))))
 
-(= (every:paths-in LNil) LNil)
-(= (every:paths-in (LCons $item $rest))
-   (case $item
-     (((reached $claim) (LCons $claim (every:paths-in $rest)))
-      ($other (every:paths-in $rest)))))
+!(import! &self "path_families.metta")
 
-(= (every:complete LNil) False)
-(= (every:complete (LCons $item $rest))
-   (case $item
-     (((derivations complete $work) True)
-      ($other (every:complete $rest)))))
+; The word records individual rule occurrences and their chosen
+; premises. The stage installs one move per primitive edge, so no
+; arbitrary division into larger steps enters the key.
+(= (every:path-key (prove $s $x $op $y (recorded $steps))) $steps)
 
-;; Identity of proofs
-
-; A path is the sequence of its rule and equation uses. Two ways of
-; cutting the same uses into edges describe one proof.
-(= (every:uses (prove $sorts $x $relation $y $w)) (gslt:receipt-fields witness $w))
-(= (every:flatten LNil) LNil)
-(= (every:flatten (LCons $claim $rest)) (gslt:append (every:uses $claim) (every:flatten $rest)))
-(= (every:path-key (prove $sort $from ~>* $to $witness))
-   (if (== (car-atom $witness) derivation)
-       (every:derivation-key $witness)
-       (gslt:tagged uses (every:flatten (gslt:receipt-fields witness $witness)))))
-
-; A derivation shares a node among several citations. Unfold it: two
-; sharings of one tree are one proof; a different tree is another.
-(= (every:unfold-at $items $i)
-   (case (gslt:nth $items (- $i 1))
-     (((some (inference $sequent $rule $fresh $parents $reads $members))
-       (gslt:prepend-field node (gslt:prepend-field $sequent (gslt:prepend-field $rule (gslt:prepend-field $fresh (gslt:prepend-field $reads
-         (gslt:tagged $members (every:unfold-list $items (gslt:receipt-fields parents $parents)))))))))
-      ((some (computed $sequent $slot $claim $parents))
-       (computed $sequent $slot $claim
-         (gslt:list-to-tuple (every:unfold-list $items (gslt:receipt-fields parents $parents)))))
-      ((some $other) (opaque $other))
-      (none (missing $i)))))
-(= (every:unfold-list $items LNil) LNil)
-(= (every:unfold-list $items (LCons $p $rest))
-   (LCons (every:unfold-at $items $p) (every:unfold-list $items $rest)))
-(= (every:derivation-key $derivation)
-   (let $items (gslt:receipt-fields derivation $derivation)
-     (every:unfold-at $items (gslt:length $items))))
+; Like stage:same-claim, compare a bare judgment head and the same
+; quoted label as one name. Keep the arguments and citations intact.
+(= (every:stated $candidate)
+   (case $candidate
+     (((derivation (conclusion $claim) (by $p))
+       (let* (($head (gslt:claim-name $claim))
+              ($fields (cdr-atom $claim))
+              ($form (cons-atom $head $fields)))
+         (derivation (conclusion $form) (by $p))))
+      ($other $other))))
+(= (every:derivation-key $proof) (gslt:alpha-canon LNil (every:stated $proof)))
 
 ;; ---------------------------------------------------------------------
 ;; Local searches at one compiled program
 
-; The native proof cursor keeps the entire path, including any
-; judgments used by rules or equations, in one replayable claim.
-(= (every:path-search $program $sort $from $to)
-   (PathSearch $program $sort $from $to 0 False))
-
-; Take an increasing prefix before replay. The native status follows
-; the last claim, so a truncated list cannot announce completion.
-(= (every:prefix $limit $items)
-   (if (or (<= $limit 0) (== $items ())) LNil
-       (let ($x $tail) (decons-atom $items)
-         (LCons $x (every:prefix (- $limit 1) $tail)))))
-
+; A diagonal revisits every rank, with an increasing work allowance
+; and an increasing bound on the number of receipts it can publish.
 (= (every:paths-at $program $sort $from $to $rank $settings $level)
-   (every:prefix (+ 1 (* $level $level))
-     (gslt:run-stage-goal $program (derivations $sort $from ~>* $to (proofs $rank))
-       (every:profile $settings (* $rank $level)))))
+   (walk:bounded $program (prove $sort $from ~>* $to) $rank (+ 1 (* $level $level))
+                 (every:profile $settings (* $rank $level))))
 
 (= (every:step-paths (PathSearch $program $sort $from $to $level True) $settings)
    (Stepped LNil (PathSearch $program $sort $from $to (+ $level 1) True)))
 (= (every:step-paths (PathSearch $program $sort $from $to $level False) $settings)
    (let* (($next (+ $level 1))
           ($retry (every:retry $next))
-          ($items (every:paths-at $program $sort $from $to $next $settings $next))
-          ($settled (every:complete $items))
-          ($older (if (or $settled (gslt:same $next $retry)) LNil
-                     (every:paths-at $program $sort $from $to $retry $settings $next))))
-     (Stepped (every:paths-in (gslt:append $items $older))
-       (PathSearch $program $sort $from $to $next (or $settled (every:complete $older))))))
+          ($observed (every:paths-at $program $sort $from $to $next $settings $next)))
+     (case $observed
+       (((FamilyAt $_ $status $_1 $items)
+         (let* (($settled (== $status complete))
+                ($older (if (or $settled (== $next $retry)) LNil
+                            (case (every:paths-at $program $sort $from $to $retry $settings $next)
+                              (((FamilyAt $_2 $_3 $_4 $earlier) $earlier) ($unknown LNil))))))
+           (Stepped (gslt:append $items $older)
+             (PathSearch $program $sort $from $to $next $settled))))
+        ($issue (Stepped LNil (PathSearch $program $sort $from $to $next False)))))))
 
 ; (JudgmentSearch PROGRAM CLAIM SUPPLY LEVEL STATUS). SUPPLY is none or
 ; a tuple of closed terms offered to every unknown at each level, such
@@ -110,35 +79,66 @@
    (gslt:prepend-field (every:binder $name) (gslt:prepend-field (every:lambda $rest $body) ())))
 (= (every:binder $name) (parse (gslt:format "{}." (repr $name))))
 
-(= (every:derivations-in LNil) LNil)
-(= (every:derivations-in (LCons $item $rest))
-   (if (== (car-atom $item) derivation) (LCons $item (every:derivations-in $rest))
-       (every:derivations-in $rest)))
+; A finite positive observation keeps its rank, the exact source proof
+; terms and the native search status separate. Dead branches outside the
+; answer channel are counted by the host. A rank cutoff is an explicit
+; pending answer, never evidence of exhaustion.
+(= (every:rank none $height) $height)
+(= (every:rank (supply $terms) $height)
+   (if (== (get-metatype $terms) Expression) (rank $height (cons-atom suggest $terms))
+       (gslt:invalid "a proof supply needs a tuple of closed terms" $terms)))
+(= (every:answers $claim $height $boundary $proofs LNil)
+   (gslt:invalid "a ranked observation needs its exploration summary" $claim))
+(= (every:answers $claim $height $boundary $proofs (LCons $event $events))
+   (case $event
+     (((outcome (answer (pending))) (every:answers $claim $height True $proofs $events))
+      ((outcome (answer $term))
+       (let $item (derivation (conclusion $claim) (by $term))
+         (every:answers $claim $height $boundary (LCons $item $proofs) $events)))
+      ((explored (states $_) (work $w) (finished $done) (cycle $_1) (other-outcomes $_2))
+       (if (== $events LNil)
+           (let $status (if (== $done true) (if $boundary pending complete) incomplete)
+             (FamilyAt $height $status $w (gslt:reverse $proofs)))
+           (gslt:invalid "unexpected data after a ranked observation" $events)))
+      ($other (gslt:invalid "unexpected ranked proof event" $other)))))
 
-; The native family is saturated when it reports complete at this rank.
-(= (every:family-status LNil) open)
-(= (every:family-status (LCons $item $rest))
-   (case $item
-     (((proofs $name complete (rank $r) (count $n)) (saturated $r $n))
-      ($other (every:family-status $rest)))))
+(= (every:enumerate $text $claim $height $profile)
+   (let $events (tcalc:outcomes $text (stage:options $profile "outcomes=answer"))
+     (case (gslt:tuple-list $events)
+       (((LCons $header $rest)
+         (if (gslt:map-section interpretation $header)
+             (every:answers $claim $height False LNil $rest)
+             (gslt:invalid "expected an interpretation of the proof family" $header)))
+        ($other (gslt:invalid "the ranked proof program did not load" $other))))))
 
-(= (every:goal-at $claim none $level) (derive $claim (proofs $level)))
-(= (every:goal-at $claim (supply $terms) $level)
-   (derive $claim (cons-atom suggest $terms) (proofs $level)))
+(= (every:ranked (StageActions $raw $lang $page $rows) $claim $choices $height $supply $profile)
+   (case (stage:form-claim $lang $page $claim $profile)
+     (((Found formed $_ $_1)
+       (case (every:rank $supply $height)
+         (((gslt:invalid $reason $info) (gslt:invalid $reason $info))
+          ($rank
+           (case (stage:ask $lang $page $rows $claim $choices record-proof none $rank)
+             (((Ok $text) (every:enumerate $text $claim $height $profile))
+              ($issue $issue)))))))
+      ((Pending $used) (FamilyAt $height incomplete $used LNil))
+      ((Exhausted $used) (gslt:invalid "the judgment is not formed at its stage" $claim))
+      ($other $other))))
 
+; Use the larger allowance for the retried rank. Publication checks
+; every new proof with the ordinary receiver, independent of supply.
 (= (every:step-judgment (JudgmentSearch $program $claim $supply $level $previous) $settings)
-   (let* (($next (+ $level 1))
-          ($items (every:items $program (every:goal-at $claim $supply $next) $settings $next))
-          ($proofs (every:derivations-in $items))
-          ($status (case (every:family-status $items)
-                     (((saturated $r $n)
-                       (if (== (gslt:length $proofs) $n) (saturated $r $n) open))
-                      ($other open)))))
-     (let* (($retry (every:retry $next))
-            ($older (if (or (not (== $status open)) (gslt:same $next $retry)) LNil
-                     (every:items $program (every:goal-at $claim $supply $retry) $settings $next))))
-       (Stepped (gslt:append $proofs (every:derivations-in $older))
-                (JudgmentSearch $program $claim $supply $next $status)))))
+   (let* (($next (+ $level 1)) ($profile (every:profile $settings $next))
+          ($found (every:ranked $program $claim () $next $supply $profile)))
+     (case $found
+       (((FamilyAt $rank $status $_ $items)
+         (let* (($result (if (== $status complete) (saturated $rank (gslt:length $items)) open))
+                ($retry (every:retry $next))
+                ($again (if (or (== $status complete) (== $next $retry)) LNil
+                            (case (every:ranked $program $claim () $retry $supply $profile)
+                              (((FamilyAt $_r $_s $_w $older) $older) ($_issue LNil))))))
+           (Stepped (gslt:append $items $again)
+                    (JudgmentSearch $program $claim $supply $next $result))))
+        ($issue (Stepped LNil (JudgmentSearch $program $claim $supply $next $issue)))))))
 
 ;; ---------------------------------------------------------------------
 ;; Checking with the ordinary readers before publication
@@ -157,15 +157,20 @@
 ;; Sources: one description of the question, with its local search
 
 ; Preparing a route needs work too. Each unsuccessful attempt advances
-; its local level. Only a definite refusal retires that description.
+; its local level. Only an invalid input retires that description.
 (= (every:prepare-paths $left $right $library $settings $probe $level)
    (case (gslt:prepare-stage-probe $left $right $probe $library
            (every:profile $settings (+ $level 1)))
      (((Ok $lang (StageGoal $program (prove $sort $from ~>* $to)))
        (PathSearch $program $sort $from $to $level False))
-      ((gslt:refused $why $info) (Inert (gslt:refused $why $info)))
+      ((gslt:invalid $why $info) (Inert (gslt:invalid $why $info)))
       ($other (Opening (+ $level 1))))))
 
+(= (every:prepare (local-paths $program $sort $from $to) $settings here $level)
+   (case (walk:coordinates $program (prove $sort $from ~>* $to) (every:profile $settings (+ $level 1)))
+     (((Ok (prove $s $x ~>* $y)) (PathSearch $program $s $x $y $level False))
+      ((gslt:invalid $why $info) (Inert (gslt:invalid $why $info)))
+      ($other (Opening (+ $level 1))))))
 (= (every:prepare (stage-paths $probes $left $right $library) $settings $probe $level)
    (every:prepare-paths $left $right $library $settings $probe $level))
 (= (every:prepare (diagram-paths $arrows $left $right $library) $settings $probe $level)
@@ -174,7 +179,7 @@
    (case (gslt:visit-judgment $point $visit $library (every:profile $settings (+ $level 1)))
      (((Ok (StageProgram $stage $source $declared) $claim)
        (JudgmentSearch $declared $claim none $level open))
-      ((gslt:refused $why $info) (Inert (gslt:refused $why $info)))
+      ((gslt:invalid $why $info) (Inert (gslt:invalid $why $info)))
       ($other (Opening (+ $level 1))))))
 
 (= (every:open-each $index LNil) LNil)
@@ -187,7 +192,7 @@
 ; The sources a round opens: index ROUND of a listed question, or the one
 ; local description at round zero.
 (= (every:opened (local-paths $program $sort $from $to) $settings $round)
-   (if (== $round 0) (LCons (Source 0 here (every:path-search $program $sort $from $to)) LNil) LNil))
+   (if (== $round 0) (LCons (Source 0 here (Opening 0)) LNil) LNil))
 (= (every:opened (local-judgment $program $claim) $settings $round)
    (if (== $round 0) (LCons (Source 0 here (every:judgment-search $program $claim)) LNil) LNil))
 (= (every:opened (local-judgment $program $claim $supply) $settings $round)
@@ -317,6 +322,8 @@
    (case $sources
      (((LCons (Source 0 here (PathSearch $a $b $c $d $level True)) LNil)
        (exhausted (closed-search $level)))
+      ((LCons (Source 0 here (Inert (gslt:invalid $why $where))) LNil)
+       (gslt:invalid $why $where))
       ($other (open)))))
 (= (every:status (every:cursor $round (local-judgment $p $c) $sources $pub $keys $settings))
    (every:family-certificate $sources))
@@ -326,6 +333,8 @@
    (case $sources
      (((LCons (Source 0 here (JudgmentSearch $a $b $offers $level (saturated $r $n))) LNil)
        (exhausted (saturated $r $n)))
+      ((LCons (Source 0 here (JudgmentSearch $_a $_b $_c $_d (gslt:invalid $why $where))) LNil)
+       (gslt:invalid $why $where))
       ($other (open)))))
 (= (every:status (every:cursor $round (stage-paths $p $l $r $lib) $sources $pub $keys $settings)) (open))
 ; Finitely many arrows admit the existing separation: an invariant that no
@@ -350,7 +359,7 @@
       ((diagram-paths $arrows $left $right $lib)
        (Ok (gslt:diagram-probes $arrows $left $right $lib) (between $left $right) $lib))
       ((stage-judgment $visits $point $lib) (Ok $visits (judgment-at $point) $lib))
-      ($bad (gslt:refused "expected a question with a stage listing" $bad)))))
+      ($bad (gslt:invalid "expected a question with a stage listing" $bad)))))
 
 ; Check the listing, question, reading and proof at the original probe.
 ; The destination checks the image against its own endpoints.
@@ -367,12 +376,12 @@
                        (case (gslt:probe-stage $probe)
                          (((some $stage)
                            (ind:move $question $stage $proof $cone $lib $pinned $profile))
-                          ($bad (gslt:refused "expected a named receiving stage" $probe)))))
+                          ($bad (gslt:invalid "expected a named receiving stage" $probe)))))
                       ($bad $bad))))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "the receipt belongs to a different question" $original)))
-      ($bad (gslt:refused "expected a published stage proof" $bad)))))
+           (gslt:invalid "the receipt belongs to a different question" $original)))
+      ($bad (gslt:invalid "expected a published stage proof" $bad)))))
 
 ; Images can contain earlier checked rows that the final inference
 ; no longer cites. Compare the rooted trees with the same observation
@@ -390,10 +399,12 @@
 (= (every:match-images $probe $p $other $q)
    (if (gslt:same $probe $other)
        (if (gslt:same $p $q) (meeting $probe $p)
-           (if (gslt:same (every:root $p) (every:root $q))
-               (meeting $probe (same-tree $p $q))
-               (different-at $probe $p $q)))
-       (gslt:refused "the proof images arrived at different probes" ($probe $other))))
+           (if (gslt:same (every:stated $p) (every:stated $q))
+               (meeting $probe (every:stated $p))
+               (if (gslt:same (every:root $p) (every:root $q))
+                   (meeting $probe (same-tree $p $q))
+                   (different-at $probe $p $q))))
+       (gslt:invalid "the proof images arrived at different probes" ($probe $other))))
 
 (= (every:compare-at $at $first $second)
    (case (every:receive $at $first)
@@ -412,7 +423,7 @@
        (case (every:origins $q)
          (((Ok $_ $_2 $lib) (every:collect $lib (gslt:tuple-list $pairs) LNil))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a pair of receipts with its question" $bad)))))
+      ($bad (gslt:invalid "expected a pair of receipts with its question" $bad)))))
 
 (= (every:collect $lib LNil $acc) (Batch $lib (gslt:reverse $acc)))
 (= (every:collect $lib (LCons $item $rest) $acc)
@@ -422,9 +433,9 @@
          (((Ok $probes $goal $root)
            (if (gslt:same $lib $root)
                (every:collect $lib $rest (LCons (Compare $probes $goal $a $b) $acc))
-               (gslt:refused "comparisons must share one library" $root)))
+               (gslt:invalid "comparisons must share one library" $root)))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a pair of receipts with its question" $bad)))))
+      ($bad (gslt:invalid "expected a pair of receipts with its question" $bad)))))
 
 (= (every:compare-all LNil $acc $cone $lib $work $pinned $profile)
    (meeting (gslt:list-to-tuple (gslt:reverse $acc))))
@@ -480,7 +491,7 @@
          (case (every:meet-at $pairs $diagram $work)
            (((meeting $images)
              (if (gslt:same $images $expected) (Ok (meeting $images))
-                 (gslt:refused "the proposed common proof changed" $cone)))
-            ((different-at $where $_ $_2) (gslt:refused "different proof images at this cone" $where))
+                 (gslt:invalid "the proposed common proof changed" $cone)))
+            ((different-at $where $_ $_2) (gslt:invalid "different proof images at this cone" $where))
             ($bad $bad)))))
-      ($other (gslt:refused "expected a receiving cone and its proof images" $other)))))
+      ($other (gslt:invalid "expected a receiving cone and its proof images" $other)))))

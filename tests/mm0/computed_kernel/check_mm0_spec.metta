@@ -3,7 +3,7 @@
 !(import! &self "../../proof_checkers/commands.metta")
 !(test (command "check_mm0_spec.metta" (PROGRAM "small.mm0" "small.mmu" "small.mm0" "notations.mmu"))
        (1 ("((\"small.mm0\" \"small.mmu\") (Checked (Accepted 34) (asked 16) (specified 32) (theorems 16) (axioms 7) (defs 4)))"
-           "((\"small.mm0\" \"notations.mmu\") (Checked (Refused 5 \"int\" (Expected Term \"im\" (specification 8))) (asked 0) (specified 32) (theorems 0) (axioms 0) (defs 0)))" "")))
+           "((\"small.mm0\" \"notations.mmu\") (Checked (Invalid 5 \"int\" (Expected Term \"im\" (specification 8))) (asked 0) (specified 32) (theorems 0) (axioms 0) (defs 0)))" "")))
 ; 0 is a proof file that proves its specification, 1 one that does not, 2 one that met a limit or has something that is
 ; not read, and 3 is no verdict. The worst pair counts.
 !(test (statuses "check_mm0_spec.metta" (

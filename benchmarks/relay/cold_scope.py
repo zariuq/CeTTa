@@ -6,23 +6,13 @@ cumulative heap allocation (Memcheck) on the QTree branch-question course
 (args-br2) and a small control (id on zero), attributing costs across actual
 host, scope, rule-text, serialization, discovery and replay components.
 
-Constructs a local workspace-level candidate (temporary modules.metta
-overriding theory and interface without editing any shared files) that collapses
-per-node scope/serialization round-trips into whole-term canonical boundaries:
-  1. Whole-term canonical `atoms` AST/string traversal + single root
-     `scope:generalize` check for `level-cost`, `question-for`, fused
-     `outputs` + `read-result`, and `interface:course-goal` frame/book encoding.
-  2. Single-pass `theory:select-shared` reusing lowered input ports, single-line
-     mode lookup, and targeted `(first)` splicing while preserving full
-     `theory:closed` and independent conclusion-pinned output replay.
-  3. Size-adaptive replay command submission: single `source:write` for small
-     articles (<= 40 elements) and expression-of-forms `transform:outcomes` for
-     large Check/Replay articles (> 40 elements), keeping string-text `Explain`
-     untouched so authored rule variable column names stay exact.
+Compares the installed reader with a local variant that reads typed input
+fields and computes course frames in a single traversal. Both use the same
+higher-order discovery and checking images, store the complete proof in a
+Q-DAG, and check its conclusion independently.
 
-Verifies bit-for-bit parity of written questions, returned proofs, independent
-baseline replay, and adversarial refusals before timing; executes five concrete
-shortcut counterexamples and reports honest small-workload losses.
+The harness first compares complete packets, replays the candidate at the
+unmodified receiver and checks five ways a shortcut can lose information.
 """
 import argparse
 import json
@@ -174,7 +164,7 @@ FAST_THEORY_EXTRA = r"""
                 (== (str:find-index ";" $s) -1))))))))))
 
 (= (tf:mode-line $modes_text $name_str)
-   (let $needle (str:concat "(mode " (str:concat $name_str " "))
+   (let $needle (str:concat "(ports " (str:concat $name_str " "))
      (if (== (str:find-index $needle $modes_text) -1) False
        (foldl-atom (str:split "\n" $modes_text) False $found $line
          (if (str:starts-with $line $needle)
@@ -201,29 +191,6 @@ FAST_THEORY_EXTRA = r"""
                         ($bad False)))))))))
      False))
 
-; Splice (first) onto the matching (mode <label> ...) line directly.
-(= (tf:prefer $label $text)
-   (if (str:starts-with $text "(mode ")
-     (let $ls (str:symbol->string $label)
-       (if (not (tf:word-ok $ls))
-           (theory:prefer $label $text)
-           (let $needle (str:concat "(mode " (str:concat $ls " "))
-             (if (== (str:find-index $needle $text) -1)
-                 $text
-                 (str:join "\n"
-                   (map-atom (str:split "\n" $text) $line
-                     (if (and (str:starts-with $line $needle) (str:ends-with $line ")"))
-                         (str:concat (str:byte-slice $line 0 (- (str:byte-length $line) 1)) " (first))")
-                         $line)))))))
-     $text))
-
-(= (tf:one-text $name $label)
-   (str:join "" (map-atom (theory:blocks $name) $k (tf:prefer $label (theory:block $k)))))
-
-(= (tf:text $name)
-   (str:join "" (map-atom (theory:blocks $name) $k (theory:block $k))))
-
-; Direct-dispatch lowering over the canonical atoms AST (zero per-node scope:view).
 (= (tf:var $i)
    (case $i
      ((0 v0) (1 v1) (2 v2) (3 v3) (4 v4) (5 v5) (6 v6) (7 v7)
@@ -398,327 +365,10 @@ FAST_THEORY_EXTRA = r"""
                       (index-atom $ports (+ (+ $offset $i) 1)))))))))
      (map-atom $results $x (theory:term $profile (Contextual 0 $x)))))
 
-; source:write metta already proves canonical round-trip identity in C and
-; returns (Unreadable ...) on failure.
-(= (tf:command-text-once $program $command)
-   (let* (($record (quote (Source (Record $command))))
-          ($text (source:write metta $record)))
-     (if (== (get-type $text) (Typed String))
-         (Command (str:concat $program $text))
-         (Outside command))))
-
-(= (tf:cmd-writeable $atom)
-   (let $text (source:write metta (quote (Source (Record $atom))))
-     (== (get-type $text) (Typed String))))
-
-(= (tf:seq-ctx $seq)
-   (case $seq
-     (((sequent $_m $g $ctx)
-       (if (== (get-type $g) (Typed Number)) $ctx NotPure))
-      ((sequent $_m $g $r $ctx)
-       (if (and (== (get-type $g) (Typed Number))
-                (== (get-type $r) (Typed Number)))
-           $ctx NotPure))
-      ($other NotPure))))
-
-(= (tf:rule-ctx $rule $seq)
-   (if (== (get-metatype $rule) Grounded) (tf:seq-ctx $seq) NotPure))
-
-(= (tf:step-ctx-or-bad $st)
-   (case $st
-     (((inference $seq $rule) (tf:rule-ctx $rule $seq))
-      ((inference $seq $rule $_1) (tf:rule-ctx $rule $seq))
-      ((inference $seq $rule $_1 $_2) (tf:rule-ctx $rule $seq))
-      ((inference $seq $rule $_1 $_2 $_3) (tf:rule-ctx $rule $seq))
-      ((inference $seq $rule $_1 $_2 $_3 $_4) (tf:rule-ctx $rule $seq))
-      ((assumption $seq $_pos) (tf:seq-ctx $seq))
-      ((computed $seq) (tf:seq-ctx $seq))
-      ($other NotPure))))
-
-; For a shared derivation already accepted by transform:outcomes, every step
-; passing tf:step-ctx-or-bad consists solely of fixed lowercase keywords,
-; non-negative int64s, and its step context. Deduplicating step contexts via
-; unique-atom and checking source:write metta on (terms, contexts, uniq-ctxs,
-; goal_check) proves full source:write metta identity without serializing
-; repeated step bodies.
-(= (tf:checked-article-writeable $article $goal_check $cmd)
-   (if (>= (size-atom $article) 3)
-     (let $terms (index-atom $article 1)
-       (if (if (== (get-metatype $terms) Expression)
-             (if (not (== $terms ())) (== (car-atom $terms) terms) False)
-             False)
-         (let* (($e2 (index-atom $article 2))
-                ($has_ctx (if (== (get-metatype $e2) Expression)
-                            (if (not (== $e2 ())) (== (car-atom $e2) contexts) False)
-                            False))
-                ($ctxs (if $has_ctx $e2 ()))
-                ($steps (if $has_ctx (cdr-atom (cdr-atom (cdr-atom $article))) (cdr-atom (cdr-atom $article))))
-                ($uniq_ctxs (unique-atom (map-atom $steps $st (tf:step-ctx-or-bad $st))))
-                ($pure (foldl-atom $uniq_ctxs True $ok $c (and $ok (not (== $c NotPure))))))
-           (if $pure
-               (tf:cmd-writeable (quote (Check $terms $ctxs $uniq_ctxs $goal_check)))
-               (tf:cmd-writeable $cmd)))
-         (tf:cmd-writeable $cmd)))
-     (tf:cmd-writeable $cmd)))
-
-; Size-adaptive Check/Replay command execution. Never used for Explain mode
-; because expression-of-forms printing renames rule variable columns.
-(= (tf:run-check-command $name $program $article $goal $goal_check $budget)
-   (let $cmd (quote (read-judgment $article (conclusion $goal)))
-     (if (> (size-atom $article) 40)
-       (let* (($forms (theory:records $program))
-              ($full_prog (union-atom $forms (cons-atom $cmd ())))
-              ($raw (transform:outcomes $full_prog (format-args "budget={}" ($budget)))))
-         (case $raw
-           ((((judgment-proof checked $conclusion))
-             (if (tf:checked-article-writeable $article $goal_check $cmd) $raw (Outside command)))
-            (((Error $_call $msg))
-             (if (== $msg "a symbol of these atoms is not one word of tcalc's notation")
-                 (Outside command)
-                 (if (tf:cmd-writeable $cmd) (Outside response) (Outside command))))
-            ((Error $_call $msg)
-             (if (== $msg "a symbol of these atoms is not one word of tcalc's notation")
-                 (Outside command)
-                 (if (tf:cmd-writeable $cmd) (Outside response) (Outside command))))
-            ($other
-             (if (tf:cmd-writeable $cmd) $other (Outside command))))))
-       (case (tf:command-text-once $program $cmd)
-         (((Command $text) (transform:outcomes $text (format-args "budget={}" ($budget))))
-          ($bad $bad))))))
-
-(= (tf:check-article $name $program $goal $goal_check $article $budget)
-   (if (and (== (get-metatype $article) Expression) (not (== $article ())))
-      (if (and (== (car-atom $article) derivation) (> (size-atom $article) 1))
-         (case (tf:run-check-command $name $program $article $goal $goal_check $budget)
-           ((((judgment-proof checked $conclusion)) (Checked $name))
-            (((judgment-proof invalid)) (Rejected article))
-            (((judgment-proof incomplete)) (Pending replay))
-            (((judgment-proof incomplete) (limit $which)) (Pending replay))
-            ((Outside $why) (Outside $why))
-            ($other (Outside response))))
-         (Outside article))
-      (Outside article)))
-
-; Fused shared-table output readback directly into canonical atoms text +
-; single root source:read atoms + scope:generalize check, with exact fuel parity.
-(= (tf:atoms-name $label)
-   (case $label
-     (("Zero" "(sym \"zero\")")
-      ("Succ" "(sym \"succ\")")
-      ("Yes" "(gnd \"True\")")
-      ("No" "(gnd \"False\")")
-      ("Quote" "(sym \"quote\")")
-      ($s (if (tf:plain $s) (str:concat "(sym \"" (str:concat $s "\")")) Fallback)))))
-
-(= (tf:is-binder-name $s)
-   (case $s
-     (("Pi" True) ("Lam" True) ("Sigma" True)
-      ("ABTChainV1" True) ("ABTLetScopeV1" True) ($other False))))
-
-(= (tf:is-lam-entry $table $bound $bi)
-   (if (and (> $bi 0) (< $bi $bound))
-     (let $be (index-atom $table $bi)
-       (if (== (get-metatype $be) Expression)
-         (if (== (size-atom $be) 2) (== (car-atom $be) lam) False)
-         False))
-     False))
-
-(= (tf:cell-height $table $bound $i $fuel)
-   (if (or (< $i 1) (>= $i $bound)) (Outside reference)
-     (if (<= $fuel 0) (Pending output)
-       (let* (($entry (index-atom $table $i)) ($n (- $fuel 1)))
-         (if (== (get-metatype $entry) Expression)
-           (let ($op $args) (decons-atom $entry)
-             (if (and (== $op app) (if (not (== $args ())) (== (car-atom $args) "@tuple") False))
-               (let $xs (cdr-atom $args)
-                 (case $xs
-                   ((($h)
-                     (if (or (< $h 1) (>= $h $i)) (Outside reference)
-                       (if (<= $n 0) (Pending output)
-                         (if (== (index-atom $table $h) "Base") (Read 0 (- $n 1)) (Read -1 (- $n 1))))))
-                    (($h $sub)
-                     (if (or (< $h 1) (>= $h $i)) (Outside reference)
-                       (if (<= $n 0) (Pending output)
-                         (if (== (index-atom $table $h) "Up")
-                           (case (tf:cell-height $table $i $sub (- $n 1))
-                             (((Read $k $m) (Read (if (< $k 0) -1 (+ 1 $k)) $m)) ($bad $bad)))
-                           (Read -1 (- $n 1))))))
-                    ($other (Read -1 $n)))))
-               (Read -1 $n)))
-           (Read -1 $n))))))
-
-(= (tf:cell-list $table $bound $indices $d $fuel)
-   (if (== $indices ()) (Read () $fuel)
-     (let ($i $rest) (decons-atom $indices)
-       (case (tf:cell-atoms $table $bound $i $d $fuel)
-         (((Read $s $n)
-           (if (or (== $s Bad) (== $s Fallback)) (Read $s $n)
-             (case (tf:cell-list $table $bound $rest $d $n)
-               (((Read $vs $m)
-                 (if (or (== $vs Bad) (== $vs Fallback)) (Read $vs $m)
-                     (Read (cons-atom $s $vs) $m)))
-                ($bad $bad)))))
-          ($bad $bad))))))
-
-(= (tf:cell-atoms $table $bound $i $d $fuel)
-   (if (or (< $i 1) (>= $i $bound)) (Outside reference)
-     (if (<= $fuel 0) (Pending output)
-       (let* (($entry (index-atom $table $i)) ($n (- $fuel 1)))
-         (if (== (get-metatype $entry) Expression)
-           (let ($op $args) (decons-atom $entry)
-             (case $op
-               ((lam
-                 (if (== (size-atom $args) 1)
-                   (case (tf:cell-atoms $table $i (car-atom $args) (+ $d 1) $n)
-                     (((Read $b $m)
-                       (if (or (== $b Bad) (== $b Fallback)) (Read $b $m)
-                           (Read (str:concat "((sym \"Lam\") " (str:concat $b ")")) $m)))
-                      ($bad $bad)))
-                   (Outside cell)))
-                (bound
-                 (if (== (size-atom $args) 1)
-                   (let $j (car-atom $args)
-                     (if (and (>= $j 0) (< $j $d))
-                         (Read (str:concat "((sym \"idx\") (gnd \"" (str:concat (str:number->string $j) "\"))")) $n)
-                         (Read Bad $n)))
-                   (Outside cell)))
-                (app
-                 (if (if (not (== $args ())) (== (car-atom $args) "@tuple") False)
-                     (tf:cell-tuple $table $i (cdr-atom $args) $d $n)
-                     (Outside cell)))
-                ($other (Outside cell)))))
-           (Read Fallback $n))))))
-
-(= (tf:cell-tuple $table $bound $idxs $d $fuel)
-   (if (== $idxs ()) (Read Fallback $fuel)
-     (let ($h $tail) (decons-atom $idxs)
-       (if (or (< $h 1) (>= $h $bound)) (Outside reference)
-         (if (<= $fuel 0) (Pending output)
-           (let* (($label (index-atom $table $h)) ($n (- $fuel 1)))
-             (if (not (== (get-type $label) (Typed String))) (Read Fallback $n)
-               (if (== $tail ())
-                 (case $label
-                   (("Params" (Read "((sym \"Params\"))" $n))
-                    ("Indices" (Read "((sym \"Indices\"))" $n))
-                    ($other (Read (tf:atoms-name $other) $n))))
-                 (case $label
-                   (("App"
-                     (if (== (size-atom $tail) 2)
-                       (let ($a $b) $tail
-                         (case (tf:cell-atoms $table $bound $a $d $n)
-                           (((Read $sa $n1)
-                             (if (or (== $sa Bad) (== $sa Fallback)) (Read $sa $n1)
-                               (case (tf:cell-atoms $table $bound $b $d $n1)
-                                 (((Read $sb $n2)
-                                   (if (or (== $sb Bad) (== $sb Fallback)) (Read $sb $n2)
-                                       (Read (str:concat "((sym \"App\") " (str:concat $sa (str:concat " " (str:concat $sb ")")))) $n2)))
-                                  ($bad $bad)))))
-                            ($bad $bad))))
-                       (Read Fallback $n)))
-                    ("Succ"
-                     (if (== (size-atom $tail) 1)
-                       (case (tf:cell-atoms $table $bound (car-atom $tail) $d $n)
-                         (((Read $sa $n1)
-                           (if (or (== $sa Bad) (== $sa Fallback)) (Read $sa $n1)
-                               (Read (str:concat "((sym \"succ\") " (str:concat $sa ")")) $n1)))
-                          ($bad $bad)))
-                       (Read Fallback $n)))
-                    ("Sort"
-                     (if (== (size-atom $tail) 1)
-                       (case (tf:cell-height $table $bound (car-atom $tail) $n)
-                         (((Read $hval $n1)
-                           (if (< $hval 0) (Read Fallback $n1)
-                               (Read (str:concat "((sym \"Sort\") (gnd \"" (str:concat (str:number->string $hval) "\"))")) $n1)))
-                          ($bad $bad)))
-                       (Read Fallback $n)))
-                    ("BareLambda"
-                     (if (== (size-atom $tail) 1)
-                       (let $lam_i (car-atom $tail)
-                         (if (or (< $lam_i 1) (>= $lam_i $bound)) (Outside reference)
-                           (if (<= $n 0) (Pending output)
-                             (let $le (index-atom $table $lam_i)
-                               (if (and (== (get-metatype $le) Expression) (and (== (size-atom $le) 2) (== (car-atom $le) lam)))
-                                 (case (tf:cell-atoms $table $lam_i (index-atom $le 1) (+ $d 1) (- $n 1))
-                                   (((Read $sb $n1)
-                                     (if (or (== $sb Bad) (== $sb Fallback)) (Read $sb $n1)
-                                         (Read (str:concat "((sym \"Lam\") " (str:concat $sb ")")) $n1)))
-                                    ($bad $bad)))
-                                 (Read Fallback (- $n 1)))))))
-                       (Read Fallback $n)))
-                    ("ZeroCase"
-                     (if (== (size-atom $tail) 1)
-                       (case (tf:cell-atoms $table $bound (car-atom $tail) $d $n)
-                         (((Read $sb $n1)
-                           (if (or (== $sb Bad) (== $sb Fallback)) (Read $sb $n1)
-                               (Read (str:concat "((sym \"Case\") (sym \"zero\") " (str:concat $sb ")")) $n1)))
-                          ($bad $bad)))
-                       (Read Fallback $n)))
-                    ("NextCase"
-                     (if (== (size-atom $tail) 1)
-                       (case (tf:cell-atoms $table $bound (car-atom $tail) $d $n)
-                         (((Read $sb $n1)
-                           (if (or (== $sb Bad) (== $sb Fallback)) (Read $sb $n1)
-                               (Read (str:concat "((sym \"Case\") (sym \"succ\") " (str:concat $sb ")")) $n1)))
-                          ($bad $bad)))
-                       (Read Fallback $n)))
-                    ("WrittenJ"
-                     (if (== (size-atom $tail) 6)
-                       (case (tf:cell-list $table $bound $tail $d $n)
-                         (((Read $xs $n1)
-                           (if (or (== $xs Bad) (== $xs Fallback)) (Read $xs $n1)
-                               (Read (str:concat "((sym \"J\") " (str:concat (str:join " " $xs) ")")) $n1)))
-                          ($bad $bad)))
-                       (Read Fallback $n)))
-                    ($other
-                      (if (if (== (size-atom $tail) 2) (tf:is-lam-entry $table $bound (index-atom $tail 1)) False)
-                        (if (== $other "ABTChainV1") (Read Fallback $n)
-                          (let* (($ai (index-atom $tail 0)) ($bi (index-atom $tail 1))
-                                 ($body (index-atom (index-atom $table $bi) 1))
-                                 ($nm (tf:atoms-name $other)))
-                            (if (== $nm Fallback) (Read Fallback $n)
-                              (case (tf:cell-atoms $table $bound $ai $d $n)
-                                (((Read $sa $n1)
-                                  (if (or (== $sa Bad) (== $sa Fallback)) (Read $sa $n1)
-                                    (if (<= $n1 0) (Pending output)
-                                      (case (tf:cell-atoms $table $bi $body (+ $d 1) (- $n1 1))
-                                        (((Read $sb $n2)
-                                          (if (or (== $sb Bad) (== $sb Fallback)) (Read $sb $n2)
-                                            (if (or (== $other "Pi") (or (== $other "Lam") (== $other "Sigma")))
-                                              (Read (str:concat "(" (str:concat $nm (str:concat " " (str:concat $sa (str:concat " " (str:concat $sb ")")))))) $n2)
-                                              (Read (str:concat "(" (str:concat $nm (str:concat " " (str:concat $sa (str:concat " ((sym \"Lam\") " (str:concat $sb "))")))))) $n2))))
-                                         ($bad $bad))))))
-                                 ($bad $bad))))))
-                        (if (tf:is-binder-name $other) (Read Fallback $n)
-                          (let $nm (tf:atoms-name $other)
-                            (if (== $nm Fallback) (Read Fallback $n)
-                              (case (tf:cell-list $table $bound $tail $d $n)
-                                (((Read $xs $n1)
-                                  (if (or (== $xs Bad) (== $xs Fallback)) (Read $xs $n1)
-                                      (Read (str:concat "(" (str:concat $nm (str:concat " " (str:concat (str:join " " $xs) ")")))) $n1)))
-                                 ($bad $bad))))))))))))))))))
-
-(= (tf:outputs-read $proof $budget)
-   (let* (($table (index-atom $proof 1)) ($root (theory:last $proof))
-          ($i (index-atom (index-atom $root 1) 3)))
-      (if (and (> $i 0) (< $i (size-atom $table)))
-        (case (index-atom $table $i)
-           (((app "arguments") (Read () $budget))
-            ($entry (if (and (== (car-atom $entry) app) (== (index-atom $entry 1) "arguments"))
-                      (case (tf:cell-list $table $i (cdr-atom (cdr-atom $entry)) 0 $budget)
-                        (((Read $strs $n)
-                          (if (or (== $strs Bad) (== $strs Fallback))
-                              (case (theory:outputs $proof $budget)
-                                (((Read $raw $m) (Read (map-atom $raw $x (theory:read-result $x)) $m))
-                                 ($bad $bad)))
-                              (let $txt (str:concat "(" (str:concat (str:join " " $strs) ")"))
-                                (case (scope:generalize (source:read atoms $txt))
-                                  (((Contextual 0 (Source (Record $checked))) (Read $checked $n))
-                                   ($bad (case (theory:outputs $proof $budget)
-                                           (((Read $raw $m) (Read (map-atom $raw $x (theory:read-result $x)) $m))
-                                            ($b2 $b2)))))))))
-                         ($bad $bad)))
-                      (Outside outputs)))))
-        (Outside outputs))))
+(= (tf:submit $name $claim $row $goal $budget $action $infer)
+   (if (theory:member $name (theory:checkers))
+       (theory:receiver $name $claim $row $goal $action $budget)
+       (theory:source-request $name $claim $row $goal $action $infer $budget)))
 
 (= (tf:select-shared $name $inputs $budget)
    (if (not (theory:installed $name)) (Outside theory)
@@ -727,36 +377,25 @@ FAST_THEORY_EXTRA = r"""
          ((Ok
            (let $row (tf:question-mode-fast $name $inputs True)
              (if (== $row False) (Outside judgment)
-               (let* (($disc_prog (tf:one-text $name (car-atom $inputs)))
-                      ($in_goal (tf:question-for-from-text $name $inputs $row $in_txt))
-                      ($disc_cmd (cons-atom derive (union-atom $in_goal (quote ((shared))))))
-                      ($disc_raw (case (tf:command-text-once $disc_prog $disc_cmd)
-                                   (((Command $t) (transform:outcomes $t (format-args "budget={}" ($budget))))
-                                    ($bad $bad)))))
-                 (case (theory:from-trace $name $disc_raw)
+               (let $in_goal (tf:question-for-from-text $name $inputs $row $in_txt)
+                 (case (tf:submit $name $inputs $row $in_goal $budget SelectShared True)
                    (((Candidates ($proof))
-                     (case (tf:outputs-read $proof $budget)
-                       (((Read $results $n)
-                         (let* (($full (union-atom $inputs $results))
-                                ($res_wrap (cons-atom Results $results))
-                                ($res_txt (tf:atoms-text $res_wrap))
-                                ($out_cost (tf:level-cost-from-text $res_wrap $res_txt))
-                                ($in_cost (tf:level-cost-from-text $inputs $in_txt))
-                                ($pf_full (if (== (car-atom $inputs) Sort)
-                                              (theory:preflight $full $budget)
-                                              (if (not (theory:closed $results)) (Outside open)
-                                                (if (or (< $out_cost 0) (< $in_cost 0)) (Outside level)
-                                                  (if (> (+ $in_cost $out_cost) $budget) (Pending level) Ok))))))
-                           (if (not (== $pf_full Ok)) $pf_full
+                     (case (theory:shared-results $inputs $proof $budget)
+                       (((Read $raw $n)
+                         (let* (($fields (if (theory:member $name (theory:checkers)) $raw
+                                             (theory:source-outputs $inputs $raw)))
+                                ($results (map-atom $fields $x (theory:read-result $x)))
+                                ($full (union-atom $inputs $results))
+                                ($res_txt (tf:atoms-text (cons-atom Results $results)))
+                                ($ok (theory:preflight $full $budget)))
+                           (if (not (== $ok Ok)) $ok
                              (if (not (theory:closed (quote (Replay $proof)))) (Outside open)
                                (if (not (== (size-atom $results) (- (size-atom (index-atom $row 3)) 1)))
                                    (Outside judgment)
-                                   (let* (($out_goal (tf:lower-outputs-from-text $name $results $row (- (size-atom $inputs) 1) $res_txt))
-                                          ($full_goal (union-atom $in_goal $out_goal))
-                                          ($rep_prog (tf:text $name)))
-                                     ; $in_goal already passed source:write metta in tf:command-text-once above.
-                                     (case (tf:check-article $name $rep_prog $full_goal $out_goal $proof $budget)
-                                       (((Checked $ok) (quote (Derived $name $full $proof)))
+                                   (let* (($tail (tf:lower-outputs-from-text $name $results $row (- (size-atom $inputs) 1) $res_txt))
+                                          ($goal (union-atom $in_goal $tail)))
+                                     (case (tf:submit $name $full $row $goal $budget (quote (Replay $proof)) False)
+                                       (((Checked $ok_name) (quote (Derived $name $full $proof)))
                                         ($bad $bad)))))))))
                         ($bad $bad))))
                     ((Candidates $other) (Outside selection))
@@ -772,9 +411,8 @@ FAST_THEORY_EXTRA = r"""
            (if (not (theory:closed (quote (Replay $article)))) (Outside open)
              (let $row (tf:question-mode-fast $name $claim False)
                (if (== $row False) (Outside judgment)
-                 (let* (($prog (tf:text $name))
-                        ($goal (tf:question-for-from-text $name $claim $row $c_txt)))
-                   (tf:check-article $name $prog $goal $goal $article $budget))))))
+                 (let $goal (tf:question-for-from-text $name $claim $row $c_txt)
+                   (tf:submit $name $claim $row $goal $budget (quote (Replay $article)) False))))))
           ($bad $bad))))))
 """
 
@@ -1376,26 +1014,38 @@ def build_stage_probes(prefix, args_var):
                (theory:question-mode (theory:records (theory:modes ScopedEquations)) $inputs True)))
 """
     s2c = s2b + """
-!(bind! &s2c (theory:one-text ScopedEquations courseUnder))
+!(bind! &s2c (theory:program ScopedEquationsProofs guide))
 """
     s2d = s2c + """
 !(bind! &s2d (let (PF $ok $inputs) &s2a
                (theory:question-for ScopedEquations $inputs &s2b)))
 """
     s3 = s2d + """
-!(bind! &s3 (theory:command-text &s2c (cons-atom derive (union-atom &s2d (quote ((shared)))))))
+!(import! &self family-equations (tel:fresh))
+!(bind! &s3 (let* (($row &s2b) ($slots (tel:fresh (size-atom (index-atom $row 3))))
+                   ($goal (union-atom &s2d $slots)))
+               (theory:query-text $goal $slots)))
 """
     s4 = s3 + """
-!(bind! &s4 (let (Command $text) &s3 (transform:outcomes $text "budget=2000000")))
+!(bind! &s4 (let (Command $query) &s3
+   (transform:outcomes (str:concat &s2c $query) "budget=2000000,first=answer,record=steps")))
 """
     s5a = s4 + """
-!(bind! &s5p (let (Candidates ($proof)) (theory:from-trace ScopedEquations &s4) $proof))
-!(bind! &s5o (theory:outputs &s5p 2000000))
+!(bind! &s5p (let* (((Command $query) &s3)
+                    (($_ (selected $ignored) $word (explored (states $s) (work $w) (finished $done) (cycle $c))) &s4)
+                    ((Replies ($values)) (theory:guided-replay ScopedEquations ScopedEquationsProofs $query $word (- 2000000 $w)))
+                    (($proof $outputs) (decons-atom $values))
+                    (($head $in) (decons-atom &s2d))
+                    ($types (cdr-atom (index-atom &s2b 4)))
+                    ((Fields $fields) (theory:fields ScopedEquations () $types (union-atom $in $outputs))))
+             (theory:store-proof Shared (quote (ByProof ScopedEquationsProofs ($head $proof) $fields)))))
+!(bind! &s5o (let (PF $ok $inputs) &s2a (theory:shared-results $inputs &s5p 2000000)))
 """
     s5b = s5a + """
 !(bind! &s5f (let* (((PF $ok $inputs) &s2a)
                     ((Read $raw $n) &s5o)
-                    ($results (map-atom $raw $x (theory:read-result $x))))
+                    ($outputs (theory:source-outputs $inputs $raw))
+                    ($results (map-atom $outputs $x (theory:read-result $x))))
                (union-atom $inputs $results)))
 """
     s6a = s5b + """
@@ -1408,26 +1058,31 @@ def build_stage_probes(prefix, args_var):
 !(bind! &s7a (theory:question-mode (theory:records (theory:modes ScopedEquations)) &s5f False))
 """
     s7b = s7a + """
-!(bind! &s7b (theory:text ScopedEquations))
+!(bind! &s7b (theory:program ScopedEquationsProofs check))
 """
     s7c = s7b + """
 !(bind! &s7c (theory:question-for ScopedEquations &s5f &s7a))
 """
     s8 = s7c + """
-!(bind! &s8 (let* (($proof &s5p) ($goal &s7c))
-              (source:write metta (quote (Source (Record (read-judgment $proof (conclusion $goal))))))))
+!(bind! &s8 (let* (((ByProof ScopedEquationsProofs ($head $proof) $stored) (theory:open-proof &s5p))
+                   ($goal &s7c)
+                   ($types (cdr-atom (index-atom &s7a 4)))
+                   ((Fields $values) (theory:fields ScopedEquations () $types (cdr-atom $goal)))
+                   ($call (cons-atom $head (cons-atom $proof (cdr-atom $goal)))))
+              (if (and (== (car-atom $goal) $head) (== $stored $values))
+                  (quote (Source (Record (goal $call (@ (answer))))))
+                  (Rejected article))))
+!(bind! &written (source:write metta &s8))
 """
     s9 = s8 + """
-!(bind! &s9 (let* (($proof &s5p)
-                   ($goal &s7c)
-                   ($record (quote (Source (Record (read-judgment $proof (conclusion $goal))))))
-                   ($text &s8))
-              (if (== (source:read metta $text) $record)
+!(bind! &s9 (let $text &written
+              (if (== (source:read metta $text) &s8)
                   (Command (str:concat &s7b $text))
                   (Outside command))))
 """
     s10 = s9 + """
-!(bind! &s10 (let (Command $text) &s9 (transform:outcomes $text "budget=2000000")))
+!(bind! &s10 (let (Command $text) &s9
+              (theory:answer ScopedEquationsProofs (transform:outcomes $text "budget=2000000,first=answer"))))
 """
     # Coarse boundaries for allocation attribution + fine boundaries for instruction breakdown.
     fine = [
@@ -1441,7 +1096,7 @@ def build_stage_probes(prefix, args_var):
         ("2c_d_1txt",    p + s2c + "!(let $x &s2c (get-type $x))\n",     "[(Typed String)]", False),
         ("2d_d_qfor",    p + s2d + "!(car-atom &s2d)\n",                 "[courseUnder]",    False),
         ("3_d_cmd",      p + s3 + "!(car-atom &s3)\n",                   "[Command]",        True),
-        ("4_d_tcalc",    p + s4 + "!(size-atom &s4)\n",                  "[3]",              True),
+        ("4_d_tcalc",    p + s4 + "!(size-atom &s4)\n",                  "[4]",              True),
         ("5a_outputs",   p + s5a + "!(car-atom &s5o)\n",                 "[Read]",           False),
         ("5b_readres",   p + s5b + "!(car-atom &s5f)\n",                 "[courseUnder]",    True),
         ("6a_r_prefl",   p + s6a + "!(let $x &s6a $x)\n",                "[Ok]",             False),
@@ -1449,9 +1104,9 @@ def build_stage_probes(prefix, args_var):
         ("7a_r_modes",   p + s7a + "!(car-atom &s7a)\n",                 "[mode]",           False),
         ("7b_r_text",    p + s7b + "!(let $x &s7b (get-type $x))\n",     "[(Typed String)]", False),
         ("7c_r_qfor",    p + s7c + "!(car-atom &s7c)\n",                 "[courseUnder]",    True),
-        ("8_r_swrite",   p + s8 + "!(let $x &s8 (get-type $x))\n",       "[(Typed String)]", False),
+        ("8_r_swrite",   p + s8 + "!(let $x &written (get-type $x))\n",       "[(Typed String)]", False),
         ("9_r_sread",    p + s9 + "!(car-atom &s9)\n",                   "[Command]",        True),
-        ("10_r_tcalc",   p + s10 + "!(car-atom (car-atom &s10))\n",      "[judgment-proof]", True),
+        ("10_r_tcalc",   p + s10 + "!(car-atom &s10)\n",                 "[Found]", True),
     ]
     return fine
 
@@ -1506,15 +1161,16 @@ def verify_parity_and_refusals(ws, binary):
         check(base_rep == "[(CrossReplay True Reviewed)]" and fast_rep == base_rep,
               f"cross-replay failed for {label}: base={base_rep} fast={fast_rep}")
 
-    # 3. Adversarial refusal parity across all guard branches (including both <=40 and >40 article sizes).
+    # 3. Adversarial refusal parity across all guard branches (including small, nested and packed articles).
     refusal_src = BASE_QTREE + r"""
 !(import! &self interface)
 !(import! &self theory)
 !(let* (
         ($q_sh (quote (proves (Reflexive EmptySet) (Same EmptySet EmptySet))))
         ($pf_sh (theory:article (theory:derive Shared $q_sh 60000)))
-        ($pad45 (map-atom (range-atom 0 45) $i (quote (step (proves ("Reflexive" ("EmptySet")) ("Same" ("EmptySet") ("EmptySet"))) Refl))))
-        ($bad_sym (str:string->symbol "bad) (derive (proves x y"))
+        ((ByProof $owner (proves $witness) $fields) $pf_sh)
+        ($pad45 (foldl-atom (range-atom 0 45) ("EmptySet") $old $_ ("PairSet" $old ("EmptySet"))))
+        ($bad_sym (str:string->symbol "bad) (goal (proves x y"))
         ($num_sym (str:string->symbol "123"))
         ($dol_sym (str:string->symbol "$x"))
         ($flt_sym (str:string->symbol "1.5"))
@@ -1524,32 +1180,19 @@ def verify_parity_and_refusals(ws, binary):
         ($sym_true (str:string->symbol "True"))
         ($inj_mode_has (str:string->symbol "has (in $p0)"))
         ($inj_mode_prv (str:string->symbol "proves (in $p0) (out $p1)"))
-        ($inj_small (quote (derivation (step (proves $bad_sym $bad_sym) Refl))))
-        ($inj_big (cons-atom derivation (cons-atom (quote (step (proves $bad_sym $bad_sym) Refl)) $pad45)))
-        ($num_big (cons-atom derivation (cons-atom (quote (step (proves $num_sym $num_sym) Refl)) $pad45)))
-        ($dol_big (cons-atom derivation (cons-atom (quote (step (proves $dol_sym $dol_sym) Refl)) $pad45)))
-        ($nl_big  (cons-atom derivation (cons-atom (quote (step (proves "a\nb" "a\nb") Refl)) $pad45)))
-        ($flt_big (cons-atom derivation (cons-atom (quote (step (proves $flt_sym $flt_sym) Refl)) $pad45)))
-        ($pls_big (cons-atom derivation (cons-atom (quote (step (proves $pls_sym $pls_sym) Refl)) $pad45)))
-        ($vt_big  (cons-atom derivation (cons-atom (quote (step (proves $vt_sym $vt_sym) Refl)) $pad45)))
-        ($ff_big  (cons-atom derivation (cons-atom (quote (step (proves $ff_sym $ff_sym) Refl)) $pad45)))
-        ($mal_small (quote (derivation (bogus 1 2))))
-        ($mal_big (cons-atom derivation (cons-atom (quote (bogus 1 2)) $pad45)))
-        ($sh_step (quote (inference
-                            (sequent 0
-                              (app "arguments" (app "@tuple" "Reflexive" (app "@tuple" "EmptySet")))
-                              (app "arguments" (app "@tuple" "Same" (app "@tuple" "EmptySet") (app "@tuple" "EmptySet")))
-                              0)
-                            0)))
-        ($sh_pad42 (map-atom (range-atom 0 42) $i $sh_step))
-        ($sh_nl_step (quote (inference
-                              (sequent 0
-                                (app "arguments" (app "@tuple" "Reflexive" "a\nb"))
-                                (app "arguments" (app "@tuple" "Same" "a\nb" "a\nb"))
-                                0)
-                              0)))
-        ($valid_inline_nl (cons-atom derivation (cons-atom (quote (terms)) (cons-atom $sh_nl_step $sh_pad42))))
-        ($open_pf (quote (derivation (step (proves ("Reflexive" $leak) ("Same" $leak $leak)) Refl))))
+        ($inj_small (quote (ByProof $owner (proves ("proof:Refl" $bad_sym)) $fields)))
+        ($inj_big (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $bad_sym $pad45))) $fields)))
+        ($num_big (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $num_sym $pad45))) $fields)))
+        ($dol_big (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $dol_sym $pad45))) $fields)))
+        ($nl_big  (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" "a\nb" $pad45))) $fields)))
+        ($flt_big (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $flt_sym $pad45))) $fields)))
+        ($pls_big (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $pls_sym $pad45))) $fields)))
+        ($vt_big  (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $vt_sym $pad45))) $fields)))
+        ($ff_big  (quote (ByProof $owner (proves ("proof:Refl" ("PairSet" $ff_sym $pad45))) $fields)))
+        ($mal_small (quote (ByProof $owner (proves (bogus 1 2)) $fields)))
+        ($mal_big (quote (ByProof $owner (proves (bogus 1 2 $pad45)) $fields)))
+        ($valid_inline_nl (theory:store-proof Shared $nl_big))
+        ($open_pf (quote (ByProof SharedProofs (proves ("proof:Refl" $leak)) ($leak))))
         ($br0_pkt (interface:course &m &head &args-br0 2000000))
         ((Reviewed $k0 $c0 (Using $u0 $s0 $pf0)) $br0_pkt)
         ((Reviewed $k2 $c2 $art2) (interface:course &m &head &args-br2 2000000))
@@ -1629,19 +1272,19 @@ def verify_parity_and_refusals(ws, binary):
         "(StrPiRej (Rejected article))",
         "(StrLamRej (Rejected article))",
         "(StrSigRej (Rejected article))",
-        "(InjSmall (Outside command))",
-        "(InjBig (Outside command))",
-        "(NumSymBig (Outside command))",
-        "(DolSymBig (Outside command))",
-        "(NlStrBig (Outside command))",
-        "(FltSymBig (Outside command))",
-        "(PlsSymBig (Outside command))",
-        "(VtSymBig (Outside command))",
-        "(FfSymBig (Outside command))",
-        "(ValidInlNl (Outside command))",
-        "(MalSmall (Outside response))",
-        "(MalBig (Outside response))",
-        "(NotDeriv (Outside article))",
+        "(InjSmall (Rejected article))",
+        "(InjBig (Rejected article))",
+        "(NumSymBig (Rejected article))",
+        "(DolSymBig (Rejected article))",
+        "(NlStrBig (Rejected article))",
+        "(FltSymBig (Rejected article))",
+        "(PlsSymBig (Rejected article))",
+        "(VtSymBig (Rejected article))",
+        "(FfSymBig (Rejected article))",
+        "(ValidInlNl (Rejected article))",
+        "(MalSmall (Rejected article))",
+        "(MalBig (Rejected article))",
+        "(NotDeriv (Rejected article))",
         "(WrongConcl (Rejected article))",
         "(SwappedBr (Rejected article))",
         "(TightFuel (Pending search))",
@@ -1650,55 +1293,37 @@ def verify_parity_and_refusals(ws, binary):
 
 
 def run_shortcut_counterexamples(ws, binary):
-    """Execute 5 concrete counterexamples proving why tempting shortcuts break soundness."""
+    """Execute Five counterexamples for scope, endpoint and field validation."""
     results = []
 
-    # C1: Using forms-direct transform:outcomes on Explain mode corrupts authored variable columns.
+    # C1. A correctly packed object can still contain changed output columns.
     c1_src = """!(import! &self theory)
 !(let* (($q (quote (proves (Reflexive EmptySet) (Same EmptySet EmptySet))))
-        ($pf (theory:article (theory:derive Shared $q 60000)))
-        ($prog_txt (theory:text Shared))
-        ($forms (theory:records $prog_txt))
-        ($cmd (quote (read-judgment $pf (instances))))
-        ($by_text (theory:run-command $prog_txt $cmd 60000))
-        ($by_forms (transform:outcomes (union-atom $forms (cons-atom $cmd ())) "budget=60000"))
-        ($safe_fast (theory:explain Shared $q 60000)))
-   (C1 (TextMatchesForms (== $by_text $by_forms))
-       (TextCol (index-atom (index-atom (index-atom (index-atom (index-atom $by_text 1) 1) 3) 0) 0))
-       (FormsCol (index-atom (index-atom (index-atom (index-atom (index-atom $by_forms 1) 1) 3) 0) 0))
-       (SafeExplainPreservesX (== (index-atom (index-atom (index-atom (index-atom (index-atom $safe_fast 4) 1) 3) 0) 0) "x"))))
+        ((Evidence $_name $_goal $packet (ProofFields $call $fields)) (theory:shared Shared $q 60000))
+        ((ByProof $page $operation $actual) (theory:open-proof $packet))
+        ($changed (theory:store-proof Shared (quote (ByProof $page $operation ())))))
+   (Columns (== $operation $call) (== $actual $fields) (car-atom $changed)
+            (theory:replay Shared $q $packet 60000)
+            (theory:replay Shared $q $changed 60000)))
 """
     c1_out = ws.run(binary, "fast", c1_src).strip().splitlines()[-1]
-    check("(TextMatchesForms False)" in c1_out and '(TextCol "x")' in c1_out
-          and "(SafeExplainPreservesX True)" in c1_out,
-          f"C1 counterexample unexpected: {c1_out}")
-    m_fcol = re.search(r'\(FormsCol "([^"]+)"\)', c1_out)
-    check(m_fcol is not None and m_fcol.group(1) != "x", f"C1 FormsCol should rename x: {c1_out}")
-    results.append((
-        "C1_forms_on_explain",
-        "PASS",
-        f'forms-direct renames authored column "x" -> "{m_fcol.group(1)}"; safe candidate keeps string-text Explain ("x")',
-    ))
+    check(c1_out == "[(Columns True True QDag (Checked Shared) (Rejected article))]", c1_out)
+    results.append(("C1_packed_columns", "PASS", "a well-formed frame with changed columns fails replay"))
 
-    # C2: Skipping theory:closed (Replay $proof) allows open logical variables to cross into transform:outcomes.
+    # C2. An open witness can be used as a discovery request. That
+    # positive result cannot certify a witness the caller did not send.
     c2_src = """!(import! &self theory)
 !(let* (($q (quote (proves (Reflexive EmptySet) (Same EmptySet EmptySet))))
-        ($open_pf (quote (derivation (step (proves ("Reflexive" $leak) ("Same" $leak $leak)) Refl))))
+        ($open_pf (quote (ByProof SharedProofs (proves $leak) ())))
         ($safe (theory:replay Shared $q $open_pf 60000))
-        ($forms (theory:records (theory:text Shared)))
-        ($goal (quote (proves ("Reflexive" ("EmptySet")) ("Same" ("EmptySet") ("EmptySet")))))
-        ($cmd (quote (read-judgment $open_pf (conclusion $goal))))
-        ($bypass (transform:outcomes (union-atom $forms (cons-atom $cmd ())) "budget=60000")))
-   (C2 (Safe $safe) (BypassHead (car-atom $bypass))))
+        ($call (quote (proves ("Reflexive" ("EmptySet")) $leak ("Same" ("EmptySet") ("EmptySet")))))
+        ($search (theory:query-program Shared (theory:program SharedProofs record) $call
+                 (quote ($leak)) True 60000)))
+   (C2 $safe (car-atom $search)))
 """
     c2_out = ws.run(binary, "fast", c2_src).strip().splitlines()[-1]
-    check("(Safe (Outside open))" in c2_out and "(BypassHead Error)" in c2_out,
-          f"C2 counterexample unexpected: {c2_out}")
-    results.append((
-        "C2_skip_closed_proof",
-        "PASS",
-        "skipping theory:closed leaks open $var into transform:outcomes (Error) instead of (Outside open)",
-    ))
+    check(c2_out == "[(C2 (Outside open) Replies)]", c2_out)
+    results.append(("C2_skip_closed_proof", "PASS", "discovery fills an open field, replay rejects it"))
 
     # C3: Skipping conclusion-pinned replay accepts a proof for a different conclusion (args-br0 for args-br2).
     c3_src = BASE_QTREE + """
@@ -1748,11 +1373,7 @@ def run_shortcut_counterexamples(ws, binary):
 
     # C5: Skipping bound-depth + pre-bind scope:generalize on source:read atoms silently drops answers on loose (idx 9).
     c5_src = r"""!(import! &self theory)
-!(let* (($corrupt (quote (derivation
-           (terms (bound 9) (app "arguments" 1))
-           (step (has 1 1 2) Dummy))))
-        ($base_out (case (theory:outputs $corrupt 100)
-                     (((Read $raw $n) (map-atom $raw $x (theory:read-result $x))) ($b $b))))
+!(let* (($base_out (map-atom (quote (^9)) $raw (theory:read-result $raw)))
         ($raw_head (car-atom (source:read atoms "(((sym \"idx\") (gnd \"9\")))")))
         ($checked_raw (scope:generalize (source:read atoms "(((sym \"idx\") (gnd \"9\")))"))))
    (C5 (BaseOut $base_out) (RawAtomsHead $raw_head) (RootScopeCheck $checked_raw)))

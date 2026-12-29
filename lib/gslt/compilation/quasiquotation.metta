@@ -40,7 +40,7 @@
                (note:language $n (note:notation $parser $meanings $tables) (if (quasi:varies $items) vary (concrete:declared-sorts $items))
                  (if (concrete:writes "$" $operators) "#" ""))))
             ($bad $bad)))))
-      ($bad2 (gslt:refused "no theory" $bad2)))))
+      ($bad2 (gslt:invalid "no theory" $bad2)))))
 (= (quasi:language $path $theory $library)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
@@ -142,7 +142,7 @@
 ; as in the data, ("Fun" ("Bool") ("Bool")). DEPTH is the number of # of the fence.
 (= (quasi:read (note:language $n $c $sorts $mark) $sort $depth $text)
    (case (concrete:read-term $c (quasi:key $sort) $text)
-     (((gslt:refused $why $detail) (note:wrong $why $detail))
+     (((gslt:invalid $why $detail) (note:wrong $why $detail))
       ($term
        (let $names (gslt:tuple-list (gslt:distinct (gslt:list-to-tuple (gslt:names $term))))
          (case (quasi:misplaced $names $depth)
@@ -406,7 +406,7 @@
 ; Why a page is refused
 (= (quasi:reason $refused)
    (case $refused
-     (((gslt:refused $why $detail) (quasi:plain-message $why $detail))
+     (((gslt:invalid $why $detail) (quasi:plain-message $why $detail))
       ($other (gslt:written $other)))))
 (= (quasi:plain-message $why $detail) (gslt:formatted "{}: {}" ($why (quasi:detail-text $detail))))
 ; A sort as the pages write it, a constructor by its name
@@ -467,7 +467,7 @@
      (case (collapse (quasi:pattern $n $marks LNil $ground))
        ((($pattern)
          (case (concrete:write-term $c (quasi:key $sort) $pattern)
-           (((gslt:refused $why $detail) (note:wrong $why $detail))
+           (((gslt:invalid $why $detail) (note:wrong $why $detail))
             ($text (if (quasi:reads-as (note:language $n $c $sorts $mark) $sort $depth $text $ground) (let $listed (quasi:in-order $text $names $variables LNil LNil) (note:spelled $text $listed))
                        (note:wrong "no text reads as this term" $text))))))
         ($none (note:wrong "this is no term of the language" $data))))))

@@ -18,7 +18,7 @@ from guest_derivations import forms
 
 SOURCE = ROOT / "langdef/relay/Dependent.module"
 EXAMPLES = ROOT / "tests/tcalc/modules/gslt/LocalFacts.module"
-TRANSLATION = ROOT / "lib/gslt/interpretation/hypotheses.metta"
+TRANSLATION = ROOT / "lib/gslt/compilation/hypotheses.metta"
 FIXTURES = {
     "PureBinder": [
         (True, '(has ("Lam" ("Nat") (x. x)) ("Pi" ("Nat") (x. ("Nat"))))'),
@@ -170,7 +170,7 @@ def invalid_pages(folder, script):
         path.write_text(text.replace('with note(a,"A")', "with " + replacement, 1))
         for compiler in ("gslt:compile-transform", "gslt:compile-with-proofs"):
             script.append(f"""!(case ({compiler} {json.dumps(str(path))} "ScopeChoice" LNil)
-  (((gslt:refused "{reason}" $detail) ExpectedRefusal)
+  (((gslt:invalid "{reason}" $detail) ExpectedRefusal)
    ($bad (Mismatch {i} {compiler}))))""")
 
 

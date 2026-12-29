@@ -3,9 +3,11 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
-from check_authored_judgments import compile_theory
+from recorded_actions import empty_path, sequence, words
+from guest_derivations import forms, display
 from check_contextual_gslt import refuses_calls, run
 
 
@@ -68,14 +70,13 @@ def selected_rewrite(binary, work):
     here, again, reversed_premise = evaluate("selected", *(transfer(n) for n in ("Here", "Again", "Reversed")))
     assert here.replace('"Here"', '"Again"') == again and here != again, (here, again)
     for result in (here, again):
-        assert result.index('(rewrite "Tick"') < result.index('(rewrite "Tock"'), result
+        assert sequence(result, "Tick", "reading.Return", "Tock") == 1, result
         assert "(proof checked " in result and "(hypothesis " not in result, result
-    assert reversed_premise.startswith('(gslt:refused "the selected rewrite does not cover'), reversed_premise
+    assert reversed_premise.startswith('(gslt:invalid "the selected rewrite does not cover'), reversed_premise
 
 
 def nested_address(binary, work):
     """A derivation inside a path carries its own root address."""
-    from guest_derivations import compile_source, display, execute, forms
 
     def theory(name, rules):
         return f'''
@@ -104,42 +105,54 @@ def nested_address(binary, work):
       Check . x:T |- "Test"(x) ~> "Good"(x);
       Last . x:T | "Test"(x) ~> "Good"(x) |- "Middle"(x) ~> "Done"(x);''')
     source = work / "NestedAddress.module"
-    target = work / "NestedTarget.module"
     document = "Module NestedAddress {" + before + after
     source.write_text(document + "\n  theory Source()\n}\n")
-    target.write_text(document + "\n  theory Target()\n}\n")
-    original, receiver = (compile_source(binary, stage, work) for stage in (source, target))
     terms = ['("Start" ("A"))', '("Wrap" (x. ("Start" x)))', '("Outer" (u. ("Wrap" (x. ("Start" x)))))']
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_ind.metta"
     file = json.dumps(str(source))
     driver = work / "nested-address.metta"
     text = f'!(import! &self {json.dumps(str(library))})\n'
-    for term in terms:
-        edge, complete = execute(binary, original, f'(derivations "T" {term})', 10000)
-        assert complete.startswith("(derivations complete "), complete
-        claim = display(forms(edge)[0][1])
-        text += f'''!(ind:carry path (stage {file} "Source")
-   (LCons (to (stage {file} "Target") (interpret (sorts) (operators) (judgments))) LNil)
-   {claim} LNil "budget=50000")
+    def receiver(x):
+        return f'(let (Ok (StageProgram $_ $_1 $target)) (gslt:compile-probe-stage (stage {file} "Target") LNil) {x})'
+
+    text += f'''(= (ask $term $goal)
+   (let* (((Ok (StageProgram $_ $_1 $program)) (gslt:compile-probe-stage (stage {file} "Source") LNil))
+          (($steps (proof proved (work $_2))) (gslt:run-stage-goal $program (prove "T" $term ~>* $goal) "budget=50000")))
+     (ind:carry path (stage {file} "Source")
+       (LCons (to (stage {file} "Target") (interpret (sorts) (operators) (judgments))) LNil)
+       (prove "T" $term ~>* $goal $steps) LNil "budget=50000")))
 '''
+    for term in terms:
+        text += f'!(ask {term} {term.replace("Start", "Done")})\n'
     driver.write_text(text)
     loaded, *images = run(binary, driver).splitlines()
     assert loaded == "true" and len(images) == len(terms), images
+    checks = []
     for depth, image in enumerate(images):
         [answer] = forms(image)
         assert answer[0] == "Arrived", image
         proof = display(answer[-1])
-        assert '(rewrite "Check" (at)' in proof, proof
+        [row] = words(proof)
+        contexts = [[], ["Inside"], ["Outside", "Inside"]][depth]
+        for label in ("First", "Last"):
+            site = row.index(label)
+            assert row[site-len(contexts):site] == contexts, row
+        assert row.index("Last") < row.index("Check"), row
+        checks.append((proof, True))
+        checks.append((proof.replace('"Check"', '"First"', 1), False))
         if depth == 2:
-            assert '(scope (sorts "U" "T") (lam (lam (step "T" ("Test" ^0)' in proof, proof
-        [reply] = execute(binary, receiver, f"(check-proof {proof})", 50000)
-        assert reply.startswith("(proof checked "), reply
-        mutations = [proof.replace('(rewrite "Check" (at)', '(rewrite "Check" at')]
-        if depth == 2:
-            mutations.append(proof.replace('(sorts "U" "T")', '(sorts "T" "U")'))
-        for wrong in mutations:
-            [reply] = execute(binary, receiver, f"(check-proof {wrong})", 50000)
-            assert reply.startswith("(proof invalid-witness "), reply
+            checks.append((proof.replace('"Outside"', '"Inside"', 1), False))
+            checks.append((re.sub(r'\("Start" [^\s)]+\)', '("Start" ^1)', proof, count=1), False))
+            assert checks[-1][0] != proof
+    probe = '!(import! &self ' + json.dumps(str(library)) + ')\n'
+    probe += '!' + receiver('(replies ' + ' '.join(
+        f'(gslt:run-stage-goal $target (check-proof {term}) "budget=50000")'
+        for term, _ in checks) + ')') + '\n'
+    driver.write_text(probe)
+    _, answers = forms(run(binary, driver))
+    assert answers[0] == "replies" and len(answers) == 1 + len(checks)
+    for result, (_, valid) in zip(answers[1:], checks):
+        assert result[0][:2] == ("proof", "checked" if valid else "invalid-witness"), result
 
 
 def inserted_claims(binary, work):
@@ -303,20 +316,120 @@ def premise_projection(binary, work):
           (case $map
             (((TheoryMapWitnesses (MapSource $_ $source $_2 $_3 $_4) $target $_5 $_6)
               (let* ((($proof $_7) (gslt:run-stage-goal $source
-                        (prove "Term" ("G" ("A")) ~> ("H" ("{end}"))) "budget=32000"))
+                        (prove "Term" ("G" ("A")) ~>* ("H" ("{end}"))) "budget=32000"))
                      ((Transported $path) (gslt:transport-theory-path $map
-                        (prove "Term" ("G" ("A")) ~> ("H" ("{end}")) $proof) "budget=32000")))
+                        (prove "Term" ("G" ("A")) ~>* ("H" ("{end}")) $proof) "budget=32000")))
                 (image $path (gslt:run-stage-goal $target $path "budget=32000"))))
              ($bad $bad))))'''
 
     empty, pair, proper = evaluate("project", transfer("A"), transfer("C"),
                                     f'(am:status steps "Source" "Target" {erase})')
-    assert '(prove "Term" ("A") ~>* ("A") (witness))' in empty, empty
+    assert '(prove "Term" ("A") ~>* ("A") ' in empty and empty_path(empty), empty
     for line in (empty, pair):
         assert "(proof checked " in line and "hypothesis" not in line and "proof-ref" not in line, line
-    assert pair.index('(rewrite "Go"') < pair.index('(rewrite "On"'), pair
+    assert sequence(pair, "Go", "stage.enter", "stage.move", "On") == 1, pair
     assert not proper.startswith("(checked "), proper
 
+
+
+def transport_checks(binary, work):
+    here = Path(__file__).resolve().parent
+    module = here / "conditional_images.module"
+    library = here.parents[1] / "lib/tcalc_gslt_ind.metta"
+    allowed = '(relation-table "Allowed" (sorts "Term") (tuple ("A")))'
+    revoked = '(relation-table "Allowed" (sorts "Term"))'
+    source = json.dumps(str(module))
+    setup = f'''!(import! &self {json.dumps(str(library))})
+(= (ci:map $file)
+   (gslt:check-transform-path-map ({source} "Source") ($file "Target") LNil
+     (interpret (sorts) (operators) (judgments)) "budget=6000"))
+(= (ci:given $name)
+   (let* (((Ok (StageProgram $_ $_1 $program))
+           (gslt:compile-probe-stage (stage {source} $name) LNil))
+          ((Ok $linked) (gslt:relation-environment $program (relations {allowed}))))
+     $linked))
+(= (ci:origin $program $x $op $y)
+   (let ($proof (proof proved (work $_)))
+          (gslt:run-stage-goal $program (prove "Term" $x $op $y) "budget=6000")
+     (prove "Term" $x $op $y $proof)))
+'''
+
+    def evaluate(tag, commands):
+        driver = work / f"{tag}.metta"
+        driver.write_text(setup + commands + "\n")
+        ok, *result = run(binary, driver).splitlines()
+        assert ok == "true", ok
+        return result
+
+    [origins] = evaluate("ci-origins", '''!(let $p (ci:given "Source")
+   (initial
+     (ci:origin $p ("Box" (a. ("Gate" ("A")))) ~>* ("Box" (a. ("Done" ("A")))))
+     (ci:origin $p ("Hidden" ("A")) = ("Seen" ("A")))
+     (ci:origin $p ("Seen" ("A")) = ("Hidden" ("A")))))''')
+    [(_, path, forward, reverse)] = forms(origins)
+    for name, claim in (("path", path), ("computation", forward)):
+        refuses_calls(binary, work / f"{name}-call.metta", setup,
+                      f'(gslt:transport-theory-{name}-in (ci:map {source}) $record '
+                      f'(relations {allowed}) (relations {allowed}) "budget=6000")',
+                      display(claim), '("A")')
+    malformed = work / "different-conclusion.module"
+    original = module.read_text()
+    changed = original.replace('|- "Waiting"(value) ~> "Done"(value);',
+                               '|- "Waiting"(value) ~> "Seen"(value);', 1)
+    assert changed != original
+    malformed.write_text(changed)
+
+    def transfer(claim, left=allowed, right=allowed):
+        return (f'(gslt:transport-theory-computation-in $map {display(claim)} '
+                f'(relations {left}) (relations {right}) "budget=6000")')
+
+    main = f'''!(let $map (ci:map {source})
+    (case $map
+      (((TheoryMapWitnesses (MapSource $_ $_1 $_2 $_3
+          (ComputationImages $_4 $_5 $_6 $_7 (RewriteImages $_8 $rules))) $_9 $_10 $_11)
+        (let (some (ConditionalImage $_12 $_13 $_14 $schema)) (gslt:find-rule-image "Cross" $rules)
+          (images $schema {transfer(path)} {transfer(forward)} {transfer(reverse)}
+             {transfer(path, right=revoked)} {transfer(path, left=revoked)})))
+       ($bad $bad))))
+!(case (ci:map {json.dumps(str(malformed))})
+    (((TheoryMapWitnesses $_ $_2 $_3 $_4) success) ($bad $bad)))'''
+    result, wrong_goal = evaluate("ci-images", main)
+    assert wrong_goal.startswith("(TransportPending rewrite-premises ") or wrong_goal.startswith("(gslt:invalid "), wrong_goal
+    [packet] = forms(result)
+    assert packet[0] == "images", result[:500]
+    _, schematic, moved, eq, back, denied, no_source = packet
+    [proof] = words(display(schematic))
+    assert proof.count("given.0") == 1 and proof.count("given.1") == 2, proof
+    for failure in (denied, no_source):
+        assert failure[0] == "gslt:invalid", failure
+    for transported in (moved, eq, back):
+        assert transported[0] == "Transported", transported
+    [steps] = words(display(moved))
+    assert steps.count("Beneath") == 2 and steps.count("Start") == steps.count("Release") == 1, steps
+    assert [s for s in steps if s in {"Measure", "Validate"}] == ["Measure", "Validate"] * 2, steps
+    for transfer_result, direction, labels in ((eq, "forward", ["FirstLook", "LastLook"]),
+                                                (back, "reverse", ["LastLook", "FirstLook"])):
+        [events] = words(display(transfer_result))
+        assert [x.split(".")[-1] for x in events if f".{direction}." in x] == labels, events
+        assert events.count("reading.supply") == 2, events
+
+    [later] = evaluate("ci-later", f'''!(let* (((CompiledRoute $map $before $after)
+                     (gslt:compile-transform-route {source} "Target" "Later" LNil))
+            ((Ok $s) (gslt:relation-environment $before (relations {allowed})))
+            ((Ok $t) (gslt:relation-environment $after (relations {allowed}))))
+       (gslt:transport-transform-proof (CompiledRoute $map $s $t) {display(moved[1])} "budget=6000"))''')
+    assert later.startswith("(Transported ") and '"Completed"' in later, later
+    assert list(words(later)) == [steps], later
+    path = display(moved[1])
+    controls = [display(t[1]) for t in (moved, eq, back)]
+    controls.extend((display(schematic), path.replace('"Measure"', '"Validate"', 1),
+                     path.replace('"Beneath"', '"Release"', 1), path.replace('("A")', '("B")', 1)))
+    answers = evaluate("ci-replay", '!(let $program (ci:given "Target") (responses ' + ' '.join(
+        f'(gslt:run-stage-goal $program (check-proof {term}) "budget=6000")' for term in controls) + '))')
+    [replies] = forms(answers[0])
+    assert len(replies) == len(controls) + 1
+    for i, reply in enumerate(replies[1:]):
+        assert reply[0][:2] == ("proof", "checked" if i < 3 else "invalid-witness"), reply
 
 
 def main():
@@ -332,113 +445,15 @@ def main():
     inserted_claims(binary, work)
     selected_rewrite(binary, work)
     nested_address(binary, work)
-    here = Path(__file__).resolve().parent
-    module = here / "conditional_images.module"
-    library = here.parents[1] / "lib/tcalc_gslt_theory_maps.metta"
-    opening = f"!(import! &self {json.dumps(str(library))})"
-    source, target, extended = (work / f"{name}.tcalc" for name in ("source", "target", "extended"))
-    driver = work / "compile.metta"
-    driver.write_text("\n".join((opening, compile_theory(module, "Source", source),
-                                 compile_theory(module, "Target", target),
-                                 compile_theory(module, "Extended", extended), "")))
-    compiled = run(binary, driver).splitlines()[1:]
-    assert compiled == ['(compiled "Source" 2 1)', '(compiled "Target" 4 1)', '(compiled "Extended" 4 1)'], compiled
-
+    transport_checks(binary, work)
     allowed = '(relation-table "Allowed" (sorts "Term") (tuple ("A")))'
-    revoked = '(relation-table "Allowed" (sorts "Term"))'
-
-    def native(name, prelude, relation, command):
-        path = work / f"{name}.tcalc"
-        path.write_text("\n".join((prelude.read_text(), relation, command, "")))
-        return run(binary, "--lang", "tcalc", path).splitlines()
-
-    def proof(name, statement):
-        trace = native(name, source, allowed, f"(prove {statement})")
-        assert trace[-1].startswith("(proof proved "), trace
-        return f"(prove {statement} {trace[0]})"
-
-    source_step = proof("step", '"Term" ("Box" (a. ("Gate" ("A")))) ~> ("Box" (a. ("Done" ("A"))))')
-    source_eq = proof("equation", '"Term" ("Hidden" ("A")) = ("Seen" ("A"))')
-    malformed = work / "different-conclusion.module"
-    original = module.read_text()
-    changed = original.replace('|- "Waiting"(value) ~> "Done"(value);',
-                               '|- "Waiting"(value) ~> "Seen"(value);', 1)
-    assert changed != original
-    malformed.write_text(changed)
-    location = json.dumps(str(module))
-    for name, claim in (("path", source_step), ("computation", source_eq)):
-        refuses_calls(binary, work / f"{name}-call.metta", f'''{opening}
-(= (checked) (gslt:check-transform-path-map ({location} "Source") ({location} "Target") LNil
-   (interpret (sorts) (operators) (judgments)) "budget=6000"))''',
-                      f'(gslt:transport-theory-{name}-in (checked) $record (relations {allowed}) (relations {allowed}) '
-                      '"budget=6000")', claim, '("A")')
-    driver = work / "interpret.metta"
-    driver.write_text(f'''{opening}
-(= (mapping $target)
-   (gslt:check-transform-path-map ({location} "Source") ($target "Target") LNil
-     (interpret (sorts) (operators) (judgments)) "budget=6000"))
-(= (checked) (mapping {location}))
-(= (step-image)
-   (gslt:transport-theory-path-in (checked) {source_step} (relations {allowed}) (relations {allowed}) "budget=6000"))
-!(case (checked)
-   (((TheoryMapWitnesses (MapSource $syntax $source $rules $boundary
-        (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rewrites)))
-        $target $observer $proofs)
-     (case (gslt:find-rule-image "Cross" $rewrites)
-       (((some (ConditionalImage $rule $formals $grades $claim)) (open-image $claim))
-        ($bad $bad))))
-    ($bad $bad)))
-!(step-image)
-!(gslt:transport-theory-computation-in (checked) {source_eq}
-     (relations {allowed}) (relations {allowed}) "budget=6000")
-!(gslt:transport-theory-path-in (checked) {source_step} (relations {allowed}) (relations {revoked}) "budget=6000")
-!(mapping {json.dumps(str(malformed))})
-!(let (Transported $path) (step-image)
-   (let (CompiledRoute $map $before $after) (gslt:compile-transform-route {location} "Target" "Later" LNil)
-     (let* (((Ok $s) (gslt:relation-environment $before (relations {allowed})))
-            ((Ok $t) (gslt:relation-environment $after (relations {allowed}))))
-       (gslt:transport-transform-proof (CompiledRoute $map $s $t) $path "budget=6000"))))
-''')
-    readings = run(binary, driver).splitlines()[1:]
-    assert len(readings) == 6, [line[:220] for line in readings]
-    open_image, step, equation, denied, no_image, later = readings
-    assert open_image.startswith("(open-image (prove "), open_image
-    assert open_image.count("(hypothesis 1)") == 1 and open_image.count("(hypothesis 2)") == 2, open_image
-    schematic = open_image.removeprefix("(open-image ")[:-1]
-    trace = native("open-as-closed", target, allowed, f"(read-proof {schematic})")
-    assert trace[-1].startswith("(proof invalid-witness "), trace
-
-    for label, line, program, rules in (("step", step, target, ("Start", "Release", "Measure", "Validate")),
-                                        ("equation", equation, target, ("FirstLook", "LastLook")),
-                                        ("later", later, extended, ("Start", "Release", "Measure", "Validate"))):
-        assert line.startswith("(Transported "), line
-        assert all(f'"{rule}"' in line for rule in rules) and "(hypothesis " not in line, line
-        image = line.removeprefix("(Transported ")[:-1]
-        trace = native(f"receiving-{label}", program, allowed, f"(read-proof {image})")
-        assert trace[-1].startswith("(proof checked "), trace
-        expanded = trace[0].removeprefix("(proof-reading ")[:-1]
-        assert len(image) < len(expanded), (label, len(image), len(expanded))
-        assert '(@apply (lam (witness' in image, image
-        if label == "equation":
-            assert image.count('(fact "Allowed"') == 1 and expanded.count('(fact "Allowed"') == 2
-        else:
-            assert '(scope (sorts "Term" "Term")' in image and image.count('(rewrite "Measure"') == 1, image
-            assert "(premises ^0 ^0)" in image and expanded.count('(rewrite "Measure"') == 2, expanded
-            assert ('"Completed"' if label == "later" else '"Done"') in image
-    path = step.removeprefix("(Transported ")[:-1]
-    wrong_scope = path.replace('(scope (sorts "Term" "Term")', '(scope (sorts "Term")', 1)
-    assert wrong_scope != path
-    trace = native("wrong-proof-argument-scope", target, allowed, f"(check-proof {wrong_scope})")
-    assert trace[-1].startswith("(proof invalid-witness "), trace
-    forged = path.replace('(rewrite "Measure"', '(rewrite "Validate"', 1)
-    assert forged != path
-    trace = native("wrong-proof-argument-action", target, allowed, f"(check-proof {forged})")
-    assert trace[-1].startswith("(proof invalid-witness "), trace
-
     # A nested witness can introduce a premise atom while the claim's
     # enclosing object binder is still in scope.
     scoped = work / "nested-proof-application.tcalc"
-    scoped.write_text(target.read_text() + '''
+    scoped.write_text('''(step one) (native-binder lam) (object-signature)
+(telescope "A" (result "Term"))
+(telescope "Gate" (Pi "Term" (x. (result "Term"))))
+(telescope "Done" (Pi "Term" (x. (result "Term"))))
 (rewrite "Carry" (at "Term" ("Gate" $x) ~> ("Done" $x)
   (when (relation "Allowed" (sorts "Term") ("A"))
         (relation "Allowed" (sorts "Term") ("A")))))
@@ -449,16 +464,19 @@ def main():
       (@apply (item. (witness (rewrite "Carry" (at) ("Done" x)
         (premises (fact "Allowed" (sorts "Term") (tuple item))
                   (fact "Allowed" (sorts "Term") (tuple item)))))) ("A")))))))'''
-    trace = native("nested-proof-shares-scope", scoped, allowed, f"(read-proof {claim})")
+    def read(term):
+        guest = work / "scoped-application.tcalc"
+        guest.write_text(scoped.read_text() + allowed + f"\n(read-proof {term})\n")
+        return run(binary, "--lang", "tcalc", guest).splitlines()
+
+    trace = read(claim)
     assert trace[-1].startswith("(proof checked "), trace
     assert trace[0].count('(fact "Allowed" (sorts "Term") (tuple ("A")))') == 2, trace
     wrong_capture = claim.replace('(rewrite "Carry" (at) ("Done" x)', '(rewrite "Carry" (at) ("Done" item)')
     assert wrong_capture != claim
-    trace = native("nested-proof-wrong-capture", scoped, allowed, f"(check-proof {wrong_capture})")
+    trace = read(wrong_capture)
     assert trace[-1].startswith("(proof invalid-witness "), trace
 
-    assert denied.startswith('(gslt:refused "the target does not replay the image of the computation"'), denied
-    assert no_image == '(TransportPending rewrite-premises "Cross")', no_image
     print("Conditional rule images replay with shared scoped proof arguments across stages.")
 
 

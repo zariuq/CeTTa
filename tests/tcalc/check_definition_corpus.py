@@ -2,19 +2,20 @@
 """Run complete MeTTa files through a compiled higher-order definition.
 
 Keep every source in the inventory, including import-only files and failures.
-A derivation is one observation. It is not a verdict on conformance.
-Pass --session-runner with the built tcalc_session_main to observe the same
-answers without writing the individual steps of a derivation.
+The ordinary run needs an exhaustive search with one answer. A --probe
+instead records a first answer as a witness. Neither tests conformance.
+Pass --session-runner with the built tcalc_session_main to check agreement
+with a fresh search on the loaded Transform document for each guest file.
+Use --record to retain paths and replay them against the original questions.
 For CeTTa's additional HE library forms pass --extend-prelude langdef/definitions/ho/HE.CeTTa.metta.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
-import tempfile
-import threading
 import time
 
 import check_petta_definition as guest
@@ -38,94 +39,56 @@ def inventory(root, suite):
     return sorted(paths, key=lambda p: (p.stat().st_size, p))
 
 
-def ask(binary, text, goal, budget, timeout):
-    """Use the ordinary judgment query, retaining the final verdict and the entire answer."""
-    found = []
-    tail = ""
-    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as error:
-        source.write(f"{text}(query {goal})\n".encode())
-        source.seek(0)
-        command = [binary, "--lang", "tcalc", "--profile", f"budget={budget}", "/dev/stdin"]
-        expired = threading.Event()
-        with subprocess.Popen(command, cwd=guest.ROOT, stdin=source, stdout=subprocess.PIPE,
-                              stderr=error, text=True) as proc:
-            def cancel():
-                expired.set()
-                proc.kill()
-            timer = threading.Timer(timeout, cancel)
-            timer.start()
-            try:
-                for line in proc.stdout:
-                    if line.startswith("(answer "):
-                        found.append(line)
-                    tail = line
-            finally:
-                timer.cancel()
-                timer.join()
-        error.seek(0)
-        if expired.is_set():
-            return dict(status="timeout")
-        if proc.returncode:
-            return dict(status="process", code=proc.returncode, detail=error.read(500).decode(errors="replace"))
-    if tail == "(queried runs refused)\n":
-        return dict(status="refused")
-    if tail == "(queried runs incomplete)\n":
-        return dict(status="incomplete")
-    if tail.startswith("(limit "):
-        return dict(status="limit", detail=tail.strip())
-    if tail != "(queried runs answered)\n" or len(found) != 1:
-        return dict(status="unexpected", detail=tail[:300], answers=len(found))
-    return decode(guest.term(found[0])[2][1:])
+def ask(binary, text, goal, args, runner, target):
+    """Compare raw answers, including the world, residual process and all choices.
+    A first answer in a probe never enters a corpus of exhaustive results.
+    """
+    options = dict(first=args.probe, record=args.record, limit=args.timeout)
+    got = guest.answered(binary, text, goal, args.budget, **options)
+    row = dict(status=got.status)
+    if runner:
+        session = guest.answered(binary, text, goal, args.budget, session=runner, **options)
+        row["session"] = session.status
+        if (got.status, got.answer, got.steps) != (session.status, session.answer, session.steps):
+            return dict(status="disagreement", direct=got.status, session=session.status,
+                        detail=got.fault or session.fault or "different terminal answer or path")
+    if got.fault:
+        return dict(row, detail=got.fault)
+    if args.record:
+        fault = guest.verify(binary, text, goal, got, args.replay_budget, limit=args.timeout)
+        if fault:
+            return dict(row, status="unverified", detail=fault)
+        if runner:
+            fault = guest.verify(binary, text, goal, got, args.replay_budget, limit=args.timeout,
+                                 session=runner)
+            if fault:
+                return dict(row, status="unverified", detail=f"session replay failed ({fault})")
+        choices = (got.steps + "\n").encode()
+        target.with_suffix(".steps").write_bytes(choices)
+        row["steps"] = sha(choices)
+    row["answer"] = sha(got.answer.encode())
+    row["queries"] = [dict(answers=answers, output=output, stop=not ok)
+                      for ok, answers, output in guest.query_stream(guest.term(got.answer))]
+    return row
 
 
-def session_reply(text):
-    """Open a single closed 'runs' answer, keeping the shared terms and de Bruijn indices."""
-    messages = guest.trees(text)
-    if len(messages) != 1 or messages[0][:1] != ["asked"]:
-        return dict(status="unexpected", detail=text[:300])
-    _, verdict, table, *answers = messages[0]
-    if table[:3] != ["terms", "t", "1"]:
-        raise ValueError("unexpected term table")
-    if verdict != "answered":
-        return dict(status=verdict)
-    if len(answers) != 1 or len(answers[0]) != 3:
-        return dict(status="unexpected", answers=len(answers))
-    terms = {}
-    for i, node in enumerate(table[3:], 1):
-        if isinstance(node, str) and node.startswith('"'):
-            value = json.loads(node)
-        elif node[:2] == ["app", '"@tuple"']:
-            value = tuple(terms[n] for n in node[2:])
-        elif node[0] == "lam" and len(node) == 2:
-            value = ("lam", terms[node[1]])
-        elif node[0] == "bound" and len(node) == 2:
-            value = ("bound", int(node[1]))
-        else:
-            raise ValueError(f"unknown entry in runs reply: {node!r}")
-        terms[str(i)] = value
-    return decode(tuple(terms[n] for n in answers[0]))
-
-
-def ask_session(runner, text, goal, budget, timeout):
-    """A fresh session per file. No bindings, tables or assumptions cross files."""
-    with tempfile.NamedTemporaryFile() as page:
-        page.write(text.encode())
-        page.flush()
-        try:
-            run = subprocess.run([runner, page.name, "/dev/stdin", f"budget={budget}"],
-                                 input=f"(ask t ({goal}))\n", text=True, capture_output=True,
-                                 cwd=guest.ROOT, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return dict(status="timeout")
-    if run.returncode or run.stderr:
-        return dict(status="process", code=run.returncode, detail=(run.stderr or run.stdout)[:500])
-    return session_reply(run.stdout)
-
-
-def decode(reply):
-    queries = [dict(answers=answers, output=output, stop=not ok)
-               for ok, answers, output in guest.query_stream(reply)]
-    return dict(status="derived", queries=queries)
+def reusable(target, expected, args, source, digest, question):
+    """Resume only identical closed questions, including imported guest code."""
+    if not target.is_file():
+        return False
+    row = json.loads(target.read_text())
+    if (row["source"], row["sha256"]) != (source, digest):
+        raise RuntimeError(f"source mismatch for {source}")
+    if row["status"] != expected:
+        return False
+    if row["question"] != question:
+        raise RuntimeError(f"guest inputs changed for {source}, use a fresh output directory")
+    if (not row.get("answer") or not isinstance(row.get("queries"), list)
+            or (args.session_runner and row.get("session") != expected)):
+        raise RuntimeError(f"incomplete observation for {source}")
+    if args.record and row["steps"] != sha(target.with_suffix(".steps").read_bytes()):
+        raise RuntimeError(f"changed choices for {source}")
+    return True
 
 
 def main():
@@ -143,11 +106,14 @@ def main():
     parser.add_argument("--prelude", type=Path)
     parser.add_argument("--extend-prelude", type=Path, help="additional library declarations and equations")
     parser.add_argument("--session-runner", type=Path, help="compiled tests/tcalc/tcalc_session_main.c")
+    parser.add_argument("--probe", action="store_true", help="seek first answers without claiming uniqueness")
+    parser.add_argument("--record", action="store_true", help="retain and verify native steps")
+    parser.add_argument("--replay-budget", type=int, default=10_000_000_000_000)
     args = parser.parse_args()
     lang = {"upstream": "he", "examples": "petta", "directory": args.lang}.get(args.suite, args.suite)
     if not lang or (args.lang and args.lang != lang):
         parser.error("specify the dialect matching this source suite")
-    if args.jobs <= 0 or args.timeout <= 0 or args.budget <= 0:
+    if args.jobs <= 0 or args.timeout <= 0 or args.budget <= 0 or args.replay_budget <= 0:
         parser.error("limits must be positive")
     root, binary, work = args.root.resolve(), args.binary.resolve(), args.work.resolve()
     paths = inventory(root, args.suite)
@@ -156,12 +122,25 @@ def main():
         import check_he_definition as he
         args.cetta = binary
         he.LIBRARY = he.library_rows(args)
-    program = args.compiled.read_text() if args.compiled else guest.compiled(binary, work)
+    elif args.he_library:
+        parser.error("--he-library needs the HE dialect")
+    program = guest.load_program(binary, work, args.compiled)
+    reader = Path(os.environ.get("CETTA_ENGINE", str(binary))).resolve(strict=True)
+    guest.read_signature(binary, guest.PAGE)
+    expected = "witness" if args.probe else "derived"
     prelude_path = args.prelude or guest.PRELUDE
     prelude = guest.atoms_of(binary, prelude_path)
-    inputs = dict(dialect=lang, binary=sha(binary.read_bytes()), program=sha(program.encode()),
+    scripts = ["check_definition_corpus", "guest_transform", "check_petta_definition", "transform_program"]
+    if lang == "he":
+        scripts.append("check_he_definition")
+    inputs = dict(dialect=lang, binary=sha(binary.read_bytes()), reader=sha(reader.read_bytes()),
+                  protocol="transform", probe=args.probe, record=args.record,
+                  scripts={s: sha(Path(__file__).with_name(s + ".py").read_bytes()) for s in scripts},
+                  replay_budget=args.replay_budget, program=sha(program.encode()),
                   prelude=sha(prelude_path.read_bytes()), budget=args.budget, timeout=args.timeout,
                   sources={str(p.relative_to(root)): sha(p.read_bytes()) for p in paths})
+    if lang == "he":
+        inputs["library"] = he.LIBRARY_HASH
     runner = args.session_runner.resolve(strict=True) if args.session_runner else None
     if runner:
         inputs["session_runner"] = sha(runner.read_bytes())
@@ -176,24 +155,37 @@ def main():
     def trial(path):
         source = str(path.relative_to(root))
         target = work / "runs" / (source + ".json")
-        if target.exists():
-            return json.loads(target.read_text())["status"]
+        target.parent.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
+        digest = inputs["sources"][source]
+        if sha(path.read_bytes()) != digest:
+            raise RuntimeError(f"source changed before run: {source}")
         try:
             text, goal = guest.question(binary, program, prelude, path)
-            row = (ask_session(runner, text, goal, args.budget, args.timeout) if runner else
-                   ask(binary, text, goal, args.budget, args.timeout))
-            row["question"] = sha((text + goal).encode())
         except guest.NoSuchAtom as err:
             row = dict(status="unrepresented", detail=str(err))
-        except (RuntimeError, subprocess.TimeoutExpired) as err:
+        except subprocess.TimeoutExpired as err:
+            row = dict(status="timeout", detail=f"guest reader timed out ({err.timeout}s)")
+        except (RuntimeError, OSError) as err:
             row = dict(status="reader", detail=str(err))
         except (ValueError, KeyError, TypeError, RecursionError, IndexError, UnicodeError) as err:
             row = dict(status="encoding", detail=repr(err))
-        if sha(path.read_bytes()) != inputs["sources"][source]:
+        else:
+            question = guest.fingerprint(text, goal)
+            if reusable(target, expected, args, source, digest, question):
+                if sha(path.read_bytes()) != digest:
+                    raise RuntimeError(f"source changed while checking {source}")
+                return expected
+            try:
+                row = ask(binary, text, goal, args, runner, target)
+            except (ValueError, KeyError, TypeError, RecursionError, IndexError, guest.NoSuchAtom) as err:
+                row = dict(status="observation", detail=repr(err))
+            except OSError as err:
+                row = dict(status="process", detail=str(err))
+            row["question"] = question
+        if sha(path.read_bytes()) != digest:
             raise RuntimeError(f"source changed during run: {source}")
         row.update(source=source, sha256=inputs["sources"][source], seconds=round(time.monotonic()-start, 3))
-        target.parent.mkdir(parents=True, exist_ok=True)
         writing = target.with_suffix(".writing")
         writing.write_text(json.dumps(row, ensure_ascii=False) + "\n")
         writing.replace(target)
@@ -204,13 +196,17 @@ def main():
         results = list(pool.map(trial, paths))
     if inputs["binary"] != sha(binary.read_bytes()) or inputs["prelude"] != sha(prelude_path.read_bytes()):
         raise RuntimeError("executable or prelude changed during run")
+    if inputs["reader"] != sha(reader.read_bytes()):
+        raise RuntimeError("guest reader changed during run")
+    if args.compiled and inputs["program"] != sha(args.compiled.read_bytes()):
+        raise RuntimeError("compiled guest program changed during run")
     if runner and inputs["session_runner"] != sha(runner.read_bytes()):
         raise RuntimeError("session runner changed during run")
     if args.extend_prelude and inputs["extension"] != sha(args.extend_prelude.read_bytes()):
         raise RuntimeError("prelude extension changed during run")
     counts = {status: results.count(status) for status in sorted(set(results))}
     print(args.suite, len(paths), counts, flush=True)
-    return int(any(status != "derived" for status in results))
+    return int(any(status != expected for status in results))
 
 
 if __name__ == "__main__":

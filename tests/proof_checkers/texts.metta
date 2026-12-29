@@ -8,6 +8,31 @@
 !(import! &self "../../lib/tcalc_gslt_texts.metta")
 !(import! &self (library tcalc_texts))
 
+; A session projects complete terminal states. The auxiliary atom is
+; still present in an ordinary observation, inputs are local to the
+; call and an unselected state contributes an empty row.
+(= (projected $s $query)
+   (case (tcalc:command $s $query)
+     ((($_ $row (explored (states $_1) (work $_2) (finished true) (cycle false))) $row)
+      (($_ $one $two (explored (states $_1) (work $_2) (finished true) (cycle false))) (msort ($one $two)))
+      (($_ (explored (states $_1) (work $_2) (finished $done) (cycle $cyclic))) ($done $cyclic)))))
+!(bind! &sample (new-state
+   (tcalc:open "(step one) (native-binder lam)
+      (transform send (take (msg $x)) (make (got $x) (keep $x)))
+      (transform call (take (invoke-case $body)) (make (got (@apply $body argument))))" "")))
+!(test (projected (get-state &sample) (observe got ((msg a) (msg a) (msg b)))) (projection (got a) (got a) (got b)))
+!(test (projected (get-state &sample) (observe got ((invoke-case (x. (name x)))))) (projection (got (name argument))))
+!(test (projected (get-state &sample) (observe got ((other c)))) (projection))
+!(test (projected (get-state &sample) (msg d)) (outcome (got d) (keep d)))
+!(test (projected (get-state &sample) (put (observe got ((msg a))))) (outcome (observe got ((msg a)))))
+!(test (let $s (tcalc:open "(step one) (transform one (take (p)) (make (got 1)))
+                        (transform two (take (p)) (make (other 2)))" "")
+         (projected $s (observe got ((p))))) (msort ((projection) (projection (got 1)))))
+!(test (let $s (tcalc:open "(step one) (budget 1) (transform one (take (p)) (make (got 1)))" "")
+         (projected $s (observe got ((p))))) (false false))
+!(test (let $s (tcalc:open "(step one) (transform one (take (p)) (make (p)))" "")
+         (projected $s (observe got ((p))))) (true true))
+
 ; ---- What one page says of a text, by the parser and by the program. ----
 ; Both answer as tcalc:read-text does, with (token KIND TEXT) for a token. Several trees, and the words that could stand at
 ; a place, have an order here.
@@ -145,11 +170,15 @@
        (True True False))
 !(test (done) true)
 
-; ---- Pages that say more about a text than which words it has are refused. ----
-(= (refused $module $theory $category)
-   (case (gslt:compile-texts (checker:syntax $module $theory $category)) (((gslt:refused $_ (cons $why $_2)) $why) ($_3 none))))
-!(test (refused (file "Small.module") "Columns" "Program") ParserLayoutToplevelV1)
-!(test (refused (file "Small.module") "Inserts" "Program") ParserInterpolationV1)
+; ---- Grammar diagnostics preserve declarations outside the parser. ----
+(= (diagnostic $module $theory $category)
+   (let* (($syntax (checker:syntax $module $theory $category))
+          ($raw (cons-atom gslt:compile-texts ($syntax)))
+          ($asked (gslt:compile-texts $syntax)))
+     (if (== $raw $asked)
+       (case (gslt:text-plan $syntax) (((gslt:no-reading (cons $why $_2)) $why) ($_3 none))) none)))
+!(test (diagnostic (file "Small.module") "Columns" "Program") ParserLayoutToplevelV1)
+!(test (diagnostic (file "Small.module") "Inserts" "Program") ParserInterpolationV1)
 
 ; ---- Growth. ----
 ; The least power of two that is enough as a budget for the tree of the text. Four times the text needs no more than four

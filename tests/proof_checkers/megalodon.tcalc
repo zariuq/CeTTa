@@ -1,13 +1,8 @@
-; let p q, assume p: that  proves  forall p q, p -> p,  and not  forall p q, p -> q.
-(budget 100000)
-(mode question (in $which) (out))
-(infer Right
-  ("checks" ("TLam" ("Prop") (p. ("TLam" ("Prop") (q. ("PLam" p (h. h))))))
-            ("All" ("Prop") (p. ("All" ("Prop") (q. ("Imp" p p))))))
-  --- (question "right"))
-(infer Wrong
-  ("checks" ("TLam" ("Prop") (p. ("TLam" ("Prop") (q. ("PLam" p (h. h))))))
-            ("All" ("Prop") (p. ("All" ("Prop") (q. ("Imp" p q))))))
-  --- (question "wrong"))
-(query question "right")
-(query question "wrong")
+; Under arbitrary propositions p and q, the hypothesis proves p.
+(transform "test.right" (take (test right)) (make (check-result (p. (q. p)))))
+(transform "test.wrong" (take (test wrong)) (make (check-result (p. (q. q)))))
+(transform "test.check" (take (check-result $result))
+  (make (goal (checks
+    ("TLam" ("Prop") (p. ("TLam" ("Prop") (q. ("PLam" p (h. h))))))
+    ("All" ("Prop") (p. ("All" ("Prop") (q. ("Imp" p (@apply $result p q)))))))
+    (@ (answer yes)))))

@@ -460,20 +460,27 @@ def verify_compiled_single_rule_diff(binary: Path) -> None:
 !(bind! &book (guest:book (document:text &source)))
 (= (compile-entry $name)
    (let (Book $pick) &book
-     (let (Compiled $n $f $code) ($pick (quote (Compile $name))) $code)))
+     (let (Declarations $n $f $code) ($pick (quote (Declarations $name))) $code)))
 !(compile-entry "PlanCore")
 !(compile-entry "StrictLab")
 !(compile-entry "LenientLab")
+(= (instructions $name)
+   (let (Book $pick) &book
+     (let (Compiled $n $f $code) ($pick (quote (Compile $name))) $code)))
+!(instructions "StrictLab")
+!(instructions "LenientLab")
 !(let* (((Book $pick) &book)
         ((Guest $a $va $_fa) ($pick (quote (Open "StrictLab"))))
         ((Guest $b $vb $_fb) ($pick (quote (Open "LenientLab")))))
    (GuestDiff (== $a $b) (== $va $vb)))
 """)
-    check(len(lines) == 4, f"expected 4 lines, got {len(lines)}")
+    check(len(lines) == 6, f"expected 6 lines, got {len(lines)}")
     core_code, = json.loads(lines[0])
     strict_code, = json.loads(lines[1])
     lenient_code, = json.loads(lines[2])
-    check(lines[3] == "[(GuestDiff False True)]", f"unexpected GuestDiff: {lines[3]}")
+    strict_program, = json.loads(lines[3])
+    lenient_program, = json.loads(lines[4])
+    check(lines[5] == "[(GuestDiff False True)]", f"unexpected GuestDiff: {lines[5]}")
 
     core_lines = core_code.splitlines()
     strict_lines = strict_code.splitlines()
@@ -484,10 +491,14 @@ def verify_compiled_single_rule_diff(binary: Path) -> None:
     diffs = [(i, a, b) for i, (a, b) in enumerate(zip(strict_lines, lenient_lines)) if a != b]
     check(
         len(diffs) == 1
-        and "SenseBorder" in diffs[0][1] and '"Fail"' in diffs[0][1]
-        and "SenseBorder" in diffs[0][2] and '"Pass"' in diffs[0][2],
-        f"StrictLab and LenientLab must differ only in SenseBorder (Fail vs Pass), got: {diffs}",
+        and all(site.startswith("(rule-site SenseBorder ") for site in diffs[0][1:]),
+        f"Expected a single changed source site for SenseBorder, got: {diffs}",
     )
+    changes = [(a, b) for a, b in zip(strict_program.splitlines(), lenient_program.splitlines(), strict=True)
+               if a != b]
+    check(len(changes) == 1 and changes[0][0].startswith('(transform "SenseBorder" ')
+          and '"Fail"' in changes[0][0] and changes[0][0].replace('"Fail"', '"Pass"') == changes[0][1],
+          f"Expected only the SenseBorder result to change, got: {changes}")
 
     sorts = set()
     ctors = set()
@@ -497,7 +508,7 @@ def verify_compiled_single_rule_diff(binary: Path) -> None:
         if m:
             ctors.add(m.group(1))
             sorts.add(m.group(2))
-        if line.startswith("(mode "):
+        if line.startswith("(ports "):
             modes.append(line)
     check(sorts == {"Ty", "Val", "Plan", "Outcome", "Front"}, f"unexpected sorts: {sorts}")
     check(
@@ -508,14 +519,14 @@ def verify_compiled_single_rule_diff(binary: Path) -> None:
     )
     check(
         modes == [
-            '(mode ty (in $p0) (out) (sorts "Ty"))',
-            '(mode hasType (in $p0) (out $p1) (sorts "Val" "Ty"))',
-            '(mode planType (in $p0) (out $p1) (sorts "Plan" "Ty"))',
-            '(mode sense (in $p0) (out $p1) (sorts "Val" "Val"))',
-            '(mode settle (in $p0) (out $p1) (sorts "Plan" "Outcome"))',
-            '(mode run (in $p0) (out $p1) (sorts "Plan" "Val"))',
-            '(mode front (in $p0) (out $p1) (sorts "Plan" "Front"))',
-            '(mode resume (in $p0 $p1) (out $p2) (sorts "Front" "Val" "Plan"))',
+            '(ports ty (in 0) (out) (sorts "Ty"))',
+            '(ports hasType (in 0) (out 1) (sorts "Val" "Ty"))',
+            '(ports planType (in 0) (out 1) (sorts "Plan" "Ty"))',
+            '(ports sense (in 0) (out 1) (sorts "Val" "Val"))',
+            '(ports settle (in 0) (out 1) (sorts "Plan" "Outcome"))',
+            '(ports run (in 0) (out 1) (sorts "Plan" "Val"))',
+            '(ports front (in 0) (out 1) (sorts "Plan" "Front"))',
+            '(ports resume (in 0 1) (out 2) (sorts "Front" "Val" "Plan"))',
         ],
         f"unexpected modes: {modes}",
     )
@@ -821,26 +832,31 @@ def verify_capture_alpha_and_rewrites(binary: Path) -> None:
                  (c_dp_src, c_dp_dst), (c_df_src, c_df_dst)):
         check(d in py_all_steps_one(s), f"congruence oracle mismatch: {d} not in 1-step targets of {s}")
 
-    raw_sh_ok = json.dumps(
-        '(derive (planType ("Let" ("Zero") (x. ("Measure" ("Zero") '
-        '(x. ("Decide" x ("Return" ("Zero")) ("Return" ("Succ" ("Zero")))))))) ("TCount")))'
+    def goal(q):
+        return json.dumps(f"(goal {q} (@ (answer yes)))")
+
+    def single_step(start, end):
+        # A closed observer can reply only when the actual focus result
+        # matches the independently supplied endpoint under its binders.
+        return json.dumps(f'(transform "ReadEndpoint" (take (observed {end})) (make (answer yes)))\n'
+                          f'(focus "Plan" (e. {start}) (r. (@ (observed (@apply r unit)))))')
+
+    raw_sh_ok = goal(
+        '(planType ("Let" ("Zero") (x. ("Measure" ("Zero") '
+        '(x. ("Decide" x ("Return" ("Zero")) ("Return" ("Succ" ("Zero")))))))) ("TCount"))'
     )
-    raw_sh_bad = json.dumps(
-        '(derive (planType ("Let" ("Zero") (x. ("Measure" ("Zero") '
-        '(x. ("Return" ("Succ" x)))))) ("TCount")))'
+    raw_sh_bad = goal(
+        '(planType ("Let" ("Zero") (x. ("Measure" ("Zero") '
+        '(x. ("Return" ("Succ" x)))))) ("TCount"))'
     )
-    raw_cap_ok = json.dumps(
-        '(prove "Plan" ("Measure" ("Succ" ("Zero")) (r. ("Seq" ("Return" r) '
-        '(x. ("Measure" ("Succ" ("Succ" ("Zero"))) (r. ("Return" ("Pair" x r)))))))) '
-        '~> ("Measure" ("Succ" ("Zero")) (r. ("Measure" ("Succ" ("Succ" ("Zero"))) '
-        '(y. ("Return" ("Pair" r y)))))))'
-    )
-    raw_cap_ng = json.dumps(
-        '(prove "Plan" ("Measure" ("Succ" ("Zero")) (r. ("Seq" ("Return" r) '
-        '(x. ("Measure" ("Succ" ("Succ" ("Zero"))) (r. ("Return" ("Pair" x r)))))))) '
-        '~> ("Measure" ("Succ" ("Zero")) (r. ("Measure" ("Succ" ("Succ" ("Zero"))) '
-        '(r. ("Return" ("Pair" r r)))))))'
-    )
+    start = ('("Measure" ("Succ" ("Zero")) (r. ("Seq" ("Return" r) '
+             '(x. ("Measure" ("Succ" ("Succ" ("Zero"))) (r. ("Return" ("Pair" x r))))))))')
+    raw_cap_ok = single_step(start,
+        '("Measure" ("Succ" ("Zero")) (r. ("Measure" ("Succ" ("Succ" ("Zero"))) '
+        '(y. ("Return" ("Pair" r y))))))')
+    raw_cap_ng = single_step(start,
+        '("Measure" ("Succ" ("Zero")) (r. ("Measure" ("Succ" ("Succ" ("Zero"))) '
+        '(r. ("Return" ("Pair" r r))))))')
 
     src = f"""
 !(import! &self guest)
@@ -897,16 +913,13 @@ def verify_capture_alpha_and_rewrites(binary: Path) -> None:
      ($fs (quote (Query (Replay $tp) (planType $clash $ty) 60000)))
      ($fs (quote (Query (Replay $rp) (run $clash $val)     60000)))))
 
-; Raw Transform literal-binder shadowing and same-name capture check (bypasses source lowering).
-!(let* (((Compiled $_n $_f $img) (guest:compile (document:text &source) "StrictLab"))
-        ($raw-sh-ok  (transform:outcomes (str:concat $img {raw_sh_ok})  "budget=60000"))
-        ($raw-sh-bad (transform:outcomes (str:concat $img {raw_sh_bad}) "budget=60000"))
-        ($raw-cap-ok (transform:outcomes (str:concat $img {raw_cap_ok}) "budget=60000"))
-        ($raw-cap-ng (transform:outcomes (str:concat $img {raw_cap_ng}) "budget=60000")))
-   (RawShadow (index-atom (index-atom $raw-sh-ok  (- (size-atom $raw-sh-ok)  1)) 2)
-              (index-atom (index-atom $raw-sh-bad (- (size-atom $raw-sh-bad) 1)) 2)
-              (index-atom (index-atom $raw-cap-ok (- (size-atom $raw-cap-ok) 1)) 1)
-              (index-atom (index-atom $raw-cap-ng (- (size-atom $raw-cap-ng) 1)) 1)))
+; Preserve literal binder shadowing in a direct native Transform question.
+!(import! &self theory)
+(= (ask-raw $img $q)
+   (theory:answer Raw (transform:outcomes (str:concat $img $q) "budget=60000,first=answer")))
+!(let (Compiled $_n $_f $img) (guest:compile (document:text &source) "StrictLab")
+   (RawShadow (ask-raw $img {raw_sh_ok}) (ask-raw $img {raw_sh_bad})
+              (ask-raw $img {raw_cap_ok}) (ask-raw $img {raw_cap_ng})))
 """
     expected = [
         "[(Rewrite True True (Rejected witness) NotDerived True True True)]",
@@ -917,7 +930,7 @@ def verify_capture_alpha_and_rewrites(binary: Path) -> None:
         "[(Rewrite True True (Rejected witness) NotDerived True True True)]",
         "[(Congruences True True True True True)]",
         "[(Alpha True True (Rejected article) (Rejected article))]",
-        "[(RawShadow answered refused proved refused)]",
+        "[(RawShadow (Found (yes)) (NotDerived Raw) (Found (yes)) (NotDerived Raw))]",
     ]
     actual = run_with_module(binary, src)
     check(actual == expected, f"capture/alpha mismatch:\nactual={actual}\nexpected={expected}")
@@ -997,7 +1010,7 @@ def verify_guest_interfaces_and_negatives(binary: Path) -> None:
     expected = [
         "[(Handles True True True True True True True)]",
         '[(Routes "Plan" 14 True True)]',
-        "[(Negatives (Rejected article) (Rejected article) (Outside article) "
+        "[(Negatives (Rejected article) (Rejected article) (Rejected article) "
         "(Outside open) (Outside open) (Outside judgment) (Outside judgment) (Outside judgment) "
         "(Pending budget) (Pending search) (Pending replay) "
         "(Outside relation) (Outside witness) (Rejected witness) Refused)]",

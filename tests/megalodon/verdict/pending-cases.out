@@ -1,0 +1,4 @@
+mg-check: pending-cases.mg (theory egal, 0 signatures)
+theorem OpenCase line 3: unfinished proof
+summary: 2 theorems: 1 checked (1 verified), 0 admitted, 0 aby, 0 dependent, 1 unfinished, 0 out of budget; 0 document axioms (0 approved); 0 holes (0 open)
+verdict: not verified

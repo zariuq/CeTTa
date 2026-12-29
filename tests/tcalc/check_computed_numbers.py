@@ -3,7 +3,7 @@
 
 The judgments are those of computed_numbers.tcalc. Their inferences go through the digits of the numbers, and a
 (compute ..) for each of them says that an operation finds the answer. That is a strategy: with it and without it the
-program says the same of every number, and a step with a wrong digit is refused when it is read back.
+program says the same of every number, and a changed digit must fail proof replay.
 
 usage: check_computed_numbers.py RUNNER [--values]
 where RUNNER is tests/tcalc/tcalc_main.c, compiled. With --values it does not measure how the work grows with the digits."""
@@ -186,7 +186,7 @@ def check_steps(runner, cases):
 
 
 def least_budget(runner, asked, program=PAGE):
-    """The least budget with which the question has a verdict. With less it is incomplete, and never refused."""
+    """Find the least budget that gives a verdict. Smaller budgets leave the question open."""
     low, high = 0, 1
     while (verdict := runner.ask(program, [asked], budget=high)[0][0]) != "answered":
         assert verdict == "incomplete", (asked[:200], verdict)
@@ -233,10 +233,31 @@ def check_growth(runner, chance):
     return [*lines, f"two sums {two}"]
 
 
+def check_long_digits(runner, chance):
+    """Measure the explicit binary-digits machine on the same large arguments."""
+    powers = """
+(mode triple (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer Triple (sum $a $a $b) (sum $b $a $c) --- (triple $a $c))
+(mode nine (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer Nine (triple $a $b) (triple $b $c) --- (nine $a $c))
+"""
+    a, b = (chance.getrandbits(100_000) | 1 << 99_999 for _ in range(2))
+    table = f'gives ("Digitwise" {DIGIT[0]} {DIGIT[0]} {DIGIT[1]})'
+    cases = [("nine", (a,)), ("sum", (a, b)), ("less", (min(a, b), max(a, b))), (table, (a, b))]
+    questions = [question(judgment, inputs) for judgment, inputs in cases]
+    results = runner.ask(PAGE + powers, questions, budget=20_000)
+    for (judgment, inputs), (verdict, answers) in zip(cases, results, strict=True):
+        expected = (9 * a,) if judgment == "nine" else MEANS[judgment][1](*inputs)
+        assert verdict == "answered" and answers == [tuple(map(written, expected))], (judgment, verdict)
+    alone = runner.ask(PLAIN + powers, questions, budget=20_000)
+    assert alone == [("incomplete", [])] * len(questions), [verdict for verdict, _ in alone]
+    return len(questions)
+
+
 # A line that says something wrong of a judgment is an error, and what is wrong.
 DIGITS = ' ("Off") ("On"))'
 SORTS = '(sorts "Digits" "Digits" "Digits")'
-REFUSED = [
+INVALID_DECLARATIONS = [
     ("(compute (sum $a $b))", PAGE, "a computed judgment is"),
     ("(compute sum (sum $a $b))", PAGE, "a computed judgment is"),
     ("(compute (sum $a $b) sum)", PAGE, "a computed judgment is"),
@@ -273,13 +294,13 @@ TAKEN = [
 
 
 def check_declarations(runner):
-    for line, page, words in REFUSED:
+    for line, page, words in INVALID_DECLARATIONS:
         said, status = runner.run(f"{page}\n{line}\n(query next {written(3)})\n")
         assert status and re.match(rf"error: \d+:\d+: .*{re.escape(words)}", said) and "(queried" not in said, (line, said[-300:])
     for line in TAKEN:
         said, status = runner.run(f"{PAGE}\n{line}\n(query next {written(3)})\n")
         assert not status and "(queried next answered)" in said, (line, said[-300:])
-    return len(REFUSED) + len(TAKEN)
+    return len(INVALID_DECLARATIONS) + len(TAKEN)
 
 
 def main():
@@ -305,10 +326,11 @@ def main():
         both = check_strategy(runner, digits)
         steps = check_steps(runner, chance.sample(digits, 40) + chance.sample(large, 25))
         growth = check_growth(runner, chance) if "--values" not in sys.argv[2:] else []
+        long = check_long_digits(runner, chance) if growth else 0
         lines = check_declarations(runner)
     print(f"PASS: {values} computed answers and {expected} expected ones are those of Python, {both} those of the inferences; "
           f"{steps} steps read back; {lines} declarations" +
-          (f"; units with twice as many digits: {', '.join(growth)}" if growth else ""))
+          (f"; {long} 100,000-bit questions and units with twice as many digits {', '.join(growth)}" if growth else ""))
 
 
 if __name__ == "__main__": main()

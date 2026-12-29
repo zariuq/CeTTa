@@ -141,7 +141,7 @@ def modal_verdict(v: str) -> str:
         return "no"
     if v.startswith("(modal pending "):
         return "pending"
-    if v.startswith("(gslt:refused ") or v.startswith("(gslt:bad "):
+    if v.startswith("(gslt:invalid ") or v.startswith("(gslt:bad "):
         return "refused"
     return f"other:{v[:50]}"
 
@@ -1342,8 +1342,8 @@ def run_law3_stages(binary: Path, work: Path, full: bool) -> SectionResult:
             (f"{cid}:reach_early", lambda v: v.startswith("(not-yet "), "pending"),
             (f"{cid}:reach_found", lambda v: v.startswith("(found "), "carried"),
             (f"{cid}:open_beh", lambda v: v.startswith("(not-yet "), "pending"),
-            (f"{cid}:forged_open", lambda v: v.startswith("(gslt:refused "), "carried"),
-            (f"{cid}:forged_term", lambda v: v.startswith("(gslt:refused "), "carried"),
+            (f"{cid}:forged_open", lambda v: v.startswith("(gslt:invalid "), "carried"),
+            (f"{cid}:forged_term", lambda v: v.startswith("(gslt:invalid "), "carried"),
             (f"{cid}:term_b_beh", lambda v: not v.startswith("(found "), "pending"),
             (f"{cid}:term_q_beh", lambda v: v.startswith("(found "), "carried"),
             (f"{cid}:term_q_cov", lambda v: v.startswith("(found "), "carried"),
@@ -1497,7 +1497,7 @@ def run_law4_cofinal_skip(binary: Path, work: Path) -> SectionResult:
         ("sk:b_full_b", lambda v: not v.startswith("(found "), "pending"),
         ("sk:b_skip_b", lambda v: not v.startswith("(found "), "pending"),
         ("sk:b_skip_c", lambda v: not v.startswith("(found "), "pending"),
-        ("neg:diff", lambda v: v.startswith("(gslt:refused "), "carried"),
+        ("neg:diff", lambda v: v.startswith("(gslt:invalid "), "carried"),
     ):
         v = got.get(k, "<MISSING>")
         if fn(v):

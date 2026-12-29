@@ -51,7 +51,7 @@ def check_shared_parameter(binary, work, fixtures, opening):
         assert [proof[int(i)][2] for i in (left, right)] == ["1", "2"], row
         assert "(judgment-proof checked " in row and '("y" ("Right"))' in row, row
         assert good[0] == "Transported" and good[1][0] == "derivation", row
-        assert swapped == wrong == ('gslt:refused', '"the target does not replay the image instance"',
+        assert swapped == wrong == ('gslt:invalid', '"the target does not replay the image instance"',
                                      (('judgment-proof', 'invalid'),)), row
     print("Both maps carried the shared middle point. A different middle point was refused.")
 
@@ -220,7 +220,7 @@ def check_fresh_images(binary, work, source, opening):
         elif expected == "pending":
             assert row.startswith("(TransportPending fresh-image "), (a, b, row)
         else:
-            assert row == f'(gslt:refused "the target cannot derive the image of the rule" "{expected}")', (a, b, row)
+            assert row == f'(gslt:invalid "the target cannot derive the image of the rule" "{expected}")', (a, b, row)
     print("Both map modes distinguish fresh openings, formals and arbitrary terms at twelve premise boundaries.")
 
 
@@ -273,7 +273,7 @@ def check_step_and_path_images(binary, work, examples, opening):
     loaded, step, path, bound, converted, shift, needs_step, reversed_law = run(binary, script).splitlines()
     assert loaded == "true" and step.startswith("(both steps ") and step == path, (step, path)
     assert step.count('(rewrite "Diagonal"') == 2 and step.count('(proof checked ') == 2, step
-    assert bound == '(gslt:refused "the target cannot derive one step for the rewrite" "Step")', bound
+    assert bound == '(gslt:invalid "the target cannot derive one step for the rewrite" "Step")', bound
     assert shift == '(TransportPending rule-image "Shift")', shift
     assert needs_step == '(TransportPending rewrite-premises "Bundle")', needs_step
     for result, use in ((converted, 'forward "One"'), (reversed_law, 'reverse "Inward"')):
@@ -353,7 +353,7 @@ def check_map_syntax(binary, work, opening, source):
     loaded, *answers = run(binary, script).splitlines()
     assert loaded == "true" and len(answers) == len(commands), answers
     for cmd, answer in zip(commands, answers, strict=True):
-        assert answer.startswith("((gslt:refused ") and answer.count("(gslt:refused ") == 1, (cmd, answer)
+        assert answer.startswith("((gslt:invalid ") and answer.count("(gslt:invalid ") == 1, (cmd, answer)
     for name in ("check-transform-map", "check-transform-path-map", "check-transform-map-in steps"):
         refuses_calls(binary, work / f"{name.split()[0]}-call.metta", opening,
                       f'(gslt:{name} ({source} "Reusing") ({source} "Reusing") LNil (parse $record) "budget=3200")',
@@ -388,7 +388,7 @@ def check_limits(binary, work, open_module):
     assert loaded == "true"
     assert limited == f"(TransportPending target {proof(exponent, one)})", limited
     assert right == f"(Transported {proof(one, two)})", right
-    assert wrong.startswith('(gslt:refused "the target does not replay the image instance" ((judgment-proof invalid'), wrong
+    assert wrong.startswith('(gslt:invalid "the target does not replay the image instance" ((judgment-proof invalid'), wrong
 
 
 def main():
@@ -430,7 +430,7 @@ def main():
     assert loaded == "true"
     for verdict in (identity, quotient):
         assert verdict.startswith("(uses (Transported (derivation ") and "(fresh 0 2)" in verdict, verdict
-        assert verdict.endswith('(gslt:refused "an image identifies terms required to be apart" "OneName"))'), verdict
+        assert verdict.endswith('(gslt:invalid "an image identifies terms required to be apart" "OneName"))'), verdict
 
     doubling = '''(interpret (sorts ("Even" "Nat"))
        (operators ("Zero" "\\"Nil\\"()") ("Twice" "\\"Step\\"(\\"Step\\"(x))"))
@@ -486,17 +486,17 @@ def main():
     assert len(observed) == 20, observed
     assert observed[1].startswith('(witnesses '), observed
     assert '(assumption ' in observed[1] and '("Step" ("Step" @0))' in observed[1], observed
-    assert observed[2:4] == ['(gslt:refused "the target cannot derive the image of the rule" "EvenTwice")',
+    assert observed[2:4] == ['(gslt:invalid "the target cannot derive the image of the rule" "EvenTwice")',
                             '(TransportPending image "EvenZero")'], observed
-    assert observed[4].startswith('(gslt:refused "an operation image has the wrong type" ("Twice"'), observed
+    assert observed[4].startswith('(gslt:invalid "an operation image has the wrong type" ("Twice"'), observed
 
     four = observed[5].removeprefix('(chain-proof ')[:-1]
     assert four.startswith('(derivation ') and four.count('(inference ') == 5, observed
     assert '("Step" ("Step" ("Step" ("Step" ("Nil")))))' in four, four
     reused = observed[6]
     assert reused.startswith('(Transported ') and reused.count('(inference ') == 1, reused
-    assert observed[7].startswith('(gslt:refused "the image needs a proof of this premise"'), observed[7]
-    assert observed[8].startswith('(gslt:refused "an image premise needs an earlier target proof"'), observed[8]
+    assert observed[7].startswith('(gslt:invalid "the image needs a proof of this premise"'), observed[7]
+    assert observed[8].startswith('(gslt:invalid "an image premise needs an earlier target proof"'), observed[8]
     binder = observed[9].removeprefix('(Transported ')[:-1]
     assert binder.startswith('(derivation ') and '(lam ("Step" ("Step" ("Nil"))))' in binder, observed
 
@@ -580,25 +580,25 @@ def main():
     assert len(results) == 14, results
     # The original third binder denotes a new name. The fixed Seed
     # requested by the target is available only in the AtSeed variant.
-    assert results[13] == '(gslt:refused "the target cannot derive the image of the rule" "FinishAt")', results
+    assert results[13] == '(gslt:invalid "the target cannot derive the image of the rule" "FinishAt")', results
     assert results[1] == f'(Transported {four})', results
-    assert results[2] == '(gslt:refused "the source derivation does not replay" ((judgment-proof invalid)))', results
+    assert results[2] == '(gslt:invalid "the source derivation does not replay" ((judgment-proof invalid)))', results
     assert results[3].startswith('(TransportPending source '), results
     assert results[4].startswith('(Transported ') and results[4].count('(inference ') == 9, results
     eighth = '("Tick" ' * 8 + '("Start")' + ')' * 8
     assert eighth in results[4], results
     assert results[5].startswith('(Transported ') and '(lam ("Step" ("Step" ("Nil"))))' in results[5], results
     assert re.search(r'\(parents (\d+) \1\)', results[5]), results
-    assert results[6] == '(gslt:refused "the target cannot derive the image of the rule" "FromNat")', results
+    assert results[6] == '(gslt:invalid "the target cannot derive the image of the rule" "FromNat")', results
     assert results[7].startswith('(Transported ') and '(parents 2)' in results[7], results
     assert '(parents 1)' not in results[7], results
     scope_proof = results[8].removeprefix('(scope-proof ')[:-1]
     assert scope_proof.startswith('(derivation ') and '(arguments (arguments @0 @1))' in scope_proof, results
-    assert results[9] == '(gslt:refused "the target cannot derive the image of the rule" "Finish")', results
+    assert results[9] == '(gslt:invalid "the target cannot derive the image of the rule" "Finish")', results
     assert results[10].startswith('(Transported ') and '(arguments ("Seed") @1 @0 ("Seed"))' in results[10], results
     assert results[10].count('(assumption ') == 3 and '(fresh 0 2)' in results[10], results
     assert '(fresh 2 1)' in results[10], results
-    assert results[11] == '(gslt:refused "the target cannot derive the image of the rule" "InvertStep")', results
+    assert results[11] == '(gslt:invalid "the target cannot derive the image of the rule" "InvertStep")', results
     assert results[12].startswith('(Transported '), results
     new_seed = (work / "new-seed.tcalc").read_text()
     verdicts, _ = query(binary, work, "inversion-after-extension", new_seed,

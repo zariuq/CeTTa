@@ -15,37 +15,79 @@
 ; receiver on its channel. The steps are those of the transform calculus,
 ; with its binders: a private channel keeps apart from another one of the
 ; same name, and it can be handed on as a value.
-(= (soup:rules)
-   (quote ((step one) (native-binder lam) (collection Par bag flatten) (context New 0 body) (context Par each)
-     (rewrite comm (Par (Send $n $v) (Recv $n (x. (@apply $k x))) (@rest $r))
-       ~> (Par (@apply $k $v) (@rest $r))))))
+; A focus carries a function of its lexical environment and a reply
+; continuation. The two projections of a pair recover the previous
+; environment and the new private name. A reply closes the same binder.
+(= (soup:header)
+   (quote ((step one) (native-binder lam) (collection Par bag flatten))))
+; Flattening puts every active neighbour in the same bag. Only a
+; restriction can contain another active process below a member.
+(= (soup:among)
+   (quote (transform beside
+     (take (focus (e. (Par (New (@apply $part e)) (@rest (@apply $tail e)))) $resume))
+     (check (/= $tail (e. (Par))))
+     (make (focus (e. (New (@apply $part e))) (result. (@ (* (@apply $resume
+        (e. (Par (@apply result e) (@rest (@apply $tail e)))))))))))))
+(= (soup:within)
+   (quote (transform under
+     (take (focus (e. (New (v. (@apply $part e v)))) $resume))
+     (make (focus
+       (pair. (@apply $part (@apply pair (e. (v. e)) (select. (otherwise. otherwise)))
+                           (@apply pair (e. (v. v)) (bound))))
+       (result. (@ (* (@apply $resume
+         (e. (New (v. (@apply result (pick. (otherwise. (@apply pick e v))))))))))))))))
+(= (soup:handler $name $from $to)
+   (quote (transform $name (take (focus (e. $from) $resume))
+            (make (* (@apply $resume (e. $to)))))))
+(= (soup:handlers $roots)
+   (union-atom (soup:header) (cons-atom (soup:among) (cons-atom (soup:within) $roots))))
 
-; That a private channel gets room for its neighbours is no event: it
-; only moves the place where its name is known, and a name that is taken
-; there already is changed. So it is done at once, in one order.
+; A world grant fires once on an exposed parallel composition. A search
+; through private scopes uses the same meeting at a selected position.
+(= (soup:meeting $scoped)
+   (let* (($channel (if $scoped (quote (@apply $n e)) (quote $n)))
+          ($value (if $scoped (quote (@apply $v e)) (quote $v)))
+          ($rest (if $scoped (quote (@rest (@apply $r e))) (quote (@rest $r))))
+          ($receiver (if $scoped (quote (@apply $k e x)) (quote (@apply $k x))))
+          ($body (if $scoped (quote (@apply $k e $value)) (quote (@apply $k $value))))
+          ($left (quote (Par (Send $channel $value) (Recv $channel (x. $receiver)) $rest)))
+          ($right (quote (Par $body $rest))))
+     (if $scoped (soup:handler comm $left $right)
+       (quote (transform comm (take $process) (tell (= $process $left)) (make $right))))))
+(= (soup:rules) (soup:handlers (cons-atom (soup:meeting True) ())))
+(= (soup:exposed) (union-atom (soup:header) (cons-atom (soup:meeting False) ())))
+
+; A neighbour moving under New remains a function of e alone. No
+; occurrence in that neighbour can refer to the private c.
+(= (soup:extend $label $other)
+   (soup:handler $label
+     (quote (Par (New (c. (@apply $p e c))) $other (@rest (@apply $r e))))
+     (quote (New (c. (Par (@apply $p e c) $other (@rest (@apply $r e))))))))
 (= (soup:openings)
-   (quote ((step one) (native-binder lam) (collection Par bag flatten) (context New 0 body) (context Par each)
-     (rewrite to-a-message (Par (New (c. (@apply $p c))) (Send $n $v) (@rest $r))
-       ~> (New (c. (Par (@apply $p c) (Send $n $v) (@rest $r)))))
-     (rewrite to-a-receiver (Par (New (c. (@apply $p c))) (Recv $n $k) (@rest $r))
-       ~> (New (c. (Par (@apply $p c) (Recv $n $k) (@rest $r)))))
-     (rewrite to-another (Par (New (c. (@apply $p c))) (New (d. (@apply $q d))) (@rest $r))
-       ~> (New (c. (Par (@apply $p c) (New (d. (@apply $q d))) (@rest $r))))))))
+   (soup:handlers
+     ((soup:extend to-a-message (quote (Send (@apply $n e) (@apply $v e))))
+      (soup:extend to-a-receiver (quote (Recv (@apply $n e) (@apply $k e))))
+      (soup:extend to-another (quote (New (d. (@apply $q e d))))))))
 (= (soup:opened $soup)
    (case (soup:steps (soup:openings) $soup)
      (((Steps) $soup) (None $soup) ($next (soup:opened (index-atom $next 1))))))
 
-; What one step of the calculus can lead to: (Steps SOUP ...), all of
-; them, or None if it did not finish. soup:next is the same between
-; opened soups.
+; Exactly one handler can return through each continuation. A focus
+; with no applicable move is a miss. Any other unresolved result and
+; any interruption leave the set of successors undetermined.
+(= (soup:collect $state $row)
+   (case $row
+     (((outcome (answer $next)) (if (== $state None) None (union-atom $state (cons-atom $next ()))))
+      ((outcome (focus $term $resume)) $state)
+      ($other None))))
 (= (soup:steps $rules $soup)
-   (let* (($state (cons-atom $soup ())) ($program (soup:roomy $rules)) ($found (transform:step $program "" $state))
-          ($end (index-atom $found (- (size-atom $found) 1))))
-     (case $end
-       (((stepped (successors $n) (finished true))
-          (let $all (foldl-atom $found () $list $part
-                      (case $part (((successor $next) (union-atom $list ($next))) ($other $list))))
-            (cons-atom Steps $all)))
+   (let* (($query (quote (focus (e. $soup) (result. (@ (answer (@apply result unit)))))))
+          ($program (cons-atom $query (soup:roomy $rules)))
+          ($found (transform:outcomes $program "")))
+     (case (theory:last $found)
+       (((explored (states $s) (work $w) (finished true) (cycle false))
+          (let $rows (filter-atom $found $row (soup:headed $row outcome))
+            (foldl-atom $rows (Steps) $state $row (soup:collect $state $row))))
         ($other None)))))
 ; One step among many parts may take more work than the calculus allows by
 ; default. A budget that the rules name is respected.
@@ -74,8 +116,9 @@
       (None (NotShown $soup))
       ($next (soup:shown (index-atom $next 1) (+ $k 1))))))
 (= (soup:showing $k)
-   (quote ((step one) (native-binder lam) (collection Par bag flatten) (context Par each)
-     (rewrite show (New (c. (@apply $p c))) ~> (@apply $p (Private $k))))))
+   (let $show (soup:handler show (quote (New (c. (@apply $p e c))))
+                                   (quote (@apply $p e (Private $k))))
+     (union-atom (soup:header) (cons-atom (soup:among) (cons-atom $show ())))))
 (= (soup:taken $x)
    (if (== (get-metatype $x) Expression) (foldl-atom $x False $yes $y (if $yes True (soup:taken $y)))
      (if (== (get-metatype $x) Symbol) (if (== $x Private) True (== $x Sign)) False)))
@@ -157,11 +200,10 @@
        (((Steps) $run) (None $run)
         ($next (let $chosen ($scheduler (cdr-atom $next)) (union-atom $run ($chosen))))))))
 
-; A receiver supplies the compiled cost theory and both endpoints.
-; A history is a tuple of (Hop NEXT DERIVATION). Each link must be a
-; checked step of that very theory, not merely a valid derivation of
-; some judgment. Count rule instances, not elapsed time or purse value;
-; keep the assignments (including the funding witnesses) in order.
+; A receiver supplies the cost theory and both endpoints. Each hop
+; must replay at the stated step. Count each occurrence of a rule,
+; omitting local assumptions. Keep the ordered sites and full proof
+; fields so each payment still carries its funding witnesses.
 (= (soup:cost-history $program $from $to $hops $budget)
    (if (not (theory:budget $budget)) (Outside budget)
      (if (== $budget 0) (Pending budget)
@@ -182,14 +224,16 @@
 (= (soup:charge $program $s $cost $log $hop $budget)
    (case $hop
      (((Hop $next $article)
-        (let $claim (quote (step $s $next))
-          (case (theory:inspect Cost $program $claim $article $budget Explain)
-            (((Evidence Cost $goal $proof $table)
-               (if (soup:headed $table instances)
-                 (let* (($n (size-atom (cdr-atom $table)))
-                        ($entry (quote ((Paid $s $next $table)))))
-                   (At $next (+ $cost $n) (union-atom $log $entry)))
-                 (Outside instances)))
+        (let $claim (theory:goal (quote (step $s $next)))
+          (case (theory:review-in Cost $program $claim $article $budget Explain)
+            (((Evidence Cost $goal $proof (ProofFields ($head $term) $fields))
+               (let* (((Interface $n $types $source $pt $target)
+                       (theory:interface $program $goal False))
+                      ($sites (theory:sites $target $pt $pt $term))
+                      ($rules (filter-atom $sites $site (not (== $site assumption))))
+                      ($entry (quote ((Paid $s $next (Inferences $rules)
+                                            (ProofFields ($head $term) $fields))))))
+                 (At $next (+ $cost (size-atom $rules)) (union-atom $log $entry))))
              ($failure $failure)))))
       ($other (Rejected Hop)))))
 

@@ -120,15 +120,19 @@
 ; each that takes a step, and from each congruence rule's left side at depth 2, the variable its
 ; premise steps filled by a redex of its sort, with a marker (congruence I): the module's imports
 ; found beside it or in the directories of LIBRARY.  (tcalc:gslt-smoke-written OUT RULES SEEDS
-; CONGRUENCES) or the refusal.
+; CONGRUENCES) or a reading diagnostic.
 (= (tcalc:gslt-smoke-write $path $theory $library $out)
+   (gslt:reply-or-hold (gslt:demand-smoke $path $theory $library $out) tcalc:gslt-smoke-write
+     ($path $theory $library $out)))
+(= (gslt:demand-smoke $path $theory $library $out)
    (case (gslt:read-module-in $path $theory $library)
      (((gslt:language $lang)
        (case (gslt:compile-language (gslt:resolve-policies LNil $lang) $lang LNil)
          (((Ok $clauses)
            (let $program (gslt:program-text (gslt:resolve-policies LNil $lang) $clauses reach)
              (case $program
-               (((tcalc:gslt-refused $why $what) $program)
+               (((gslt:no-reading $_) $program)
+                ((tcalc:gslt-invalid $why $what) $program)
                 ($text
                   (case $lang
                     (((language $name $types $terms $eqs $rws)
@@ -141,8 +145,8 @@
                                    (gslt:append (gslt:repr-lines $facts)
                                    (gslt:append (gslt:smoke-lines fired 1 $seeds) (gslt:smoke-lines congruence 1 $deep))))))))
                         (tcalc:gslt-smoke-written $out (gslt:length $rws) (gslt:length $seeds) (gslt:length $deep)))))))))))
-          ((Refusal $class $name) (gslt:refusal $class $name)))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+          ((NoProjection $class $name) (gslt:reading-diagnostic $class $name)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
 
 ; the facts a seed's relation queries ask: each query premise of a rule, its arguments filled as the
 ; rule's left side is, given as a fact of its relation, so a rule that queries a relation fires on

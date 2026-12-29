@@ -25,27 +25,38 @@ def constructors(t):
 def roundtrip(binary, profile, checker, questions):
     # The receiver has the generated checker and supplied terms. It has no
     # discovery trace, no saved bindings and no imports from the author.
+    # Discovery may select a different derivation than a supplied article.
+    # Both encodings of the supplied article must reconstruct exactly the
+    # same proof. Check the original goal independently in both directions.
     rows = run(binary, QUESTIONS + """
 !(import! &self article)
 !(map-atom (across QUESTIONS) $q
    (case (article:certify PROFILE $q 60000)
       (((Certified CHECKER $full)
         (let* ((($op $args) (decons-atom $full))
-               ($plain (theory:article (theory:derive PROFILE $q 60000)))
-               ((Derived $n $asked $compact) (theory:request PROFILE $q 60000 (Shared Discover)))
+               ((Evidence $n $g $plain $fields) (theory:explain PROFILE $q 60000))
+               ((Evidence $m $u $compact $table) (theory:shared PROFILE $q 60000))
                ($a (article:export PROFILE $q $plain 60000))
                ($b (article:export PROFILE $q $compact 60000)))
-          (if (and (== $q (cons-atom $op (cdr-atom $args)))
-                   (and (== $a $b) (== $a (quote (Certified CHECKER $full)))))
-              $full Changed)))
+          (case $a
+            (((Certified CHECKER $other)
+              (if (and (== $a $b) (and (== $q (cons-atom $op (cdr-atom $args)))
+                       (== $q (cons-atom (car-atom $other) (cdr-atom (cdr-atom $other))))))
+                 (unique-atom (quote ($full $other))) Changed))
+             ($bad $bad)))))
        ($bad $bad))))
 """.replace("PROFILE", profile).replace("CHECKER", checker).replace("QUESTIONS", questions))
     if len(rows) != 1 or not rows[0].startswith("[(") or not rows[0].endswith(")]"):
         raise AssertionError(str(rows)[:400])
     n = GROUP_SIZE[questions]
-    [claims] = parse_sexprs(rows[0][1:-1])
-    if len(claims) != n or any(not isinstance(q, tuple) or len(q) < 2 for q in claims):
-        raise AssertionError((profile, questions, rows[0][:400]))
+    [pairs] = parse_sexprs(rows[0][1:-1])
+    if len(pairs) != n:
+        raise AssertionError((profile, questions, len(pairs), n))
+    for i, pair in enumerate(pairs):
+        if not (isinstance(pair, tuple) and len(pair) in (1, 2)
+                and all(isinstance(q, tuple) and len(q) >= 2 for q in pair)):
+            raise AssertionError((profile, questions, i, str(pair)[:220]))
+    claims = tuple(q for pair in pairs for q in pair)
     check(binary, IMPORT + """
 !(map-atom (quote CLAIMS) $full
    (let* ((($op $args) (decons-atom $full))
@@ -54,7 +65,7 @@ def roundtrip(binary, profile, checker, questions):
           ((Inferred CHECKER $a) (theory:infer CHECKER $q 60000))
           ((Derived CHECKER $b $proof) (theory:select-shared CHECKER $q 60000)))
       (and (== $full $a) (== $full $b))))
-""".replace("CHECKER", checker).replace("CLAIMS", rows[0][1:-1]), "(" + " ".join(["True"] * n) + ")")
+""".replace("CHECKER", checker).replace("CLAIMS", render(claims)), "(" + " ".join(["True"] * len(claims)) + ")")
     return {op for claim in claims for op in constructors(claim[1])}
 
 
@@ -89,7 +100,7 @@ def coverage(binary, name, used, missing):
     # Count distinct operations occurring in the proof fields alone.
     # Read the expected labels from the original inferences.
     [line] = run(binary, IMPORT + f"""
-!(map-atom (filter-atom (theory:forms {name}) $r (== (car-atom $r) infer)) $r (index-atom $r 1))
+!(map-atom (filter-atom (theory:forms {name}) $r (== (car-atom $r) rule-site)) $r (index-atom $r 1))
 """)
     [rules] = parse_sexprs(line[1:-1])
     labels = {s.text for s in rules}
@@ -140,6 +151,8 @@ def listed_contexts(binary):
 
 
 def changed_claims(binary, profile):
+    # Rejection requires a complete search. Two nested path comparisons
+    # require over 70,000 units. The supplied proof has its own replay cap.
     checker = profile + "Proofs"
     n = GROUP_SIZE["ScopeJudgments"]
     check(binary, QUESTIONS + """
@@ -148,7 +161,7 @@ def changed_claims(binary, profile):
    (let* (((Certified CHECKER $full) (article:certify PROFILE $good 60000))
           (($head $args) (decons-atom $bad))
           ($changed (cons-atom $head (cons-atom (index-atom $full 1) $args))))
-      (and (== (article:certify PROFILE $bad 60000) (NotDerived PROFILE))
+      (and (== (article:certify PROFILE $bad 100000) (NotDerived PROFILE))
            (== (theory:check CHECKER $changed 60000) (NotDerived CHECKER)))))
 """.replace("CHECKER", checker).replace("PROFILE", profile), "(" + " ".join(["True"] * n) + ")")
     return 2 * n
@@ -164,7 +177,7 @@ def controls(binary):
 !(article:certify Shared (quote (has zero Nat)) 5000)
 !(let (Evidence $n $goal $p $v) (theory:shared Dependent (quote (has zero Nat)) 60000)
    (article:export Dependent (quote (has False Bool)) $p 60000))
-!(article:export Dependent (quote (has zero Nat)) (quote (derivation)) 60000)
+!(article:export Dependent (quote (has zero Nat)) (quote (ByProof)) 60000)
 !(article:certify Dependent (quote (has (fn x Nat (quote x)) (Pi y Nat (Code Nat)))) 60000)
 !(theory:check DependentProofs (quote (has zero Nat)) 5000)
 !(theory:check DependentProofs (quote (has (proof:AtHome (proof:Initial Here)) zero Bool)) 5000)
@@ -189,7 +202,7 @@ def controls(binary):
      (theory:replay $name $claim $proof 5000)
      (theory:replay $name (quote (has (proof:AtHome (proof:FalseIntro Here)) False Bool)) $proof 5000)))
 """, "(NotDerived Dependent)", "(Pending budget)", "(Pending search)", "(Outside open)",
-          "(Outside proof-layout)", "(Rejected article)", "(Outside article)",
+          "(Outside proof-layout)", "(Rejected article)", "(Rejected article)",
           "(NotDerived Dependent)", "(Outside judgment)",
           *["(NotDerived DependentProofs)"] * 3,
           "(Outside judgment)", "(Pending search)",

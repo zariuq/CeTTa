@@ -4,10 +4,10 @@
 
 ; The premises of a rule hold together, so their written order means
 ; nothing. A test reads its names and waits for the premises that
-; supply them. A step can start from an unknown term, but then it tries
-; every step there is, so it waits for its source as well. A name that
-; no premise supplies stands for every value of its sort and gets one
-; in front of the tests.
+; supply them. A step waits for its source as well. When no other call
+; binds a missing input, choose an inhabitant of its declared sort.
+; Otherwise an open match can leak a logic variable into the result,
+; even when there is no closed term of the required sort.
 (= (gslt:conditions $kind $ctx $lhs $rhs $ps)
    (let $formals (gslt:context-names $ctx)
      (case (place:exclusions $formals $lhs $rhs $ps)
@@ -25,10 +25,9 @@
           ($bound (if (== $kind equation) (gslt:filter-out $left (gslt:filter-out $left $right)) $left)))
      (let* (($sides (gslt:append $left $right))
             ($uses (gslt:uses $sides
-                     (gslt:append $formals (gslt:append $sides (gslt:premises-typed-variables $calls)))
-                     (gslt:append $sides (gslt:untested-names $calls))))
+                     (gslt:append $formals (gslt:append $sides (gslt:premises-typed-variables $calls)))))
             ($needs (gslt:calls-needs $uses LNil $calls)))
-       (gslt:append (gslt:placed-calls $bound $needs) (gslt:dedup (gslt:own-offers $sides LNil $needs))))))
+       (gslt:placed-calls $bound $needs))))
 (= (gslt:inhabited-names LNil) LNil)
 (= (gslt:inhabited-names (LCons $name $names)) (LCons (gslt:inhabits $name) (gslt:inhabited-names $names)))
 
@@ -41,8 +40,13 @@
    (let $waiting (LCons $first $rest)
      (case (gslt:best-call $bound $waiting 3 none $waiting)
        (((some (gslt:needs $call $names $source))
-         (LCons $call (gslt:placed-calls (gslt:append (gslt:call-supplies $call) $bound)
-                        (gslt:other-calls (gslt:needs $call $names $source) $waiting))))
+         (let* (($missing (gslt:undeclared (gslt:dedup $source) $bound))
+                ($next (gslt:append $missing (gslt:append (gslt:call-supplies $call) $bound)))
+                ($later (gslt:other-calls (gslt:needs $call $names $source) $waiting)))
+           ; Let narrowing constrain any open inputs first. Only the
+           ; residual holes need values of their declared sorts.
+           (LCons $call (gslt:append (gslt:inhabited-names $missing)
+                           (gslt:placed-calls $next $later)))))
         (none
          (gslt:append (gslt:inhabited-names (gslt:undeclared (gslt:dedup (gslt:needed-names $waiting)) $bound))
            (gslt:needing-calls $waiting)))))))
@@ -93,17 +97,19 @@
 ; a test of all its names (condition:is-test).
 (= (gslt:calls-needs $uses $before LNil) LNil)
 (= (gslt:calls-needs $uses $before (LCons $call $after))
-   (let* (((gslt:uses $sides $parameters $valued) $uses)
+   (let* (((gslt:uses $sides $parameters) $uses)
           ($elsewhere (gslt:append $sides (gslt:names-of-premises (gslt:append $before $after)))))
-     (LCons (gslt:needs $call (gslt:dedup (gslt:test-needs $parameters $valued $elsewhere $call)) (gslt:call-source $call))
+     (LCons (gslt:needs $call (gslt:dedup (gslt:test-needs $parameters $elsewhere $call)) (gslt:call-source $call))
        (gslt:calls-needs $uses (LCons $call $before) $after))))
-(= (gslt:test-needs $parameters $valued $elsewhere $call)
+(= (gslt:test-needs $parameters $elsewhere $call)
    (case $call
      (((fresh $name $subject)
-       (let $shared (gslt:shared-names $valued (gslt:names $subject))
-         (if (gslt:member $name $parameters) (LCons $name $shared) $shared)))
+       ; Test the value that the other premises supplied. A remaining
+       ; hole is an ordinary request at its actual dependent type.
+       (let $fields (gslt:names $subject)
+         (if (gslt:member $name $parameters) (LCons $name $fields) $fields)))
       ((allof $collection $member $body)
-       (let $names (gslt:drop-name $member (gslt:body-needs $parameters $valued $elsewhere $body))
+       (let $names (gslt:drop-name $member (gslt:body-needs $parameters $elsewhere $body))
          (LCons $collection
            (case (gslt:absent-from-members $parameters $elsewhere $body)
              (((some $own) (gslt:drop-name $own $names)) ($_ $names))))))
@@ -116,33 +122,11 @@
      (((fresh $name $subject)
        (if (and (gslt:member $name $parameters) (not (gslt:member $name $elsewhere))) (some $name) none))
       ($_ none))))
-(= (gslt:body-needs $parameters $valued $elsewhere $body)
+(= (gslt:body-needs $parameters $elsewhere $body)
    (case $body
-     (((fresh $name $subject) (gslt:test-needs $parameters $valued $elsewhere $body))
-      ((allof $collection $member $inner) (gslt:test-needs $parameters $valued $elsewhere $body))
+     (((fresh $name $subject) (gslt:shared-names $elsewhere (gslt:test-needs $parameters $elsewhere $body)))
+      ((allof $collection $member $inner) (gslt:test-needs $parameters $elsewhere $body))
       ($_ (gslt:shared-names $elsewhere (gslt:premise-typed-variables $body))))))
-; A step or a relation gives values to the names that nothing else uses.
-; A freshness test gives none. If only such tests use a name, they can
-; decide without it, so the premise that asks for a value comes last. A
-; name of several tests has one value, also if a test has no members.
-(= (gslt:own-offers $sides $before LNil) LNil)
-(= (gslt:own-offers $sides $before (LCons (gslt:needs $call $names $source) $after))
-   (let $elsewhere (gslt:append $sides (gslt:names-of-premises (gslt:append $before (gslt:needing-calls $after))))
-     (gslt:append (gslt:offers-of $elsewhere $names $call)
-       (gslt:own-offers $sides (LCons $call $before) $after))))
-(= (gslt:offers-of $elsewhere $known $call)
-   (case $call
-     (((fresh $name $subject)
-       (gslt:inhabited-names (gslt:undeclared (gslt:dedup (gslt:names $subject)) (LCons $name $known))))
-      ((allof $collection $member $body)
-       (gslt:offers-of-members $elsewhere $collection $member (gslt:offers-of $elsewhere (LCons $member $known) $body)))
-      ($_ LNil))))
-(= (gslt:offers-of-members $elsewhere $collection $member LNil) LNil)
-(= (gslt:offers-of-members $elsewhere $collection $member (LCons $offer $rest))
-   (LCons (if (gslt:offers-shared $elsewhere $offer) $offer (allof $collection $member $offer))
-          (gslt:offers-of-members $elsewhere $collection $member $rest)))
-(= (gslt:offers-shared $elsewhere $offer)
-   (case $offer (((gslt:inhabits $name) (gslt:member $name $elsewhere)) ($_ False))))
 (= (gslt:shared-names $others LNil) LNil)
 (= (gslt:shared-names $others (LCons $name $names))
    (let $rest (gslt:shared-names $others $names)

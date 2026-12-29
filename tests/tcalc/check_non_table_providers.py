@@ -261,10 +261,10 @@ def representatives(run):
     commands.append(probe_code("Caller", "", ctor("B"), ctor("A"), identity))
     _, first, second, stale, captured, low, changed = run.guest("representatives", LOAD, *commands)
     assert first == ("Ok", paths[0]) and second == ("Ok", paths[1])
-    assert stale[0] == "gslt:refused" and "does not replay" in stale[1], stale
+    assert stale[0] == "gslt:invalid" and "does not replay" in stale[1], stale
     assert low[0] == "TransportPending", low
     for result in (captured, changed):
-        assert result[:2] == ("gslt:refused", '"the path has different endpoints from the probe"'), result
+        assert result[:2] == ("gslt:invalid", '"the path has different endpoints from the probe"'), result
     print("Bag permutation kept both original receipts. A stale index and free-name collision failed.", flush=True)
 
 
@@ -309,8 +309,8 @@ def attached(run):
                 probe_code("Desk", before, left, right, forged),
                 probe_code("Desk", before, wrong, right, path))
             for invalid in (bad_index, bad_computation):
-                assert invalid[0] == "gslt:refused" and "does not replay" in invalid[1], invalid
-            assert bad_goal[0] == "gslt:refused" and "different endpoints" in bad_goal[1]
+                assert invalid[0] == "gslt:invalid" and "does not replay" in invalid[1], invalid
+            assert bad_goal[0] == "gslt:invalid" and "different endpoints" in bad_goal[1]
     print("Attached computations retained the written carrier and original selected member.", flush=True)
 
 

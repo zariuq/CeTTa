@@ -94,6 +94,18 @@
        (gslt:ref-rules-of $id $label)
        (gslt:rules-of-label $label $nonstr)))
 
+; Several ranks of one spelling can occur in an open signature. Only
+; compare the result type with the fields of the same constructor.
+(= (gslt:rules-at-rank $terms $label $args)
+   (let $matches (gslt:rules-of-label $label $terms)
+     (case $matches
+       (((LCons $first (LCons $second $more)) (gslt:with-rank (gslt:length $args) $matches))
+        ($single $single)))))
+(= (gslt:with-rank $n LNil) LNil)
+(= (gslt:with-rank $n (LCons $rule $more))
+   (let $rest (gslt:with-rank $n $more)
+     (if (== (gslt:length (gslt:rule-params $rule)) $n) (LCons $rule $rest) $rest)))
+
 ; the rule of a label
 (= (gslt:rule-of $label LNil) none)
 (= (gslt:rule-of $label (LCons (grule $l $c $p $a $r) $rs))
@@ -114,7 +126,9 @@
 ; operation applied to that value. Keep the declaration until rendering.
 ; A literal at a known result sort may have several such formations.
 (= (gslt:choose-formation LNil) (empty))
-(= (gslt:choose-formation (LCons $first $rest)) (superpose ($first (gslt:choose-formation $rest))))
+(= (gslt:choose-formation (LCons $only LNil)) $only)
+(= (gslt:choose-formation (LCons $first (LCons $second $rest)))
+   (superpose ($first (gslt:choose-formation (LCons $second $rest)))))
 
 (= (gslt:collection-operations $kind $expected LNil) LNil)
 (= (gslt:collection-operations $kind $expected (LCons $rule $rules))

@@ -1,0 +1,9 @@
+import "indexed_formation.module" as Indexed
+Module IndexTransport {
+  Theory Comparison() {
+    Indexed.Families()
+    Judgments { agrees(Nat,Nat); }
+    Inferences { Same . x:Nat, y:Nat | [Nat] x == y |- agrees(x,y); }
+  }
+  theory Comparison()
+}

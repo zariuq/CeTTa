@@ -1,6 +1,3 @@
-(= (prof:refused $why $what) (tcalc:profile-refused $why $what))
-(= (prof:unadmitted $why $what) (tcalc:profile-unadmitted $why $what))
-
 ; ==============================================================================
 ; Part 1: Linear Value-judgment congruence lowering (zero Cartesian blowup)
 ; ==============================================================================
@@ -13,7 +10,6 @@
 ;   - sum |strict(C)| rules: 1 congruence per strict position I of C, guarded by
 ;                      EvalVal_<Sj>(evalArg_j) ~> EvalIsVal premises for earlier strict j.
 
-(= (evlin:refused $why $what) (tcalc:eval-linear-refused $why $what))
 (= (evlin:verdict-sort) "EvalValVerdict")
 (= (evlin:verdict-ctor) "EvalIsVal")
 (= (evlin:pred-ctor $s) (format-args "EvalVal_{}" ($s)))
@@ -45,7 +41,7 @@
                        none)
               (evlin:value-rules $vs $tests))))))
 
-; strict fvar operands of a rule -> EvalVal premises, refusing non-value non-fvar strict operands
+; strict fvar operands of a rule -> EvalVal premises, checking non-value non-fvar strict operands
 (= (evlin:strict-fvars $l $args $params LNil $vals $tests $seen) (Ok LNil))
 (= (evlin:strict-fvars $l $args $params (LCons $i $is) $vals $tests $seen)
    (let* (($arg (gslt:at $args $i)) ($sort (cek:param-sort (gslt:at $params $i))))
@@ -65,8 +61,8 @@
                (((Ok $rest) (Ok (if (== (cek:required $h $tests) LNil) $rest
                    (LCons (step (apply (evlin:pred-ctor $sort) (LCons $arg LNil)) (apply (evlin:verdict-ctor) LNil)) $rest))))
                 ($bad $bad)))
-             (evlin:refused "a strict operand whose pattern head is not a declared value" (Pt $l $h))))
-        ($other (evlin:refused "a strict operand whose pattern head is not a declared value" (Pt $l $other)))))))
+             (tcalc:eval-linear-invalid "a strict operand whose pattern head is not a declared value" (Pt $l $h))))
+        ($other (tcalc:eval-linear-invalid "a strict operand whose pattern head is not a declared value" (Pt $l $other)))))))
 
 (= (evlin:guard-rules LNil $lang $strs $vals $values $tests) (Ok LNil))
 (= (evlin:guard-rules (LCons $r $rs) $lang $strs $vals $values $tests)
@@ -80,7 +76,7 @@
    (case $r
      (((rewrite $l $ctx $ps (apply $c $args) $rhs $b)
        (if (gslt:member $c $values)
-           (evlin:refused "a value constructor has a root rewrite rule" (Pt $l $c))
+           (tcalc:eval-linear-invalid "a value constructor has a root rewrite rule" (Pt $l $c))
            (case (cek:strict-of $c $strs)
              (((some (Strict $c2 $s2 $params $positions))
                (case (case (gslt:unreturning-slot $params $positions $vals)
@@ -95,7 +91,7 @@
                   ($bad $bad))))
               (none (Ok $r))))))
       ((rewrite $l $ctx $ps (fvar $x) $rhs $b)
-       (evlin:refused "a bare-variable rule bypasses strict evaluation" $l))
+       (tcalc:eval-linear-invalid "a bare-variable rule bypasses strict evaluation" $l))
       ($o (Ok $r)))))
 
 ; linear congruence rules: 1 rule per strict position, guarded by EvalVal premises on earlier strict positions
@@ -143,13 +139,13 @@
    (case $eq
      (((equation $n $c $ps $l $r $b)
        (case (Pt $l $r)
-         (((Pt (fvar $x) $o1) (evlin:refused "a bare-variable equation bypasses strict evaluation" $n))
-          ((Pt $o2 (fvar $y)) (evlin:refused "a bare-variable equation bypasses strict evaluation" $n))
+         (((Pt (fvar $x) $o1) (tcalc:eval-linear-invalid "a bare-variable equation bypasses strict evaluation" $n))
+          ((Pt $o2 (fvar $y)) (tcalc:eval-linear-invalid "a bare-variable equation bypasses strict evaluation" $n))
           ((Pt (apply $hl $al) (apply $hr $ar))
            (if (or (gslt:member $hl $values) (gslt:member $hr $values))
-               (evlin:refused "an equation rewrites a declared value constructor" $n)
+               (tcalc:eval-linear-invalid "an equation rewrites a declared value constructor" $n)
            (if (or (gslt:member $hl $genCtors) (gslt:member $hr $genCtors))
-               (evlin:refused "an equation mentions a generated evaluation constructor" $n)
+               (gslt:no-reading ("an equation mentions a generated evaluation constructor" $n))
                (evlin:check-equations $eqs $values $genCtors))))
           ($other (evlin:check-equations $eqs $values $genCtors)))))
       ($other (evlin:check-equations $eqs $values $genCtors)))))
@@ -159,13 +155,13 @@
        (let ($h $t) (decons-atom $decl)
          (if (or (== $h evaluation) (== $h evaluation-linear))
              (evlin:evaluation $lang (gslt:tuple-list $t))
-             (evlin:refused "linear evaluation lowering expects (evaluation ...) or (evaluation-linear ...)" $decl)))
-       (evlin:refused "linear evaluation lowering expects (evaluation ...) or (evaluation-linear ...)" $decl)))
+             (tcalc:eval-linear-invalid "linear evaluation lowering expects (evaluation ...) or (evaluation-linear ...)" $decl)))
+       (tcalc:eval-linear-invalid "linear evaluation lowering expects (evaluation ...) or (evaluation-linear ...)" $decl)))
 
 (= (evlin:evaluation $lang $entries)
    (case $lang
      (((language $name $sorts $grules $eqs $rules)
-       (case (cek:read-fields tcalc:eval-linear-refused $entries $grules)
+       (case (cek:read-fields tcalc:eval-linear-invalid $entries $grules)
          (((Ok (ValuePlan $values $vals $strs $tests))
            (case (cek:no-step-premises $rules)
              (((Ok ok)
@@ -175,9 +171,9 @@
                                          (evlin:pred-grules $valSorts)))
                       ($genCtors (cek:labels $genGrules)))
                  (if (gslt:any-member (gslt:base-types $genSorts) (gslt:base-types $sorts))
-                     (evlin:refused "a generated evaluation sort the module already declares" $genSorts)
+                     (gslt:no-reading ("a generated evaluation sort the module already declares" $genSorts))
                  (if (gslt:any-member $genCtors (cek:labels $grules))
-                     (evlin:refused "a generated evaluation constructor the module already declares" $genCtors)
+                     (gslt:no-reading ("a generated evaluation constructor the module already declares" $genCtors))
                    (case (evlin:check-equations $eqs $values $genCtors)
                      (((Ok ok)
                        (case (evlin:guard-rules $rules $lang $strs $vals $values $tests)
@@ -186,7 +182,7 @@
                                              (gslt:append (evlin:congruences $strs)
                                                          (evlin:value-rules $vals $tests)))
                              (case (cek:first-dup (cek:rule-names $all-rules) LNil)
-                               (((some $dupR) (evlin:refused "a generated rule name collides with another rule" $dupR))
+                               (((some $dupR) (gslt:no-reading ("a generated rule name collides with another rule" $dupR)))
                                 (none
                                  (Generated
                                    (language $name
@@ -207,10 +203,14 @@
            (case $lang
              (((language $n $s $g $e $rules)
                (tcalc:eval-linear-generated $lang (cek:rule-names $rules) (gslt:length $clauses))))))
-          ($refused $refused))))
-      ($refused $refused))))
+          ((NoProjection $class $name) (gslt:reading-diagnostic $class $name))
+          ($otherResult $otherResult))))
+      ($otherResult $otherResult))))
 
 (= (tcalc:eval-linear-generate $path $theory $library $decl)
+   (gslt:reply-or-hold (execution:eval-linear-generate $path $theory $library $decl)
+     tcalc:eval-linear-generate ($path $theory $library $decl)))
+(= (execution:eval-linear-generate $path $theory $library $decl)
    (let $form (case $decl
          (((evaluation-linear (strategy $name)) (strategy $name))
           ((evaluation (strategy $name)) (strategy $name)) ($other $other)))
@@ -219,18 +219,22 @@
          (if (== (get-type $selected) String)
              (case (strategy:elaborate $lang $selected)
                (((Ok $resolved) (evlin:install (evlin:generate $lang $resolved)))
-                ((strategy:error $why $where) (evlin:refused "invalid Strategy block" ($why $where)))))
+                ((strategy:error $why $where) (tcalc:eval-linear-invalid "invalid Strategy block" ($why $where)))))
              (evlin:install (evlin:generate $lang $selected))))
-        ((gslt:refused $why $what) (tcalc:gslt-refused $why $what))
-        ((strategy:error $why $where) (evlin:refused "invalid Strategy selection" ($why $where)))))))
+        ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what))
+      ((gslt:no-reading $missing) (gslt:no-reading $missing))
+        ((strategy:error $why $where) (tcalc:eval-linear-invalid "invalid Strategy selection" ($why $where)))))))
 
 (= (tcalc:eval-linear-observe $obs $path $theory $library $decl $sort $start)
-   (case (tcalc:eval-linear-generate $path $theory $library $decl)
+   (gslt:reply-or-hold (execution:eval-linear-observe $obs $path $theory $library $decl $sort $start)
+     tcalc:eval-linear-observe ($obs $path $theory $library $decl $sort $start)))
+(= (execution:eval-linear-observe $obs $path $theory $library $decl $sort $start)
+   (case (execution:eval-linear-generate $path $theory $library $decl)
      (((tcalc:eval-linear-generated $lang $names $count)
        (case (control:prepare-language $obs $lang $sort $start)
          (((Prepared $read $text) (gslt:obs-answer $read (gslt:obs-run $text)))
-          ($refused $refused))))
-      ($refused $refused))))
+          ($otherResult $otherResult))))
+      ($otherResult $otherResult))))
 
 ; ==============================================================================
 ; Part 2: Inert Theories & Unified SER-style Execution Profiles
@@ -238,23 +242,27 @@
 
 ; Load a bare .module theory WITHOUT attaching any execution semantics (stays inert!)
 (= (tcalc:theory-def $path $theory $library)
+   (gslt:reply-or-hold (execution:theory-def $path $theory $library)
+     tcalc:theory-def ($path $theory $library)))
+(= (execution:theory-def $path $theory $library)
    (case (gslt:read-module-in $path $theory $library)
      (((gslt:language $lang) (tcalc:inert-theory $path $theory $library $lang))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what))
+      ((gslt:no-reading $missing) (gslt:no-reading $missing)))))
 
 ; Parse (exec-profile (focus F) [(valuation V) (resolver R) (effects E) (on-commit-fail F) (floor EPS) (budget N)])
-; Returns (Ok (ExecSpec FOCUS-SPEC VR-PROFILE-EXPR)) or refusal
+; Returns (Ok (ExecSpec FOCUS-SPEC VR-PROFILE-EXPR)) or a diagnostic
 (= (prof:parse-exec $spec)
    (if (and (== (get-metatype $spec) Expression) (not (== $spec ())))
        (let ($h $t) (decons-atom $spec)
          (if (== $h exec-profile)
              (prof:split-entries (gslt:tuple-list $t) none LNil)
-             (prof:refused "expected (exec-profile (focus ...) ...)" $spec)))
-       (prof:refused "expected (exec-profile (focus ...) ...)" $spec)))
+             (tcalc:profile-invalid "expected (exec-profile (focus ...) ...)" $spec)))
+       (tcalc:profile-invalid "expected (exec-profile (focus ...) ...)" $spec)))
 
 (= (prof:split-entries LNil $focus $vrAcc)
    (case $focus
-     ((none (prof:refused "an exec-profile requires (focus ...)" (gslt:list-to-tuple (gslt:reverse $vrAcc))))
+     ((none (tcalc:profile-invalid "an exec-profile requires (focus ...)" (gslt:list-to-tuple (gslt:reverse $vrAcc))))
       ((some $f)
        (let* (($vrList (gslt:reverse $vrAcc))
               ($hasVal (prof:has-key valuation $vrList))
@@ -273,10 +281,10 @@
                  (((LCons $f LNil)
                    (case $focus
                      ((none (prof:split-entries $es (some $f) $vrAcc))
-                      ((some $prev) (prof:refused "an exec-profile repeats (focus ...)" $e)))))
-                  ($bad (prof:refused "malformed (focus ...) entry" $e)))))
+                      ((some $prev) (tcalc:profile-invalid "an exec-profile repeats (focus ...)" $e)))))
+                  ($bad (tcalc:profile-invalid "malformed (focus ...) entry" $e)))))
              (prof:split-entries $es $focus (LCons $e $vrAcc))))
-       (prof:refused "malformed exec-profile entry" $e)))
+       (tcalc:profile-invalid "malformed exec-profile entry" $e)))
 
 (= (prof:has-key $k LNil) False)
 (= (prof:has-key $k (LCons $e $es))
@@ -293,44 +301,47 @@
    (if (and (== (get-metatype $focus) Expression) (not (== $focus ())))
        (let ($h $t) (decons-atom $focus)
          (if (== $h agenda)
-             (case (tcalc:control-generate $path $theory $library $focus)
+             (case (execution:control-generate $path $theory $library $focus)
                (((tcalc:control-generated $lang $ctrl $names $cnt) (Ok (FocusOk agenda (gslt:length $names) $cnt)))
-                ($refused $refused)))
+                ($otherResult $otherResult)))
          (if (or (== $h evaluation-linear) (== $h evaluation))
-             (case (tcalc:eval-linear-generate $path $theory $library $focus)
+             (case (execution:eval-linear-generate $path $theory $library $focus)
                (((tcalc:eval-linear-generated $lang $names $cnt) (Ok (FocusOk evaluation-linear (gslt:length $names) $cnt)))
-                ($refused $refused)))
+                ($otherResult $otherResult)))
          (if (== $h cek)
              (let $evalDecl (prof:cek-declaration $t)
-               (case (tcalc:cek-generate $path $theory $library $evalDecl)
+               (case (execution:cek-generate $path $theory $library $evalDecl)
                  (((tcalc:cek-generated $lang $ctrl $names $cnt) (Ok (FocusOk cek (gslt:length $names) $cnt)))
-                  ($refused $refused))))
+                  ($otherResult $otherResult))))
          (if (== $h dispatch)
-             (case (tcalc:dispatch-generate $path $theory $library $focus)
+             (case (execution:dispatch-generate $path $theory $library $focus)
                (((tcalc:dispatch-generated $lang $ctrl $names $cnt) (Ok (FocusOk dispatch (gslt:length $names) $cnt)))
-                ($refused $refused)))
+                ($otherResult $otherResult)))
          (if (== $h logic)
-             (case (tcalc:logic-check $path $theory $library $focus)
+             (case (execution:logic-check $path $theory $library $focus)
                (((tcalc:logic-checked $clauses $modes) (Ok (FocusOk logic $clauses $modes)))
-                ($refused $refused)))
-             (prof:unadmitted "unknown focus schema (expected agenda, evaluation-linear, cek, dispatch, or logic)" $focus)))))))
-       (prof:unadmitted "malformed focus schema" $focus)))
+                ($otherResult $otherResult)))
+             (gslt:no-reading (focus $focus))))))))
+       (tcalc:profile-invalid "malformed focus schema" $focus)))
 
 ; Pair an inert theory with a declarative (exec-profile ...)
 (= (tcalc:profile-def $theoryVal $execProfile)
+   (gslt:reply-or-hold (execution:profile-def $theoryVal $execProfile)
+     tcalc:profile-def ($theoryVal $execProfile)))
+(= (execution:profile-def $theoryVal $execProfile)
    (case $theoryVal
      (((tcalc:inert-theory $path $theory $library $lang)
        (case (prof:parse-exec $execProfile)
          (((Ok (ExecSpec $focus $vrProfile))
-           (case (tcalc:resolve-check $vrProfile)
+           (case (execution:resolve-check $vrProfile)
              (((tcalc:resolve-checked $v $r $e $b)
                (case (prof:check-focus $path $theory $library $focus)
                  (((Ok (FocusOk $kind $n1 $n2))
                    (tcalc:profile-ready $path $theory $library $kind $focus $vrProfile (summary $kind $n1 $n2 $v $r $e $b)))
-                  ($refused $refused))))
-              ($refused $refused))))
-          ($refused $refused))))
-      ($other (prof:refused "expected an inert theory from (tcalc:theory-def ...)" $theoryVal)))))
+                  ($otherResult $otherResult))))
+              ($otherResult $otherResult))))
+          ($otherResult $otherResult))))
+      ($other (tcalc:profile-invalid "expected an inert theory from (execution:theory-def ...)" $theoryVal)))))
 
 ; Normalize observation / logic result into one uniform envelope:
 ;   (profile-verdict yes WITNESS) | (profile-verdict no ()) | (profile-verdict pending REASON)
@@ -342,7 +353,7 @@
       ((observed no $d) (profile-verdict no ()))
       ((observed unknown) (profile-verdict pending unknown))
       ((observed unknown $d) (profile-verdict pending unknown))
-      ($refused $refused))))
+      ($otherResult $otherResult))))
 
 (= (prof:norm-logic $v)
    (case $v
@@ -350,55 +361,58 @@
       ((logic-no) (profile-verdict no ()))
       ((logic-floundered $rem) (profile-verdict pending floundered))
       ((logic-unknown $r) (profile-verdict pending unknown))
-      ($refused $refused))))
+      ($otherResult $otherResult))))
 
-; Observe/query a ready profile — REFUSES bare inert theories!
+; Observe/query a ready profile — an inert theory waits for a profile
 ; Queries:
 ;   for agenda / evaluation-linear / cek / dispatch: (query-obs OBS SORT START)
 ;   for logic:                                       (query-logic GOALS)
 (= (tcalc:profile-observe $target $query)
+   (gslt:reply-or-hold (execution:profile-observe $target $query)
+     tcalc:profile-observe ($target $query)))
+(= (execution:profile-observe $target $query)
    (case $target
      (((tcalc:inert-theory $p $th $lib $lang)
-       (prof:unadmitted "an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)" $p))
+       (gslt:no-reading (execution-profile $p)))
       ((tcalc:profile-ready $path $theory $library $kind $focus $vr $sum)
        (case $kind
          ((agenda
            (case $query
              (((query-obs $obs $sort $start)
-               (prof:norm-obs (tcalc:control-observe $obs $path $theory $library $focus $sort $start)))
-              ($bad (prof:refused "agenda profile expects (query-obs OBS SORT START)" $query)))))
+               (prof:norm-obs (execution:control-observe $obs $path $theory $library $focus $sort $start)))
+              ($bad (tcalc:profile-invalid "agenda profile expects (query-obs OBS SORT START)" $query)))))
           (evaluation-linear
            (case $query
              (((query-obs $obs $sort $start)
-               (prof:norm-obs (tcalc:eval-linear-observe $obs $path $theory $library $focus $sort $start)))
-              ($bad (prof:refused "evaluation-linear profile expects (query-obs OBS SORT START)" $query)))))
+               (prof:norm-obs (execution:eval-linear-observe $obs $path $theory $library $focus $sort $start)))
+              ($bad (tcalc:profile-invalid "evaluation-linear profile expects (query-obs OBS SORT START)" $query)))))
           (cek
            (case $query
              (((query-obs $obs $sort $start)
                (let ($h $t) (decons-atom $focus)
-                 (prof:norm-obs (tcalc:cek-observe $obs $path $theory $library (prof:cek-declaration $t) $sort $start))))
-              ($bad (prof:refused "cek profile expects (query-obs OBS SORT START)" $query)))))
+                 (prof:norm-obs (execution:cek-observe $obs $path $theory $library (prof:cek-declaration $t) $sort $start))))
+              ($bad (tcalc:profile-invalid "cek profile expects (query-obs OBS SORT START)" $query)))))
           (dispatch
            (case $query
              (((query-obs $obs $sort $start)
-               (prof:norm-obs (tcalc:dispatch-observe $obs $path $theory $library $focus $sort $start)))
-              ($bad (prof:refused "dispatch profile expects (query-obs OBS SORT START)" $query)))))
+               (prof:norm-obs (execution:dispatch-observe $obs $path $theory $library $focus $sort $start)))
+              ($bad (tcalc:profile-invalid "dispatch profile expects (query-obs OBS SORT START)" $query)))))
           (logic
            (case $query
              (((query-logic $goals)
-               (prof:norm-logic (tcalc:logic-query $path $theory $library $focus $goals)))
-              ($bad (prof:refused "logic profile expects (query-logic GOALS)" $query))))))))
-      ($other (prof:refused "expected a ready profile from (tcalc:profile-def ...)" $target)))))
+               (prof:norm-logic (execution:logic-query $path $theory $library $focus $goals)))
+              ($bad (tcalc:profile-invalid "logic profile expects (query-logic GOALS)" $query))))))))
+      ($other (tcalc:profile-invalid "expected a ready profile from (execution:profile-def ...)" $target)))))
 
 ; Translate (pcand NAME READY-PROFILE QUERY GRADE PLAN ANSWER) into lazy (obs-profile ...) guards,
-; statically refusing bare inert theories before evaluation begins!
+; statically checking bare inert theories before evaluation begins!
 (= (prof:lower-guard $ready $query)
    (case $ready
      (((tcalc:inert-theory $p $th $lib $lang)
-       (prof:unadmitted "an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)" $p))
+       (gslt:no-reading (execution-profile $p)))
       ((tcalc:profile-ready $path $theory $library $kind $focus $vr $sum)
        (Ok (obs-profile (tcalc:profile-ready $path $theory $library $kind $focus $vr $sum) $query)))
-      ($other (prof:refused "expected a ready profile in candidate guard" $ready)))))
+      ($other (tcalc:profile-invalid "expected a ready profile in candidate guard" $ready)))))
 
 (= (prof:lower-pcands LNil) (Ok LNil))
 (= (prof:lower-pcands (LCons $pc $pcs))
@@ -409,21 +423,25 @@
            (case (prof:lower-pcands $pcs)
              (((Ok $rest) (Ok (LCons (cand $name $guard $grade $plan $answer) $rest))) ($bad $bad))))
           ($bad $bad))))
-      ($other (prof:refused "malformed profile candidate (expected (pcand NAME PROFILE QUERY GRADE PLAN ANSWER))" $pc)))))
+      ($other (tcalc:profile-invalid "malformed profile candidate (expected (pcand NAME PROFILE QUERY GRADE PLAN ANSWER))" $pc)))))
 
 ; Resolve across profile-guarded candidates using a governing ready profile (or raw (profile ...))
 (: tcalc:profile-resolve (-> Atom Atom %Undefined%))
+(: execution:profile-resolve (-> Atom Atom %Undefined%))
 (= (tcalc:profile-resolve $governor $pcandsTuple)
+   (gslt:reply-or-hold (execution:profile-resolve $governor $pcandsTuple)
+     tcalc:profile-resolve ($governor $pcandsTuple)))
+(= (execution:profile-resolve $governor $pcandsTuple)
    (if (not (== (get-metatype $pcandsTuple) Expression))
-       (prof:refused "candidates must be an expression tuple" $pcandsTuple)
+       (tcalc:profile-invalid "candidates must be an expression tuple" $pcandsTuple)
        (let $vrProf (case $governor
                       (((tcalc:profile-ready $p $th $lib $k $f $vr $sum) (Ok $vr))
                        ((tcalc:inert-theory $p $th $lib $lang)
-                        (prof:unadmitted "an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)" $p))
+                        (gslt:no-reading (execution-profile $p)))
                        ($other (Ok $governor))))
          (case $vrProf
            (((Ok $vr)
              (case (prof:lower-pcands (gslt:tuple-list $pcandsTuple))
-               (((Ok $cands) (let $candsExpr (gslt:list-to-tuple $cands) (tcalc:resolve $vr $candsExpr)))
+               (((Ok $cands) (let $candsExpr (gslt:list-to-tuple $cands) (execution:resolve $vr $candsExpr)))
                 ($bad $bad))))
             ($bad $bad))))))

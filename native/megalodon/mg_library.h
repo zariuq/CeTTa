@@ -156,7 +156,7 @@ typedef enum {
     MG_VERDICT_DEPENDENT,     /* checked relative to open holes of cited theorems (or cites EXHAUSTED/PENDING) */
     MG_VERDICT_ADMITTED,      /* checked relative to its own open admit hole(s) */
     MG_VERDICT_ABY,           /* checked relative to its own open aby hole(s) */
-    MG_VERDICT_PENDING,       /* the document ended inside its proof */
+    MG_VERDICT_PENDING,       /* document processing stopped inside its proof */
     MG_VERDICT_EXHAUSTED,     /* checking it used up its work budget: undecided */
 } MgVerdict;
 

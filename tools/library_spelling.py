@@ -733,6 +733,24 @@ def raw_syntax_reification(form):
     return [datum_handoff_declaration(form), definition]
 
 
+def guest_result(form):
+    """Preserve an unhandled guest operation at its public PeTTa head."""
+    if not (isinstance(form, list) and len(form) == 3 and form[0] == "="
+            and isinstance(form[1], list) and form[1]
+            and form[1][0] in ("tcalc:node", "tcalc:infer", "tcalc:declare",
+                               "tcalc:inspect", "tcalc:begin", "tcalc:reg-infer")
+            and isinstance(form[2], list) and form[2]):
+        return form
+    public = form[1][0]
+    native = Symbol("__cetta_lib_tcalc_guest_" + public.split(":")[1].replace("-", "_"))
+    if form[2][0] != native:
+        return form
+    result, op, args = map(Symbol, ("$reply", "$head", "$rest"))
+    branch = [Symbol("if"), [Symbol("=="), op, native], [Symbol("cons-atom"), public, args], result]
+    cases = [[[Symbol("cons"), op, args], branch], [Symbol("$other"), Symbol("$other")]]
+    return [form[0], form[1], [Symbol("let"), result, form[2], [Symbol("case"), result, cases]]]
+
+
 def spelling(source: str, dialect: str) -> str:
     forms = read_forms(source)
     for form in forms:
@@ -768,7 +786,8 @@ def spelling(source: str, dialect: str) -> str:
             if declaration is not None:
                 spelled.append(declaration)
         elif not is_declaration_of(form, dropped):
-            spelled.append(transform(form, dialect))
+            item = transform(form, dialect)
+            spelled.append(guest_result(item) if dialect == "petta" else item)
         elif dialect != "relay" and is_declaration_of(form, operations):
             declaration = datum_handoff_declaration(form)
             if declaration is not None:

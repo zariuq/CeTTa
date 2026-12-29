@@ -122,11 +122,11 @@ def repeated_bindings(binary):
         for k in (0, depth // 2, depth - 1):
             body[k]['letE']['type'] = 0
             write()
-            code, refusal = ask(replay)
-            if code != 1 or len(refusal) != 1 or not refusal[0].startswith('(Refused 0 '):
+            code, rejection = ask(replay)
+            if code != 1 or len(rejection) != 1 or not rejection[0].startswith('(Invalid 0 '):
                 raise ValueError(f'annotation {k} escaped independent replay')
             status, new = ask(search)
-            if status != 1 or new[-1:] != refusal:
+            if status != 1 or new[-1:] != rejection:
                 raise ValueError(f'annotation {k} escaped fresh checking')
             body[k]['letE']['type'] = 1
         print(f'PASS {depth} closed bindings, unused, intermediate and used annotation changes')

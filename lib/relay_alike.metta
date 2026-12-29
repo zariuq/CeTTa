@@ -262,8 +262,9 @@
               $all)))
         ($other $links)))))
 (= (alike:groups $rules $frames $kinds)
-   (let* (($links (alike:links $rules)) ($looked (alike:looked $rules))
-          ($joined
+   (alike:linked-groups (alike:links $rules) (alike:looked $rules) $frames $kinds))
+(= (alike:linked-groups $links $looked $frames $kinds)
+   (let* (($joined
              (foldl-atom $links () $groups (Link $p $q $k $seen $c)
                (let* (($with (filter-atom $groups $g (alike:touches $g $p $q $k))) ($apart (filter-atom $groups $g (not (alike:touches $g $p $q $k))))
                       ($own (cons-atom $p (if (== $p $q) () (cons-atom $q ()))))
@@ -564,9 +565,10 @@
 ; equations this question could take very long: the calculus looks at every
 ; way to write the term, and n words can be written in 2^n ways.
 (= (alike:plan $given $term)
-   (if (if (alike:unreadable $given) True (alike:odd $term)) (Refused Names)
-     (if (not (alike:accepted $given $term)) (Refused Program)
-       (let* (((Words $same $forms) (alike:words $given)) ($head (alike:top (alike:renamed $same $term)))) (alike:plan-of $same $forms $head)))))
+   (if (alike:page? $given) (alike:typed-plan $given $term)
+     (if (if (alike:unreadable $given) True (alike:odd $term)) (Refused Names)
+       (if (not (alike:accepted $given $term)) (Refused Program)
+         (let* (((Words $same $forms) (alike:words $given)) ($head (alike:top (alike:renamed $same $term)))) (alike:plan-of $same $forms $head))))))
 (= (alike:accepted $program $term)
    (if (alike:has-telescope $program)
      ; A fresh dummy rule alone does not force the calculus to check the
@@ -661,16 +663,24 @@
 (= (alike:unreadable $forms)
    (let $words (foldl-atom $forms () $all $form (case $form (((native-binder $w) (cons-atom $w $all)) ($other $all))))
      (foldl-atom $forms False $yes $form (if $yes True (alike:odd-below $words () $form)))))
+; A checked term returned by a lift can re-enter the typed reader.
+; A generated name is usable only inside its own lexical binder.
 (= (alike:odd-below $words $names $x)
    (if (alike:binder $x)
-     (let* ((($dotted $body) $x) ($more (cons-atom (repr $dotted) $names))) (if (alike:reserved $dotted) True (alike:odd-below $words $more $body)))
+     (let* ((($dotted $body) $x) ($more (cons-atom (repr $dotted) $names)))
+       (if (if (== $words Typed) False (alike:reserved $dotted)) True
+           (alike:odd-below $words $more $body)))
      (if (alike:term $x)
        (let $c (car-atom $x)
-         (if (if (alike:symbol $c) (if (alike:member (str:concat (repr $c) ".") $names) True (if (== $words None) False (alike:member $c $words))) False) True
+         (if (if (alike:symbol $c) (if (alike:member (str:concat (repr $c) ".") $names) True
+                (if (or (== $words None) (== $words Typed)) False (alike:member $c $words))) False) True
            (foldl-atom $x False $yes $y (if $yes True (alike:odd-below $words $names $y)))))
        (if (alike:variable $x) False
-         (if (alike:reserved $x) True
-           (let $text (repr $x) (if (str:starts-with $text "@") (== $words None) (if (str:starts-with $text "^") True (== $text "-0.0")))))))))
+         (if (alike:reserved $x)
+           (not (and (== $words Typed) (and (alike:symbol $x) (alike:member (str:concat (repr $x) ".") $names))))
+           (let $text (repr $x)
+             (if (str:starts-with $text "@") (or (== $words None) (== $words Typed))
+                (if (str:starts-with $text "^") True (== $text "-0.0")))))))))
 (= (alike:misplaced $same $x)
    (if (alike:term $x)
      (if (foldl-atom $same False $yes $w
@@ -773,8 +783,9 @@
 ; are sorted, so that two terms which mean the same are the same here.
 ; alike:given is for a term as somebody writes it.
 (= (alike:given $plan $term)
-   (if (== (car-atom $plan) Refused) $plan
-     (let $x (alike:clean $plan () (alike:renamed (index-atom $plan 1) $term)) (alike:apart $plan $x))))
+   (if (alike:typed? $plan) (alike:project $plan $term)
+     (if (not (== (car-atom $plan) Plan)) $plan
+       (let $x (alike:clean $plan () (alike:renamed (index-atom $plan 1) $term)) (alike:apart $plan $x)))))
 (= (alike:apart $plan $term) (alike:gather $plan () $term))
 (= (alike:gather $plan $heads $term)
    (let* (((Bare $skeleton $more) (alike:bare $plan () True $term)) ($all (sort-atom (union-atom $heads $more))) ($bag (cons-atom alike:Heads $all)))
@@ -848,13 +859,14 @@
 ; What one step of the calculus can lead to: (Steps TERM ...), or None if
 ; it did not finish.
 (= (alike:steps $program $term)
-   (let* (($state (cons-atom $term ())) ($found (transform:step $program "" $state)) ($end (index-atom $found (- (size-atom $found) 1))))
-     (case $end
-       (((stepped (successors $n) (finished true))
-          (let $all (foldl-atom $found () $list $part
-                      (case $part (((successor $next) (union-atom $list (cons-atom $next ()))) ($other $list))))
-            (cons-atom Steps $all)))
-        ($other None)))))
+   (if (alike:page? $program) (alike:observed-steps $program $term)
+     (let* (($state (cons-atom $term ())) ($found (transform:step $program "" $state)) ($end (index-atom $found (- (size-atom $found) 1))))
+       (case $end
+         (((stepped (successors $n) (finished true))
+            (let $all (foldl-atom $found () $list $part
+                        (case $part (((successor $next) (union-atom $list (cons-atom $next ()))) ($other $list))))
+              (cons-atom Steps $all)))
+          ($other None))))))
 ; The map of all terms taken apart. After a step that changed more than the
 ; bag of heads, the term is taken apart again: a new place may stand there.
 (= (alike:map $plan)
@@ -878,11 +890,14 @@
 ; Can a term be reached that has the places of the goal, up to an exchange
 ; of places that are alike? The answer is a report of module reach.
 (= (alike:search $plan $start $goal $budget)
-   (case $plan
-     (((Refused $why) $plan)
-      ($fine (let (Plan $same $groups $starts $sharing $frames $kinds $program) $plan
-               (if (if (alike:strange $same $start) True (alike:strange $same $goal)) (Refused Names)
-                 (reach:explore (alike:map $plan) (alike:given $plan $start) (alike:given $plan $goal) $budget)))))))
+   (if (alike:typed? $plan) (alike:typed-query $plan $start $goal (Search $budget))
+     (case $plan
+       (((Refused $why) $plan)
+        ((Invalid $why) $plan)
+        ((Pending $why) $plan)
+        ($fine (let (Plan $same $groups $starts $sharing $frames $kinds $program) $plan
+                 (if (if (alike:strange $same $start) True (alike:strange $same $goal)) (Refused Names)
+                   (reach:explore (alike:map $plan) (alike:given $plan $start) (alike:given $plan $goal) $budget))))))))
 ; The check reads the program itself, and so do the two below. It refuses
 ; what the search refuses.
 (= (alike:read-again $forms $start $goal)
@@ -894,9 +909,10 @@
         (if (if (alike:strange $same $start) True (alike:strange $same $goal)) (Refused Names) (Plan $same $groups $starts $sharing $frames $kinds $program)))
       ($refused $refused))))
 (= (alike:check $forms $start $goal $report)
-   (let $plan (alike:read-again $forms $start $goal)
-     (if (== (car-atom $plan) Refused) (Rejected $plan)
-       (reach:check (alike:map $plan) (alike:given $plan $start) (alike:given $plan $goal) $report))))
+   (if (alike:page? $forms) (alike:typed-check $forms $start $goal (Review $report))
+     (let $plan (alike:read-again $forms $start $goal)
+       (if (== (car-atom $plan) Refused) (Rejected $plan)
+         (reach:check (alike:map $plan) (alike:given $plan $start) (alike:given $plan $goal) $report)))))
 
 ; The same way taken by the term itself, by steps of the program as it was
 ; given: (Lifted TERM ...). Of what can follow, one is always the next one
@@ -904,8 +920,9 @@
 (= (alike:lift $forms $start $path)
    (if (== (reach:kind $path) Path) (alike:lifted $forms $start $path) (NoWay $path)))
 (= (alike:lifted $forms $start $path)
-   (let* (($plan (alike:plan $forms $start)) ((Plan $same $groups $starts $sharing $frames $kinds $more) $plan) ($program (alike:roomy (alike:forms $forms))) ($first (alike:renamed $same $start)))
-     (map-atom (alike:lift-by $program $plan $first $path) $x (alike:written $same $x))))
+   (if (alike:page? $forms) (alike:typed-lift $forms $start $path)
+     (let* (($plan (alike:plan $forms $start)) ((Plan $same $groups $starts $sharing $frames $kinds $more) $plan) ($program (alike:roomy (alike:forms $forms))) ($first (alike:renamed $same $start)))
+       (map-atom (alike:lift-by $program $plan $first $path) $x (alike:written $same $x)))))
 (= (alike:lift-by $program $plan $start $path)
    (foldl-atom (cdr-atom (cdr-atom $path)) (Lifted $start) $run $next
      (if (== (car-atom $run) Stuck) $run
@@ -929,13 +946,16 @@
 ; members X of a bag have too few members of the goal to become, that is
 ; (Crowded UNDER PART GOAL X).
 (= (alike:exact $plan $start $goal $budget)
-   (case $plan
-     (((Refused $why) $plan)
-      ($fine (let (Plan $same $groups $starts $sharing $frames $kinds $program) $plan
-               (if (if (alike:strange $same $start) True (alike:strange $same $goal)) (Refused Names)
-                 (let $s (alike:clean $plan () (alike:renamed $same $start))
-                   (if (== (alike:steps $program $s) None) Unknown
-                     (alike:way $plan () None $s (alike:clean $plan () (alike:renamed $same $goal)) $budget)))))))))
+   (if (alike:typed? $plan) (alike:typed-query $plan $start $goal (Exact $budget))
+     (case $plan
+       (((Refused $why) $plan)
+        ((Invalid $why) $plan)
+        ((Pending $why) $plan)
+        ($fine (let (Plan $same $groups $starts $sharing $frames $kinds $program) $plan
+                 (if (if (alike:strange $same $start) True (alike:strange $same $goal)) (Refused Names)
+                   (let $s (alike:clean $plan () (alike:renamed $same $start))
+                     (if (== (alike:steps $program $s) None) Unknown
+                       (alike:way $plan () None $s (alike:clean $plan () (alike:renamed $same $goal)) $budget))))))))))
 ; The term as it is, but for the names of bound variables and the order of
 ; members that have none.
 (= (alike:clean $plan $names $term)
@@ -1127,11 +1147,12 @@
 ; would begin with a step to another one. A whole term stands nowhere: HERE
 ; is None.
 (= (alike:check-exact $forms $start $goal $report)
-   (let $plan (alike:read-again $forms $start $goal)
-     (if (== (car-atom $plan) Refused) (Rejected $plan)
-       (let* (($same (index-atom $plan 1)) ($plain (alike:forms $forms)) ($s (alike:clean $plan () (alike:renamed $same $start))))
-         (if (== (alike:cleaned (alike:roomy $plain) $plan $s) Silence) Unknown
-           (alike:check-by $plain $plan $s (alike:clean $plan () (alike:renamed $same $goal)) $report))))))
+   (if (alike:page? $forms) (alike:typed-check $forms $start $goal (ReviewExact $report))
+     (let $plan (alike:read-again $forms $start $goal)
+       (if (== (car-atom $plan) Refused) (Rejected $plan)
+         (let* (($same (index-atom $plan 1)) ($plain (alike:forms $forms)) ($s (alike:clean $plan () (alike:renamed $same $start))))
+           (if (== (alike:cleaned (alike:roomy $plain) $plan $s) Silence) Unknown
+             (alike:check-by $plain $plan $s (alike:clean $plan () (alike:renamed $same $goal)) $report)))))))
 (= (alike:check-by $forms $plan $s $g $report)
    (case (reach:kind $report)
      ((Path (let $program (alike:roomy $forms) (reach:check (Asked (fn term (alike:cleaned $program $plan term))) $s $g $report)))

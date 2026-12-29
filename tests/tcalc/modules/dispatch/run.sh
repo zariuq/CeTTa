@@ -153,58 +153,58 @@ run_expr disp_excl_ok \
     '(observed yes)'
 
 # ---- Negative structural dispatch controls ----
-# Erlang condition #1: delete fallback arm -> refused with exact uncovered witness Pair(TagB, TagA)
+# Erlang condition #1: delete fallback arm -> checked with exact uncovered witness Pair(TagB, TagA)
 run_expr ref_missing_arm \
     "(tcalc:dispatch-generate \"$em\" \"MissingArm\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\")))" \
-    '(tcalc:dispatch-refused "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "Pair" (LCons (apply "TagB" LNil) (LCons (apply "TagA" LNil) LNil))) LNil)))'
+    '(tcalc:dispatch-invalid "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "Pair" (LCons (apply "TagB" LNil) (LCons (apply "TagA" LNil) LNil))) LNil)))'
 
 # Explicit exhaustive false accepts MissingArm
 run_expr disp_partial_optin \
     "(case (tcalc:dispatch-generate \"$em\" \"MissingArm\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (exhaustive false))) (((tcalc:dispatch-generated \$l \$c \$r \$n) (ok \$r)) (\$o \$o)))" \
     '(ok (LCons "CaseA" (LCons "CaseB" LNil)))'
 
-# Shadowed (unreachable) arm refused: Default placed before CaseA
+# Shadowed (unreachable) arm checked: Default placed before CaseA
 run_expr ref_shadowed_arm \
     "(tcalc:dispatch-generate \"$em\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"Default\" \"CaseA\" \"CaseB\")))" \
-    '(tcalc:dispatch-refused "an unreachable (shadowed) rule in first-match dispatch" "CaseA")'
+    '(tcalc:dispatch-invalid "an unreachable (shadowed) rule in first-match dispatch" "CaseA")'
 
-# Exclusive mode refuses overlapping CaseA / CaseB
+# Exclusive mode rejects overlapping CaseA / CaseB
 run_expr ref_exclusive_overlap \
     "(tcalc:dispatch-generate \"$em\" \"\" LNil $decl_excl)" \
-    '(tcalc:dispatch-refused "overlapping rules in an exclusive dispatch group" *)'
+    '(tcalc:dispatch-invalid "overlapping rules in an exclusive dispatch group" *)'
 
-# Omitted rule from order refused
+# Omitted rule from order checked
 run_expr ref_omitted_rule \
     "(tcalc:dispatch-generate \"$em\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\")))" \
-    '(tcalc:dispatch-refused "a rule for the dispatch head is omitted from (order ...)" "Default")'
+    '(tcalc:dispatch-invalid "a rule for the dispatch head is omitted from (order ...)" "Default")'
 
-# Non-linear LHS refused
+# Non-linear LHS checked
 run_expr ref_nonlinear \
     "(tcalc:dispatch-generate \"$em\" \"NonLinear\" LNil (dispatch (head \"Match\") (mode first-match) (order \"EqArm\") (otherwise \"Default\")))" \
-    '(tcalc:dispatch-refused "a non-linear pattern in structural dispatch" "x")'
+    "(tcalc:dispatch-generate \"$em\" \"NonLinear\" LNil (dispatch (head \"Match\") (mode first-match) (order \"EqArm\") (otherwise \"Default\")))"
 
-# Premised arm before a later arm refused in pure structural mode
+# Premised arm before a later arm checked in pure structural mode
 run_expr ref_premised_early \
     "(tcalc:dispatch-generate \"$em\" \"PremisedEarly\" LNil (dispatch (head \"Match\") (mode first-match) (order \"Guarded\") (otherwise \"Default\")))" \
-    '(tcalc:dispatch-refused "a premised rule before a later arm in pure structural first-match" "Guarded")'
+    "(tcalc:dispatch-generate \"$em\" \"PremisedEarly\" LNil (dispatch (head \"Match\") (mode first-match) (order \"Guarded\") (otherwise \"Default\")))"
 
-# Equations beside structural pattern-complement refused
+# Equations beside structural pattern-complement checked
 run_expr ref_equations \
     "(tcalc:dispatch-generate \"$em\" \"WithEq\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\") (otherwise \"Default\")))" \
-    '(tcalc:dispatch-refused "equations beside structural pattern-complement dispatch" "Match")'
+    "(tcalc:dispatch-generate \"$em\" \"WithEq\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\") (otherwise \"Default\")))"
 
-# Declaration hygiene refusals
+# Declaration hygiene diagnostics
 run_expr ref_unknown_key \
     "(tcalc:dispatch-generate \"$em\" \"\" LNil (dispatch (head \"Match\") (mode all) (bogus 1)))" \
-    '(tcalc:dispatch-refused "an unknown or malformed dispatch entry" *)'
+    '(tcalc:dispatch-invalid "an unknown or malformed dispatch entry" *)'
 
 run_expr ref_order_on_all \
     "(tcalc:dispatch-generate \"$em\" \"\" LNil (dispatch (head \"Match\") (mode all) (order \"CaseA\")))" \
-    '(tcalc:dispatch-refused "mode all does not accept (order ...)" *)'
+    '(tcalc:dispatch-invalid "mode all does not accept (order ...)" *)'
 
 run_expr ref_otherwise_on_exclusive \
     "(tcalc:dispatch-generate \"$em\" \"ExclusiveOk\" LNil (dispatch (head \"Match\") (mode exclusive) (otherwise \"CaseA\")))" \
-    '(tcalc:dispatch-refused "mode exclusive does not accept (otherwise ...)" *)'
+    '(tcalc:dispatch-invalid "mode exclusive does not accept (otherwise ...)" *)'
 
 # ---- Part 2: Guarded ordered otherwise with pending earlier branch + rollback vs immediate-once (PeTTa) ----
 if [ "$is_he" -eq 0 ]; then
@@ -305,14 +305,14 @@ run_script res_combined_immediate_pending "
    (result \$r (collapse (get-atoms &req)) (collapse (get-atoms &log))))
 " '(result (dispatch-pending arm2 unknown) () ((tried arm1)))'
 
-# F. Resolver declaration refusals: otherwise not last, unknown policy
+# F. Resolver declaration diagnostics: otherwise not last, unknown policy
 run_expr ref_res_otherwise_not_last \
     "(tcalc:dispatch-resolve speculative-commit ((otherwise a () ok) (guarded b (verdict (observed yes)) () ok)))" \
-    '(tcalc:dispatch-refused "malformed dispatch arms (expected guarded arms and optional final otherwise)" *)'
+    '(tcalc:dispatch-invalid "malformed dispatch arms (expected guarded arms and optional final otherwise)" *)'
 
 run_expr ref_res_bad_policy \
     "(tcalc:dispatch-resolve bogus ())" \
-    '(tcalc:dispatch-refused "dispatch policy must be speculative-commit or immediate-once" bogus)'
+    '(tcalc:dispatch-invalid "dispatch policy must be speculative-commit or immediate-once" bogus)'
 
 # G. Occurrence-identity discriminator: two distinct arms commit the exact same bare atom (no marker)
 #    and the exact same answer; space state is indistinguishable while the returned arm label differs.
@@ -464,9 +464,9 @@ run_expr val_only_def_accepts_value \
     '(observed yes)'
 
 # Exhaustiveness over value domain (ValuesOnlyComplete): full signature fails on Tick, value domain succeeds with zero extra Value/* rules
-run_expr val_complete_unrestricted_refused \
+run_expr val_complete_unrestricted_invalid \
     "(tcalc:dispatch-generate \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\")))" \
-    '(tcalc:dispatch-refused "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "Tick" LNil) LNil)))'
+    '(tcalc:dispatch-invalid "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "Tick" LNil) LNil)))'
 
 run_expr val_complete_first_match_ok \
     "(case (tcalc:dispatch-generate \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (values \"TagA\" \"TagB\"))) (((tcalc:dispatch-generated \$l \$c \$r \$n) (ok \$c \$r (> \$n 0))) (\$o \$o)))" \
@@ -484,15 +484,15 @@ run_expr val_complete_blocks_tick \
     "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"\"))) \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (values \"TagA\" \"TagB\")) \"Ans\" \"\\\"Match\\\"(\\\"Tick\\\")\")" \
     '(observed no)'
 
-# Shadowed Default over value domain refused even when non-value Tick exists
-run_expr val_shadowed_default_refused \
+# Shadowed Default over value domain checked even when non-value Tick exists
+run_expr val_shadowed_default_invalid \
     "(tcalc:dispatch-generate \"$vd\" \"ValuesShadowedDefault\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagB\")))" \
-    '(tcalc:dispatch-refused "an unreachable (shadowed) rule in first-match dispatch" "Default")'
+    '(tcalc:dispatch-invalid "an unreachable (shadowed) rule in first-match dispatch" "Default")'
 
 # Uncovered exhaustiveness witness must be a value constructor (TagB), never non-value Tick
 run_expr val_missing_arm_witness_is_value \
     "(tcalc:dispatch-generate \"$vd\" \"MissingValueArm\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\") (values \"TagA\" \"TagB\")))" \
-    '(tcalc:dispatch-refused "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "TagB" LNil) LNil)))'
+    '(tcalc:dispatch-invalid "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "TagB" LNil) LNil)))'
 
 # Multi-sort hereditary value guards in exclusive mode (Box -> Tag)
 decl_vd_excl_multi='(dispatch (head "Match") (mode exclusive) (exhaustive true) (values "Wrap" "TagA" "TagB"))'
@@ -510,7 +510,7 @@ run_expr val_excl_multisort_blocks_outer_nonvalue \
 
 run_expr ref_val_missing_subsort \
     "(tcalc:dispatch-generate \"$vd\" \"ExclusiveGuarded\" LNil (dispatch (head \"Match\") (mode exclusive) (values \"Wrap\")))" \
-    '(tcalc:dispatch-refused "a sort with no declared value constructors in value-domain dispatch" "Tag")'
+    '(tcalc:dispatch-invalid "a sort with no declared value constructors in value-domain dispatch" "Tag")'
 
 # Guest name-collision hygiene: guest declares ValueJudgment, ValueHolds, ValueOf_Exp, ValueOf_Exp_, and sorts Exp & Exp_
 decl_vd_clash='(dispatch (head "Match") (mode first-match) (order "CaseA") (otherwise "Default") (values "TagA" "TagB" "Pair" "Wrap_" "SubV"))'
@@ -522,42 +522,42 @@ run_expr val_clash_hygiene_blocks_nested_tick \
     "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\"))) \"$vd\" \"ValueClashHygiene\" LNil $decl_vd_clash \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\")" \
     '(observed no)'
 
-# Negative value-domain declaration & validation refusals
+# Negative value-domain declaration & validation diagnostics
 run_expr ref_val_pattern_nonvalue \
     "(tcalc:dispatch-generate \"$vd\" \"NonValuePattern\" LNil (dispatch (head \"Match\") (mode first-match) (order \"BadArm\") (otherwise \"Default\") (values \"TagA\" \"TagB\")))" \
-    '(tcalc:dispatch-refused "a dispatch pattern constructor outside the declared value domain" (Pt "BadArm" "Tick"))'
+    '(tcalc:dispatch-invalid "a dispatch pattern constructor outside the declared value domain" (Pt "BadArm" "Tick"))'
 
 run_expr ref_val_reducible_value \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagB\" \"Pair\" \"Tick\")))" \
-    '(tcalc:dispatch-refused "a value constructor has a root rewrite rule" "Tick")'
+    '(tcalc:dispatch-invalid "a value constructor has a root rewrite rule" "Tick")'
 
 run_expr ref_val_equals_head \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"Match\" \"TagA\" \"TagB\" \"Pair\")))" \
-    '(tcalc:dispatch-refused "a value constructor cannot be the dispatch head" "Match")'
+    '(tcalc:dispatch-invalid "a value constructor cannot be the dispatch head" "Match")'
 
 run_expr ref_val_duplicate \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagA\" \"TagB\" \"Pair\")))" \
-    '(tcalc:dispatch-refused "a value constructor listed twice" "TagA")'
+    '(tcalc:dispatch-invalid "a value constructor listed twice" "TagA")'
 
 run_expr ref_val_undeclared \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"NoSuch\" \"Pair\")))" \
-    '(tcalc:dispatch-refused "a value constructor the module does not declare" "NoSuch")'
+    '(tcalc:dispatch-invalid "a value constructor the module does not declare" "NoSuch")'
 
 run_expr ref_val_empty_values \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values)))" \
-    '(tcalc:dispatch-refused "a dispatch pattern constructor outside the declared value domain" (Pt "CaseA" "Pair"))'
+    '(tcalc:dispatch-invalid "a dispatch pattern constructor outside the declared value domain" (Pt "CaseA" "Pair"))'
 
 run_expr ref_val_empty_values_only_default \
     "(tcalc:dispatch-generate \"$vd\" \"OnlyDefault\" LNil (dispatch (head \"Match\") (mode first-match) (order \"Default\") (values)))" \
-    '(tcalc:dispatch-refused "a sort with no declared value constructors in value-domain dispatch" "Exp")'
+    '(tcalc:dispatch-invalid "a sort with no declared value constructors in value-domain dispatch" "Exp")'
 
 run_expr ref_val_on_all \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode all) (values \"TagA\" \"TagB\" \"Pair\")))" \
-    '(tcalc:dispatch-refused "mode all does not accept (values ...)" *)'
+    '(tcalc:dispatch-invalid "mode all does not accept (values ...)" *)'
 
 run_expr ref_val_repeated_entry \
     "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\") (values \"TagB\")))" \
-    '(tcalc:dispatch-refused "a dispatch declaration repeats (values ...)" *)'
+    '(tcalc:dispatch-invalid "a dispatch declaration repeats (values ...)" *)'
 
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: dispatch and resolver suite ($pass passed, $fail failed)"

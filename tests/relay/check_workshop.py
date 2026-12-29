@@ -8,7 +8,6 @@ scope, shadowing, discarded replies and the unrelated toggle language.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import resource
 import subprocess
@@ -19,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_sources
+from relay_theories import compile_sources, compile_views
 
 MODULE_PATH = ROOT / "examples/relay/RelayWorkshop.module"
 PASSED = 0
@@ -61,22 +60,20 @@ def parse_signature_sets(program: str) -> tuple[set[str], set[str], set[str]]:
         if m:
             ctors.add(m.group(1))
             sorts.add(m.group(2))
-        mm = re.match(r'\(mode ([^ ]+) ', line)
+        mm = re.match(r'\(ports ([^ ]+) ', line)
         if mm:
             modes.add(mm.group(1))
     return ctors, sorts, modes
 
 
 def verify_compile_and_signatures(binary: Path) -> dict[str, str]:
-    images = compile_sources(
-        binary,
-        [
+    sources = [
             ("PlanBase", Path("examples/relay/RelayWorkshop.module"), "PlanBase"),
             ("EchoService", Path("examples/relay/RelayWorkshop.module"), "EchoService"),
             ("BumpService", Path("examples/relay/RelayWorkshop.module"), "BumpService"),
             ("FlagControl", Path("examples/relay/RelayWorkshop.module"), "FlagControl"),
-        ],
-    )
+    ]
+    images = compile_sources(binary, sources)
     check(
         set(images) == {"PlanBase", "EchoService", "BumpService", "FlagControl"},
         f"unexpected images: {list(images)}",
@@ -96,21 +93,21 @@ def verify_compile_and_signatures(binary: Path) -> dict[str, str]:
         f"Echo and Bump must differ only in ExecFetch, got diffs: {diffs}",
     )
 
-    echo_modes = [l for l in echo_lines if l.startswith("(mode ")]
-    flag_modes = [l for l in flag_lines if l.startswith("(mode ")]
+    echo_modes = [l for l in echo_lines if l.startswith("(ports ")]
+    flag_modes = [l for l in flag_lines if l.startswith("(ports ")]
     check(
         echo_modes == [
-            '(mode val (in $p0) (out) (sorts "Val"))',
-            '(mode valid (in $p0) (out) (sorts "Plan"))',
-            '(mode exec (in $p0) (out $p1) (sorts "Plan" "Val"))',
+            '(ports val (in 0) (out) (sorts "Val"))',
+            '(ports valid (in 0) (out) (sorts "Plan"))',
+            '(ports exec (in 0) (out 1) (sorts "Plan" "Val"))',
         ],
         f"unexpected EchoService modes: {echo_modes}",
     )
     check(
         flag_modes == [
-            '(mode flagVal (in $p0) (out) (sorts "Flag"))',
-            '(mode wellCmd (in $p0) (out) (sorts "Cmd"))',
-            '(mode runCmd (in $p0) (out $p1) (sorts "Cmd" "Flag"))',
+            '(ports flagVal (in 0) (out) (sorts "Flag"))',
+            '(ports wellCmd (in 0) (out) (sorts "Cmd"))',
+            '(ports runCmd (in 0) (out 1) (sorts "Cmd" "Flag"))',
         ],
         f"unexpected FlagControl modes: {flag_modes}",
     )
@@ -121,37 +118,39 @@ def verify_compile_and_signatures(binary: Path) -> dict[str, str]:
     check(e_ctors.isdisjoint(f_ctors), f"shared constructors: {e_ctors & f_ctors}")
     check(e_sorts.isdisjoint(f_sorts), f"shared sorts: {e_sorts & f_sorts}")
     check(e_modes.isdisjoint(f_modes), f"shared modes: {e_modes & f_modes}")
-    return images
+    return compile_views(binary, sources, declarations=images)
 
 
 def relay_preamble(images: dict[str, str]) -> str:
-    return (
-        "!(import! &self theory)\n"
-        f"!(bind! &base-img {json.dumps(images['PlanBase'])})\n"
-        f"!(bind! &echo-img {json.dumps(images['EchoService'])})\n"
-        f"!(bind! &bump-img {json.dumps(images['BumpService'])})\n"
-        f"!(bind! &flag-img {json.dumps(images['FlagControl'])})\n"
-        "(= (run-check $name $img $claim $budget)\n"
-        "   (theory:dispatch $name $claim $budget Check $img (theory:goal $claim)))\n"
-        "(= (run-derive $name $img $claim $budget)\n"
-        "   (theory:result $name $claim\n"
-        "     (theory:dispatch $name $claim $budget Discover $img (theory:goal $claim))))\n"
-        "(= (run-shared-derive $name $img $claim $budget)\n"
-        "   (theory:dispatch $name $claim $budget (quote (Shared Discover)) $img (theory:goal $claim)))\n"
-        "(= (run-replay $name $img $claim $article $budget)\n"
-        "   (theory:dispatch $name $claim $budget (quote (Replay $article)) $img (theory:goal $claim)))\n"
-        "(= (run-explain $name $img $claim $article $budget)\n"
-        "   (theory:dispatch $name $claim $budget (quote (Instances $article)) $img (theory:goal $claim)))\n"
-        "(= (run-infer-checked $name $img $inputs $budget)\n"
-        "   (let $raw (theory:dispatch $name $inputs $budget Infer $img (theory:goal $inputs))\n"
-        "     (case (theory:result $name $inputs $raw)\n"
-        "       (((Derived $n $q $proof)\n"
-        "         (let $full (theory:conclusion $inputs $proof)\n"
-        "           (case (run-replay $name $img $full $proof $budget)\n"
-        "             (((Checked $who) (InferredChecked $who $full))\n"
-        "              ($err $err)))))\n"
-        "        ($other $other)))))\n"
-    )
+    return f"""
+!(import! &self theory)
+!(bind! &base-img {images["PlanBase"]})
+!(bind! &echo-img {images["EchoService"]})
+!(bind! &bump-img {images["BumpService"]})
+!(bind! &flag-img {images["FlagControl"]})
+(= (run-check $name $img $claim $budget)
+   (theory:inquire $name $img (theory:goal $claim) Check $budget))
+(= (run-derive $name $img $claim $budget)
+   (case (theory:inquire (GuestRules $name) $img (theory:goal $claim) Explain $budget)
+     (((Evidence $who $q $proof $fields) (quote (Derived $name $claim $proof)))
+      ($bad $bad))))
+(= (run-shared-derive $name $img $claim $budget)
+   (let (Derived $owner $goal $proof) (run-derive $name $img $claim $budget)
+     (Derived $owner $goal (theory:store-proof Shared $proof))))
+(= (run-replay $name $img $claim $article $budget)
+   (case (theory:review-in (GuestRules $name) $img (theory:goal $claim) $article $budget Check)
+     (((Checked (GuestRules $who)) (Checked $who)) ($bad $bad))))
+(= (run-explain $name $img $claim $article $budget)
+   (theory:review-in (GuestRules $name) $img (theory:goal $claim) $article $budget Explain))
+(= (run-infer-checked $name $img $inputs $budget)
+   (case (theory:inquire (GuestRules $name) $img (theory:goal $inputs) Infer $budget)
+     (((Candidates ($proof))
+       (let $full (theory:conclusion $inputs $proof)
+         (case (run-replay $name $img $full $proof $budget)
+           (((Checked $who) (InferredChecked $who $full))
+            ($err $err)))))
+      ($other $other))))
+"""
 
 
 def verify_execution_capture_and_replay(binary: Path, images: dict[str, str]) -> float:
@@ -207,8 +206,8 @@ def verify_execution_capture_and_replay(binary: Path, images: dict[str, str]) ->
         ; 5. Raw Transform same-name literal shadowing (bypassing theory:lower's v0/v1 renaming):
         ($raw-sq    (quote (exec ("Let" ("Succ" ("Zero")) (x. ("Fetch" x (x. ("Done" x))))) ("Succ" ("Succ" ("Zero"))))))
         ($raw-sh    (quote (exec ("Let" ("Succ" ("Zero")) (x. ("Fetch" ("Zero") (x. ("Done" x))))) ("Zero"))))
-        ($raw-sq-c  (theory:dispatch BumpService $raw-sq 20000 Check &bump-img $raw-sq))
-        ($raw-sh-c  (theory:dispatch EchoService $raw-sh 20000 Check &echo-img $raw-sh))
+        ($raw-sq-c  (theory:inquire BumpService &bump-img $raw-sq Check 20000))
+        ($raw-sh-c  (theory:inquire EchoService &echo-img $raw-sh Check 20000))
 
         ; 6. Synthesis roundtrip via Infer + theory:conclusion + replay (exact == with canonical zero/succ!):
         ($inf-e     (run-infer-checked EchoService &echo-img
@@ -261,7 +260,7 @@ def verify_execution_capture_and_replay(binary: Path, images: dict[str, str]) ->
     expected = (
         "[(WorkshopCore "
         "(IndepValid (Checked BumpService) (Checked EchoService) (Checked BumpService) "
-        "(Rejected article) (Checked BumpService) Evidence BumpService instances) "
+        "(Rejected article) (Checked BumpService) Evidence (GuestRules BumpService) ProofFields) "
         "(IndepExec (Checked BumpService) (Checked EchoService) (Checked PlanBase) (Checked BumpService)) "
         "(SensitiveReplay (Checked EchoService) (Rejected article) "
         "(Checked BumpService) (Rejected article) "
@@ -295,8 +294,8 @@ def verify_negatives_and_distinct_control(binary: Path, images: dict[str, str]) 
         ($a-f-well  (theory:article (run-derive FlagControl &flag-img $q-f-well 20000)))
         ($inf-flag  (run-infer-checked FlagControl &flag-img
                       (quote (runCmd (Toggle Off (fn x (Toggle On (fn y (Emit x))))))) 20000))
-        ($e-modes   (theory:records &echo-img))
-        ($f-modes   (theory:records &flag-img)))
+        ($e-modes   (theory:records (theory:declarations &echo-img)))
+        ($f-modes   (theory:records (theory:declarations &flag-img))))
    (WorkshopControls
      (AbortValidAndNoExec
        (run-replay BumpService &bump-img $q-val-ab $a-val-ab 20000)
@@ -363,7 +362,7 @@ def verify_negatives_and_distinct_control(binary: Path, images: dict[str, str]) 
         "(FlagHaltWellAndNoRun (Checked FlagControl) (NotDerived FlagControl) (NotDerived FlagControl)) "
         "(FlagNegatives (NotDerived FlagControl) (NotDerived FlagControl)) "
         "(CrossTheoryIsolation False False True True "
-        "(Outside response) (Rejected article) (Outside response) (Rejected article) (Outside response)))]"
+        "(Outside judgment) (Rejected article) (Outside judgment) (Rejected article) (Outside judgment)))]"
     )
     check(lines == [expected], f"workshop_controls mismatch:\ngot:  {lines}\nwant: {[expected]}")
     return dt

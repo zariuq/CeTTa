@@ -1,0 +1,107 @@
+Module Parameters {
+  Theory Data() {
+    Types { Point; Bit; }
+    Terms {
+      A . |- "a" : Point;
+      B . |- "b" : Point;
+      Step . x:Point |- "next" x : Point;
+      Truth . |- "true" : Bit;
+      Lift . x:Point |- "lift" x : Bit;
+    }
+  }
+  Theory Generate() {
+    Data()
+    Judgments { draw() -> (Point -> Point); drawBad() -> (Point -> Bit); }
+    Inferences {
+      Function . f:Point -> Point |- draw(^x.?f[x]);
+      FunctionBad . f:Point -> Bit |- drawBad(^x.?f[x]);
+    }
+  }
+  Theory Application() {
+    Data()
+    Judgments { chosen(Point -> Point); make(Point); guard(); field() -> (Point); }
+    Inferences {
+      Chosen . |- chosen(^x."B"());
+      Identity . |- chosen(^x.x);
+      Compose . f:Point -> Point | chosen(^y.?f[y]) |- make(?f["A"()]);
+      Guard . x:Point | [Point] x == ("B") |- guard();
+      Result . x:Point |- field(x);
+    }
+  }
+  Theory Negative() {
+    Data()
+    Judgments { chosen(Point -> Point); abs(); }
+    Inferences {
+      Chosen . |- chosen(^x."B"());
+      Negative . y:Point -> Point | not chosen(^x.?y[x]) |- abs();
+    }
+  }
+  Theory Empty() {
+    Data()
+    Judgments { empty(Point); test(Point); vacant(); }
+    Inferences {
+      Base . |- empty("A"());
+      Both . x:Point | not vacant(), empty(x) |- test(x);
+    }
+  }
+  Theory Present() {
+    Empty()
+    Judgments { shallow(); deeper(); }
+    Inferences {
+      Yes . |- shallow();
+      Middle . | shallow() |- deeper();
+      Filled . | deeper() |- vacant();
+    }
+  }
+  Theory Words() {
+    Data()
+    Judgments { letter(Point); word(Point); }
+    Inferences {
+      First . |- letter("A"());
+      Next . |- letter("A"());
+      Both . x:Point | letter(x), letter(x) |- word(x);
+    }
+  }
+  Theory Provided() {
+    Data()
+    Rewrites { Ask . x:Point | allowed(x) |- (Step x) ~> x; }
+    Judgments { can(Point); }
+    Inferences { Next . x:Point | [Point] (Step x) ~> x |- can(x); }
+  }
+  Theory Extend(base:Provided) {
+    base
+    Terms { C . |- "c" : Point; }
+  }
+  Theory Missing() {
+    Data()
+    Judgments { empty(Point); test(Point); vacant(); }
+    Inferences {
+      Base . |- empty("A"());
+      Both . x:Point | not vacant(), unknown(x) |- test(x);
+    }
+  }
+  Theory WrongChild() {
+    Data()
+    Judgments { p(Point); ok(); }
+    Inferences { Bad . |- p("Truth"()); Use . | p("Truth"()) |- ok(); }
+  }
+  Theory Duplicate() {
+    Data()
+    Judgments { q(); }
+    Inferences { Bad . x:Point, x:Point |- q(); }
+  }
+  Theory DuplicateIndex() {
+    Data()
+    Judgments { q(); }
+    Inferences { Repeat[x:Point, x:Point] |- q(); }
+  }
+  Theory Reverse() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; }
+      TagValue parameters () indices (n : Nat) : Type { Tag (n : Nat) : TagValue n; }
+    }
+    Judgments { q(); }
+    Inferences { Bad[x:TagValue y, y:Nat] |- q(); }
+  }
+  theory Data()
+}

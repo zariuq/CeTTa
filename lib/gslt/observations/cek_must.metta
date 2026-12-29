@@ -4,8 +4,8 @@
       ((value $text)
        (let $p (occ:read-object $lang $text)
          (if (occ:object-at $lang $sort $p) (Ok (exact (gslt:encode $p)))
-             (tcalc:must-refused goal-at-sort (at $sort $p)))))
-      ($other (tcalc:must-refused goal $other)))))
+             (tcalc:must-invalid goal-at-sort (at $sort $p)))))
+      ($other (tcalc:must-invalid goal $other)))))
 
 ; Check the physical observation and initialization signatures from the
 ; loaded module. No source rule names determine whether a term is a goal.
@@ -44,7 +44,7 @@
          (case $reason
            ((terminal (tcalc:must no (terminal $path)))
             ((loop $back) (tcalc:must no (cycle $path $back)))))))
-      (none (tcalc:must-refused invalid-prefix $end)))))
+      (none (tcalc:must-invalid invalid-prefix $end)))))
 (= (must:return-path $pivot $edges LNil) none)
 (= (must:return-path $pivot $edges (LCons $next $rest))
    (case (gslt:obs-path $edges (LCons $next LNil) $pivot)
@@ -68,8 +68,8 @@
                   ((some $p)
                    (case (must:return-path $p $before (gslt:obs-successors $before $p))
                      (((some $loop) (must:failure $before $start $p (loop $loop)))
-                      (none (tcalc:must-refused invalid-cycle $p))))))))))))
-        ($other (tcalc:must-refused origin $origins))))))
+                      (none (tcalc:must-invalid invalid-cycle $p))))))))))))
+        ($other (tcalc:must-invalid origin $origins))))))
 
 (= (must:observation $target $fuel)
    (observe (target $target) (fuel $fuel) (cardinality all) (search raw)))
@@ -84,14 +84,16 @@
           ($initial (format-args "\"{}\"({}, \"{}\")" ($eval $start $halt))))
      (cek:prepare-language (must:observation (term $initial) $fuel) $lang (str:concat $stem "State") $initial)))
 
-; Cardinality all asks for the closed physical graph, without observer halts.
+; This observation is over raw presentations. In particular a pair
+; of inverse equation moves is a real avoiding cycle. Quotienting the
+; graph would give a different universal progress property.
 (= (must:run $prepared $done $goal)
    (case $prepared
      (((Prepared $read $text)
        (let* (($body (gslt:obs-after-first-line $text))
               ($out (tcalc:outcomes $body "")))
          (case $out
-           (((Error $source $why) (tcalc:must-refused native-table $why))
+           (((Error $source $why) (gslt:no-reading (native-table $why)))
             ($result (case (gslt:obs-ran (gslt:tuple-list $result))
                        (((Ran $atoms True $marks) (must:closed $done $goal $atoms))
                         ((Ran $atoms False $marks) (tcalc:must pending)))))))))
@@ -100,8 +102,7 @@
 (= (must:installed $g $fuel $lang $control $stem $sort $start)
    (case $lang
      (((language $n $sorts $grammar $equations $rules)
-       (if (not (occ:natural $fuel)) (tcalc:must-refused fuel $fuel)
-       (if (not (gslt:equation-free $lang)) (tcalc:must-refused equations $n)
+       (if (not (occ:natural $fuel)) (tcalc:must-invalid fuel $fuel)
          (let* (($state (str:concat $stem "State"))
                 ($kont (format-args "{}Kont_{}" ($stem $sort)))
                 ($eval (format-args "{}Eval_{}" ($stem $sort)))
@@ -117,14 +118,20 @@
                          (if (== $fuel 0) (tcalc:must pending)
                              (must:run (must:prepare $lang $control $stem $sort (gslt:show $input) $fuel) $done $goal)))
                         ($bad $bad)))
-                     (tcalc:must-refused start-at-sort (at $sort $input))))
-               (tcalc:must-refused layout (at $stem $sort))))))))))
+                     (tcalc:must-invalid start-at-sort (at $sort $input))))
+               (tcalc:must-invalid layout (at $stem $sort)))))))))
 (= (tcalc:cek-must-emitted $goal $fuel $path $theory $library $stem $sort $start)
+   (gslt:reply-or-hold (must:emitted $goal $fuel $path $theory $library $stem $sort $start)
+     tcalc:cek-must-emitted ($goal $fuel $path $theory $library $stem $sort $start)))
+(= (must:emitted $goal $fuel $path $theory $library $stem $sort $start)
    (case (gslt:read-module-in $path $theory $library)
      (((gslt:language $lang) (must:installed $goal $fuel $lang none $stem $sort $start))
       ($bad $bad))))
 (= (tcalc:cek-must $goal $fuel $path $theory $library $strategy $sort $start)
-   (case (tcalc:cek-generate $path $theory $library $strategy)
+   (gslt:reply-or-hold (must:derived $goal $fuel $path $theory $library $strategy $sort $start)
+      tcalc:cek-must ($goal $fuel $path $theory $library $strategy $sort $start)))
+(= (must:derived $goal $fuel $path $theory $library $strategy $sort $start)
+   (case (execution:cek-generate $path $theory $library $strategy)
      (((tcalc:cek-generated $lang $control $names $count)
        (must:installed $goal $fuel $lang (some $control) "Cek" $sort $start))
       ($bad $bad))))

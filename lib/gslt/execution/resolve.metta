@@ -1,5 +1,3 @@
-(= (res:refused $why $what) (tcalc:resolve-refused $why $what))
-
 ; ---- list & set helpers ----
 
 (= (res:set-add $x LNil) (LCons $x LNil))
@@ -15,8 +13,8 @@
        (let ($h $t) (decons-atom $prof)
          (if (== $h profile)
              (res:parse-entries (gslt:tuple-list $t) none none none none none none)
-             (res:refused "a declaration that is not (profile ...)" $prof)))
-       (res:refused "a declaration that is not (profile ...)" $prof)))
+             (tcalc:resolve-invalid "a declaration that is not (profile ...)" $prof)))
+       (tcalc:resolve-invalid "a declaration that is not (profile ...)" $prof)))
 
 (= (res:parse-entries LNil $val $res $eff $onfail $flr $bud)
    (case (Pt $val $res)
@@ -26,7 +24,7 @@
               ($fl (case $flr (((some $flv) $flv) (none 0.0))))
               ($b (case $bud (((some $bv) $bv) (none 1000)))))
          (res:validate-profile $v $r $e $of $flr $fl $b)))
-      ($other (res:refused "a profile requires (valuation V) and (resolver R)" (Pt $val $res))))))
+      ($other (tcalc:resolve-invalid "a profile requires (valuation V) and (resolver R)" (Pt $val $res))))))
 
 (= (res:parse-entries (LCons $e $es) $val $res $eff $onfail $flr $bud)
    (if (and (== (get-metatype $e) Expression) (not (== $e ())))
@@ -38,56 +36,58 @@
                    (case $val
                      ((none (if (res:valid-valuation $v)
                                 (res:parse-entries $es (some $v) $res $eff $onfail $flr $bud)
-                                (res:refused "unknown valuation algebra" $v)))
-                      ((some $p) (res:refused "a profile repeats (valuation ...)" $e)))))
-                  ($bad (res:refused "malformed (valuation ...) entry" $e))))
+                                (gslt:no-reading ("unknown valuation algebra" $v))))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (valuation ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (valuation ...) entry" $e))))
            (if (== $h resolver)
                (case $args
                  (((LCons $r LNil)
                    (case $res
                      ((none (if (res:valid-resolver $r)
                                 (res:parse-entries $es $val (some $r) $eff $onfail $flr $bud)
-                                (res:refused "unknown resolver" $r)))
-                      ((some $p) (res:refused "a profile repeats (resolver ...)" $e)))))
-                  ($bad (res:refused "malformed (resolver ...) entry" $e))))
+                                (case $r
+                                  (((sample $seed) (tcalc:resolve-invalid "sample seed must be non-negative" $seed))
+                                   ($_ (gslt:no-reading (resolver $r)))))))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (resolver ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (resolver ...) entry" $e))))
            (if (== $h effects)
                (case $args
                  (((LCons $ef LNil)
                    (case $eff
                      ((none (if (or (== $ef pure) (or (== $ef speculative-commit) (== $ef immediate-once)))
                                 (res:parse-entries $es $val $res (some $ef) $onfail $flr $bud)
-                                (res:refused "effects must be pure, speculative-commit, or immediate-once" $ef)))
-                      ((some $p) (res:refused "a profile repeats (effects ...)" $e)))))
-                  ($bad (res:refused "malformed (effects ...) entry" $e))))
+                                (tcalc:resolve-invalid "effects must be pure, speculative-commit, or immediate-once" $ef)))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (effects ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (effects ...) entry" $e))))
            (if (== $h on-commit-fail)
                (case $args
                  (((LCons $of LNil)
                    (case $onfail
                      ((none (if (or (== $of stop) (== $of retry-next))
                                 (res:parse-entries $es $val $res $eff (some $of) $flr $bud)
-                                (res:refused "on-commit-fail must be stop or retry-next" $of)))
-                      ((some $p) (res:refused "a profile repeats (on-commit-fail ...)" $e)))))
-                  ($bad (res:refused "malformed (on-commit-fail ...) entry" $e))))
+                                (tcalc:resolve-invalid "on-commit-fail must be stop or retry-next" $of)))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (on-commit-fail ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (on-commit-fail ...) entry" $e))))
            (if (== $h floor)
                (case $args
                  (((LCons $fl LNil)
                    (case $flr
                      ((none (if (res:valid-nonneg $fl)
                                 (res:parse-entries $es $val $res $eff $onfail (some $fl) $bud)
-                                (res:refused "floor must be a non-negative number" $fl)))
-                      ((some $p) (res:refused "a profile repeats (floor ...)" $e)))))
-                  ($bad (res:refused "malformed (floor ...) entry" $e))))
+                                (tcalc:resolve-invalid "floor must be a non-negative number" $fl)))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (floor ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (floor ...) entry" $e))))
            (if (== $h budget)
                (case $args
                  (((LCons $b LNil)
                    (case $bud
                      ((none (if (res:valid-nonneg $b)
                                 (res:parse-entries $es $val $res $eff $onfail $flr (some $b))
-                                (res:refused "budget must be a non-negative integer" $b)))
-                      ((some $p) (res:refused "a profile repeats (budget ...)" $e)))))
-                  ($bad (res:refused "malformed (budget ...) entry" $e))))
-               (res:refused "an unknown or malformed profile entry" $e)))))))))
-       (res:refused "an unknown or malformed profile entry" $e)))
+                                (tcalc:resolve-invalid "budget must be a non-negative integer" $b)))
+                      ((some $p) (tcalc:resolve-invalid "a profile repeats (budget ...)" $e)))))
+                  ($bad (tcalc:resolve-invalid "malformed (budget ...) entry" $e))))
+               (tcalc:resolve-invalid "an unknown or malformed profile entry" $e)))))))))
+       (tcalc:resolve-invalid "an unknown or malformed profile entry" $e)))
 
 (= (res:valid-valuation $v)
    (case $v
@@ -119,104 +119,104 @@
 ; ---- static attainability & algebraic compatibility check ----
 (= (res:validate-profile $v $r $e $of $flrOpt $fl $b)
    (if (and (not (== $flrOpt none)) (not (== $v stochastic)))
-       (res:refused "floor is only valid on stochastic valuation" (Pt $v $fl))
+       (tcalc:resolve-invalid "floor is only valid on stochastic valuation" (Pt $v $fl))
        (case $v
          ((boolean
            (if (or (== $r first-commit) (or (== $r argmax) (== $r collect-join)))
                (Ok (Profile $v $r $e $of $fl $b))
-               (res:refused "resolver incompatible with boolean valuation" (Pt $v $r))))
+               (tcalc:resolve-invalid "resolver incompatible with boolean valuation" (Pt $v $r))))
           (tropical-min
            (if (or (== $r first-commit) (or (== $r argmin) (== $r collect-join)))
                (Ok (Profile $v $r $e $of $fl $b))
                (if (== $r argmax)
-                   (res:refused "tropical-min optimizes minimum cost; use argmin or tropical-max" (Pt $v $r))
-                   (res:refused "resolver incompatible with tropical-min valuation" (Pt $v $r)))))
+                   (tcalc:resolve-invalid "tropical-min optimizes minimum cost; use argmin or tropical-max" (Pt $v $r))
+                   (tcalc:resolve-invalid "resolver incompatible with tropical-min valuation" (Pt $v $r)))))
           (tropical-max
            (if (or (== $r first-commit) (or (== $r argmax) (== $r collect-join)))
                (Ok (Profile $v $r $e $of $fl $b))
                (if (== $r argmin)
-                   (res:refused "tropical-max optimizes maximum score; use argmax or tropical-min" (Pt $v $r))
-                   (res:refused "resolver incompatible with tropical-max valuation" (Pt $v $r)))))
+                   (tcalc:resolve-invalid "tropical-max optimizes maximum score; use argmax or tropical-min" (Pt $v $r))
+                   (tcalc:resolve-invalid "resolver incompatible with tropical-max valuation" (Pt $v $r)))))
           (powerset
            (if (or (== $r argmax) (== $r argmin))
-               (res:refused "point selection requires a totally ordered valuation" (Pt $v $r))
+               (tcalc:resolve-invalid "point selection requires a totally ordered valuation" (Pt $v $r))
                (if (or (== $r collect-join) (== $r first-commit))
                    (Ok (Profile $v $r $e $of $fl $b))
-                   (res:refused "resolver incompatible with powerset valuation" (Pt $v $r)))))
+                   (tcalc:resolve-invalid "resolver incompatible with powerset valuation" (Pt $v $r)))))
           (stochastic
            (if (or (== $r argmax) (== $r argmin))
-               (res:refused "weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode" (Pt $v $r))
+               (tcalc:resolve-invalid "weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode" (Pt $v $r))
                (if (or (== $r distribution) (or (res:is-sample $r) (or (== $r map-mode) (== $r first-commit))))
                    (Ok (Profile $v $r $e $of $fl $b))
-                   (res:refused "resolver incompatible with stochastic valuation" (Pt $v $r)))))
+                   (tcalc:resolve-invalid "resolver incompatible with stochastic valuation" (Pt $v $r)))))
           (pln
            (if (or (== $r argmax) (== $r argmin))
-               (res:refused "point selection on raw PLN truth values requires a scalarizing valuation (pln-scalar expected-utility)" (Pt $v $r))
+               (tcalc:resolve-invalid "point selection on raw PLN truth values requires a scalarizing valuation (pln-scalar expected-utility)" (Pt $v $r))
                (if (or (== $r collapse-evidence) (== $r first-commit))
                    (Ok (Profile $v $r $e $of $fl $b))
-                   (res:refused "resolver incompatible with raw PLN valuation" (Pt $v $r)))))
+                   (tcalc:resolve-invalid "resolver incompatible with raw PLN valuation" (Pt $v $r)))))
           ((pln-scalar expected-utility)
            (if (or (== $r argmax) (or (== $r first-commit) (== $r collect-join)))
                (Ok (Profile $v $r $e $of $fl $b))
-               (res:refused "resolver incompatible with pln-scalar valuation" (Pt $v $r))))))))
+               (tcalc:resolve-invalid "resolver incompatible with pln-scalar valuation" (Pt $v $r))))))))
 
 ; ---- grade validation & scoring ----
 ; `and` evaluates both operands, so the comparisons stand inside the test.
 (= (res:valid-prob $x) (if (== (get-type $x) Number) (and (>= $x 0.0) (<= $x 1.0)) False))
 (= (res:valid-nonneg $x) (if (== (get-type $x) Number) (>= $x 0.0) False))
 
-; Returns (Ok NORM-GRADE) or refusal
+; Returns (Ok NORM-GRADE) or a diagnostic
 (= (res:check-grade $v $g)
    (case $v
      ((boolean
        (if (or (gslt:same $g True) (gslt:same $g False))
            (Ok $g)
-           (res:refused "boolean grade must be True or False" $g)))
+           (tcalc:resolve-invalid "boolean grade must be True or False" $g)))
       (tropical-min
        (case $g
-         (((Cost $c) (if (== (get-metatype $c) Grounded) (Ok (Adjusted $c raw $c offset 0)) (res:refused "tropical-min Cost must be numeric" $g)))
+         (((Cost $c) (if (== (get-metatype $c) Grounded) (Ok (Adjusted $c raw $c offset 0)) (tcalc:resolve-invalid "tropical-min Cost must be numeric" $g)))
           ((CostOffset $raw $off)
            (if (and (== (get-metatype $raw) Grounded) (== (get-metatype $off) Grounded))
                (Ok (Adjusted (+ $raw $off) raw $raw offset $off))
-               (res:refused "tropical-min CostOffset must be numeric" $g)))
-          ($o (res:refused "tropical-min grade must be (Cost N) or (CostOffset RAW OFF)" $g)))))
+               (tcalc:resolve-invalid "tropical-min CostOffset must be numeric" $g)))
+          ($o (tcalc:resolve-invalid "tropical-min grade must be (Cost N) or (CostOffset RAW OFF)" $g)))))
       (tropical-max
        (case $g
-         (((Score $s) (if (== (get-metatype $s) Grounded) (Ok (Adjusted $s raw $s offset 0)) (res:refused "tropical-max Score must be numeric" $g)))
+         (((Score $s) (if (== (get-metatype $s) Grounded) (Ok (Adjusted $s raw $s offset 0)) (tcalc:resolve-invalid "tropical-max Score must be numeric" $g)))
           ((ScoreOffset $raw $off)
            (if (and (== (get-metatype $raw) Grounded) (== (get-metatype $off) Grounded))
                (Ok (Adjusted (+ $raw $off) raw $raw offset $off))
-               (res:refused "tropical-max ScoreOffset must be numeric" $g)))
-          ($o (res:refused "tropical-max grade must be (Score N) or (ScoreOffset RAW OFF)" $g)))))
+               (tcalc:resolve-invalid "tropical-max ScoreOffset must be numeric" $g)))
+          ($o (tcalc:resolve-invalid "tropical-max grade must be (Score N) or (ScoreOffset RAW OFF)" $g)))))
       (powerset
        (case $g
          (((Set $elems)
            (if (== (get-metatype $elems) Expression)
                (Ok (Set (gslt:list-to-tuple (res:set-union LNil (gslt:tuple-list $elems)))))
-               (res:refused "powerset grade must be (Set (E ...))" $g)))
-          ($o (res:refused "powerset grade must be (Set (E ...))" $g)))))
+               (tcalc:resolve-invalid "powerset grade must be (Set (E ...))" $g)))
+          ($o (tcalc:resolve-invalid "powerset grade must be (Set (E ...))" $g)))))
       (stochastic
        (case $g
          (((Weight $w)
-           (if (res:valid-nonneg $w) (Ok (Weight $w)) (res:refused "stochastic weight must be non-negative" $g)))
-          ($o (res:refused "stochastic grade must be (Weight W)" $g)))))
+           (if (res:valid-nonneg $w) (Ok (Weight $w)) (tcalc:resolve-invalid "stochastic weight must be non-negative" $g)))
+          ($o (tcalc:resolve-invalid "stochastic grade must be (Weight W)" $g)))))
       (pln
        (case $g
          (((Ev $p $n)
            (if (and (res:valid-nonneg $p) (res:valid-nonneg $n))
                (Ok (Ev $p $n))
-               (res:refused "PLN evidence counts must be non-negative" $g)))
+               (tcalc:resolve-invalid "PLN evidence counts must be non-negative" $g)))
           ((STV $s $c)
            (if (and (res:valid-prob $s) (res:valid-prob $c))
                (Ok (STV $s $c))
-               (res:refused "PLN STV strength and confidence must lie in [0, 1]" $g)))
-          ($o (res:refused "PLN grade must be (Ev P N) or (STV S C)" $g)))))
+               (tcalc:resolve-invalid "PLN STV strength and confidence must lie in [0, 1]" $g)))
+          ($o (tcalc:resolve-invalid "PLN grade must be (Ev P N) or (STV S C)" $g)))))
       ((pln-scalar expected-utility)
        (case $g
          (((STV $s $c)
            (if (and (res:valid-prob $s) (res:valid-prob $c))
                (Ok (Utility (* $s $c) from (STV $s $c)))
-               (res:refused "PLN STV strength and confidence must lie in [0, 1]" $g)))
+               (tcalc:resolve-invalid "PLN STV strength and confidence must lie in [0, 1]" $g)))
           ((Ev $p $n)
            (if (and (res:valid-nonneg $p) (res:valid-nonneg $n))
                (let $tot (+ $p $n)
@@ -224,8 +224,8 @@
                      (Ok (Utility 0.0 from (STV 0.5 0.0)))
                      (let* (($s (/ (+ 0.0 $p) $tot)) ($c (/ $tot (+ $tot 1.0))))
                        (Ok (Utility (* $s $c) from (STV $s $c))))))
-               (res:refused "PLN evidence counts must be non-negative" $g)))
-          ($o (res:refused "pln-scalar grade must be (STV S C) or (Ev P N)" $g))))))))
+               (tcalc:resolve-invalid "PLN evidence counts must be non-negative" $g)))
+          ($o (tcalc:resolve-invalid "pln-scalar grade must be (STV S C) or (Ev P N)" $g))))))))
 
 ; Validate candidate list: (LCons (Cand NAME GUARD NORM-GRADE PLAN ANSWER) ...)
 (= (res:validate-cands $v $r $e LNil) (Ok LNil))
@@ -233,35 +233,35 @@
    (case $c
      (((cand $name $guard $grade $plan $answer)
        (if (and (or (== $e pure) (res:is-lifted-aggregator $r)) (not (== $plan ())))
-           (res:refused "non-empty effect plan refused under pure or lifted-aggregator resolver" (Pt $name $r $e))
+           (tcalc:resolve-invalid "non-empty effect plan conflicts with a pure or lifted-aggregator resolver" (Pt $name $r $e))
            (case (res:check-grade $v $grade)
              (((Ok $ng)
                (case (res:validate-cands $v $r $e $cs)
                  (((Ok $rest) (Ok (LCons (Cand $name $guard $ng $plan $answer) $rest))) ($bad $bad))))
               ($bad $bad)))))
-      ($other (res:refused "malformed candidate (expected (cand NAME GUARD GRADE PLAN ANSWER))" $c)))))
+      ($other (tcalc:resolve-invalid "malformed candidate (expected (cand NAME GUARD GRADE PLAN ANSWER))" $c)))))
 
 ; ---- unified guard evaluation across all 4 Focus (F) engines ----
-; Returns: (GYes WITNESS) | (GNo) | (GPending REASON) | refusal
+; Returns: (GYes WITNESS) | (GNo) | (GPending REASON) | diagnostic
 (= (res:eval-guard $g)
    (case $g
      (((verdict $v) (res:from-obs $v))
       ((obs-control $obs $path $theory $lib $decl $sort $start)
-       (res:from-obs (tcalc:control-observe $obs $path $theory $lib $decl $sort $start)))
+       (res:from-obs (execution:control-observe $obs $path $theory $lib $decl $sort $start)))
       ((obs-cek $obs $path $theory $lib $decl $sort $start)
-       (res:from-obs (tcalc:cek-observe $obs $path $theory $lib $decl $sort $start)))
+       (res:from-obs (execution:cek-observe $obs $path $theory $lib $decl $sort $start)))
       ((obs-logic $path $theory $lib $decl $goals)
-       (res:from-logic (tcalc:logic-query $path $theory $lib $decl $goals)))
+       (res:from-logic (execution:logic-query $path $theory $lib $decl $goals)))
       ((obs-profile $ready $query)
-       (res:from-profile (tcalc:profile-observe $ready $query)))
-      ($other (res:refused "unknown candidate guard form" $g)))))
+       (res:from-profile (execution:profile-observe $ready $query)))
+      ($other (tcalc:resolve-invalid "unknown candidate guard form" $g)))))
 
 (= (res:from-profile $v)
    (case $v
      (((profile-verdict yes $w) (GYes $w))
       ((profile-verdict no $u) (GNo))
       ((profile-verdict pending $why) (GPending $why))
-      ($refused $refused))))
+      ($otherResult $otherResult))))
 
 (= (res:from-obs $v)
    (case $v
@@ -271,7 +271,7 @@
       ((observed no $d) (GNo))
       ((observed unknown) (GPending unknown))
       ((observed unknown $d) (GPending unknown))
-      ($refused $refused))))
+      ($otherResult $otherResult))))
 
 (= (res:from-logic $v)
    (case $v
@@ -279,24 +279,24 @@
       ((logic-no) (GNo))
       ((logic-floundered $rem) (GPending floundered))
       ((logic-unknown $r) (GPending unknown))
-      ($refused $refused))))
+      ($otherResult $otherResult))))
 
 ; ---- plan execution under effects policy ----
-; Pure mode handles (effects pure) directly and fails closed on live effect
-; policies unless resolve_plans.metta (PeTTa lib_tcalc_control) is loaded.
-; Returns: (PlanOk VAL) | PlanFail | (PlanUnavailable EFF)
+; Pure mode handles (effects pure) directly and leaves live effect
+; policies open unless resolve_plans.metta (PeTTa lib_tcalc_control) is loaded.
+; Returns: (PlanOk VAL) | PlanFail | (gslt:no-reading (effects EFF))
 (= (res:exec-live-plan pure $plan $answer) (PlanOk $answer))
 (= (res:exec-plan $eff $plan $answer)
    (if (== $eff pure)
        (PlanOk $answer)
        (let $got (collapse (res:exec-live-plan $eff $plan $answer))
          (if (== $got ())
-             (PlanUnavailable $eff)
+             (gslt:no-reading (effects $eff))
              (let ($first $more) (decons-atom $got)
                (case $first
                  (((PlanOk $v) (PlanOk $v))
                   (PlanFail PlanFail)
-                  ($unreduced (PlanUnavailable $eff)))))))))
+                  ($unreduced (gslt:no-reading (effects $eff))))))))))
 
 ; ---- ordered first-commit ----
 (= (res:run-first $eff LNil $bud $decided) (resolve-exhausted none))
@@ -308,17 +308,16 @@
            (case (res:exec-plan $eff $plan $answer)
              (((PlanOk $val) (resolved $name $val $ng $w))
               (PlanFail (res:run-first $eff $more (- $bud 1) (LCons $name $decided)))
-              ((PlanUnavailable $unavail)
-               (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))
+              ($otherPlan $otherPlan))))
           ((GNo) (res:run-first $eff $more (- $bud 1) (LCons $name $decided)))
           ((GPending $why) (resolve-pending $name $why))
-          ($refused $refused)))))
+          ($otherResult $otherResult)))))
 
 ; ---- global guard evaluation with LEST budget ----
 ; Returns: (AllEval (LCons (Enabled NAME NG PLAN ANSWER WITNESS) ...))
 ;        | (EvalPending NAME WHY)
 ;        | (EvalBudget DECIDED)
-;        | refusal
+;        | diagnostic
 (= (res:eval-all LNil $bud $decided $acc) (AllEval (gslt:reverse $acc)))
 (= (res:eval-all (LCons (Cand $name $guard $ng $plan $answer) $more) $bud $decided $acc)
    (if (<= $bud 0)
@@ -330,7 +329,7 @@
           ((GNo)
            (res:eval-all $more (- $bud 1) (LCons $name $decided) $acc))
           ((GPending $why) (EvalPending $name $why))
-          ($refused $refused)))))
+          ($otherResult $otherResult)))))
 
 ; ---- scalar key extraction & stable insertion sort (preserving declared order on ties!) ----
 (= (res:scalar-key $v $ng)
@@ -363,8 +362,7 @@
        (if (== $onfail retry-next)
            (if (== $more LNil) (resolve-commit-failed $name) (res:commit-ranked $eff $onfail $more))
            (resolve-commit-failed $name)))
-      ((PlanUnavailable $unavail)
-       (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))
+      ($otherPlan $otherPlan))))
 
 ; ---- lifted aggregators ----
 (= (res:enabled-names LNil) LNil)
@@ -445,8 +443,7 @@
                (case (res:exec-plan $eff $p $a)
                  (((PlanOk $val) (resolved-sample $n $val (Prob $prob) $w))
                   (PlanFail (resolve-commit-failed $n))
-                  ((PlanUnavailable $unavail)
-                   (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))))))))
+                  ($otherPlan $otherPlan))))))))))
 
 ; PLN evidence pooling / revision (supports (Ev P N) and converts (STV S C) via k=1)
 (= (res:to-ev $g)
@@ -494,19 +491,26 @@
            (res:do-collapse-evidence $enabled)
            (case $r
              (((sample $seed) (res:do-sample $e $fl $seed $enabled))
-              ($other (res:refused "unhandled resolver" $r)))))))))))
-      ($refused $refused))))
+              ($other (gslt:no-reading ("unhandled resolver" $r))))))))))))
+      ($otherResult $otherResult))))
 
 ; ---- public entrypoints ----
 (= (tcalc:resolve-check $profile)
+   (gslt:reply-or-hold (execution:resolve-check $profile)
+     tcalc:resolve-check ($profile)))
+(= (execution:resolve-check $profile)
    (case (res:parse-profile $profile)
      (((Ok (Profile $v $r $e $of $fl $b)) (tcalc:resolve-checked $v $r $e $b))
       ($bad $bad))))
 
 (: tcalc:resolve (-> Atom Atom %Undefined%))
+(: execution:resolve (-> Atom Atom %Undefined%))
 (= (tcalc:resolve $profile $candsTuple)
+   (gslt:reply-or-hold (execution:resolve $profile $candsTuple)
+     tcalc:resolve ($profile $candsTuple)))
+(= (execution:resolve $profile $candsTuple)
    (if (not (== (get-metatype $candsTuple) Expression))
-       (res:refused "candidates must be an expression tuple" $candsTuple)
+       (tcalc:resolve-invalid "candidates must be an expression tuple" $candsTuple)
        (case (res:parse-profile $profile)
          (((Ok (Profile $v $r $e $of $fl $b))
            (case (res:validate-cands $v $r $e (gslt:tuple-list $candsTuple))

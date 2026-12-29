@@ -24,9 +24,9 @@
                (if (and (== (gslt:frame-places $lang $rule) LNil)
                         (schedule:ordered (gslt:range-from 0 $arity) 0 $slots))
                    (schedule:layout $lang $rules $more (LCons ($label (Keep $arity $slots)) $seen))
-                   (gslt:refused "a layout needs ordered premise positions of a contraction" $entry))))
-            ($_ (gslt:refused "a layout names each source rule at most once" $label)))))
-       (gslt:refused "a layout needs a rule followed by its premise positions" $entry)))
+                   (gslt:invalid "a layout needs ordered premise positions of a contraction" $entry))))
+            ($_ (gslt:invalid "a layout names each source rule at most once" $label)))))
+       (gslt:invalid "a layout needs a rule followed by its premise positions" $entry)))
 
 (= (schedule:indices $layout $label $arity)
    (case (gslt:lookup-type $layout $label)
@@ -200,7 +200,7 @@
            (case (schedule:graph $source $relations $body $profile)
              (((Ok $new)
                (if (gslt:alpha-eq $old $new) (Ok)
-                   (gslt:refused "the restricted firing changed its typed citations" ($old $new))))
+                   (gslt:invalid "the restricted firing changed its typed citations" ($old $new))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
@@ -248,8 +248,8 @@
                         ($bad $bad)))))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "expected phase or firing with an ordered layout" $entries)))
-        ($_15 (gslt:refused "a phase needs an interpretation and layout" $phase))))))
+           (gslt:invalid "expected phase or firing with an ordered layout" $entries)))
+        ($_15 (gslt:invalid "a phase needs an interpretation and layout" $phase))))))
 
 (= (schedule:issue none $action $body $sourceRelations $targetRelations $profile)
    (gslt:transport-theory-path-in $action $body $sourceRelations $targetRelations $profile))
@@ -342,18 +342,18 @@
      (((LCons $site LNil) (Ok $site none))
       ($_ (TransportPending schedule-frame ($head $i $available))))))
 (= (schedule:authorize (some LNil) $available $head $i)
-   (gslt:refused "the permission word ends before the address" ($head $i)))
+   (gslt:invalid "the permission word ends before the address" ($head $i)))
 (= (schedule:authorize (some (LCons $choice $more)) $available $head $i)
    (case $choice
      (((site $index $label)
        (case (schedule:pick-frame $available $index $label)
          (((some $site) (Ok $site (some $more)))
-          (none (gslt:refused "the selected frame does not authorize this opening" ($choice $head $i))))))
-      ($_ (gslt:refused "a permission cites an ordinal and its declaration label" $choice)))))
+          (none (gslt:invalid "the selected frame does not authorize this opening" ($choice $head $i))))))
+      ($_ (gslt:invalid "a permission cites an ordinal and its declaration label" $choice)))))
 
 (= (schedule:context-route $frames $term LNil $word)
    (case $word
-     (((some (LCons $_ $_2)) (gslt:refused "the permission word continues past the address" $word))
+     (((some (LCons $_ $_2)) (gslt:invalid "the permission word continues past the address" $word))
       ($_3 (Ok LNil)))))
 (= (schedule:context-route $frames $term (LCons $i $tail) $word)
    (if (and (== (get-metatype $i) Grounded) (== (get-metatype $term) Expression))
@@ -395,10 +395,10 @@
                (((Ok (LCons $path LNil))
                  (if (== $path (gslt:context-path $address))
                      (Ok)
-                     (gslt:refused "the image cites another receiving place" ($label $n $address))))
+                     (gslt:invalid "the image cites another receiving place" ($label $n $address))))
                 ((Ok $other) (TransportPending schedule-places $other))
                 ($bad $bad))))
-           (gslt:refused "the receiving call has other operands" ($label $n $start $end))))
+           (gslt:invalid "the receiving call has other operands" ($label $n $start $end))))
       ($bad $bad))))
 
 ; Retain the checked declaration position, even when two rules admit
@@ -426,16 +426,16 @@
        (case (schedule:rule $receiver $target 0)
          (((some (Site $i (rewrite $_ $_2 $declaration $_3 $_4 $_5)))
            (case (schedule:indices $layout $label $arity)
-             (((gslt:bad $why $where) (gslt:refused $why $where))
+             (((gslt:bad $why $where) (gslt:invalid $why $where))
               ($slots
                (if (and (== (gslt:length $ps) (gslt:length $slots))
                         (== (gslt:length $ps) (gslt:length $declaration)))
                    (Ok (Panel $n (Transfer $map $layout (PhaseRules $laws $images $sites)) $slots $ps
                          (commit $n $i $target $position (schedule:tuple slots $slots)) $s $a $b))
                    (TransportPending schedule-receiving-arity $target))))))
-          (none (gslt:refused "the receiving site was lost" $target)))))
+          (none (gslt:invalid "the receiving site was lost" $target)))))
       ((some (GuardedImage $label $expected $_6 (LCons LNil LNil)))
-       (gslt:refused "a receiving step used another declaration" ($label $expected $target)))
+       (gslt:invalid "a receiving step used another declaration" ($label $expected $target)))
       ($_7 (TransportPending schedule-direct-site ($label $target))))))
 
 (= (schedule:record LNil) LNil)
@@ -470,9 +470,9 @@
          (if (and $permitted (not (gslt:member ($kind $i) $seen)))
              (schedule:valid-at $mode $more $available $arity (LCons ($kind $i) $seen))
              (if (== $mode joins)
-                 (gslt:refused "a join needs a distinct retained phase or child" $entry)
-                 (gslt:refused "a permission needs a distinct caller, phase or child" $entry)))))
-      ($_2 (gslt:refused "expected an address and evidence" ($mode $entry))))))
+                 (gslt:invalid "a join needs a distinct retained phase or child" $entry)
+                 (gslt:invalid "a permission needs a distinct caller, phase or child" $entry)))))
+      ($_2 (gslt:invalid "expected an address and evidence" ($mode $entry))))))
 
 (= (schedule:roles LNil) LNil)
 (= (schedule:roles (LCons (At $i $_ $_2) $more)) (LCons $i (schedule:roles $more)))
@@ -512,16 +512,16 @@
        (if (gslt:alpha-eq ($sort $x $y) ($s $left $right))
            (gslt:claim-check target $target (schedule:close $scope $proof) $profile
              "the supplied equality does not replay at this cut")
-           (gslt:refused "the supplied equality has different endpoints" ($sort $x $y $proof))))
-      ($_2 (gslt:refused "a join needs an equality witness" $proof)))))
+           (gslt:invalid "the supplied equality has different endpoints" ($sort $x $y $proof))))
+      ($_2 (gslt:invalid "a join needs an equality witness" $proof)))))
 
 (= (schedule:bridge $links $profile $i $sort $x $y)
    (case (schedule:join-at (schedule:join-list $links) before $i)
      (((some $proof) (schedule:check-link $links $sort $x $y $proof $profile))
       (none (if (gslt:alpha-eq $x $y) (Ok)
                 (if (== $i finish)
-                    (gslt:refused "the last phase misses the mapped finish" ($x $y))
-                    (gslt:refused "a phase starts outside its scheduled boundary" ($i $sort $x $sort $y))))))))
+                    (gslt:invalid "the last phase misses the mapped finish" ($x $y))
+                    (gslt:invalid "a phase starts outside its scheduled boundary" ($i $sort $x $sort $y))))))))
 
 ; The start and finish of each recursive call are prescribed by the
 ; boundary action. A well-formed outer path alone cannot ensure this.
@@ -531,7 +531,7 @@
    (if (gslt:same $s $sort)
        (case (schedule:bridge $links $profile $i $sort $current $x)
          (((Ok) (schedule:connect $links $profile $sort $y $end $more)) ($bad $bad)))
-       (gslt:refused "a phase starts outside its scheduled boundary" ($i $sort $current $s $x))))
+       (gslt:invalid "a phase starts outside its scheduled boundary" ($i $sort $current $s $x))))
 
 (= (schedule:connect-node (Check $boundary $_ $_2 $_3 $_4 $_5 $profile $links $_6)
      $arity $s $start $end $panels)
@@ -554,7 +554,7 @@
          ((none (schedule:copies $i $js $ps (some $p)))
           ((some $first)
            (if (gslt:alpha-eq $first $p) (schedule:copies $i $js $ps $found)
-               (gslt:refused "copies of one port disagree in a phase" $i)))))
+               (gslt:invalid "copies of one port disagree in a phase" $i)))))
        (schedule:copies $i $js $ps $found)))
 (= (schedule:at-slot $i (Panel $n $transfer $slots $ps $_ $_2 $_3 $_4))
    (case (schedule:copies $i $slots $ps none)
@@ -562,7 +562,7 @@
 
 (= (schedule:slot (Premises $check $label $proofs $panels) $i)
    (case (schedule:map schedule:at-slot $i $panels)
-     (((Ok LNil) (gslt:refused "no phase carries this premise" ($label $i)))
+     (((Ok LNil) (gslt:invalid "no phase carries this premise" ($label $i)))
       ((Ok $uses)
        (let (some $source) (gslt:nth $proofs $i)
          (case (schedule:visit (schedule:below $check $i) $source $uses)
@@ -589,7 +589,7 @@
              (schedule:node-ports $check $receiver $boundary $profile $s $a $b $label $at
                $proofs $images $position $index $arity)
              (TransportPending schedule-source-arity $label))))
-      (none (gslt:refused "missing source rule" $label)))))
+      (none (gslt:invalid "missing source rule" $label)))))
 
 (= (schedule:node-ports $check $receiver $boundary $profile $s $a $b $label $at
       $proofs $images $position $index $arity)
@@ -625,11 +625,11 @@
                         ($positions (gslt:citations-in $new $all $old))
                         ($proofs (gslt:select-ports $positions $members)))
                    (Ok (Numbered $proofs (some $positions))))
-                 (gslt:refused "the quantified carrier lost a member" $carrier)))
+                 (gslt:invalid "the quantified carrier lost a member" $carrier)))
             ($bad $bad)))
          (if (== $arity (gslt:length $members))
              (Ok (Numbered $members none))
-             (gslt:refused "the ordered group changed its length" $carrier)))))
+             (gslt:invalid "the ordered group changed its length" $carrier)))))
 
 (= (schedule:group (Group $carrier $arity $profile)
      (At $n (Transfer $map $layout $images) $received))
@@ -641,9 +641,9 @@
                  (case (schedule:group-order $map $carrier $arity $members $profile)
                    (((Ok $numbered) (Ok (At $n (Transfer $map $layout $images) $numbered)))
                     ($bad $bad)))
-                 (gslt:refused "the quantified carrier changed its ordered members" ($n $value))))
+                 (gslt:invalid "the quantified carrier changed its ordered members" ($n $value))))
             ($bad $bad))))
-       (gslt:refused "a quantified premise lost its group" $n)))
+       (gslt:invalid "a quantified premise lost its group" $n)))
 
 (= (schedule:group-positions LNil) LNil)
 (= (schedule:group-positions (LCons (At $n $_ (Numbered $_2 $positions)) $more))
@@ -684,7 +684,7 @@
 (= (schedule:listed $count (At $n $transfer $received))
    (let $proofs (if (gslt:map-section premises $received) (gslt:receipt-fields premises $received) LNil)
      (if (== (gslt:length $proofs) $count) (Ok (At $n $transfer (Numbered $proofs none)))
-         (gslt:refused "a member of a quantified premise lost a proof" $n))))
+         (gslt:invalid "a member of a quantified premise lost a proof" $n))))
 (= (schedule:several $check $proofs $images)
    (let $n (gslt:length $proofs)
      (case (Pair (schedule:child-links $check $n) (schedule:map schedule:listed $n $images))
@@ -708,8 +708,8 @@
        (if (and (== (gslt:stage-sort $map $source) $sorts) (gslt:alpha-eq $expected $sorts))
            (case (gslt:strip-equation-lambdas $body (gslt:length (gslt:receipt-fields sorts $sorts)))
              (((Ok $inner) (Ok (At $n (Transfer $map $layout $images) $inner))) ($bad $bad)))
-           (gslt:refused "the receiving opening has other domains" ($n $sorts))))
-      ($_ (gslt:refused "an image lost the scope of its caller" $n)))))
+           (gslt:invalid "the receiving opening has other domains" ($n $sorts))))
+      ($_ (gslt:invalid "an image lost the scope of its caller" $n)))))
 
 (= (schedule:scoped $check $sorts $body $images)
    (case (gslt:strip-equation-lambdas $body (gslt:length (gslt:receipt-fields sorts $sorts)))
@@ -737,7 +737,7 @@
          (((LCons $name (LCons $types $rows))
            (if (gslt:alpha-eq ($key $sorts) ($name $types))
                (case (schedule:positions $tuple 0 $rows)
-                 ((LNil (gslt:refused "the cited tuple has no provider occurrence" ($key $tuple)))
+                 ((LNil (gslt:invalid "the cited tuple has no provider occurrence" ($key $tuple)))
                   ($indices (Ok $indices))))
                (schedule:lookup $key $sorts $tuple $more)))
           ($_ (schedule:lookup $key $sorts $tuple $more))))
@@ -801,7 +801,7 @@
        (if (schedule:same-keys $old $new)
            (Ok (reply $n $claim $rows
                  (dependencies (schedule:tuple source-reads $reads) (schedule:tuple target-reads $uses))))
-           (gslt:refused "a nested provider changed the number of matching replies" ($n $old $new)))
+           (gslt:invalid "a nested provider changed the number of matching replies" ($n $old $new)))
        (TransportPending query-dependencies ($n $left $right))))
 
 (= (schedule:with-reads native $source $claim $before $after $map $profile $n $rows)
@@ -829,11 +829,11 @@
                    (if (== (gslt:length $old) (gslt:length $positions))
                        (schedule:with-reads $view $source $claim $before $tables $map $profile $n
                          (schedule:row-record $view $positions))
-                       (gslt:refused "the provider changed the number of matching replies"
+                       (gslt:invalid "the provider changed the number of matching replies"
                          ($n $fact (schedule:row-record $view $old) (schedule:row-record $view $positions)))))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "a receiving fact or its conversion lost the selected reply" ($n $wanted $claim))))
+           (gslt:invalid "a receiving fact or its conversion lost the selected reply" ($n $wanted $claim))))
       ($bad $bad))))
 
 (= (schedule:query $view $before $after $source $images $profile)
@@ -877,15 +877,15 @@
              (((Ok $wanted)
                (if (and (== $position $expected) (gslt:alpha-eq $carrier $wanted))
                    (Ok (reply $n $claim))
-                   (gslt:refused "the selected collection occurrence changed"
+                   (gslt:invalid "the selected collection occurrence changed"
                      ($n (member-at $wanted $expected) $claim))))
               ($bad $bad))))
           ($bad $bad))))
-      ($_3 (gslt:refused "a collection premise needs its selected occurrence" ($n $claim))))))
+      ($_3 (gslt:invalid "a collection premise needs its selected occurrence" ($n $claim))))))
 
 (= (schedule:same $source (At $n $_ $target))
    (if (== $source $target) (Ok $n)
-       (gslt:refused "a receiving guard differs from the source guard" ($n $target))))
+       (gslt:invalid "a receiving guard differs from the source guard" ($n $target))))
 
 (= (schedule:visit $check $claim $images)
    (let (Check $_ $_2 $_3 $view $before $after $profile $links $permissions) $check
@@ -895,8 +895,8 @@
                     (or (or (== $claim (fresh-proof)) (gslt:map-section member-at $claim))
                         (or (gslt:map-section fact $claim) (gslt:map-section presented-fact $claim))))
                 (if (== $permissions LNil)
-                    (gslt:refused "a guard has no child cut" $claim)
-                    (gslt:refused "a guard has no context route" $claim))
+                    (gslt:invalid "a guard has no child cut" $claim)
+                    (gslt:invalid "a guard has no context route" $claim))
                 (schedule:non-scope $check $claim $images $view $before $after $profile)))))))
 
 (= (schedule:non-scope $check $claim $images $view $before $after $profile)
@@ -952,15 +952,15 @@
 ; then inspect each supplied step against its source-relative layout.
 ; No target instance is synthesized in this direction.
 (= (schedule:jobs LNil LNil) (Ok LNil))
-(= (schedule:jobs LNil (LCons $_ $_2)) (gslt:refused "a path has more steps than phases" ()))
-(= (schedule:jobs (LCons $_ $_2) LNil) (gslt:refused "a path omits a scheduled step" ()))
+(= (schedule:jobs LNil (LCons $_ $_2)) (gslt:invalid "a path has more steps than phases" ()))
+(= (schedule:jobs (LCons $_ $_2) LNil) (gslt:invalid "a path omits a scheduled step" ()))
 (= (schedule:jobs (LCons (Proper $phase) $phases) (LCons $step $steps))
    (case (schedule:jobs $phases $steps)
      (((Ok $rest) (Ok (LCons (Job $phase (some $step)) $rest))) ($bad $bad))))
 (= (schedule:jobs (LCons (Equality $bridge) $phases) (LCons $step $steps))
    (if (gslt:alpha-eq $step $bridge)
        (schedule:jobs $phases $steps)
-       (gslt:refused "the submitted path cites another equality" ($bridge $step))))
+       (gslt:invalid "the submitted path cites another equality" ($bridge $step))))
 
 (= (schedule:produce LNil) LNil)
 (= (schedule:produce (LCons $phase $more)) (LCons (Job $phase none) (schedule:produce $more)))
@@ -976,15 +976,15 @@
                  (schedule:jobs (schedule:interleave $rows $phases 0) (gslt:receipt-fields witness $witness))
                  (TransportPending schedule-segments $witness)))
             ($bad $bad)))))
-      ($_2 (gslt:refused "expected a schedule record and a receiving path" $request)))))
+      ($_2 (gslt:invalid "expected a schedule record and a receiving path" $request)))))
 
 (= (schedule:verdict produce $origin $path) (Scheduled $origin $path))
 (= (schedule:verdict (verify (Scheduled $given (prove $s $a ~>* $b $_))) $origin (prove $sort $x ~>* $y $_2))
    (if (gslt:alpha-eq ($s $a $b) ($sort $x $y))
        (if (gslt:alpha-eq $given $origin)
            (schedule-checked)
-           (gslt:refused "the supplied origins do not follow the schedule" $origin))
-       (gslt:refused "the path does not have the declared exterior" ($x $y))))
+           (gslt:invalid "the supplied origins do not follow the schedule" $origin))
+       (gslt:invalid "the path does not have the declared exterior" ($x $y))))
 
 ; The specializations come from one checked source proof. The final
 ; native replay uses the original receiver, with its provider tables.
@@ -1008,7 +1008,7 @@
 
 (= (schedule:run $env $before $boundary $view $claim (LCons $initial $rest) $request)
    (if (gslt:map-section permissions $initial)
-       (if (== $rest LNil) (gslt:refused "a schedule needs at least one phase" $initial)
+       (if (== $rest LNil) (gslt:invalid "a schedule needs at least one phase" $initial)
            (schedule:with-joins $env $before $boundary $view $claim $rest $request
              (gslt:receipt-fields permissions $initial)))
        (schedule:with-joins $env $before $boundary $view $claim (LCons $initial $rest) $request LNil)))

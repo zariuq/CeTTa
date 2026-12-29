@@ -4353,7 +4353,7 @@ static bool rho_runtime_profile_supported(const RhoRuntimeProfile *profile) {
     }
     if (profile->scheduler_policy != RUN_SCHEDULE_CANONICAL &&
         profile->scheduler_policy != RUN_SCHEDULE_ROTATING) {
-        rho_validation_set("rho scheduler policy is not implemented");
+        rho_validation_set("invalid rho scheduler policy");
         return false;
     }
     return true;
@@ -10384,7 +10384,7 @@ static bool rho_machine_select_successor(RhoMachine *machine,
     case RUN_SCHEDULE_COUNT:
         break;
     }
-    rho_validation_set("rho scheduler policy is not implemented");
+    rho_validation_set("invalid rho scheduler policy");
     return false;
 }
 

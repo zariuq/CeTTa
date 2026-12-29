@@ -43,7 +43,7 @@
               "{\"ie\":178,\"const\":{\"name\":57,\"us\":[]}}"
               "{\"in\":58,\"str\":{\"pre\":0,\"str\":\"candidate\"}}" $bad)))
           ($_begin (search:source $lines))
-          ((Refused 10 $bad) (check:verdict $lines (Watched (Found false (Search 1 100000)))))
+          ((Invalid 10 $bad) (check:verdict $lines (Watched (Found false (Search 1 100000)))))
           (true (get-state &same)) (true (get-state &apart-seen))
           ((Value "def" (Constant $c () $_t) $_v ()) (get-state &kernel:asked)))
      (kernel:do Fresh $c)))

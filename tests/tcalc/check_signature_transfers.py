@@ -99,7 +99,7 @@ def constructor_transfers(binary, work):
     ok, wrong, moved = evaluate("constructor-replay",
         *(f"(op:check {entry})" for entry in (proof, alias, captured)))
     assert ok.startswith("(Ok (together "), ok
-    assert wrong.startswith("(gslt:refused ") and moved.startswith("(gslt:refused "), (wrong, moved)
+    assert wrong.startswith("(gslt:invalid ") and moved.startswith("(gslt:invalid "), (wrong, moved)
     print("Literal operators remain distinct through a scoped call and its replay.")
 
 def signature_transfers(binary, work):
@@ -145,7 +145,7 @@ def signature_transfers(binary, work):
     agree, wrong = evaluate("signature-routes",
         "(sig:compare (sig:again))", "(sig:compare (sig:captured))")
     assert agree.startswith("(Ok (same-syntax-action (composite "), agree
-    assert wrong.startswith('(gslt:refused "the maps have different actions'), wrong
+    assert wrong.startswith('(gslt:invalid "the maps have different actions'), wrong
     [late] = evaluate("signature-outcome", "(sig:inspect (sig:whole) (sig:batch))")
     assert late.startswith("(found ") and late.count("(at-probe ") == 2, late
     assert '("Scope" (lam ("Keep" ("Wrap" ("Scope" (w. ^1))) ^0)))' in late, late
@@ -161,5 +161,5 @@ def signature_transfers(binary, work):
     assert seen.startswith("(Ok (together ") and different.startswith("(Ok (together "), (seen, different)
     assert alpha_ok.startswith("(Ok (together "), alpha_ok
     assert '(rewrite "Here"' in seen and '(rewrite "Again"' in different, (seen, different)
-    assert invalid.startswith("(gslt:refused ") and lost.startswith("(gslt:refused "), (invalid, lost)
+    assert invalid.startswith("(gslt:invalid ") and lost.startswith("(gslt:invalid "), (invalid, lost)
     print("Interpretations commute on declared syntax, preserve binding and distinguish two proof origins.")

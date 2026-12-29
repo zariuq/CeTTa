@@ -49,7 +49,7 @@
           ($release (case $version
                       (("3.2.0" Lean438)
                        ("3.1.0" (statement:builds (statement:metadata "lean" $pairs) Unset))
-                       ($_ (statement:refuse ExportVersion)))))
+                       ($_ (statement:stop ExportVersion)))))
           ($_release (change-state! &statement:release $release)))
      true))
 (= (statement:builds $builds $edition)
@@ -76,12 +76,12 @@
        Lean436))
 (= (statement:release-tag $s $tags $release)
    (case (str:split ", commit " $s)
-     (((cons $tag ()) (if (is-member $tag $tags) $release (statement:refuse ExportVersion)))
+     (((cons $tag ()) (if (is-member $tag $tags) $release (statement:stop ExportVersion)))
       ((cons $tag (cons $id ()))
        (if (and (is-member $tag $tags)
                 (and (== (str:byte-length $id) 40) (str:is-all-in xdigit $id)))
-           $release (statement:refuse ExportVersion)))
-      ($_ (statement:refuse ExportVersion)))))
+           $release (statement:stop ExportVersion)))
+      ($_ (statement:stop ExportVersion)))))
 (= (statement:edition-of-types $types)
    (case $types
      (((cons (NewType $_c $_t $_ps $_u $_all $_cs $_flags $structure $_counts) $more)
@@ -92,7 +92,7 @@
               (true (statement:hold (== $explicit (== (get-state &statement:release) Lean438))
                       MissingFeatures)))
          (statement:consistent-types $more $explicit)))
-      ($_ (statement:refuse EmptyBlock)))))
+      ($_ (statement:stop EmptyBlock)))))
 ; The first declaration locks in the release. Only 4.36 inspects
 ; proofs by default. This is a strategy hint and supplies no evidence.
 (= (statement:select-edition $declaration)
@@ -131,7 +131,7 @@
 ; A name is meant by the number that it has where it stands first in the file.
 ;
 ; A function that does not apply has no answer. If something in a file has none, then the file
-; is refused at that line.
+; is invalid at that line.
 (= (statement:start $to)
    (let* (($_names (statement:forget-names)) ($_constants (statement:forget-constants))
           ($_slots (statement:forget-slots))
@@ -203,16 +203,16 @@
 (= (statement:without-answer $question)
    (case $question (((Admitted $_scheme) (NotAdmitted)) ($_ (empty)))))
 
-; What a file has to keep. If it does not, then WHY is the reason for which it is refused.
-(= (statement:hold $condition $why) (if $condition true (statement:refuse $why)))
-(= (statement:refuse $why)
+; What a file has to keep. If it does not, then WHY is the reason for which it is invalid.
+(= (statement:hold $condition $why) (if $condition true (statement:stop $why)))
+(= (statement:stop $why)
    (let $_why (change-state! &statement:why $why) (empty)))
 
 ; ---- The records. A line is one object, and a record has the fields of its form, each of them
 ; once and no others. They are read in the order of the alphabet. A record names only what
 ; stands before it.
 ; What gives the value of a line: json:parse, or another function of the line with the same values.
-; Where the line has no value, this function has no answer, and it can say why (statement:refuse).
+; Where the line has no value, this function has no answer, and it can say why (statement:stop).
 !(bind! &statement:reads (new-state json:parse))
 (= (statement:json $line)
    (let $reads (get-state &statement:reads)
@@ -420,7 +420,7 @@
        (statement:with-value "Proved" $all $c $ps $t $v none true $names $terms))
       (("opaque" ((JsonPair "all" $all) (JsonPair "levelParams" $ps)
                   (JsonPair "name" $c) (JsonPair "type" $t) (JsonPair "value" $v)))
-       (if (== (get-state &statement:release) Lean438) (statement:refuse MissingSafety)
+       (if (== (get-state &statement:release) Lean438) (statement:stop MissingSafety)
            (statement:with-value "Hidden" $all $c $ps $t $v none true $names $terms)))
       (("opaque" ((JsonPair "all" $all) (JsonPair "isUnsafe" $unsafe)
                   (JsonPair "levelParams" $ps) (JsonPair "name" $c) (JsonPair "type" $t)
@@ -566,7 +566,7 @@
 ; The name with some parts below the name P, or none if the file does not have it.
 (= (statement:called $p $parts)
    (let $n (statement:named $p $parts)
-     (if (== $n none) (statement:refuse (NoName $parts)) $n)))
+     (if (== $n none) (statement:stop (NoName $parts)) $n)))
 (= (statement:named $p $parts)
    (case $parts
      ((() $p)
@@ -598,7 +598,7 @@
 ; So the entries of a group are made when its declaration is read, and then follows what it
 ; states.
 ;   (Stated N)               all N declarations of the file are stated
-;   (Refused N LINE WHY)     N declarations were stated, and LINE is refused
+;   (Invalid N LINE WHY)     N declarations were stated, and LINE is invalid
 ;   (Unread PATH WHY)        the file cannot be read to its end, and so nothing is said about it.
 ;                            WHY is (Unfinished LINE) if it ends within this line, (TooLong LINE)
 ;                            for a line with more bytes than &statement:longest, or a text of the
@@ -613,9 +613,9 @@
 (= (statement:source $source $to)
    (let* (($_foreseen (statement:forget-foreseen)) ($verdict (statement:verdict $source $to)))
      (case $verdict
-       (((Refused $_n $_line (Before $_c)) (statement:second-verdict $source $to))
-        ((Refused $_n $_line NoNumbers) (statement:second-verdict $source $to))
-        ((Refused 0 1 ExportVersion) (statement:unknown-format $source $verdict))
+       (((Invalid $_n $_line (Before $_c)) (statement:second-verdict $source $to))
+        ((Invalid $_n $_line NoNumbers) (statement:second-verdict $source $to))
+        ((Invalid 0 1 ExportVersion) (statement:unknown-format $source $verdict))
         ($_ $verdict)))))
 ; An unknown version leaves the contents undecided. The envelope still has
 ; exactly one header. A later one cannot restart the file in another edition.
@@ -623,13 +623,13 @@
    (let* (($_first (change-state! &statement:line 0))
           ($end (collapse (catch (statement:each $source statement:envelope)))))
      (if (== (get-state &statement:why) RepeatedHeader)
-         (Refused 0 (get-state &statement:line) RepeatedHeader)
+         (Invalid 0 (get-state &statement:line) RepeatedHeader)
          (case $end (((cons (Unread $path $why) ()) (Unread $path $why)) ($_ $verdict))))))
 (= (statement:envelope $text)
    (let* (($n (+ 1 (get-state &statement:line))) ($_line (change-state! &statement:line $n)))
      (if (== $n 1) true
          (case (collapse (statement:json $text))
-           (((cons (JsonObject ((JsonPair "meta" $_fields))) ()) (statement:refuse RepeatedHeader))
+           (((cons (JsonObject ((JsonPair "meta" $_fields))) ()) (statement:stop RepeatedHeader))
             ($_ true))))))
 (= (statement:second-verdict $source $to)
    (case (statement:foresee $source)
@@ -640,7 +640,7 @@
       ((cons (Unread $path $why) ()) (Unread $path $why))
       ($_ (let* (($n (get-state &statement:stated)) ($line (get-state &statement:line))
                  ($why (get-state &statement:why)))
-            (Refused $n $line $why))))))
+            (Invalid $n $line $why))))))
 (= (statement:whole $source $to)
    (let* (($_start (statement:start $to)) ($end (statement:each $source statement:line)))
      (if (== $end done) (statement:rest) $end)))
@@ -655,7 +655,7 @@
 ; DO has one answer for each of the lines, one after the other, and it is true. Then this is
 ; done, and without an answer if that is not so for a line. A second answer for a line has to end
 ; the reading, too: what is read does not go back with it, and so it would go on behind a line
-; that is refused. The last line of a file is whole, or the file was cut off within it.
+; that is invalid. The last line of a file is whole, or the file was cut off within it.
 (= (statement:each $source $do)
    (case $source
      (((Lines $lines) (statement:each-given $do $lines))
@@ -680,7 +680,7 @@
    (let $line (+ (get-state &statement:line) 1) (Unread $path ($what $line))))
 
 ; What the types, their constructors and their recursors are in the whole file. If a line is
-; wrong, then it is refused when the file is read again.
+; wrong, then it is invalid when the file is read again.
 (= (statement:foresee $source)
    (let* (($_start (statement:start Nobody))
           ($looked (collapse (catch (statement:each $source statement:look-at)))))
@@ -726,7 +726,7 @@
           (($names $levels $terms) (get-state &statement:read))
           ($record (statement:record $text $names $levels $terms)))
      (if (== $line 1)
-         (case $record (((Header $fields) (statement:header $fields)) ($_ (statement:refuse Header))))
+         (case $record (((Header $fields) (statement:header $fields)) ($_ (statement:stop Header))))
          (statement:take-in $record $names $levels $terms))))
 (= (statement:take-in $record $names $levels $terms)
    (case $record
@@ -739,10 +739,10 @@
       ((Name $names $p $x)
        (let* (($_kept (statement:keep-name $names $p $x)) ($next (+ $names 1)))
          (statement:have-read $next $levels $terms)))
-      ((Term $_n $_e) (statement:refuse Number))
-      ((Level $_n $_l) (statement:refuse Number))
-      ((Name $_n $_p $_x) (statement:refuse Number))
-      ((Header $_fields) (statement:refuse Header))
+      ((Term $_n $_e) (statement:stop Number))
+      ((Level $_n $_l) (statement:stop Number))
+      ((Name $_n $_p $_x) (statement:stop Number))
+      ((Header $_fields) (statement:stop Header))
       ($declaration
        (let* (($_format (statement:select-edition $declaration))
               ($_said (statement:group $declaration $names $levels $terms))
@@ -811,7 +811,7 @@
 (= (statement:take-parts $p $x)
    (case (collapse (match &statement:names (Taken $p $x) true))
      ((() (add-atom &statement:names (Taken $p $x)))
-      ($_ (statement:refuse (Twice $p $x))))))
+      ($_ (statement:stop (Twice $p $x))))))
 ; What a constant is has to be known before an entry mentions it. One that is not declared yet
 ; is taken for what a definition is. One that is marked unsafe or partial is only Aside.
 (= (statement:stands $c $what)
@@ -823,7 +823,7 @@
        (let* ((true (statement:hold (statement:among $what (Itself Aside)) (Before $c)))
               ($_unknown (remove-atom &statement:constants (Stands $c Unknown))))
          (add-atom &statement:constants (Stands $c $what))))
-      ($_ (statement:refuse (Declared $c))))))
+      ($_ (statement:stop (Declared $c))))))
 (= (statement:foreseen $c $what)
    (case (collapse (match &statement:constants (Foreseen $c $before) $before))
      ((() true) ((cons $before ()) (== $before $what)))))
@@ -878,7 +878,7 @@
 (= (statement:grounded $m)
    (if (get-state &statement:some-wait)
        (case (collapse (statement:awaited made $m))
-         ((() true) ((cons $c $_more) (statement:refuse (Undeclared $c)))))
+         ((() true) ((cons $c $_more) (statement:stop (Undeclared $c)))))
        true))
 
 ; ---- Entries. An entry of the file is a form of the calculus whose parts are other entries.
@@ -1058,7 +1058,7 @@
      (((cons $c ()) $c)
       (()
        (case (collapse (match &statement:constants (Foreseen Numbers $c) $c))
-         (((cons $c ()) (statement:unpublished $c)) ($_ (statement:refuse NoNumbers))))))))
+         (((cons $c ()) (statement:unpublished $c)) ($_ (statement:stop NoNumbers))))))))
 (= (statement:bits $codes $links)
    (case $codes
      ((() (reverse $links))
@@ -1179,7 +1179,7 @@
          (let* ((($c $t) (match &statement:constants (Constructor $d $k 0 $c $t $_n) ($c $t)))
                 ($type (statement:known ($text) ())) ($head (statement:head $c () written)))
            (Only $type (app "@tuple" "Const" $head) $t)))
-        ($_ (statement:refuse (NotOneConstructor $text)))))))
+        ($_ (statement:stop (NotOneConstructor $text)))))))
 
 ; ---- What is stated. A declaration says for all levels what the entry M is.
 (= (statement:publish $c $m)
@@ -1330,7 +1330,7 @@
    (case $xs
      ((() true)
       ((cons $x $more)
-       (if (statement:among $x $more) (statement:refuse (LevelTwice $x))
+       (if (statement:among $x $more) (statement:stop (LevelTwice $x))
            (statement:distinct $more))))))
 (= (statement:among $x $ys)
    (case $ys
@@ -1642,7 +1642,7 @@
          ((cons $m $ms) $left))))))
 (= (statement:picked $c $members)
    (case $members
-     ((() (statement:refuse (NoMember $c)))
+     ((() (statement:stop (NoMember $c)))
       ((cons $m $more)
        (let (cons $_form (cons $d $_rest)) $m
          (if (== $c $d) ($m $more)
@@ -1694,7 +1694,7 @@
            (+ (size-atom $all) (- $n 1))))))
 (= (statement:place-among $p $all $k $c)
    (case $all
-     ((() (statement:refuse (NoRecursor $c)))
+     ((() (statement:stop (NoRecursor $c)))
       ((cons $t $more)
        (if (== $p $t) $k (let $next (+ $k 1) (statement:place-among $p $more $next $c)))))))
 (= (statement:recursor-number $x $c)
@@ -1704,7 +1704,7 @@
               ($n (str:string->number $digits)) ($again (statement:recursor-part $n))
               (true (statement:hold (and (< 0 $n) (== $x $again)) (NoRecursor $c))))
          $n)
-       (statement:refuse (NoRecursor $c))))
+       (statement:stop (NoRecursor $c))))
 (= (statement:recursor-part $n)
    (let $digits (str:number->string $n) (str:concat "rec_" $digits)))
 
@@ -1975,7 +1975,7 @@
          (((cons $own $others)
            (let* ((true (statement:agree Levels $c $others $ps)) ($u (statement:free-level $ps 0)))
              (statement:agree Level $c (statement:parts $own) (0 $u))))
-          ($_ (statement:refuse (Levels $c $qs)))))
+          ($_ (statement:stop (Levels $c $qs)))))
        (statement:agree Levels $c $qs $ps)))
 (= (statement:free-level $ps $i)
    (let $u (if (== $i 0) "u" (statement:level-part $i))
@@ -2146,7 +2146,7 @@
 ; The type of the first variable and what stands under it.
 (= (statement:product $t)
    (case (statement:term-at $t)
-     (((Product $_x $_kind $a $b) ($a $b)) ($_ (statement:refuse (TooFewParameters $t))))))
+     (((Product $_x $_kind $a $b) ($a $b)) ($_ (statement:stop (TooFewParameters $t))))))
 (= (statement:behind $t $np)
    (if (== $np 0) $t
        (let* ((($_a $b) (statement:product $t)) ($left (- $np 1))) (statement:behind $b $left))))
@@ -2170,7 +2170,7 @@
 (= (statement:computed-arity $c $question $links)
    (case (statement:asked $question $links)
      (((cons (Arity $type $n $l) ()) (Arity $type $n $l))
-      ($_ (statement:refuse (HiddenUniverse $c))))))
+      ($_ (statement:stop (HiddenUniverse $c))))))
 (= (statement:arity $t $n)
    (case (statement:term-at $t)
      (((Product $_x $_kind $_a $b) (let $next (+ $n 1) (statement:arity $b $next)))
@@ -2237,7 +2237,7 @@
 (= (statement:computed-fields $c $m $front)
    (case (statement:asked (Fields (of made $m)) $front)
      (((cons (Type $type) ()) $type)
-      ($_ (statement:refuse (HiddenField $c))))))
+      ($_ (statement:stop (HiddenField $c))))))
 
 ; ---- A term of the file as it stands in the text. The term N is under D binders of its own,
 ; and SCOPE says what the other variables are:
@@ -2336,10 +2336,10 @@
    (case $scope
      (((Front $m)
        (let $i (- $m (+ $j 1))
-         (if (< $i 0) (statement:refuse LooseVariable) ((Parameter $i) $args true))))
+         (if (< $i 0) (statement:stop LooseVariable) ((Parameter $i) $args true))))
       ((Nested $g $m)
        (let $i (- $m (+ $j 1))
-         (if (< $i 0) (statement:refuse LooseVariable)
+         (if (< $i 0) (statement:stop LooseVariable)
              (let (At $n $d $s) (match &statement:text (Argument $g $i $at) $at)
                (statement:spine $n $d $s $args true))))))))
 
@@ -2428,7 +2428,7 @@
 (= (statement:split $args $n $c)
    (if (== $n 0) (() $args)
        (case $args
-         ((() (statement:refuse (OtherParameters $c)))
+         ((() (statement:stop (OtherParameters $c)))
           ((cons $a $more)
            (let* (($left (- $n 1)) (($first $rest) (statement:split $more $left $c)))
              ((cons $a $first) $rest)))))))
@@ -2502,7 +2502,7 @@
       (((cons $p $more) (cons $l $others))
        (let $_kept (add-atom &statement:text (Universe $g $p $l))
          (statement:keep-levels $g $more $others)))
-      ($_ (statement:refuse (OtherLevels $ls))))))
+      ($_ (statement:stop (OtherLevels $ls))))))
 
 ; ---- Levels in the text. In the constructors of nested types there are levels for the level
 ; parameters, and what this gives is simplified as Lean's kernel does it: nested types are the
@@ -2547,7 +2547,7 @@
          (case $scope
            (((Nested $g $_np)
              (case (collapse (match &statement:text (Universe $g $p $m) $m))
-               (((cons $m ()) (LevelMade $m true)) ($_ (statement:refuse (UnknownLevel $p))))))
+               (((cons $m ()) (LevelMade $m true)) ($_ (statement:stop (UnknownLevel $p))))))
             ($_ (let $m (statement:level-entry (Param $p)) (LevelMade $m false))))))))))
 (= (statement:level-entry $e)
    (case (collapse (match &statement:made (Form $e $m) $m))

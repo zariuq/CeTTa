@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify generic space-program recognition, derivation, execution, and refusals."""
+"""Verify generic space-program recognition, derivation, execution, and shape mismatches."""
 import argparse
 from collections import Counter
 import json
@@ -1028,8 +1028,8 @@ def compile_module(binary, lang, mode, module_path, out_path, terms=()):
    (((SpaceCompiled $shape $rules $text)
      (let $_w (fs:write {json.dumps(str(out_path))} $text)
        (fs:write {json.dumps(str(status_file))} "OK")))
-    ((SpaceRefused $code $detail $msg)
-     (fs:write {json.dumps(str(status_file))} (repr (SpaceRefused $code $detail $msg))))))
+    ((SpaceShapeMismatch $code $detail $msg)
+     (fs:write {json.dumps(str(status_file))} (repr (SpaceShapeMismatch $code $detail $msg))))))
 """
     run_seq([str(binary), "--lang", lang, "-e", script])
     assert status_file.exists(), f"Space-program compiler returned empty for {module_path} ({lang})"
@@ -1387,20 +1387,20 @@ def check_guard_boundary(binary, work):
     # judgment spelling alone must not authorize this optimization.
     script.append(f'''!(let (gslt:language $lang) (gslt:read-module-theory {json.dumps(str(module))} "")
         (case (space-program:compile-language reflective $lang)
-          (((SpaceRefused $code $detail $reason) (println! (refused "NoEvidence" $code)))
+          (((SpaceShapeMismatch $code $detail $reason) (println! (outside "NoEvidence" $code)))
            ($other (println! (unexpected "NoEvidence" $other))))))''')
-    expected = ['(refused "NoEvidence" notMembership)']
+    expected = ['(outside "NoEvidence" notMembership)']
     for name, body, code in variants:
         path = work / f"guard-{name}.module"
         path.write_text(body, encoding="utf-8")
         script.append(f'''!(case (space-program:compile-theory reflective {json.dumps(str(path))} "")
-           (((SpaceRefused $code $detail $reason) (println! (refused "{name}" $code)))
+           (((SpaceShapeMismatch $code $detail $reason) (println! (outside "{name}" $code)))
             ($other (println! (unexpected "{name}" $other)))))''')
-        expected.append(f'(refused "{name}" {code})')
+        expected.append(f'(outside "{name}" {code})')
     for lang in ("petta", "he"):
         log = run_seq([str(binary), "--lang", lang, "-e", "\n".join(script)])
-        assert [line for line in log.splitlines() if line.startswith("(refused ")] == expected, (lang, log)
-    print(f"[PASS] separate guards, pre-take observation and {len(expected)} structural refusals")
+        assert [line for line in log.splitlines() if line.startswith("(outside ")] == expected, (lang, log)
+    print(f"[PASS] separate guards, pre-take observation and {len(expected)} shape mismatches")
 
 
 def check_rho(binary, work):
@@ -1632,7 +1632,7 @@ def check_single_member_and_quoted_par(binary, work):
     print("[PASS] single-member rewrite and quoted-bag RHS regressions")
 
 
-def check_refusals(binary, work):
+def check_reaction_shapes(binary, work):
     cases = [
         ("CCS_with_choice_no_nu", CCS_WITH_SUM_NO_NU, "matchedInside", '("React" "CSum")'),
         ("CCS_corpus", None, "matchedInside", '("React" "CSum")'),
@@ -1649,12 +1649,12 @@ def check_refusals(binary, work):
         ("JudgmentsOnly", JUDGMENTS_ONLY_MODULE, "noReactions", "none"),
         ("ClosedInsideOpen", None, "noReactions", "none"),
         ("GuardedSpace", GUARDED_REACTION_MODULE, "notReaction", '"GuardedReact"'),
-        ("AuxCommEq", AUX_COMM_EQ_MODULE, "unsupportedEquation", '"CommPair"'),
+        ("AuxCommEq", AUX_COMM_EQ_MODULE, "generalEquation", '"CommPair"'),
         ("RestInTake", REST_IN_TAKE_MODULE, "readsRest", '("LeakRest" "rest")'),
         ("ReverseRetractionBare", REVERSE_RETRACTION_BARE_MODULE, "takesUnknown", '("DropAny" "p")'),
-        ("SameSortAuxRetraction", SAME_SORT_AUX_RETRACTION_MODULE, "unsupportedEquation", '"EncDec"'),
+        ("SameSortAuxRetraction", SAME_SORT_AUX_RETRACTION_MODULE, "generalEquation", '"EncDec"'),
         ("LhsTwinDrop", LHS_TWIN_DROP_MODULE, "notPrincipal", '("QuoteDrop" "TakeDrop")'),
-        ("TwoTwinsSameSort", TWO_TWINS_SAME_SORT_MODULE, "unsupportedEquation", '"QuoteDrop2"'),
+        ("TwoTwinsSameSort", TWO_TWINS_SAME_SORT_MODULE, "generalEquation", '"QuoteDrop2"'),
         ("CrossScopeBinder", CROSS_SCOPE_BINDER_MODULE, "notReaction", '"p"'),
         ("HomogPlusFlat", HOMOG_PLUS_FLAT_MODULE, "nonCompositionCollection", '"TagBag"'),
         ("NonSpaceBagInMake", NON_SPACE_BAG_IN_MAKE_MODULE, "otherCollection", '"BoxBag"'),
@@ -1667,8 +1667,8 @@ def check_refusals(binary, work):
         ("S7bSubstEq", S7B_SUBST_EQUATION_MODULE, "composes", '"SubstEq"'),
         ("S8TaggedBag", S8_TWO_PARAM_TAGGED_BAG_MODULE, "nonCompositionCollection", '"TaggedBag"'),
         ("S10BareUnknown", S10_ZERO_HEAD_BARE_UNKNOWN_MODULE, "takesUnknown", '("DropAny" "p")'),
-        ("S11ExtraEmptyVarEq", S11_EXTRA_EMPTY_VAR_EQ_MODULE, "unsupportedEquation", '"QD"'),
-        ("S27TwinRevSideEmptyVar", S27_TWIN_REV_SIDE_EMPTY_VAR_MODULE, "unsupportedEquation", '"QD"'),
+        ("S11ExtraEmptyVarEq", S11_EXTRA_EMPTY_VAR_EQ_MODULE, "generalEquation", '"QD"'),
+        ("S27TwinRevSideEmptyVar", S27_TWIN_REV_SIDE_EMPTY_VAR_MODULE, "generalEquation", '"QD"'),
     ]
     for label, source, expected_code, expected_detail in cases:
         if label == "CCS_corpus":
@@ -1682,10 +1682,10 @@ def check_refusals(binary, work):
             mod_path.write_text(source, encoding="utf-8")
         out_path = work / f"{label}.tcalc"
         status = compile_module(binary, "petta", "reflective", mod_path, out_path)
-        assert not out_path.exists(), f"{label} should have been refused, not compiled"
-        prefix = f"(SpaceRefused {expected_code} {expected_detail} "
+        assert not out_path.exists(), f"{label} has no direct reaction image"
+        prefix = f"(SpaceShapeMismatch {expected_code} {expected_detail} "
         assert status.startswith(prefix), f"{label}: expected {prefix!r}..., got {status!r}"
-        print(f"[PASS] refused {label}: {status}")
+        print(f"[PASS] outside {label}: {status}")
 
 
 def check_reflective_await(binary, work):
@@ -1808,7 +1808,7 @@ def check_reflective_await(binary, work):
     assert compile_module(binary, "petta", "reflective-await", PETRI_MODULE, petri_a) == "OK"
     assert petri_a.read_text(encoding="utf-8") == EXPECTED_PETRI
 
-    # 5. Unary 0-key receiver must still refuse non-canonical bvar and bag-literal arguments.
+    # 5. Unary 0-key receiver must distinguish non-canonical bvar and bag-literal arguments.
     uw_mod = work / "UnaryWait.module"
     uw_mod.write_text(UNARY_WAIT_MODULE, encoding="utf-8")
     for bad_tag, bad_term in [
@@ -1817,9 +1817,9 @@ def check_reflective_await(binary, work):
     ]:
         bad_out = work / f"unary_wait_bad_{bad_tag}.tcalc"
         st = compile_module(binary, "petta", "reflective-await", uw_mod, bad_out, terms=[bad_term])
-        assert st.startswith('(SpaceRefused nonCanonicalCode "Wait" '), f"{bad_tag}: {st}"
+        assert st.startswith('(SpaceShapeMismatch nonCanonicalCode "Wait" '), f"{bad_tag}: {st}"
         assert not bad_out.exists()
-    print("[PASS] reflective-await exclusion controls (overlapping consumer, noncanonical maker, spawn template, flat bag, unary noncanonical refusal)")
+    print("[PASS] reflective-await exclusion controls (overlapping consumer, noncanonical maker, spawn template, flat bag, unary noncanonical input)")
 
 
 def main():
@@ -1842,7 +1842,7 @@ def main():
     check_ccs_prefix(binary, work)
     check_single_member_and_quoted_par(binary, work)
     check_reflective_await(binary, work)
-    check_refusals(binary, work)
+    check_reaction_shapes(binary, work)
     print("ALL SPACE-PROGRAM CHECKS PASSED!")
 
 

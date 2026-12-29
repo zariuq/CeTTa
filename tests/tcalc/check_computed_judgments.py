@@ -205,7 +205,7 @@ def main():
     ]))
     output = run(binary, driver).splitlines()
     assert output[1:3] == ['(compiled "AnswersLF" 35 0)', '(compiled "AnswersExtended" 36 0)'], output
-    assert output[-1] == '(gslt:refused "a computed judgment is defined by its declared computation" "stepOf")', output
+    assert output[-1] == '(gslt:invalid "a computed judgment is defined by its declared computation" "stepOf")', output
     program = (work / "AnswersLF.tcalc").read_text()
     assert '(mode stepOf (in $p0) (out $p1) (sorts "Expr" "Expr") (observe ~>))' in program
     assert '(mode payloadStep (in $p0) (out $p1) (sorts "Level" "Expr") (observe ~>))' in program

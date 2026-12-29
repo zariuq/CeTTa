@@ -46,7 +46,7 @@ compares, and every other answer is lost.
 
 | Public file in `lib/` | First call | Result |
 | --- | --- | --- |
-| [tcalc_gslt_read.metta](../tcalc_gslt_read.metta) | `(gslt:read-module PATH)` | Entry theory with declaration origins, or a refusal |
+| [tcalc_gslt_read.metta](../tcalc_gslt_read.metta) | `(gslt:read-module PATH)` | Entry theory with declaration origins, or a diagnostic for malformed input |
 | [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Space transforms for goals, higher-order contexts and reactions |
 | [tcalc_gslt.metta](../tcalc_gslt.metta) | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | Clauses for demand-driven evaluation |
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
@@ -59,7 +59,50 @@ The [module compiler](compilation/steps.metta) produces a program of
 `transform` declarations. A caller supplies `goal` or `focus` atoms
 with continuations, or the initial rows of a reaction space. See
 [compiling a module](../../docs/tcalc.md#11-compiling-a-gslt-module-to-space-transforms)
-for the supported fragment and the command-line example.
+for the command-line example.
+
+An unrecognized request remains unevaluated. A malformed declaration
+can return `(gslt:invalid REASON DETAIL)`. A bounded search can run out
+of work before reaching an answer. Keep these cases separate when
+checking coverage. Only count an executable program after checking
+its forms and loading it. Check the answers independently. A page
+that only declares syntax can legitimately have no rules.
+
+A page can use the main module grammar or the finite declaration
+[builder grammar](../../langdef/parsers/module_core_v1.cf). If the main
+grammar cannot parse the source, the [builder reader](presentation/builders.metta)
+uses the module assembler with the supplied catalog. An invalid judgment
+in a parsed page keeps its own diagnostic. A caller can use the same
+theory selectors with both grammars, including nested applications.
+
+For example, the following request applies a builder to its declared
+argument. The zero rule of addition and its successor rule are executable
+in the resulting program.
+
+```metta
+!(import! &self "lib/tcalc_gslt_transform.metta")
+!(gslt:compile-transform "tests/module_values/RewriteBundles.module"
+   ("Arithmetic" "Naturals") LNil)
+```
+
+The [portable reader](presentation/portable.metta) also accepts checked
+declarations. In a rule binding specification each premise reference
+identifies a written premise, a depth of member quantifiers, an operand
+and a path. Call scheduling translates that address before matching the
+metavariable against the specified binder arguments. Computed displays
+belong to the presentation and do not supply executable steps.
+
+The proof compiler derives the producer and the checker from the same
+page. Use `gslt:compile-recording` to produce a judgment proof and
+`gslt:compile-with-proofs` at the receiver. The ordinary compiler
+keeps no proof log. For a stage path, `record=steps` saves the selected
+firings. The receiver replays them at the requested endpoints, using
+its own language and relation providers. With a selection such as
+`first=answer`, append a prefix `(steps ...)` and use `extend=steps`
+to inspect one more step. Each extension gives a successor number, a
+rule name and a member number. Equal successors can have distinct
+members. Only a finished enumeration establishes that no further
+member is available.
 HE and PeTTa share the compiler. Use `tcalc_gslt_cases` for structural
 pattern matching in either dialect. The CEK machine and local strategies
 use that same library. Publishing to live spaces through
@@ -84,9 +127,9 @@ every other answer, and that both dialects write the same program.
 | Layer | Components | Holds |
 | --- | --- | --- |
 | 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
-| 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Judgments with their proofs |
+| 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Proof transport |
 | 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
-| 3 | `compilation` | Scoped rules, demand clauses, the binding specifications they need, and the reading of texts |
+| 3 | `compilation` | Scoped rules, demand clauses, judgment proofs, binding specifications and text readers |
 | 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
 | 1 | `syntax` | Grammar, identifiers and sequences |
 
@@ -199,15 +242,15 @@ The compiler calls the ordinary structural operations directly.
   index without communicating writes to another branch.
 * A record that comes from outside can hold a call. HE evaluates arguments, so
   that call would run and could add equations to the space of the checker. The
-  checkers therefore take a receipt, a formula or a proof unevaluated and refuse
-  one that holds a call (`gslt:given-data`). A map, a listing, a point or a
+  checkers therefore take a receipt, a formula or a proof unevaluated and
+  check that it contains only data (`gslt:given-data`). A map, a listing, a point or a
   question may be the value of a function, and HE evaluates it before the checker
   starts. If it comes from outside, ask `gslt:closed-data` first:
 
       (let $map (parse $text)
         (if (gslt:closed-data $map)
             (gslt:check-transform-map $from $to LNil $map $profile)
-            (refused $text)))
+            (gslt:invalid "expected a closed map" $text)))
 
   A formula can hold `and`, `or` and `not`, which are operations of HE; ask
   `modal:closed-formula` about it.
@@ -240,6 +283,14 @@ a fresh evaluator. The compiler tests include the entire program for
 and a free parameter must still reach a premise. The native corpus tests
 exercise the family behavior of `TwoVisits.module` separately.
 
+The [selection inventory](../../tests/tcalc/check_compiler_coverage.py)
+checks each emitted program with the standalone loader. Keep headers,
+missing selections, declarations that fail formation and bounded runs in
+their own columns. The [builder](../../tests/tcalc/check_builder_readings.py)
+and [portable scope](../../tests/tcalc/check_portable_bindings.py) probes
+also execute the programs. They check whether changing the binder order
+changes exactly the intended answers.
+
 ### Absence in a bag reaction
 
 `examples/IterPoll.module` describes a polling step. Given the poll,
@@ -258,15 +309,16 @@ must mention the whole input, including the rows being consumed, their
 multiplicities and the same remaining bag. A question about the remaining
 bag alone would miss a blocker selected by the reaction itself.
 
-This translation uses a distinct flat bag sort whose members cannot
-contain a room. It opens the input before matching. A recursive bag, an
-additional membership clause or a test whose variables escape their
-scope is refused. Renaming a binder preserves the test. Swapping which
-binder a body refers to can change it.
+The direct reaction optimization uses a distinct flat bag sort whose
+members cannot contain a room. It opens the input before matching.
+When the framing conditions fail, the ordinary compiler uses the
+scoped presentation with a focus on the whole subject. Renaming a
+binder preserves the test. Swapping which binder a body refers to can
+change it.
 
 An absence test must also agree on equivalent members. For example, an
 equation identifying `Q(D(n))` with `n` lets the same blocker be written
 as `D(Q(D(n)))` or `D(n)`. Syntactic membership alone can distinguish
-those spellings. The compiler reports `unstableGuard` when an equation
-can change a term used in a test. An unrelated constant can still be
-tested. The ordinary judgment compiler can read the original source.
+those spellings. An equation that can affect a test prevents that
+optimization. The ordinary compiler retains the equation and the
+premise. An unrelated constant can still use the direct test.

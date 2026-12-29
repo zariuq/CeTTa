@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from check_ind_maps import HERE, driver
+from recorded_actions import empty_path, sequence
 from check_signature_transfers import signature_transfers
 from guest_derivations import forms, display
 
@@ -74,11 +75,11 @@ def test_parallel(evaluate):
         check(shape(certificate=cert.replace(use, ""))))
     assert action.startswith("(Ok (syntax-action finite "), action
     assert proved.startswith("(Ok (index-cone finite "), proved
-    assert undeclared.startswith('(gslt:refused "the indicated path equation is undeclared"'), undeclared
-    assert empty.startswith('(gslt:refused "the equations do not establish the required route"'), empty
+    assert undeclared.startswith('(gslt:invalid "the indicated path equation is undeclared"'), undeclared
+    assert empty.startswith('(gslt:invalid "the equations do not establish the required route"'), empty
     wrong = f"(equations (parallel {a} {a} (word 0) (word 1)))"
     [end] = evaluate("wrong-endpoint", check(shape(wrong, cert)))
-    assert end.startswith('(gslt:refused "both sides must reach the declared endpoint"'), end
+    assert end.startswith('(gslt:invalid "both sides must reach the declared endpoint"'), end
     print("Parallel generators with identical actions require a declared equation.")
 
     # Arbitrary route and proof words are dovetailed. A bounded miss is pending.
@@ -87,13 +88,13 @@ def test_parallel(evaluate):
         f"(gslt:search-transform-cone {shape()} LNil (rounds 0 0 5000))",
         f"(gslt:search-transform-cone {wrong_stage} LNil (rounds 0 0 5000))",
         f"(gslt:search-transform-cone {shape()} LNil (rounds 8 8 5000))")
-    assert miss == "(not-yet 1)" and invalid.startswith("(gslt:refused "), (miss, invalid)
+    assert miss == "(not-yet 1)" and invalid.startswith("(gslt:invalid "), (miss, invalid)
     assert found.startswith("(found (cone ") and use in found, found
     valid, removed = evaluate("route-replay",
         f"(gslt:check-transform-cone {shape()} {found} LNil 6000)",
         f'(gslt:check-transform-cone {shape("(equations)")} {found} LNil 6000)')
     assert valid.startswith("(Ok (index-cone finite "), valid
-    assert removed.startswith('(gslt:refused "the indicated path equation is undeclared"'), removed
+    assert removed.startswith('(gslt:invalid "the indicated path equation is undeclared"'), removed
     print("Search found an equation witness and replay checked it against the supplied shape.")
 
 
@@ -110,7 +111,7 @@ def test_listed(evaluate):
     assert altered != fragment
     complete, changed = evaluate("listed", check(fragment), check(altered))
     assert complete.startswith("(Ok (index-cone (fragment (indices 6 7)) (stage-at 6 "), complete
-    assert changed.startswith('(gslt:refused "the given path has no such occurrence"'), changed
+    assert changed.startswith('(gslt:invalid "the given path has no such occurrence"'), changed
     print("A named fragment reaches a later stage using both prefix and suffix replacements.")
 
 
@@ -126,10 +127,10 @@ def test_identification(evaluate):
     loop = shape("(word 0 0)")
     ok, wrong = evaluate("idempotent", check(loop), check(shape("(word)")))
     assert ok.startswith("(Ok (index-cone finite "), ok
-    assert wrong.startswith('(gslt:refused "the actions disagree on a declared path equation"'), wrong
+    assert wrong.startswith('(gslt:invalid "the actions disagree on a declared path equation"'), wrong
     [receipt] = evaluate("observed", f"(gslt:search-transform-image {loop} (ind-test:first) "
                          "(ind-test:last) LNil (rounds 0 0 6000))")
-    assert receipt.startswith("(found ") and '(witness))' in receipt, receipt
+    assert receipt.startswith("(found ") and empty_path(receipt), receipt
     [verified] = evaluate("observed-replay", f"(gslt:check-transform-image {loop} (ind-test:first) "
                           f"(ind-test:last) {receipt} LNil 7000)")
     assert verified.startswith('(Ok (prove "Term"'), verified
@@ -147,7 +148,8 @@ def test_observations(evaluate):
     [proof] = evaluate("reindexed-observations",
         f"(gslt:search-transform-family {maps} {request} LNil (rounds 0 0 16000))")
     assert proof.startswith("(found ") and proof.count("(at-probe ") == 3, proof
-    assert '(rewrite "Open" (at 0 0)' in proof and '(rewrite "Arrive" (at 0 0)' in proof, proof
+    assert sequence(proof, "stage.once", "Beneath", "Open") == 1, proof
+    assert sequence(proof, "stage.move", "Beneath", "Arrive") == 1, proof
     assert '(observed declared behavior ' in proof and '(closed-region declared presentation ' in proof
     [ok] = evaluate("reindexed-replay", f"(gslt:check-transform-family {maps} {request} {proof} LNil 22000)")
     assert ok.startswith("(Ok (together "), ok
@@ -177,7 +179,7 @@ def test_observations(evaluate):
         f"(gslt:check-transform-family {certified} {goals} {moved} LNil 11000)",
         f"(gslt:check-transform-family {family} {goals} {moved} LNil 11000)",
         f"(gslt:check-transform-family {certified_without} {goals} {moved} LNil 11000)")
-    assert checked.startswith("(Ok (together ") and uncertified.startswith("(gslt:refused ") and wrong.startswith("(gslt:refused "), (checked, uncertified, wrong)
+    assert checked.startswith("(Ok (together ") and uncertified.startswith("(gslt:invalid ") and wrong.startswith("(gslt:invalid "), (checked, uncertified, wrong)
     print("A reindexed fork and independently offered representatives replay a joint family of observations.")
 
 
@@ -244,7 +246,7 @@ def test_operations(binary, work):
     assert same.startswith("(Ok (same-syntax-action "), same
     assert same_alt.startswith("(Ok (same-syntax-action "), same_alt
     assert composed.startswith("(Ok (same-syntax-action (composite "), composed
-    assert wrong.startswith('(gslt:refused "the maps have different actions'), wrong
+    assert wrong.startswith('(gslt:invalid "the maps have different actions'), wrong
     left, right, right_alt = evaluate("under-parameter",
         "(order:try (order:step))", "(order:try (order:next))", "(order:try (order:next-alt))")
     for result, expected_term in (
@@ -281,7 +283,7 @@ def test_operations(binary, work):
     assert eq_ra == "true", (eq_ra, obs_right, obs_alt)
     assert checked.startswith("(Ok (observed compatible step "), checked
     assert checked_alt.startswith("(Ok (observed compatible step "), checked_alt
-    assert refused.startswith("(gslt:refused "), refused
+    assert refused.startswith("(gslt:invalid "), refused
     print("Two named permutations and one derived interpretation agree on the operation under its binder.")
 
 def test_members(evaluate):
@@ -350,13 +352,13 @@ def test_growing(evaluate):
     assert absent.startswith("(absent-at "), absent
     assert closed.startswith("(found ") and "(closed-region " in closed, closed
     assert short == "(not-yet 1)", short
-    assert beyond.startswith("(found ") and '(rewrite "Prepare" ' in beyond, beyond
-    assert later.startswith('(gslt:refused "a target successor at this image has no source lift"'), later
+    assert beyond.startswith("(found ") and sequence(beyond, "Prepare") == 1, beyond
+    assert later.startswith('(gslt:invalid "a target successor at this image has no source lift"'), later
     good, stale = evaluate("growing-replay",
         f"(gslt:check-transform-family (some-stage growing:offer) {request} {beyond} LNil 12000)",
         f"(gslt:check-transform-family (fixed (growing:fragment 2)) {region} {closed} LNil 12000)")
     assert good.startswith("(Ok (observed declared step "), good
-    assert stale.startswith("(gslt:refused "), stale
+    assert stale.startswith("(gslt:invalid "), stale
     print("A missing step and closed region at height zero are local. Later growth supplies the step.")
 
 def test_open(evaluate):
@@ -380,14 +382,15 @@ def test_open(evaluate):
     found, none, malformed = evaluate("sequent-search",
         ask(single, request), ask(single, f"(judgment-at {goal})"),
         ask(single, f"(sequent-at (assumptions (at {stage} (context (given (x))) (nat @0))) {goal})"))
-    assert found.startswith("(found ") and "(assumption " in found, found
-    assert none == "(not-yet 1)" and malformed.startswith("(gslt:refused "), (none, malformed)
+    assert found.startswith("(found ") and '(assumptions (nat ("Zero")))' in found, found
+    assert '"proof:FromNat"' in found, found
+    assert none == "(not-yet 1)" and malformed.startswith("(gslt:invalid "), (none, malformed)
     [ok] = evaluate("sequent-replay", check(single, request, found))
     assert ok.startswith("(Ok (sequent "), ok
     named = "(fixed (pair:typed))"
     [proof] = evaluate("sequent-maps", ask(named, mixed))
-    assert proof.startswith("(found ") and "(assumption " in proof, proof
-    assert proof.count("(inference ") == 2, proof
+    assert proof.startswith("(found ") and '(binding @0 "Nat")' in proof, proof
+    assert proof.count('"proof:NatStep"') == 2, proof
     [checked] = evaluate("sequent-receipt", check(named, mixed, proof))
     assert checked.startswith("(Ok (sequent "), checked
     print("A transported assumption and a two-step derivation replay in one typed receiving context.")
@@ -415,7 +418,7 @@ def test_refinements(evaluate):
         search(local, pair), search(given, pair))
     assert empty.startswith("(found (cone ") and "(routes (word))" in empty, empty
     assert before == "(not-yet 1)" and later == whole == explicit, (before, later)
-    assert later.count("(at-probe ") == 2 and '(rewrite "Prepare"' in later, later
+    assert later.count("(at-probe ") == 2 and sequence(later, "Prepare") == 2, later
     assert "(routes (word 0))" in later, later
     closed = '(cover declared presentation (growing:stage 0) (points (point "Term" ("Start" ("Seed")))))'
     good, unlisted, partial, future, strict, borrowed, promoted = evaluate("generated-replay",
@@ -423,9 +426,9 @@ def test_refinements(evaluate):
         replay(local, path, later), search(generated, closed), search(generated, pair),
         replay(generated, pair, later), search(generated, path))
     assert strict == "(not-yet 2)" and "a proper step requires" in borrowed, (strict, borrowed)
-    assert promoted.startswith("(found ") and '(rewrite "Prepare"' in promoted, promoted
+    assert promoted.startswith("(found ") and sequence(promoted, "Prepare") == 1, promoted
     assert good.startswith("(Ok (together "), good
-    assert unlisted.startswith("(gslt:refused ") and partial.startswith("(gslt:refused "), (unlisted, partial)
+    assert unlisted.startswith("(gslt:invalid ") and partial.startswith("(gslt:invalid "), (unlisted, partial)
     assert future == "(not-yet 2)", future
 
     # The first point belongs to an assumption. Its stage must be included
@@ -440,7 +443,7 @@ def test_refinements(evaluate):
     [receipt] = evaluate("generated-sequent",
         f"(let (along $_ (legs (via $hop)) $_) (ind-test:typed) "
         + search(f"(generated (arrows (arrow {src} $hop)))", goals) + ")")
-    assert receipt.startswith("(found ") and "(assumption " in receipt, receipt
+    assert receipt.startswith("(found ") and receipt.count('"proof:Sequent_apply"') == 2 and '"proof:NatStep"' in receipt, receipt
     assert "(routes (word 0) (word))" in receipt, receipt
     [verified] = evaluate("generated-sequent-replay",
         f"(let (along $_ (legs (via $hop)) $_) (ind-test:typed) "
@@ -493,12 +496,13 @@ def test_indexed_gate(evaluate):
     plain, moved = evaluate("indexed-gate", search(listing(b, "")), search(plan))
     for result in (plain, moved):
         assert result.startswith("(found ") and "(routes (word 0) (word))" in result, result
-        assert '(rewrite "Call" (at 0 0 1)' in result and '(rewrite "Wrap"' in result, result
-        assert '(inference ' in result
+        assert sequence(result, "Inside", "Second", "Call", "provided:view.0") == 1, result
+        assert sequence(result, "stage.provider.0.step", "Wrap", "stage.provider.0.reply") == 1, result
+        assert '(by ("proof:Finish" ("Job")))' in result, result
     # A claim of an arbitrary path at the new stage is insufficient.
     [packet] = forms(moved)
     one = display((*packet[:-1], packet[-1][:-1]))
-    wrong = moved.replace('(rewrite "Wrap"', '(rewrite "Call"', 1)
+    wrong = moved.replace('(0 "Wrap")', '(0 "Call")', 1)
     assert wrong != moved and one != moved
     good, missing, altered = evaluate("indexed-gate-replay", *(
         f"(gslt:check-transform-family {plan} {request} {item} LNil 24000)"
@@ -533,14 +537,15 @@ def test_assignment(evaluate):
         f"{inspect} {mapped} LNil 10000)",
         f"(gslt:search-transform-family (fixed {family}) {request(source)} LNil (rounds 0 0 10000))",
         f"{inspect} {invalid} LNil 10000)")
-    assert found.startswith("(found ") and '(hypothesis 0 0 (arguments @4)' in found, found
+    assert found.startswith("(found ") and '(assumptions (nat @4)) (ok @4)' in found, found
     assert pending == "(not-yet 1)", pending
-    assert refused.startswith('(gslt:refused "the assignment does not preserve the sort"'), refused
-    assert '(parents 1)' in found
+    assert refused.startswith('(gslt:invalid "the assignment does not preserve the sort"'), refused
+    assert '"proof:FromNat"' in found
     check = f"(gslt:check-transform-family (fixed {family}) {mapped}"
-    changed = found.replace("(parents 1)", "(parents 2)")
+    changed = found.replace('"proof:FromNat"', '"proof:NatZero"')
+    assert found != changed
     good, bad = evaluate("assignment-replay", f"{check} {found} LNil 14000)", f"{check} {changed} LNil 14000)")
-    assert good.startswith("(Ok (sequent ") and bad.startswith("(gslt:refused "), (good, bad)
+    assert good.startswith("(Ok (sequent ") and bad.startswith("(gslt:invalid "), (good, bad)
     print("A noninjective caller assignment is checked even at unused parameters.")
 
 
@@ -571,12 +576,12 @@ def test_telescope(evaluate):
         f"(gslt:inspect-transform-image {growth} {first} LNil 18000)")
     assert mapped == '(types ("Payload" ("Origin")) (Pi "Index" (lam ("Payload" ^0))))', mapped
     assert moved_proof.startswith("(found ") and '(binding @4 ("Payload" @2))' in moved_proof, moved_proof
-    assert '(parents 1 1)' in moved_proof, moved_proof
+    assert '("proof:Copy" v v)' in moved_proof, moved_proof
     good, bad = evaluate("telescope-substitution",
         f"(gslt:inspect-transform-image {stage} {second} LNil 18000)",
         f"(gslt:inspect-transform-image {stage} {wrong} LNil 18000)")
-    assert good.startswith("(found ") and '(parents 1 1)' in good, good
-    assert bad.startswith('(gslt:refused "the assignment does not preserve the sort"'), bad
+    assert good.startswith("(found ") and '("proof:Copy" v v)' in good, good
+    assert bad.startswith('(gslt:invalid "the assignment does not preserve the sort"'), bad
     print("A dependent caller telescope moves through changing sorts, constructors and repeated uses.")
 
 def setup(binary, work):

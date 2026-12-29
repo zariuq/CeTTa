@@ -1,0 +1,81 @@
+Module Inhabitants {
+  Theory Choices() {
+    Types { Bit; Pair; Box; Holder; }
+    Terms {
+      Off . |- "off" : Bit;
+      On . |- "on" : Bit;
+      Pack . a:Bit, b:Bit |- "pair" a b : Pair;
+      BitBox . v:Bit |- "box" v : Box;
+      Closed . |- "closed" : Box;
+      Lambda . ^x.b:[Bit -> Bit] |- "lambda" b : Holder;
+    }
+    Judgments {
+      pick() -> (Bit);
+      pair() -> (Pair);
+      duplicate() -> (Bit,Bit);
+      function() -> (Bit -> Bit);
+      projections() -> (Bit -> Bit -> Bit);
+      term() -> (Holder);
+      fixed(Bit) -> (Bit);
+      applied(Holder,Bit,Bit);
+    }
+    Inferences {
+      Pick . x:Bit |- pick(x);
+      Pair . p:Pair |- pair(p);
+      Duplicate . x:Bit |- duplicate(x,x);
+      Function . f:Bit -> Bit |- function(f);
+      Projections . f:Bit -> Bit -> Bit |- projections(f);
+      Term . t:Holder |- term(t);
+      Fixed . v:Bit |- fixed(v,v);
+      Applied . f:Bit -> Bit, x:Bit, n:Bit |- applied((Lambda ^v.?f[v]),x,?f[x]);
+    }
+    Rewrites { Choose . x:Bit |- (Closed) ~> (BitBox x); }
+  }
+  Theory Indexed() {
+    Inductives {
+      U parameters () indices () : Type {
+        Nat () : U;
+        Bool () : U;
+        Empty () : U;
+      }
+      El parameters () indices (a : U) : Type {
+        Zero () : El Nat;
+        One () : El Nat;
+        Tt () : El Bool;
+      }
+      Tag parameters () indices (a : U) : Type {
+        Tagged (a : U) : Tag a;
+      }
+    }
+    Judgments {
+      bag[a : U, xs : HashBag (El a)];
+      distinct[a : U, xs : HashSet (El a)];
+      choose[a : U] -> [x : El a];
+      tag[a : U] -> [x : Tag a];
+    }
+    Inferences {
+      Bag[a : U, x : El a] |- bag(a, {x});
+      Distinct[a : U, x : El a] |- distinct(a, #{x});
+      Choose[a : U, x : El a] |- choose(a,x);
+      TagIt[a : U, x : Tag a] |- tag(a,x);
+    }
+  }
+  Theory Literal() {
+    Types { Name = String; Number = Int; Flag = Bool; Tree; }
+    Terms { Leaf . text:Name |- "leaf" text : Tree; }
+    Judgments { valid(); }
+    Inferences { Uses . x:Name, n:Number, b:Flag, t:Tree |- valid(); }
+  }
+  Theory NoInstance() {
+    Indexed()
+    Judgments { unsupported[a : U]; }
+    Inferences { Hidden[a : U, x : El a] |- unsupported(a); }
+  }
+  Theory NoArgument() {
+    Types { T; Empty; }
+    Terms { One . |- "one" : T; }
+    Judgments { test(T); }
+    Inferences { Lost . f:Empty -> T, x:Empty |- test(?f[x]); }
+  }
+  theory Choices()
+}

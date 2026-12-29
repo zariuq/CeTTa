@@ -2,7 +2,7 @@
 ; of lib/tcalc_gslt.metta.  docs/tcalc.md, section 11.
 ;
 ;   !(import! &self "lib/tcalc_gslt_read.metta")
-;   !(gslt:read-module "Rho.module")      ; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL)
+;   !(gslt:read-module "Rho.module")      ; (gslt:language LANGUAGE) or (gslt:invalid REASON DETAIL)
 ;
 ; The file is parsed by CeTTa's LBNF reader with the grammar of the .module format,
 ; langdef/parsers/module_v1.cf, and its tree is read declaration by declaration as the format writes it: a
@@ -45,18 +45,18 @@
 ;   declaration (equation NAME CONTEXT PREMISES LEFT RIGHT BINDINGS)
 ;             (rewrite NAME CONTEXT PREMISES LEFT RIGHT BINDINGS), CONTEXT of (NAME TYPE)
 ;   language  (language NAME TYPES TERMS EQUATIONS REWRITES)
-; Lists are (LCons x xs) and LNil.  What the reading does not have is refused with its reason: a
-; module that does not parse, a telescope with a repeated or shadowing name, a
-; module elaboration refuses (an unknown name or theory, an argument that is no instance of its
-; parameter's theory, colliding declarations, a replacement that changes typing or adds laws), and a
-; declaration whose variables, or a relation whose arguments, have no unique sort (a variable at two sorts,
-; at no position that determines one, or read two ways).  In a language of indexed families a label
+; Lists are (LCons x xs) and LNil. Diagnostics identify syntax errors, repeated
+; or shadowed telescope names, unknown names or theories, ill-typed parameters,
+; declaration collisions and replacements that change typing or add laws.
+; A variable or a relation argument must have a unique sort.
+; In a language of indexed families a label
 ; no constructor declares is an operation, whose type is not in the module: its arguments determine
 ; no sort, and a variable only operations hold has none.
 ; Module applications and parameter inference both consult declaration formation.
 !(import! &self "tcalc_gslt_ident.metta")
 !(import! &self system)
 !(import! &self fs)
+!(import! &self (library lib_module))
 !(import! &self "tcalc_gslt_str_map.metta")
 !(import! &self "gslt/syntax/sequences.metta")
 !(import! &self "gslt/syntax/fields.metta")
@@ -88,6 +88,9 @@
 !(import! &self "gslt/binding/printing.metta")
 !(import! &self "gslt/binding/abstraction.metta")
 !(import! &self "gslt/formation/signatures.metta")
+!(import! &self "gslt/presentation/portable.metta")
+!(import! &self "gslt/presentation/builders.metta")
+!(import! &self "gslt/formation/ranked.metta")
 !(import! &self "gslt/presentation/reader.metta")
 !(import! &self "gslt/presentation/concrete_grammar.metta")
 !(import! &self "gslt/presentation/concrete_terms.metta")

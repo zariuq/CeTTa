@@ -13,7 +13,7 @@
 (Ok "Sent(«n»:Name): sent(«n», send «n»);")
 (Ok "Held(«n»:Name, «stop»:Proc): if sent(«n», «stop») then sent(«n», hold «stop»);")
 (a-constant (LCons (drewrite (rewrite "Free" LNil LNil (apply "Hold" (LCons (apply "Stop" LNil) LNil)) (apply "Stop" LNil) none)) LNil))
-(not-known (gslt:refused "a name without a declaration is written like a constructor" ("Free" "stop" "Stop")))
+(not-known (gslt:invalid "a name without a declaration is written like a constructor" ("Free" "stop" "Stop")))
 (Ok "One . p:Term | p ~> var(w) |- lam w. p ~> ok;")
 (Ok "Two . p:Term | p ~> pair(var(v), var(w)) |- lam v. lam w. p ~> ok;")
 (Ok "Back . p:Term, q:Term | p ~> pair(var(w), q) |- lam w. p ~> lam w. q;")

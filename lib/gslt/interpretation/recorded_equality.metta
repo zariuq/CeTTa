@@ -57,13 +57,6 @@
       ((assuming $fact $body) (assuming $fact (gslt:prove-claims $body)))
       ($other (gslt:bad "a premise that is read up to the equations" $other)))))
 
-(= (gslt:has-claim LNil) False)
-(= (gslt:has-claim (LCons $premise $rest))
-   (case $premise
-     (((proving "=" $a $b $l $r) True)
-      ((opening $hint $type $body) (gslt:has-claim (gslt:append $body $rest)))
-      ((assuming $fact $body) (gslt:has-claim (gslt:append $body $rest)))
-      ($other (gslt:has-claim $rest)))))
 (= (gslt:compares-terms LNil) False)
 (= (gslt:compares-terms (LCons (item $origin $label $body) $rest))
    (case $body
@@ -132,10 +125,13 @@
          (LCons $same
            (LCons (gslt:congruence $instance $name (scheme:binders $body) (gslt:argument-types $parameters)) $others)))
         ((drewrite $_6) (LCons (gslt:bad "a rewrite is read up to the equations" $label) $others))
-        ((dformation $_7 $_8) (LCons (gslt:bad "a formation judgment restricts the equations" $label) $others))
+        ((dformation $_7 $_8) (LCons $same $others))
         ($other (LCons $same $others))))))
 
-(= (gslt:with-recorded-equality $value) (gslt:record-equality (gslt:qualify-rule-names $value)))
+(= (gslt:with-recorded-equality $value)
+   (case (proof:source $value)
+     (((Ok $source) (gslt:record-equality (gslt:qualify-rule-names $source)))
+      ($bad $bad))))
 (= (gslt:record-equality (gvalue $items $exports $origins $collections $bare))
    (if (not (gslt:compares-terms $items)) (Ok (gvalue $items $exports $origins $collections $bare))
        (if (not (== $collections LNil)) (gslt:bad "a collection stands for a binary operation" $collections)
@@ -150,4 +146,4 @@
                          $exports $origins $collections $bare))))))))))
 
 (= (gslt:compile-with-recorded-equality $path $theory $library)
-   (gslt:compile-checker gslt:with-recorded-equality $path $theory $library))
+   (gslt:compile-proof-page check-proof gslt:with-recorded-equality $path $theory $library))

@@ -668,7 +668,7 @@ def typed_arguments(binary, work):
     results = driver(binary, work, "typed-positions",
                      [compile_theory(src, "", path) for src, path in calls])
     assert len(results) == 4, results
-    assert results[1] == '(gslt:refused "ambiguous collection literal" ("D" (LCons "Store" (LCons "Other" LNil))))', results
+    assert results[1] == '(gslt:invalid "ambiguous collection literal" ("D" (LCons "Store" (LCons "Other" LNil))))', results
     for index, owner in ((0, "Store"), (2, "Other")):
         assert results[index].startswith('(compiled "" 8 0)'), results
         program = calls[index][1].read_text()

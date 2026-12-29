@@ -1,26 +1,29 @@
 """Compile the open request rules and replay their derivations in Relay."""
 import argparse
-import json
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_sources
+from relay_theories import compile_views
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     binary = parser.parse_args().binary.resolve(strict=True)
-    code = compile_sources(binary, [("R", Path("langdef/definitions/Relay.module"),
+    code = compile_views(binary, [("R", Path("langdef/definitions/Relay.module"),
                                      "RequestTables")])["R"]
-    prefix = f'!(import! &self theory)\n!(bind! &code {json.dumps(code)})\n'
+    prefix = f'!(import! &self theory)\n!(bind! &code {code})\n'
 
     def run(commands):
-        result = subprocess.run([binary, "--lang", "relay", "--quiet", "-e", prefix + commands],
-                                cwd=ROOT, capture_output=True, text=True, timeout=30, check=True)
+        with TemporaryDirectory() as work:
+            source = Path(work) / "query.metta"
+            source.write_text(prefix + commands)
+            result = subprocess.run([binary, "--lang", "relay", "--quiet", source],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=30, check=True)
         if result.stderr:
             raise AssertionError(result.stderr[:250])
         return result.stdout.splitlines()
@@ -63,26 +66,26 @@ def main():
         f'(lookup {conflict} {z} {z})',
         f'(missing {conflict} {z})',
     ]
-    commands = "".join(f'!(theory:dispatch R (quote {q}) 5000000 Check &code (quote {q}))\n'
+    commands = "".join(f'!(theory:inquire R &code (quote {q}) Check 5000000)\n'
                        for q in positive + negative)
     got = run(commands)
     expected = ["[(Checked R)]"] * len(positive) + ["[(NotDerived R)]"] * len(negative)
     if got != expected:
         raise AssertionError(got)
     goal = positive[0]
-    article, = run(f'!(theory:article (theory:result R (quote {goal}) '
-                   f'(theory:run-command &code (quote (derive {goal})) 5000000)))')
-    if not article.startswith("[(derivation ") or not article.endswith("]"):
+    article, = run(f'!(let (Evidence R $q $proof $fields) '
+                   f'(theory:inquire R &code (quote {goal}) Explain 5000000) $proof)')
+    if not article.startswith("[(ByProof R ") or not article.endswith("]"):
         raise AssertionError(article)
     # A fresh process only receives the proof, with an independent goal.
     replay = run(f'!(bind! &proof (quote {article[1:-1]}))\n' +
-                 "".join(f'!(theory:inspect R &code (quote {q}) &proof 5000000 Check)\n'
+                 "".join(f'!(theory:review-in R &code (quote {q}) &proof 5000000 Check)\n'
                          for q in (goal, goal.replace(program, '("Fail")'))))
     if replay != ["[(Checked R)]", "[(Rejected article)]"]:
         raise AssertionError(replay)
-    code = compile_sources(binary, [("R", Path("langdef/definitions/Relay.module"),
+    code = compile_views(binary, [("R", Path("langdef/definitions/Relay.module"),
                                      "ContextualPrograms")])["R"]
-    prefix = f'!(import! &self theory)\n!(bind! &code {json.dumps(code)})\n'
+    prefix = f'!(import! &self theory)\n!(bind! &code {code})\n'
     choice = f'("Choose" ("Return" {z}) ("Return" {s}))'
     twice = '("Demand" (x. ("Demand" (y. ("Give" ("Pair" x y))))))'
     ignore = f'("Give" {s})'
@@ -160,7 +163,7 @@ def main():
     # The old goals retain their meaning under this extension.
     redone = positive + policies + flows
     queries = redone + negative + wrong + broken
-    outputs = run("".join(f'!(theory:dispatch R (quote {q}) 5000000 Check &code (quote {q}))\n'
+    outputs = run("".join(f'!(theory:inquire R &code (quote {q}) Check 5000000)\n'
                           for q in queries))
     for i, (q, actual) in enumerate(zip(queries, outputs, strict=True)):
         want = "[(Checked R)]" if i < len(redone) else "[(NotDerived R)]"
@@ -169,9 +172,9 @@ def main():
     print(f"PASS: {len(queries)} demand-policy and inherited judgments")
     print(f"PASS: {len(positive)} request derivations and {len(negative)} controls")
 
-    images = compile_sources(binary, [(name, Path("langdef/definitions/Relay.module"), name)
+    images = compile_views(binary, [(name, Path("langdef/definitions/Relay.module"), name)
                                       for name in ("Sampling", "Sharing")])
-    prefix = "".join(f'!(bind! &{name.lower()} {json.dumps(image)})\n'
+    prefix = "".join(f'!(bind! &{name.lower()} {image})\n'
                      for name, image in images.items())
     guest = (ROOT / "examples/relay/guest_revision.metta").read_text()
     checks = run(guest)

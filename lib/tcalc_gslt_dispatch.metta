@@ -2,11 +2,11 @@
 ;
 ;   !(import! &self "lib/tcalc_gslt_dispatch.metta")
 ;   !(tcalc:dispatch-generate PATH THEORY LIBRARY DECLARATION)
-;       ; (tcalc:dispatch-generated LANGUAGE CONTROL RULES CLAUSES), or a refusal
+;       ; (tcalc:dispatch-generated LANGUAGE CONTROL RULES CLAUSES), or a diagnostic
 ;   !(tcalc:dispatch-observe OBSERVATION PATH THEORY LIBRARY DECLARATION SORT START)
-;       ; (observed VERDICT ...), or a refusal
+;       ; (observed VERDICT ...), or a diagnostic
 ;   !(tcalc:dispatch-resolve POLICY ARMS)
-;       ; (dispatched NAME ANSWER) | (dispatch-pending NAME unknown) | (dispatch-exhausted NAME) | refusal
+;       ; (dispatched NAME ANSWER) | (dispatch-pending NAME unknown) | (dispatch-exhausted NAME) | diagnostic
 ;
 ; ---- Guarded ordered otherwise & effect isolation ----
 ;   (tcalc:dispatch-resolve speculative-commit|immediate-once ARMS)

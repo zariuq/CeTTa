@@ -36,11 +36,11 @@
   (decide-file "standard" "P" ((Policy "open") (Step (Sort Zero Zero)) (Proof 0 () ())))
   (Unproved 0 "axiom" ("P")))
 !(answers "a malformed standard axiom is refused in open mode"
-  (decide-file "open" "propext" (valid)) (Refused 0 (assumption)))
+  (decide-file "open" "propext" (valid)) (Invalid 0 (assumption)))
 !(answers "a malformed standard axiom is refused in standard mode"
-  (decide-file "standard" "propext" (valid)) (Refused 0 (assumption)))
+  (decide-file "standard" "propext" (valid)) (Invalid 0 (assumption)))
 !(answers "a malformed standard axiom is refused before a sealed decline"
-  (decide-file "sealed" "propext" (valid)) (Refused 0 (assumption)))
+  (decide-file "sealed" "propext" (valid)) (Invalid 0 (assumption)))
 !(answers "an unknown policy cannot verify an empty file"
   (collapse (check:with-policy "other" ((metadata)) (Script ()))) (Failed UnknownPolicy))
 !(answers "a fresh request starts with no policy from the previous one"

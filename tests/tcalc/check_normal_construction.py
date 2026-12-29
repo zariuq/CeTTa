@@ -13,8 +13,9 @@ Covers:
   - Differential agreement: fast (shortcuts=taken) == checked == reference (none)
     across observe=outcomes, observe=run (canonical & rotating), observe=final,
     including display spellings of binders inside carriers and cancellations
-  - All negative refusal controls (including inconsistent overlaps, binary-digits,
-    builtin collections in patterns, malformed normal-cancel, and proof goals)
+  - Invalid presentations (including inconsistent overlaps, binary-digits,
+    builtin collections in patterns, malformed normal-cancel)
+  - Construction laws alone confer no conversion proof
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def run_tcalc(binary: Path, program: str, *, profile: str | None = None,
         )
     if not expect_ok and res.returncode == 0:
         raise AssertionError(
-            f"Expected refusal (rc!=0), but succeeded!\n"
+            f"Expected invalid data (rc!=0), but succeeded!\n"
             f"PROFILE: {profile} CETTA_CHECK: {cetta_check}\nPROGRAM:\n{program}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
     return res
@@ -466,8 +467,8 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     print("[PASS] (a)+(b) combined, binder re-sorting, multi-firing & spelling preservation, differential, and deep 1500-nesting")
 
 
-def test_refusals(binary: Path, work: Path) -> None:
-    refusals: list[tuple[str, str, str | None]] = [
+def test_invalid_presentations(binary: Path, work: Path) -> None:
+    invalid: list[tuple[str, str, str | None]] = [
         # 1. Pattern contains cancellation outer (take, read, absent, count)
         ("1a_cancel_outer_in_take", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
@@ -633,21 +634,25 @@ def test_refusals(binary: Path, work: Path) -> None:
 (normal-cancel (Even (Odd $x)) $x)
 (Even (Odd Zero))
 """, None),
-        # 14. Proof goals refused when normalization laws are active (Fix 7)
-        ("14_proof_goal_refused", """(step one) (space multiset)
-(normal-cancel (F (G $x)) $x)
-(canonical (F (G (A))) S)
-""", None),
     ]
-    for label, prog, prof in refusals:
+    for label, prog, prof in invalid:
         res = run_tcalc(binary, prog, profile=prof, expect_ok=False, work=work)
         msg = (res.stderr + res.stdout).strip()
-        assert msg, f"{label}: refused with empty error message"
-        print(f"  [PASS refusal] {label}: {msg.splitlines()[0]}")
-    print(f"[PASS] all {len(refusals)} negative refusal controls refused cleanly")
+        assert msg, f"{label}: expected an invalid-data diagnostic"
+        print(f"  [PASS invalid data] {label}: {msg.splitlines()[0]}")
+    print(f"[PASS] {len(invalid)} invalid normalization requests")
+    # There is no conversion witness in a constructor cancellation. The
+    # proof question is unanswered, even when the value itself simplifies.
+    question = """(step one) (space multiset)
+(normal-cancel (F (G $x)) $x)
+(canonical (F (G (A))) S)
+"""
+    reply = run_tcalc(binary, question, work=work)
+    assert not reply.stderr and reply.stdout.strip() == "(canonical unfinished (work 0))", reply
+    print("[PASS] constructor cancellation without a proof remains undecided")
 
 
-def test_tcalc_query_refusals(binary: Path, work: Path) -> None:
+def test_invalid_queries(binary: Path, work: Path) -> None:
     if STANDALONE:
         return
     prog_src = (
@@ -692,8 +697,8 @@ def main() -> int:
         test_disjoint_cancellations(binary, work)
         test_carriers(binary, work)
         test_combined_binders_and_depth(binary, work)
-        test_refusals(binary, work)
-        test_tcalc_query_refusals(binary, work)
+        test_invalid_presentations(binary, work)
+        test_invalid_queries(binary, work)
     else:
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
@@ -701,8 +706,8 @@ def main() -> int:
             test_disjoint_cancellations(binary, work)
             test_carriers(binary, work)
             test_combined_binders_and_depth(binary, work)
-            test_refusals(binary, work)
-            test_tcalc_query_refusals(binary, work)
+            test_invalid_presentations(binary, work)
+            test_invalid_queries(binary, work)
     print("ALL NORMAL CONSTRUCTION TESTS PASSED!")
     return 0
 

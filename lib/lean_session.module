@@ -1,0 +1,70 @@
+import "../langdef/lean/LeanComputation.module" as core
+
+-- A library question computes the statement visible to later declarations.
+-- A reader records that statement only after the entire question succeeds.
+Module LeanSession {
+  Theory Library(kernel: core.Kernel) {
+    kernel
+    Judgments {
+      publish(Policy, Name, Scheme) -> (Scheme);
+      signature(Scheme);
+      header(Place, Scheme);
+      underBinder(Scheme);
+      refuted(Scheme);
+      stated(Head, Scheme) -> (Scheme);
+    }
+    Inferences {
+      PublishStatement . p:Policy, c:Name, S:Scheme, R:Scheme |
+        admitted(p, S), stated((Declared c), S, R) |- publish(p, c, S, R);
+
+      -- The actual primitive signature has to match under its level binders.
+      PrimitiveSignature . h:Head, T:Expr |
+        says(h, (Says T (Primitive))) |- signature((Says T (Defined (Const h))));
+      SignatureForLevels . S:Level -> Scheme |
+        fresh u:Level with parameter(u) in { signature(?S[u]) }
+        |- signature((ForLevels ^u.?S[u]));
+
+      -- The product and abstraction share a telescope up to this depth.
+      HeaderForLevels . n:Place, S:Level -> Scheme |
+        fresh u:Level in { header(n, ?S[u]) } |- header(n, (ForLevels ^u.?S[u]));
+      HeaderEnd . T:Expr, v:Expr |- header((First), (Says T (Defined v)));
+      HeaderStep . n:Place, A:Expr, T:Expr -> Expr, v:Expr -> Expr |
+        fresh x:Expr in { header(n, (Says ?T[x] (Defined ?v[x]))) }
+        |- header((Next n), (Says "lean:pi"(A, ^x.?T[x]) (Defined "lean:lam"(A, ^x.?v[x]))));
+      OpenMismatch . A:Expr, B:Expr -> Expr, v:Value |
+        incompatible((Says "lean:pi"(A, ^x.?B[x]) v))
+        |- underBinder((Says "lean:pi"(A, ^x.?B[x]) v));
+
+      -- An earlier term can supply a candidate for a counterexample.
+      NamedSample . c:Name, d:Name, v:Value |
+        issued(c, (Says (Const (Declared d)) v)) |- sample((Const (Declared d)), (Const (Declared c)));
+      RefutedType . T:Expr, V:Value, t:Expr |
+        disproof(T, (Even (Even (Even (Even (Even (Even (Even (Even (Even (Even (Even (Even (Odd (Zero)))))))))))))), t),
+        admitted((Sealed), (Says "lean:pi"(T, ^h."lean:pi"("lean:sort"("lean:zero"), ^P.P)) (Proved t)))
+        |- refuted((Says T V));
+      RefutedForLevels . S:Level -> Scheme |
+        fresh u:Level with parameter(u) in { refuted(?S[u]) } |- refuted((ForLevels ^u.?S[u]));
+
+      -- Hide the proof of a theorem and the body of an opaque constant.
+      StatedTheorem . h:Head, T:Expr, v:Expr
+        |- stated(h, (Says T (Proved v)), (Says T (Proved (Const h))));
+      StatedOpaque . h:Head, T:Expr, v:Expr
+        |- stated(h, (Says T (Hidden v)), (Says T (Hidden (Const h))));
+      StatedDefinition . h:Head, T:Expr, v:Expr
+        |- stated(h, (Says T (Defined v)), (Says T (Defined v)));
+      StatedAxiom . h:Head, T:Expr |- stated(h, (Says T (Assumed)), (Says T (Assumed)));
+      StatedForLevels . h:Head, S:Level -> Scheme, R:Level -> Scheme |
+        fresh u:Level in { stated((AtLevel h u), ?S[u], ?R[u]) }
+        |- stated(h, (ForLevels ^u.?S[u]), (ForLevels ^u.?R[u]));
+      StatedTypes . h:Head, l:Level, E:Elimination, r:Recursion, B:Block
+        |- stated(h, (Inductive l E r B), (Inductive l E r B));
+      StatedQuotient . h:Head, e:Head, u:Level, t:Edition
+        |- stated(h, (Quotient e u t), (Quotient e u t));
+      StatedTexts . h:Head, ed:Edition, n:Head, T:Expr, f:Expr, a:Expr, c:Expr, K:Expr -> Expr, m:Expr
+        |- stated(h, (Texts ed n T f a c ^x.?K[x] m), (Texts ed n T f a c ^x.?K[x] m));
+      StatedEncoding . h:Head, b:Head, K:Expr, P:Expr -> Expr, o:Expr
+        |- stated(h, (Encoded b K ^a.?P[a] o), (Encoded b K ^a.?P[a] o));
+    }
+  }
+  theory Library(core.Kernel())
+}

@@ -135,7 +135,7 @@ def support(run):
         req = cited(name)
         run.replay("Earlier", req.before, req.proof, EQUATIONAL)
         [miss] = run.guest(name + "-absent", replace(req, target="Bare").command(stages=STAGES))
-        assert miss == ("gslt:refused", '"the target cannot derive the image of the equation"', '"Join"'), miss
+        assert miss == ("gslt:invalid", '"the target cannot derive the image of the equation"', '"Join"'), miss
         sent = run.send(name, req)
         run.accept(name + "-check", req, sent)
         expected = '(equation-site 1 "Join")'

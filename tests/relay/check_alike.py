@@ -8,6 +8,7 @@ Then every search, every way that was lifted back, every exact goal and all evid
 For programs that the compiler writes for the presentations beside the tests, the calculus itself is run step by step.
 """
 import argparse
+import json
 from concurrent.futures import ProcessPoolExecutor
 from itertools import permutations
 from pathlib import Path
@@ -1244,10 +1245,10 @@ class Terms:
                 self.parts.setdefault(f[1], {})[int(f[2])] = f[3]
             elif f[0] == "collection":
                 options = {o[0]: o[1] for o in f if isinstance(o, tuple)}
-                if isinstance(options.get("rest"), tuple) and "sort" in options:
-                    self.members[f[1]], sort[f[1]] = options["rest"][1], options["sort"]
+                if isinstance(options.get("rest"), tuple):
+                    self.members[f[1]] = options["rest"][1]
         self.heads = {s: sorted(h for h in sort if sort[h] == s) for s in set(sort.values())}
-        self.starts = sorted({o[1] for f in forms if f[0] == "rewrite" for o in f if isinstance(o, tuple) and o[0] == "at" and o[1] in self.heads}, key=repr)
+        self.starts = sorted(self.heads, key=repr)
 
     def term(self, rng, sort, depth, names=()):
         known = [n for n, s in names if s == sort]
@@ -1269,16 +1270,8 @@ class Terms:
         return (h, *some(self.members[h])) if h in self.members else (h, *(self.term(rng, s, depth - 1, names) for _, s in sorted(self.parts.get(h, {}).items())))
 
 
-def telescopes(lib, written, count):
-    """Use actual emitted forms, including programs with no result-sort declarations.
-    Require positive and negative verdicts, not just absence of disagreement."""
-    nat, zero = '("Nat")', '("Zero")'
-    empty = f'("Nil" {nat})'
-    single = f'("Cons" {nat} {zero} {zero} {empty})'
-    changed = f'("Cons" {nat} {zero} ("Succ" {zero}) {empty})'
-    vector = written["indexed_formation"]
-    pair = written["parameter_maps"]
-    mapping = written["indexed_traversal"] + ' (telescope "N" (result "Type")) (telescope "Z" (result "N"))'
+def plain_telescopes(lib, count):
+    """A manually supplied, non-dependent telescope can still compress."""
     plain = """(step one) (native-binder lam)
       (telescope "Say" (Pi "P" (a. (Pi "P" (b. (result "P"))))))
       (context "Say" 0) (context "Say" 1)
@@ -1291,13 +1284,7 @@ def telescopes(lib, written, count):
     above = '("New" (x. ("Say" ("Up" x) ("Up" ("Nil")))))'
     left = '("New" (x. ("Say" ("Off" x) ("Up" ("Nil")))))'
     right = '("New" (y. ("Say" ("Up" y) ("Off" ("Nil")))))'
-    mapped = '("lcons" ("N") ("Z") ("lnil" ("N")))'
-    fst = '("Fst" ("Expr") ("Exprs") ("Mk" ("Expr") ("Exprs") ("Atom") ("Nil")))'
-    cases = [(plain, above, [left, right]), (plain, left, [right, above]),
-             (vector, zero, ['("Succ" ("Zero"))', '("ZeroAlias")', '("Tag" ("Zero"))']),
-             (vector, empty, [single, changed]), (vector, single, [changed, empty]),
-             (pair, fst, ['("Atom")', fst]),
-             (mapping, f'("MapList" ("N") ("N") (i. i) {mapped})', [mapped, '("lnil" ("N"))'])]
+    cases = [(plain, above, [left, right]), (plain, left, [right, above])]
     for forms, start, goals in cases:
         before = count["undecided"]
         read = by_the_calculus(lib, Written(forms), [parse(start)], count, None,
@@ -1309,45 +1296,210 @@ def telescopes(lib, written, count):
                     [f"(== (alike:given (p) (quote {left})) (alike:given (p) (quote {right})))"])
     if same != "True":
         raise AssertionError(("loss of binder symmetry", same))
+
+
+def place_pages(lib, pages, host="petta"):
+    """Read each signature, formation relation and one-step service from one checked source."""
+    driver = """!(import! &self "lib/tcalc_gslt_transport.metta")
+!(import! &self "lib/gslt/interpretation/checker_signatures.metta")
+!(import! &self "lib/gslt/interpretation/place_observations.metta")
+!(import! &self fs)
+(= (save $image $name)
+   (case $image
+     (((Places $data $types $paths $laws $shape)
+       (Saved (fs:write (str:concat $name ".data") $data)
+              (fs:write (str:concat $name ".form") $types)
+              (fs:write (str:concat $name ".steps") $paths)
+              (fs:write (str:concat $name ".shape") (repr ($laws $shape)))))
+      ($other $other))))
+"""
+    images = {}
+    with tempfile.TemporaryDirectory() as work:
+        for i, (path, entry) in enumerate(pages.values()):
+            driver += (f'!(save (gslt:compile-places {json.dumps(str(path))} {json.dumps(entry)} LNil) '
+                       f'{json.dumps(str(Path(work) / str(i)))})\n')
+        p = subprocess.run([lib.binary, "--lang", host, "--profile", "extended", "-e", driver],
+                           cwd=ROOT, timeout=180, capture_output=True, text=True)
+        if p.returncode or p.stderr:
+            raise AssertionError((host, p.returncode, p.stderr[:300], p.stdout[-300:]))
+        permitted = {"step", "native-binder", "collection", "space", "normal-carrier", "normal-cancel", "transform"}
+        for i, name in enumerate(pages):
+            outputs = [Path(work, f"{i}.{key}") for key in ("data", "form", "steps", "shape")]
+            if not all(out.is_file() for out in outputs):
+                raise AssertionError((host, name, p.stdout[-600:]))
+            data, types, paths, shape = (out.read_text() for out in outputs)
+            for program in (types, paths):
+                assert set(r[0] for r in parse(f"({program})")) <= permitted, name
+            assert "(place-sort " in types and "(stage.visit " in paths, name
+            images[name] = (data, types, paths, shape)
+    return images
+
+
+def place_data(page):
+    data, types, paths, shape = page
+    return "(Places " + " ".join(map(json.dumps, (data, types, paths))) + " " + shape[1:-1] + ")"
+
+
+def typed_examples(lib, page, start, goals, count):
+    """Class reachability, exact reachability and independent proof reading must all decide."""
+    setup = f"""(= (page) (quote {place_data(page)}))
+(= (start) (quote {start}))
+(= (plan) (alike:plan (page) (start)))
+(= (checked-place $g)
+   (let* (($p (page)) ($s (start)) ($plan (plan))
+          ($r (alike:search $plan $s $g 80))
+          ($t (alike:exact $plan $s $g 80)))
+     (Result (reach:kind $r) (alike:check $p $s $g $r)
+       (car-atom (alike:lift $p $s $r)) (reach:kind $t) (alike:check-exact $p $s $g $t))))
+"""
+    rows = lib.ask(setup, [f"(checked-place (quote {g}))" for g in goals])
+    for (goal, truth), observed in zip(goals.items(), rows, strict=True):
+        possible, exact = truth if isinstance(truth, tuple) else (truth, truth)
+        expected = ("Result", "Path" if possible else "Explored",
+                    "Reachable" if possible else "Unreachable", "Lifted" if possible else "NoWay",
+                    "Path" if exact else "Never", "Reachable" if exact else "Unreachable")
+        if expected != observed:
+            raise AssertionError((start, goal, expected, observed))
+        count["by the calculus"] += 1
+        count["by it reached"] += exact
+
+
+def typed_pages(lib, images, count):
+    nat, zero, alias = '("Nat")', '("Zero")', '("ZeroAlias")'
+    empty = f'("Nil" {nat})'
+    single = f'("Cons" {nat} {zero} {zero} {empty})'
+    other = f'("Cons" {nat} {alias} {zero} {empty})'
+    changed = f'("Cons" {nat} {zero} ("Succ" {zero}) {empty})'
+    vector = images["Families"]
+    typed_examples(lib, vector, zero, {f'("Succ" {zero})': True, alias: True, f'("Tag" {zero})': False}, count)
+    typed_examples(lib, vector, empty, {single: True, changed: True, other: True}, count)
+    typed_examples(lib, vector, single, {changed: True, empty: False}, count)
+    typed_examples(lib, vector, other, {single: True, changed: True}, count)
     for bad in (f'("Zero" {nat})', f'("Cons" {nat} ("Succ" {zero}) {zero} {empty})',
                 f'("Cons" {nat} {zero} {empty} {empty})'):
-        defs = f"(= (p) (quote ({vector})))\n(= (bad) (quote {bad}))"
+        defs = f"(= (p) (quote {place_data(vector)}))\n(= (bad) (quote {bad}))"
         answers = lib.ask(defs, ["(car-atom (alike:plan (p) (bad)))",
                                  "(car-atom (alike:check-exact (p) (bad) (bad) (Path (bad))))",
                                  f"(car-atom (alike:check (p) (quote {single}) (bad) (Path (bad))))"])
-        if answers != ["Refused", "Rejected", "Rejected"]:
-            raise AssertionError(("malformed indexed application", bad, answers))
+        assert answers == ["Invalid", "Rejected", "Rejected"], (bad, answers)
+
+    fst = '("Fst" ("Expr") ("Exprs") ("Mk" ("Expr") ("Exprs") ("Atom") ("Nil")))'
+    typed_examples(lib, images["General"], fst, {'("Atom")': True, fst: True, '("Nil")': False}, count)
+    mapped = '("lcons" ("N") ("Z") ("lnil" ("N")))'
+    typed_examples(lib, images["Lists"], f'("MapList" ("N") ("N") (i. i) {mapped})',
+                   {mapped: True, '("lnil" ("N"))': False}, count)
+    typed_examples(lib, images["Calls"], '("Send" (x. (y. y)))', {'("A")': True, '("B")': False}, count)
+    typed_examples(lib, images["Calls"], '("Send" (x. (y. x)))', {'("A")': False}, count)
+    for op in ("Bag", "Set", "Seq"):
+        typed_examples(lib, images["Base"], f'("{op}" ("A") ("A"))',
+                       {f'("{op}")': True, '("A")': False}, count)
+    typed_examples(lib, images["Choices"], '("Group" ("Seed"))',
+                   {'("Chosen")': True, '("Marked")': True, '("Cross")': False}, count)
+    typed_examples(lib, images["Choices"], '("More" ("Seed"))',
+                   {'("Chosen")': True, '("Marked")': False}, count)
+
+    first = '("Room" (x. ("Beside" ("Dark" x) ("Dark" ("Wall")))))'
+    left = '("Room" (x. ("Beside" ("Lit" x) ("Dark" ("Wall")))))'
+    right = '("Room" (y. ("Beside" ("Dark" y) ("Lit" ("Wall")))))'
+    last = '("Room" (v. ("Beside" ("Lit" v) ("Lit" ("Wall")))))'
+    rooms = images["Rooms"]
+    typed_examples(lib, rooms, first, {left: True, right: True, last: True}, count)
+    typed_examples(lib, rooms, left, {right: (True, False), last: True}, count)
+    typed_examples(lib, images["Visible"], left, {right: False, last: True}, count)
+    # A test at the parent keeps the two positions distinct. An unchanged
+    # pair of arguments is required by that rule even under an abstraction.
+    typed_examples(lib, images["Visible"], '("Room" (x. ("Beside" ("Lit" x) ("Dark" x))))',
+                   {'("Room" (z. ("Wall")))': True}, count)
+    setup = f"""(= (page) (quote {place_data(rooms)}))
+(= (start) (quote {first}))
+(= (goal) (quote {last}))
+(= (p) (alike:plan (page) (start)))
+(= (restricted)
+   (let (Places $data $types $moves $laws $shape) (page)
+     (Places $data $types (str:concat "(budget 1)\\n" $moves) $laws $shape)))
+"""
+    checks = lib.ask(setup, [
+        '(let* (($g (quote ("Wall"))) ($all (alike:search (p) (start) $g 80)) '
+        '($exact (alike:exact (p) (start) $g 80))) '
+        '(Sizes (size-atom (cdr-atom $all)) (size-atom (cdr-atom $exact)) '
+        '(alike:check (page) (start) $g $all) (alike:check-exact (page) (start) $g $exact)))',
+        '(car-atom (alike:check-exact (page) (start) (goal) (Path (start) (goal))))',
+        '(car-atom (alike:check-exact (page) (start) (goal) (Never (Not () None (start) (goal)))))',
+        '(car-atom (alike:check (page) (start) (goal) (Path (alike:given (p) (start)) (alike:given (p) (goal)))))',
+        '(alike:exact (alike:plan (restricted) (start)) (start) (goal) 80)',
+        '(let* (($path (alike:search (p) (start) (goal) 80)) '
+        '($lift (alike:lift (page) (start) $path)) ($first (index-atom $lift 1))) '
+        '(== (alike:given (p) $first) (alike:given (p) (start))))',
+    ])
+    assert checks == [("Sizes", "3", "4", "Unreachable", "Unreachable"),
+                      "Rejected", "Rejected", "Rejected", "Unknown", "True"], checks
+
+
+def typed_random(lib, images, rng, some, count):
+    """Compare direct native focus against the receiver on typed random terms."""
+    definition = """(= (differential $v $s)
+   (let* (((Places $data $types $program $mode $shape) (page))
+          ($query (quote (Source (Record (focus $s (e. $v) (r. (@ (answer (@apply r unit)))))))))
+          ($body (str:concat $program (source:write metta $query)))
+          ($trace (transform:outcomes $body "outcomes=answer"))
+          ($summary (index-atom $trace (- (size-atom $trace) 1)))
+          ($rows (filter-atom $trace $r (== (car-atom $r) outcome))))
+     (Probe $summary (map-atom $rows (outcome (answer $x)) $x) (alike:steps (page) $v))))
+"""
+    # Indexed fields are exercised by typed_pages with their actual
+    # dependent arguments. These families support arbitrary closed inputs
+    # generated by result sort and lexical scope, including collections.
+    for name in ("Base", "Calls", "Choices", "Rooms", "Visible"):
+        table = images[name]
+        signature = Written(table[0])
+        constructors = Terms(signature.forms)
+        terms = []
+        for _ in range(max(16, 8 * some)):
+            sort = rng.choice(constructors.starts)
+            try:
+                value = constructors.term(rng, sort, rng.randrange(1, 4))
+            except (LookupError, IndexError):
+                continue
+            terms.append((sort, value))
+        assert terms, name
+        setup = f"(= (page) (quote {place_data(table)}))\n" + definition
+        replies = lib.ask(setup, [f"(differential (quote {show(t)}) {show(s)})" for s, t in terms])
+        for (sort, value), (head, end, native, received) in zip(terms, replies, strict=True):
+            assert head == "Probe" and ("finished", "true") in end and received[0] == "Steps", (
+                name, sort, value, end, received)
+            assert {signature.same(x) for x in received[1:]} == {signature.same(x) for x in native}, (
+                name, sort, value, native, received)
+            count["terms"] += 1
 
 
 def presentations(lib, rng, some, count):
-    """What the compiler writes for the presentations beside the tests, or for some of them."""
-    files = sorted([*(ROOT / "tests/tcalc").glob("*.module"), *(ROOT / "examples").glob("*.module")])
-    with tempfile.NamedTemporaryFile("w", suffix=".metta") as file:
-        file.write(f'!(import! &self "{ROOT}/lib/tcalc_gslt_transform.metta")\n' + "".join(f'!("the program" (gslt:compile-transform "{f}" "" LNil))\n' for f in files))
-        file.flush()
-        done = subprocess.run([lib.binary, "--quiet", "--lang", "petta", file.name], text=True, capture_output=True, timeout=300)
-    written = {}
-    for f, answer in zip(files, done.stdout.split('("the program" ')[1:], strict=True):
-        if answer.startswith("(Compiled "):
-            text = max(re.findall(r'"((?:\\.|[^"\\])*)"', answer), key=len)
-            written[f.stem] = re.sub(r"\\(.)", lambda m: {"n": "\n"}.get(m[1], m[1]), text)
-    telescopes(lib, written, count)
-    always = ("spine_calls", "FlatGrowth", "collection_alternatives")          # two binders in a row, a bag with any member, a rule with two instances
-    others = sorted(set(written) - set(always))
-    for name in (*always, *rng.sample(others, min(some, len(others)))):
-        program = Written(written[name])
-        terms, starts = Terms(program.forms), []
-        for _ in range(60 if name in always else 8):
-            try:
-                starts.append(terms.term(rng, rng.choice(terms.starts), rng.randrange(1, 4)))
-            except (LookupError, IndexError):
-                continue
-        try:
-            read = by_the_calculus(lib, program, starts, count, rng) if starts else None
-        except AssertionError as trouble:
-            raise AssertionError((name, *trouble.args)) from None
-        if name in always and not read:
-            raise AssertionError((name, "is not read", read))
+    """Check the compiled declaration families and the independently authored telescope."""
+    plain_telescopes(lib, count)
+    sources = {
+        "Families": ("tests/tcalc/indexed_formation.module", "Families"),
+        "General": ("tests/tcalc/parameter_maps.module", "General"),
+        "Lists": ("tests/relay/PlaceIndices.module", "Lists"),
+        "Calls": ("tests/tcalc/spine_calls.module", "Calls"),
+        "Base": ("examples/FlatGrowth.module", "Base"),
+        "Choices": ("tests/tcalc/collection_alternatives.module", "Choices"),
+        "Rooms": ("tests/relay/Places.module", "Rooms"),
+        "Visible": ("tests/relay/Places.module", "Visible"),
+    }
+    images = place_pages(lib, sources)
+    typed_pages(lib, images, count)
+    subset = {k: sources[k] for k in ("Rooms", "Families")}
+    assert place_pages(lib, subset, "he") == {k: images[k] for k in subset}
+    # The book uses the installed in-memory closure with the source in
+    # hand, independent of both file-based projections.
+    text = (ROOT / sources["Rooms"][0]).read_text()
+    script = f"""!(import! &self guest)
+!(let (Book $pick) (guest:book {json.dumps(text)})
+  (== ($pick (quote (Places "Rooms"))) (quote {place_data(images["Rooms"])})))"""
+    result = subprocess.run([lib.binary, "--quiet", "--lang", "relay", "-e", script],
+                            cwd=ROOT, capture_output=True, text=True, timeout=40)
+    assert not result.returncode and not result.stderr and result.stdout == "[True]\n", result.stdout[:150]
+    if some:
+        typed_random(lib, images, rng, some, count)
 
 
 def hands(binary):

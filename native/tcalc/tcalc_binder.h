@@ -107,6 +107,10 @@ bool tc_fixed_form(TcTerms *terms, TcTerm term);
 /* The value of a closed term in which nothing but applications can be left to
  * compute, for one unit each. DECLINED for any other term. */
 TcDecision tc_closed_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining);
+/* Also accepts an instance over the state's unknowns. The caller has
+ * substituted every rule local. Rigid names are atoms in this frame.
+ * Loose indices, text and template marks go to the general solver. */
+TcDecision tc_frame_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining);
 /* The binders around a ground term to which its indices refer. They are among
  * the *range innermost ones, and the one with the number i, from zero on, is
  * among them only if bit i modulo 32 of *slots is set. False when the table

@@ -57,8 +57,8 @@ def main():
     for name, answer in zip(cases, answers[1:]):
         if name in rejected:
             # All refused clauses of a block are told at once.
-            answer = answer.replace('several clauses are refused" (LCons ("', "", 1)
-            assert answer.startswith(f'(gslt:refused "{rejected[name][1]}'), (name, answer)
+            answer = answer.replace('several clauses are invalid" (LCons ("', "", 1)
+            assert answer.startswith(f'(gslt:invalid "{rejected[name][1]}'), (name, answer)
         else:
             assert answer == '(compiled "Typed" 3 0)', (name, answer)
             programs[name] = (work / f"{name}.tcalc").read_bytes()

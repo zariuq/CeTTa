@@ -13,3 +13,9 @@
 !(case (mg:check-document () "tests/megalodon/verdict/syntax-error.mg" ())
    (((Megalodon.document $theory $authority $verdict $summary $entries)
      $verdict)))
+; A pending tactic preserves the request. The explicit eliminator checks.
+!(mg:check-document () "tests/megalodon/verdict/pending-cases.mg" ())
+!(mg:try-check-document () "tests/megalodon/verdict/pending-cases.mg" ())
+!(case (mg:check-document () "tests/megalodon/verdict/explicit-cases.mg" ())
+   (((Megalodon.document $theory $authority $verdict $summary $entries)
+     ($verdict $entries))))

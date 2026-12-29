@@ -363,7 +363,7 @@ def run_mutations(
         m_mod.write_text(mut_text)
         ok, tc_or_err = compile_module(ctx, m_mod, m_tc, theory=theory)
         if not ok:
-            if require_execution or "gslt:refused" not in tc_or_err or "import of a module" in tc_or_err:
+            if require_execution or "gslt:invalid" not in tc_or_err or "import of a module" in tc_or_err:
                 raise RuntimeError(f"mutation {mname} did not reach its definition: {tc_or_err}")
             rep.mutations_killed += 1
             continue

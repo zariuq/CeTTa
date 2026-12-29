@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from guest_derivations import execute, forms, display
+from guest_derivations import forms, display
+from recorded_actions import words, sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,11 +18,44 @@ EXAMPLE = ROOT / "examples" / "tcalc_two_visits.metta"
 MODULE = ROOT / "examples" / "TwoVisits.module"
 PATH = ('(prove "Term" ("Under" (x. ("Under" (y. ("Pair" ("Request" x y) ("Request" x y)))))) '
         '~>* ("Under" (u. ("Under" (v. ("Pair" ("Done" u v) ("Done" u v)))))))')
-JUDGMENT = '(derive finish ("Request" ("Seed") ("Seed")) ("Done" ("Seed") ("Seed")))'
+ACTION = ('(stage.visit walk "Term" (e. ("Under" (x. ("Under" (y. ("Pair" ("Request" x y) ("Request" x y))))))) '
+          '(target "Term" (e. ("Under" (x. ("Under" (y. ("Pair" ("Done" x y) ("Done" x y)))))))) '
+          'nil (keep (lam (lam (lam ^0))) reached))')
+JUDGMENT = '(goal (finish ("Request" ("Seed") ("Seed")) ("Done" ("Seed") ("Seed"))) (@ (answer decided)))'
 
 
 def invoke(binary, *args):
     return subprocess.run([binary, *args], cwd=ROOT, text=True, capture_output=True, check=True).stdout
+
+
+def export(target):
+    return f'''!(let* (((Ok (StageProgram $_ $_1 (StageActions $raw $lang $page $rows)))
+                       (gslt:compile-probe-stage (tv:d) LNil))
+                 ((Ok $text) (stage:using $raw $lang $page "budget=150000,internal=equational"))
+                 ($body (stage:with-operands $text $lang $page {PATH})))
+               (fs:write {json.dumps(str(target))} (stage:paths $body $rows)))'''
+
+
+def verify_movements(receipt, *, recursive=False):
+    [actions] = words(receipt)
+    if recursive:
+        # With recursive premise conversion, Wake fires at the leaf
+        # reached by the two binders and the selected Pair arm.
+        sites = {"Inside", "First", "Second", "reading.equality.forward.0.Wake",
+                 "Admit", "Release", "Open", "Closed"}
+        visible = [s for s in actions if s in sites]
+        assert visible == [s for arm in ("First", "Second")
+                           for s in ("Inside", "Inside", arm, "reading.equality.forward.0.Wake",
+                                     "Admit", "Open", "Inside", "Inside", arm, "Release")], visible
+        return
+    for position, room in enumerate(["First", "Second"]):
+        site = f'reading.equality.in."Pair".{position}'
+        assert sequence(receipt, 'reading.equality.in."Under".0', "reading.equality.arrow",
+                        'reading.equality.in."Under".0', "reading.equality.arrow", site,
+                        "reading.equality.forward.0.Wake") == 1, actions
+        for rule in ("Admit", "Release"):
+            assert sequence(receipt, "Inside", "Inside", room, rule) == 1, actions
+    assert actions.count("Open") == 2 and "Closed" not in actions, actions
 
 
 def compile_and_check(binary, work):
@@ -54,8 +88,7 @@ def compile_and_check(binary, work):
                    ($before (tv:solve $first $q))
                    ($sent (gslt:transport-transform-family (fixed $first) $q $before $next LNil 150000)))
               (gslt:check-transform-family (postcompose (fixed $first) $next) $q $sent LNil 150000))""",
-        f'''!(let (Ok (StageProgram $_ $_ $program)) (gslt:compile-probe-stage (tv:d) LNil)
-                 (fs:write {json.dumps(str(target))} $program))''',
+        export(target),
     ]
     outputs = invoke(binary, "--lang", "petta", "-e", definitions + "\n".join(questions)).splitlines()
     loaded, early, joint, paths, blocked, square, forged, carried, write = outputs
@@ -65,54 +98,66 @@ def compile_and_check(binary, work):
     assert 'the target does not replay the image of the rule' in forged, forged
     for result in (joint, carried):
         assert result.startswith("(Ok (together (prove ") and "(finish " in result, result
-        for position in range(2):
-            for name in ('forward "Wake"', 'rewrite "Admit"', 'rewrite "Release"'):
-                assert f'({name} (at 0 0 0 0 {position})' in result, result
-        assert '("Green" ("Zero"))' in result and '("Waiting" ^1 ^0)' in result, result
+        verify_movements(result)
     print("Both occurrences and the judgment replay at D and after transport from B to C.")
     return target.read_text()
 
 
 def control_programs(binary, program):
-    def without(line):
-        remaining = [row for row in program.splitlines() if not row.startswith(line)]
-        assert len(remaining) == len(program.splitlines()) - 1
+    def without(names):
+        remaining = [row for row in program.splitlines()
+                     if not any(row.startswith(f'(transform "{key}" ') for key in names)]
+        assert len(remaining) == len(program.splitlines()) - len(names)
         return "\n".join(remaining)
 
-    def proof(text, goal):
-        return execute(binary, text, goal, 150000)
+    def proof(text, goal, witness=None):
+        options, prefix = ("record", "") if witness is None else ("replay", display(witness))
+        body = text + "\n" + goal + "\n" + prefix + "\n"
+        run = subprocess.run([binary, "--lang", "tcalc", "--profile",
+                              f"first=answer,{options}=steps,budget=150000", "/dev/stdin"],
+                             cwd=ROOT, text=True, input=body, capture_output=True, check=True)
+        hdr, *reported, summary = forms(run.stdout)
+        assert hdr[0] == "interpretation" and summary[0] == "explored", run.stdout[:200]
+        return reported, dict(summary[1:])
+
+    def positive(goal):
+        (selected, witness), _ = proof(program, goal)
+        assert selected == ("selected", ("answer", "reached")) and witness[0] == "steps"
+        read, _ = proof(program, goal, witness)
+        assert read == [selected, ("checked", "steps")], read
+        return witness
 
     # A path between equation representatives has two distinct uses
     # of Wake and no proper firing. The step question must fail.
-    comparison = PATH.replace('"Done"', '"Job"')
-    converted, status = proof(program, comparison)
-    assert status.startswith("(proof proved ") and converted.count('"Wake"') == 2, status
-    assert "(rewrite " not in converted and all(
-        f"(at 0 0 0 0 {pos})" in converted for pos in (0, 1)), converted
-    assert proof(program, comparison.replace("~>*", "~>"))[-1].startswith("(proof refused ")
-    assert proof(program, comparison[:-1] + " " + converted + ")")[-1].startswith("(proof checked ")
+    comparison = ACTION.replace('"Done"', '"Job"')
+    converted = positive(comparison)
+    labels = [r[1] for r in converted[1:]]
+    assert labels.count('"reading.equality.forward.0.Wake"') == 2 and '"stage.move"' not in labels
+    for i in [0, 1]:
+        assert labels.count(json.dumps(f'reading.equality.in."Pair".{i}')) == 1
+    none, summary = proof(program, comparison.replace("visit walk", "visit step"))
+    assert not none and summary["finished"] == "true", summary
 
-    witness, verdict = proof(program, PATH)
-    assert verdict.startswith("(proof proved "), verdict
-    assert proof(program, PATH[:-1] + " " + witness + ")")[-1].startswith("(proof checked ")
-    # Keep both endpoints and the derivation shape. Change only the selected site.
-    for original, changed in [('(at 0 0 0 0 1)', '(at 0 0 0 0 0)'),
-                              ('rewrite "Open"', 'rewrite "Closed"')]:
-        forged = witness.replace(original, changed, 1)
-        assert forged != witness
-        assert proof(program, PATH[:-1] + " " + forged + ")")[-1].startswith("(proof invalid-witness ")
-    for omitted in ['(equation "Wake"', '(rewrite "Open"', '(rewrite "Release"']:
-        verdict = proof(without(omitted), PATH)[-1]
-        assert verdict.startswith("(proof refused "), (omitted, verdict)
+    witness = positive(ACTION)
+    verify_movements(display(("recorded", witness)), recursive=True)
+    for old, new in [('Second', 'First'), ('Open', 'Closed')]:
+        forged = display(witness).replace(json.dumps(old), json.dumps(new), 1)
+        assert forged != display(witness)
+        rejected, _ = proof(program, ACTION, forms(forged)[0])
+        assert rejected == [("invalid", "steps")], (forged, rejected)
+    for omitted in [("reading.equality.forward.0.Wake", "reading.equality.reverse.0.Wake"),
+                    ("Open",), ("Release",)]:
+        answers, summary = proof(without(omitted), ACTION)
+        assert not answers and summary["finished"] == "true", (omitted, answers, summary)
 
 
 def observed(binary, program, lang, *, history=True):
     def ask(goal, work):
         text = json.dumps(program + "\n" + goal + "\n")
-        return f'(tcalc:outcomes {text} "budget={work}")'
+        return f'(tcalc:outcomes {text} "first=answer,budget={work}")'
 
     def issues(threads, options, budget=150000):
-        src = ('!(import! &self tcalc)\n' + f'(= (act) {ask(PATH, budget)})\n'
+        src = ('!(import! &self tcalc)\n' + f'(= (act) {ask(ACTION, budget)})\n'
                + f'(= (judge) {ask(JUDGMENT, budget)})\n')
         args = ["--lang", lang]
         if options is None:
@@ -127,8 +172,9 @@ def observed(binary, program, lang, *, history=True):
         return forms(body)
 
     ordinary = issues(1, None)
-    assert len(ordinary) == 2 and ordinary[0][-1][:2] == ("proof", "proved"), ordinary
-    assert ordinary[1][-1] == ("queried", "finish", "answered"), ordinary[1]
+    assert len(ordinary) == 2, ordinary
+    assert [row[1] for row in ordinary] == [("selected", ("answer", "reached")),
+                                            ("selected", ("answer", "decided"))], ordinary
     expected = Counter(ordinary * 2)
     costs = "(costs native-events-v1)"
     record = "(receipts True)"
@@ -165,8 +211,9 @@ def observed(binary, program, lang, *, history=True):
             assert early[1] == () and ("status", "suspended") in early, (threads, opts, early[:3])
             [limited] = issues(threads, f"(budget 10000) {opts}", 1)
             # A completed host call may report a suspended proof search, never a manufactured proof.
-            assert Counter(row[-1][:2] for row in limited[1]) == {("proof", "unfinished"): 2, ("queried", "finish"): 2}, (threads, opts, limited[1])
-            assert all(row[-1][-1] == "incomplete" for row in limited[1] if row[-1][0] == "queried"), (threads, opts, limited[1])
+            assert len(limited[1]) == 4 and all(
+                len(row) == 2 and row[-1][0] == "explored" and dict(row[-1][1:])["finished"] == "false"
+                for row in limited[1]), limited
     report = f"History reported {sorted(statuses)}." if history else "History disabled at build time."
     print(f"{lang} agreed across 12 policies and two budget cuts at 1, 2 and 4 workers. {report}")
     return ordinary

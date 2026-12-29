@@ -80,7 +80,7 @@ def check_definition_identity(binary, env, dialects, records):
         raise ValueError("stock export omitted the Subq definition")
     start, end = found.span(1)
     original = b"".join(prefix)
-    # End the file at this declaration so no later name lookup can cause the refusal.
+    # End the file at this declaration so no later name lookup can cause the failure.
     replacement = b"1" if line[start:start+1] == b"0" else b"0"
     prefix[-1] = line[:start] + replacement + line[start+1:]
     altered = b"".join(prefix)
@@ -101,10 +101,11 @@ def check_definition_identity(binary, env, dialects, records):
             expected = "(Sealed tcalc-guest)"
         else:
             call = "!(mg:tcalc)"
-            expected = '(tcalc:refused "initial guest theory")'
+            expected = '(tcalc:invalid "initial guest theory")'
         for dialect in dialects:
             names = "!(import! &self tcalc (mg:tcalc))\n" if dialect == "relay" else ""
-            check(binary, selected, dialect, "!(import! &self tcalc)\n" + names + call, expected)
+            wire = expected.replace("tcalc:invalid", "tcalc:refused") if dialect == "relay" else expected
+            check(binary, selected, dialect, "!(import! &self tcalc)\n" + names + call, wire)
 
 
 def main():
@@ -129,7 +130,7 @@ def main():
             check(args.cetta.resolve(), env, dialect, code, "(stock true false () true ())",
                   imports=2, inputs=inputs)
             print(f"{dialect}: live specialization agrees with stock {ids['StockResult']}; "
-                  "distinct stock conclusion refused by conversion")
+                  "distinct stock conclusion fails conversion")
 
 
 if __name__ == "__main__":

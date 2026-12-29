@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "ambiguous collection literal" (refusal literalAmbiguity ("Move" (left (LCons "Par" (LCons "Store" LNil))))))
+(tcalc:gslt-invalid "ambiguous collection literal" (reading literalAmbiguity ("Move" (left (LCons "Par" (LCons "Store" LNil))))))

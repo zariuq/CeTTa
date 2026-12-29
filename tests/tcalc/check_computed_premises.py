@@ -5,9 +5,9 @@ Typing says which types a term has, up to an equation. Checking computes
 types. The compiler reads the inferences of Typing so that their premises
 ask for these computations. A reader written here from the inferences of
 Typing says which types a program has. The compiled page has to find them
-all, and to refuse a program without a type. A search that takes the first
-answer finds fewer, and a search that ends early says so. Both dialects
-have to write the same program."""
+all, and give no type for an ill-typed program. A first-answer search
+can find fewer. Budget exhaustion must remain observable. Both dialects
+write the same Transform program."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -17,16 +17,16 @@ import random
 import re
 
 from check_contextual_gslt import run
-from guest_derivations import display, forms
+from check_transform_allowances import run as observe
+from guest_derivations import display
 
 HERE = Path(__file__).resolve().parent
 
-# Theory, strategy, and what the compiler leaves out or why it refuses.
-UNTOLD = {"Untyped": "no judgment stands for a hypothesis", "Witness": "nothing computes a premise"}
-NOT_ASSUMED = {**UNTOLD, "Definition": "no judgment stands for a hypothesis", "Naming": "no judgment stands for a hypothesis"}
+# Inspect the exact unresolved premises without running a partial plan.
+NOT_ASSUMED = {name: "no judgment stands for a hypothesis" for name in ("Definition", "Naming", "Untyped")}
 COMPILED = [
-    ("Kernel", "Answers", UNTOLD),
-    ("Kernel", "Hasty", UNTOLD),
+    ("Kernel", "Answers", {}),
+    ("Kernel", "Hasty", {}),
     ("Unassumed", "Answers", NOT_ASSUMED),
     ("Backwards", "Answers", NOT_ASSUMED),
     ("Applied", "Answers", {"Twice": "nothing computes a premise", "Crossed": "no judgment stands for a hypothesis"}),
@@ -34,12 +34,12 @@ COMPILED = [
     ("Kernel", "Short", "the strategy gives a judgment another number of arguments"),
     ("Kernel", "Vague", "a question wants all answers of a judgment or the first"),
     ("Kernel", "Missing", "no such strategy for questions"),
-    ("Patience", "Patient", {"Witness": "nothing computes a premise"}),
-    ("Patience", "Stubborn", {"Witness": "nothing computes a premise"}),
+    ("Patience", "Patient", {}),
+    ("Patience", "Stubborn", {}),
     ("Patience", "Twice", "an inference has one allowance"),
     ("Patience", "Again", "an inference has one allowance"),
     ("Patience", "Never", "an allowance is a positive number of units"),
-    ("Patience", "Leaving", "an allowance is for an inference of the program"),
+    ("Patience", "Leaving", {}),
     ("Patience", "Every", "an allowance is for a judgment whose first answer is wanted"),
     ("Typing", "Answers", "no such strategy for questions"),
     ("Typing", "Bare", "the program has no inferences"),
@@ -47,25 +47,25 @@ COMPILED = [
 
 
 def compile_page(binary, work, dialect, jobs, module="computed_premises.module"):
-    """Write the program of each strategy. Return what was left out, or the refusal."""
+    """Inspect candidate programs and check the exact missing premises for each."""
     driver = work / f"compile-{dialect}.metta"
     lines = [f"!(import! &self {json.dumps(str(HERE.parents[1] / 'lib/tcalc_gslt_computed.metta'))})"]
     for theory, strategy, _ in jobs:
         target = work / f"{theory}-{strategy}-{dialect}.tcalc"
         target.unlink(missing_ok=True)
-        call = f"(gslt:compile-computing {json.dumps(str(HERE / module))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
+        call = f"(gslt:computing-plan {json.dumps(str(HERE / module))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
         lines.append(f"""!(case {call}
-          (((Compiled $rules $frames $text $left)
-            (let $written (fs:write {json.dumps(str(target))} $text) (compiled "{theory}" "{strategy}" $left)))
-           ($refused (refused "{theory}" "{strategy}" $refused))))""")
+          (((ComputingPlan (Compiled $rules $frames $text) $left)
+            (let () (fs:write {json.dumps(str(target))} $text) (plan "{theory}" "{strategy}" $left)))
+           ($invalid (invalid "{theory}" "{strategy}" $invalid))))""")
     driver.write_text("\n".join(lines) + "\n")
     answers = {}
     for line in run(binary, "--lang", dialect, driver).splitlines():
-        found = re.search(r'\((compiled|refused) "(\w+)" "(\w+)" ', line)
+        found = re.search(r'\((plan|invalid) "(\w+)" "(\w+)" ', line)
         if found:
-            reasons = r'\("(\w+)" \(gslt:bad "([^"]*)"' if found[1] == "compiled" else r'\(gslt:refused "([^"]*)"'
+            reasons = r'\("(\w+)" \(gslt:bad "([^"]*)"' if found[1] == "plan" else r'\(gslt:invalid "([^"]*)"'
             given = re.findall(reasons, line)
-            answers[found[2], found[3]] = dict(given) if found[1] == "compiled" else given[0]
+            answers[found[2], found[3]] = dict(given) if found[1] == "plan" else given[0]
     return answers
 
 
@@ -148,34 +148,62 @@ def written(value):
     return json.dumps(value[0]), *map(written, value[1:])
 
 
-def ask(binary, work, name, programs, budget=None):
-    """The unfolded types and the verdict for each program."""
-    path = work / f"{name}-questions.tcalc"
-    path.write_text((f"(budget {budget})\n" if budget else "") + (work / f"Kernel-{name}-petta.tcalc").read_text() + "\n"
-                    + "\n".join(f"(query runs {display(written(program))})" for program in programs) + "\n")
-    found, answers = [], []
-    for line in run(binary, "--lang", "tcalc", path).splitlines():
-        if line.startswith("(answer "):
-            [answer] = forms(line)
-            answers.append(unfolded(read(answer[2][1])))
-        elif line.startswith("(queried "):
-            found.append((answers, line.rstrip(")").split()[-1]))
-            answers = []
-    assert len(found) == len(programs), (name, len(found), len(programs))
-    return found
+def answers(command, image, question, budget):
+    rows, complete, _ = observe(command, image, question, budget)
+    return [term[1] for branch in rows for term in branch if term[0] == "answer"], complete
+
+
+def ask(command, work, name, programs, budget=800000):
+    """Observe the unfolded result types and whether exploration finished."""
+    image = (work / f"Kernel-{name}-petta.tcalc").read_text()
+    for program in programs:
+        question = f"(goal (runs {display(written(program))} $ty) (@ (answer $ty)))"
+        found, complete = answers(command, image, question, budget)
+        yield [unfolded(read(kind)) for kind in found], complete
 
 
 def read(kind):
     return (json.loads(kind[0]), *map(read, kind[1:]))
 
 
+def absence(binary, command, work):
+    # The positive constrained premise can use type(t, Num). No
+    # inference through a missing negative proof can be exported.
+    source = HERE / "absent_judgments.module"
+    reason = "a computation can miss an answer"
+    pending = {"Strange": reason, "Untyped": reason}
+    jobs = [("Kernel", "Answers", pending)]
+    plain = work / "ordinary-absence.tcalc"
+    for dialect in ("petta", "he"):
+        directory = work / "absence"
+        directory.mkdir(exist_ok=True)
+        assert compile_page(binary, directory, dialect, jobs, source) == {("Kernel", "Answers"): pending}
+        held = f'(gslt:compile-computing {json.dumps(str(source))} "Kernel" LNil "Answers")'
+        plain.unlink(missing_ok=True)
+        code = f'''!(import! &self "lib/tcalc_gslt_computed.metta")
+!{held}
+!(case (gslt:compile-transform-observing {json.dumps(str(source))} "Programs" LNil (("runs" (0))))
+  (((Compiled $rules $n $text) (fs:write {json.dumps(str(plain))} $text)) ($other $other)))'''
+        text = run(binary, "--lang", dialect, "--profile", "extended", "-e", code)
+        assert held in text and plain.exists(), (dialect, text[:400])
+        # Execute all four cases on the actual declarative page. Name
+        # has type Text and cannot have type Num there.
+        for value, expected in [('("The" ("One"))', ['"Num"']), ('("New" ("Name"))', ['"Text"']),
+                                ('("New" ("One"))', None), ('("Untyped" ("Name"))', ['"Text"'])]:
+            goal = f"(goal (runs {value} $r) (@ (answer $r)))"
+            got = answers(command, plain.read_text(), goal, 4000)
+            assert got == ([expected] if expected else [], True), (value, got)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
+    parser.add_argument("--runner", type=Path)
     parser.add_argument("--programs", type=int, default=400)
     options = parser.parse_args()
     binary = options.cetta.resolve(strict=True)
+    command = [options.runner.resolve()] if options.runner else [binary, "--lang", "tcalc"]
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
 
@@ -190,6 +218,8 @@ def main():
         texts = [(work / f"{name}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]
         assert texts[0] == texts[1], name
 
+    absence(binary, command, work)
+
     rng = random.Random(20261224)
     identity = "Fun", ("Endo", BASE), ("x", "x")
     second = "Let", identity, ("y", ("App", "y", ONE))
@@ -203,37 +233,46 @@ def main():
     expected = [program_types(program) for program in programs]
     # The reader agrees with what the first programs are written to show.
     assert [len(kinds) for kinds in expected[:9]] == [1, 2, 0, 1, 1, 0, 0, 1, 0], expected[:9]
-    for program, kinds, (answers, verdict) in zip(programs, expected, ask(binary, work, "Answers", programs)):
-        assert set(answers) == kinds, (display(written(program)), answers, kinds)
-        assert verdict == ("answered" if kinds else "refused"), (display(written(program)), verdict)
+    for program, kinds, (got, finished) in zip(programs, expected, ask(command, work, "Answers", programs)):
+        assert finished and set(got) == kinds, (display(written(program)), got, kinds, finished)
 
-    # The first type of a constant need not fit. What is then not found is not refused.
-    hasty = ask(binary, work, "Hasty", programs)
-    for program, kinds, (answers, verdict) in zip(programs, expected, hasty):
-        assert set(answers) <= kinds and len(answers) <= 1, (display(written(program)), answers, kinds)
-        assert (verdict == "answered") == bool(answers) and not (kinds and verdict == "refused"), (display(written(program)), verdict)
-    assert hasty[0] == ([], "undecided")
+    # A committed first type need not fit the caller. A miss there
+    # cannot establish that the term has no type.
+    hasty = list(ask(command, work, "Hasty", programs))
+    for program, kinds, (got, finished) in zip(programs, expected, hasty):
+        assert finished and set(got) <= kinds and len(got) <= 1, (display(written(program)), got, kinds, finished)
+    assert hasty[0] == ([], True)
 
-    # An inference that does not end hides the one behind it, unless it has an allowance. Nothing else is found.
+    for name in ("Answers", "Hasty"):
+        image = (work / f"Kernel-{name}-petta.tcalc").read_text()
+        assert '(transform "Witness"' in image and '(transform "Untyped"' in image
+        for kind in ('("Base")', '("Arrow" ("Base") ("Base"))'):
+            assert answers(command, image, f'(goal ("inhabited" {kind}) (@ (answer yes)))', 10000) == (["yes"], True)
+
+    # The first clause of alike grows without end. Only a timed
+    # search reaches the successful comparison behind that clause.
     alike = [(BASE, BASE), (("Endo", BASE), ("Arrow", BASE, BASE)), (BASE, ("Endo", BASE))]
-    for name, found in (("Patient", ["answered", "answered", "incomplete"]), ("Stubborn", ["incomplete"] * 3)):
-        path = work / f"{name}-alike.tcalc"
-        path.write_text("(budget 100000)\n" + (work / f"Patience-{name}-petta.tcalc").read_text() + "\n" + "\n".join(
-            f"(query alike {display(written(first))} {display(written(second))})" for first, second in alike) + "\n")
-        verdicts = [line.rstrip(")").split()[-1] for line in run(binary, "--lang", "tcalc", path).splitlines() if line.startswith("(queried ")]
-        assert verdicts == found, (name, verdicts)
+    for name in ("Patient", "Stubborn"):
+        image = (work / f"Patience-{name}-petta.tcalc").read_text()
+        for i, (first, second) in enumerate(alike):
+            call = f"(goal (alike {display(written(first))} {display(written(second))}) (@ (answer yes)))"
+            got = answers(command, image, call, 160000 if name == "Patient" else 10000)
+            expected_reply = (["yes"], True) if name == "Patient" and i < 2 else ([], False)
+            assert got == expected_reply, (name, call, got)
 
-    # With little work a question stays open. More work never changes what was decided.
-    chosen, last = programs[:9], [None] * 9
-    for budget in (1, *(16 << i for i in range(12))):
-        verdicts = [verdict for _, verdict in ask(binary, work, "Answers", chosen, budget)]
-        assert all(new == old if old not in (None, "incomplete") else new == "incomplete" or new == ("answered" if kinds else "refused")
-                   for new, old, kinds in zip(verdicts, last, expected)), (budget, verdicts, last)
-        assert budget > 1 or set(verdicts) == {"incomplete"}, verdicts
-        last = verdicts
-    assert "incomplete" not in last, last
-    print(f"{len(programs)} programs, {sum(map(bool, expected))} of them with a type and {sum(len(kinds) > 1 for kinds in expected)} with two; "
-          f"{sum(bool(kinds) and not answers for kinds, (answers, _) in zip(expected, hasty))} need more than a first answer")
+    # More work preserves observed answers. Once a search finishes,
+    # additional budget cannot change its result.
+    chosen, last = programs[:9], [(set(), False) for _ in range(9)]
+    for budget in (1, *(16 << i for i in range(14))):
+        current = [(set(got), finished) for got, finished in ask(command, work, "Answers", chosen, budget)]
+        for old, new, kinds in zip(last, current, expected):
+            assert old[0] <= new[0] <= kinds and (not old[1] or new == old), (budget, old, new, kinds)
+            if new[1]:
+                assert new[0] == kinds and budget > 1, (budget, new, kinds)
+        last = current
+    assert all(finished for _, finished in last)
+    print(f"{len(programs)} programs, {sum(map(bool, expected))} of them with a type and {sum(len(kinds) > 1 for kinds in expected)} with two, "
+          f"{sum(bool(kinds) and not got for kinds, (got, _) in zip(expected, hasty))} need more than a first answer")
 
 
 if __name__ == "__main__":

@@ -448,7 +448,7 @@ def check_nested_calls(binary, work, library, examples):
     compiled = run(binary, driver).splitlines()
     assert compiled[:-1] == ["true", '(compiled "Test" 1 0)', '(compiled "Main" 6 0)',
                              '(compiled "Receiving" 7 0)'], compiled
-    assert compiled[-1].startswith('(gslt:refused "a judgment argument has the wrong sort" '), compiled
+    assert compiled[-1].startswith('(gslt:invalid "a judgment argument has the wrong sort" '), compiled
 
     # A under the binder names its parameter. Outside, A names a constructor.
     clash = (work / "Test.tcalc").read_text()
@@ -534,7 +534,7 @@ def main():
     ]))
     compiled = run(binary, driver).splitlines()
     assert compiled[1:-1] == [f'(compiled "{theory}" 23 0)' for theory in (*theories, "ComputingLF")], compiled
-    assert compiled[-1].startswith('(gslt:refused "a judgment argument has the wrong sort" '), compiled
+    assert compiled[-1].startswith('(gslt:invalid "a judgment argument has the wrong sort" '), compiled
     program = (work / "ComputingLF.tcalc").read_text()
     assert len(re.findall(r"^\(infer ", program, re.MULTILINE)) == 21
     assert len(re.findall(r"^\(rewrite ", program, re.MULTILINE)) == 2
@@ -639,7 +639,7 @@ def main():
     assert transported[0] == f"(Transported {renamed_claim})", transported
     assert transported[1].startswith('(Transported (scope (sorts "Term") (lam (prove "Term" '), transported
     assert '(premises (scope (sorts "Term") (lam (step "Term"' in transported[1], transported
-    assert transported[2].startswith('(gslt:refused "the source proof does not replay" '), transported
+    assert transported[2].startswith('(gslt:invalid "the source proof does not replay" '), transported
 
     pending = run(binary, "--lang", "tcalc", "--profile", "budget=60", work / "guarded-computation-queries.tcalc")
     assert '(queried productConversion incomplete)' in pending, pending

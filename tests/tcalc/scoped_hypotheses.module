@@ -1,0 +1,86 @@
+Module ScopedHypotheses {
+  Theory Calls() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Box . v:T |- "box" v : T;
+    }
+    Judgments {
+      seen(T); forward(T); via(T); allowed(T); direct(T); indirect(T,T);
+      outer(); inner(); leak(T); even(T); odd(T); parity(T,T);
+    }
+    Inferences {
+      Base . |- allowed((A));
+      Forward . context:T | seen(context) |- forward(context);
+      Via . x:T | forward(x) |- via(x);
+      Direct . x:T | with seen(x) in {seen(x)} |- direct(x);
+      Indirect . x:T, y:T | with seen(x) in {via(y)} |- indirect(x,y);
+      Outer . | fresh u:T with seen(u) in {fresh v:T in {via(u)}} |- outer();
+      Inner . | fresh u:T with seen(u) in {fresh v:T in {via(v)}} |- inner();
+      Leak . x:T | with seen(x) in {via(x)}, via(x) |- leak(x);
+      Zero . x:T | via(x) |- even(x);
+      Odd . x:T | even(x) |- odd((Box x));
+      Even . x:T | odd(x) |- even((Box x));
+      Parity . x:T, y:T | with seen(x) in {odd(y)} |- parity(x,y);
+    }
+  }
+  Theory Mixed() {
+    Calls()
+    Judgments { one(T) ~> (T); }
+    Rewrites { Open . x:T | allowed(x) |- (Box x) ~> x; }
+  }
+  Theory Negative() {
+    Calls()
+    Judgments { missing(T); differs(T,T); outside(T); }
+    Inferences {
+      Missing . x:T | not via(x) |- missing(x);
+      Differs . x:T, y:T | with seen(x) in {missing(y)} |- differs(x,y);
+      Outside . x:T | with seen(x) in {via(x)}, not via(x) |- outside(x);
+    }
+  }
+  Theory Guarded() {
+    Calls()
+    Judgments { unbox(T); attempt(T,T); motion(T) ~> (T); computed(T,T); scoped(); captured(); path(T); }
+    Inferences {
+      Unbox . x:T | [T] (Box x) ~> x |- unbox(x);
+      Attempt . x:T, y:T | with seen(x) in {unbox(y)} |- attempt(x,y);
+      Computed . x:T, y:T | with seen(x) in {motion((Box y),y)} |- computed(x,y);
+      Scoped . | fresh u:T with seen(u) in {fresh v:T in {[T] (Box u) ~> u}} |- scoped();
+      Captured . | fresh u:T with seen(u) in {fresh v:T in {[T] (Box v) ~> v}} |- captured();
+      Path . x:T | with seen(x) in {with seen((Box x)) in {[T] (Box (Box (A))) ~>* (A)}} |- path(x);
+    }
+    Rewrites { Guard . x:T | via(x) |- (Box x) ~> x; }
+  }
+  Theory Equality() {
+    Calls()
+    Judgments { equiv(T) == (T); applied(T); }
+    Inferences { Applied . x:T | with seen(x) in {equiv((A),(B))} |- applied(x); }
+    Equations { Change . | via((A)) |- (A) = (B); }
+  }
+  Theory Functions() {
+    Types { Name; Term; }
+    Terms {
+      Seed . |- "seed" : Name;
+      Var . n:Name |- "var" n : Term;
+      Check . t:Term |- "check" t : Term;
+      Ok . |- "ok" : Term;
+    }
+    Operations { Fn (body : [f : Term -> Term -> Term] Term) : Term; }
+    Rewrites { Fresh . t:Term | a # t |- (Check t) ~> (Ok); }
+  }
+  Theory Formed() {
+    Calls()
+    Types { Index; }
+    Terms { Here . |- "here" : Index; There . |- "there" : Index; }
+    Judgments { same(T,T) -> (Index); locally(T,Index); }
+    Formation { T : same; }
+    Inferences {
+      FormA . |- same((A),(A),(Here));
+      FormB . |- same((B),(B),(Here));
+      Locally . x:T, i:Index | with seen(x) in {same((A),(B),i)} |- locally(x,i);
+    }
+    Equations { Both . | via((A)) |- (A) = (B); }
+  }
+  theory Mixed()
+}

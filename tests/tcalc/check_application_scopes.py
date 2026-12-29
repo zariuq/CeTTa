@@ -119,7 +119,7 @@ def main():
             assert line == '(compiled "Operators" 0 0)', (name, line)
             check_equation(binary, output.read_text(), check)
         else:
-            assert line.startswith(f'(gslt:refused "{check}" '), (name, line)
+            assert line.startswith(f'(gslt:invalid "{check}" '), (name, line)
     print("Substitution preserves outer scope across binder spellings, equation orientations and renamed families.")
 
 

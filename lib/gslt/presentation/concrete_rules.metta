@@ -1,5 +1,5 @@
 ; ---- the rules of a page in its own notation ----
-; A page that the module format reads is read by the format alone. Where the format refuses
+; A page that the module format reads is read by the format alone. Where the format finds a problem in
 ; it, the rules of Equations, Rewrites and Inferences are first taken as texts, each up to its ";"
 ; outside of brackets, and the rest of the page is read. A rule is read when its block is applied,
 ; because then the constructors are known that it can use. Its grammar is that of the format, in which
@@ -172,13 +172,13 @@
 (= (written:some-part $label LNil) False)
 (= (written:some-part $label (LCons $part $parts)) (if (written:is-part $label $part) True (written:some-part $label $parts)))
 
-; The tree of a page read in this way. REJECTED is what the format said of it; the refusal that came further
+; The tree of a page read in this way. REJECTED is what the format said of it; the diagnostic that came further
 ; into the page tells more.
 (= (written:page $path $rejected)
-   (case (gslt:grammar-cached rule-texts parser "the grammar of rules as texts is refused")
+   (case (gslt:grammar-cached rule-texts parser "the grammar of rules as texts did not parse")
      (((Cached $syntax $parser) (written:page-with $parser $path $rejected))
       ((Uncached $parser2) (written:page-with $parser2 $path $rejected))
-      ($refused (written:unread $path $rejected)))))
+      ($issue (written:unread $path $rejected)))))
 (= (written:unread $path $rejected) (let $place (gslt:rejection $path $rejected) (gslt:bad "a module that does not parse" ($path $place))))
 (= (written:page-with $parser $path $rejected)
    (case (langdef:parse-authored-file $parser $path)
@@ -381,12 +381,12 @@
       ($rules (note:heads (gslt:reverse $lines) $notations $rules)))))
 ; A text that the format reads as one of its categories, (some TREE) or none. The parser that is kept stays open.
 (= (written:by-format $category $text)
-   (case (gslt:grammar-cached $category reader "the module grammar entry is refused")
+   (case (gslt:grammar-cached $category reader "the module grammar has no matching entry")
      (((Cached $syntax $kept) (written:tree-of (langdef:parse-authored-text $kept $text)))
       ((Uncached $parser)
        (let* (($read (langdef:parse-authored-text $parser $text)) ($closed (langdef:close-authored-parser $parser)))
          (written:tree-of $read)))
-      ($refused none))))
+      ($issue none))))
 (= (written:tree-of $read)
    (case $read (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (some $tree)) ($rejected none))))
 
@@ -422,7 +422,7 @@
        (let* (($c (note:notation $parser $meanings $tables))
               ($read (written:rules $naming $c $label $owner $n $lines $rules LNil LNil)) ($closed (concrete:close $c)))
          $read))
-      ((gslt:refused $why $detail) (gslt:bad $why $detail))
+      ((gslt:invalid $why $detail) (gslt:bad $why $detail))
       ($bad $bad))))
 ; A rule at a time. LINES are the notations of judgments that the format wants with each rule that it reads. NAMING is
 ; what the names that a rule does not declare are read with (written:naming), and for a rewrite of a purse the layer
@@ -512,8 +512,8 @@
 
 ; What a rule says does not depend on the other rules of its page. The format alone reads a page that it reads as
 ; a whole, so a rule that the format reads is this rule here too. The notation knows more: which names are written like a
-; constant, and where a constructor without a word belongs (written:says). If it reads the text otherwise, the rule is refused.
-;   (Ok (note:numbered RULE NEXT)), (note:two A B), (note:wrong REASON DETAIL) or the refusal of the format
+; constant, and where a constructor without a word belongs (written:says). If it reads the text otherwise, the rule is ambiguous.
+;   (Ok (note:numbered RULE NEXT)), (note:two A B), (note:wrong REASON DETAIL) or the diagnostic of the format
 ; WHERE is everywhere for a text that is printed: then the format alone has to read the same, too.
 (= (written:rule-of $c $label $owner $n $lines $text $known $where)
    (let $by-format
@@ -564,7 +564,7 @@
    (let $rest (written:bare-labels $kind $bare) (if (== $k $kind) (LCons $label $rest) $rest)))
 ; Whether the format reads the same in a text, but for what it cannot know: a constructor without a word that leads to the
 ; sort of a place, and that a name without a declaration, or [], is written like a constructor without arguments. Then it is
-; this constructor. In a page that the format reads as a whole such a name is refused (undeclared:rules, undeclared:declare).
+; this constructor. In a page that the format reads as a whole such a name is undeclared (undeclared:rules, undeclared:declare).
 (= (written:says $t $own $format)
    (if (== (Key $own) (Key $format)) True
        (case ($own $format)
@@ -652,7 +652,8 @@
       ("BRewrites" (note:numbered (gslt:at (gslt:rewrites-decl $tree) 0) $n))
       ($other
        (case (gslt:inference-decls (gslt:append $lines (LCons $tree LNil)))
-         (((LCons (dinference (note:unnamed $asked $told) $context $premises $goal) $none2) (note:numbered (dinference note:unnamed $context $premises $goal) $n))
+         (((LCons (gslt:bad $why $where) $_) (note:wrong $why $where))
+          ((LCons (dinference (note:unnamed $asked $told) $context $premises $goal) $none2) (note:numbered (dinference note:unnamed $context $premises $goal) $n))
           ((LCons $inference $none) (note:numbered $inference $n)) ($bad $bad)))))))
 ; The names of the format as its reader wants them, without the node around
 (= (written:plain $node)
@@ -669,11 +670,12 @@
 (= (written:one-of $c $label $owner $n $trees $found $known)
    (case (concrete:next-tree $c $found $trees)
      (((note:next $tree $shared $more)
-       (let (note:numbered $rule $next) (written:format-rule $label $owner $n LNil (written:plain (gslt:child $tree 0)))
-         (written:one-of $c $label $owner $n $more
-           (written:either $found
-             (case (written:fitted $shared (written:with $known $rule)) (((Ok $fitted) (Ok (note:numbered $fitted $next))) ($bad $bad))))
-           $known)))
+       (let $one (case (written:format-rule $label $owner $n LNil (written:plain (gslt:child $tree 0)))
+                   (((note:numbered $rule $next)
+                     (case (written:fitted $shared (written:with $known $rule))
+                       (((Ok $fitted) (Ok (note:numbered $fitted $next))) ($bad $bad))))
+                    ($wrong $wrong)))
+         (written:one-of $c $label $owner $n $more (written:either $found $one) $known)))
       ($end (concrete:told $found)))))
 (= (written:either $a $b)
    (case (note:pair $a $b)

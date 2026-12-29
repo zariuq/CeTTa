@@ -60,50 +60,50 @@ def exercise(binary, programs, directory):
     short = functions + '#ASSERT f == u:A => f u.'
     long = functions + '#ASSERT (u:A => v:A => h u v) == h.'
     for program in (base, patterns):
-        check(program, short, 'Refused')
-        check(program, long, 'Refused')
+        check(program, short, 'Invalid')
+        check(program, long, 'Invalid')
     check(eta, short, 'Accepted')
     check(eta, long, 'Accepted')
-    check(eta, functions + '#ASSERT f == x:A => g x.', 'Refused')
-    check(eta, functions + '#ASSERT f == x:B => f x.', 'Refused')
-    check(eta, functions + '#ASSERT f == x:A => h x x.', 'Refused')
-    check(eta, functions + '#ASSERT h == x:A => x:A => h x x.', 'Refused')
-    check(eta, functions + '#ASSERTNOT f == x:A => f x.', 'Refused')
+    check(eta, functions + '#ASSERT f == x:A => g x.', 'Invalid')
+    check(eta, functions + '#ASSERT f == x:B => f x.', 'Invalid')
+    check(eta, functions + '#ASSERT f == x:A => h x x.', 'Invalid')
+    check(eta, functions + '#ASSERT h == x:A => x:A => h x x.', 'Invalid')
+    check(eta, functions + '#ASSERTNOT f == x:A => f x.', 'Invalid')
     check(eta, functions + 'def k := x:A => f x. #ASSERT f == k.', 'Accepted')
 
     incompatible = 'incompatible pattern constraints'
     pattern = types + 'def take : A -> B. [] take b --> b.'
     check(base, pattern, 'Accepted')
     check(patterns, pattern, 'Accepted')
-    check(patterns, pattern, 'Refused', strict, incompatible)
-    check(eta, pattern, 'Refused', strict, incompatible)
+    check(patterns, pattern, 'Invalid', strict, incompatible)
+    check(eta, pattern, 'Invalid', strict, incompatible)
     check(patterns, types + 'def take : A -> B. [] take a --> b.', 'Accepted', strict)
-    check(patterns, types + 'def take : A -> B. [] take a --> a.', 'Refused',
+    check(patterns, types + 'def take : A -> B. [] take a --> a.', 'Invalid',
           strict, 'a rewrite rule')
     check(patterns, types + 'def both : A -> B -> A. [x] both x x --> x.',
-          'Refused', strict, incompatible)
+          'Invalid', strict, incompatible)
 
     family = types + 'Fam : A -> Type. mk : x:A -> Fam x. '
     use = 'def out : (x:A -> y:A -> Fam (pair x y)) -> A. '
     use += '[] out (x => y => mk (pair x x)) --> a.'
     pair = 'pair : A -> A -> A. '
-    check(patterns, family + pair + use, 'Refused', strict, incompatible)
+    check(patterns, family + pair + use, 'Invalid', strict, incompatible)
     check(patterns, family + pair + use.replace('pair x x', 'pair x y'), 'Accepted', strict)
     chain = ('more : x:A -> Fam (s x). def spot : x:A -> Fam x -> A. '
              '[x] spot x (more x) --> a.')
     cycle = family + 's : A -> A. ' + chain
-    check(patterns, cycle, 'Refused', strict, incompatible)
+    check(patterns, cycle, 'Invalid', strict, incompatible)
     check(patterns, family + 'def s := x:A => x. ' + chain, 'Accepted', strict)
     aliases = family + 's : A -> A. def visit : x:A -> y:A -> Fam x -> Fam y -> A. '
     check(patterns, aliases + '[x,y] visit x y (mk y) (mk (s x)) --> x.',
-          'Refused', strict, incompatible)
+          'Invalid', strict, incompatible)
     check(patterns, aliases + '[x,y] visit x y (mk y) (mk x) --> x.', 'Accepted', strict)
 
     # A missing profile or interrupted search gives no logical verdict.
     check(patterns, cycle, 'Limit', [*strict, '--budget', '1'], readers=('parser',))
     check(base, pattern, 'Error', strict, '(NoProgram ', readers=('parser',))
     check(compile_variant(binary, directory, 'Extensional', 'Contract'),
-          short, 'Refused', readers=('parser',))
+          short, 'Invalid', readers=('parser',))
     check(compile_variant(binary, directory, 'Patterns', 'CyclicCondition'),
           cycle, 'Accepted', strict, readers=('parser',))
     # Bracket tests are separate from the optional check of the pattern's type.
@@ -121,19 +121,19 @@ def exercise(binary, programs, directory):
     match = under + '#ASSERT (f a (y => fst (g a) y)) == a.'
     check(base, circular, 'Accepted')
     check(patterns, delayed, 'Accepted', ['--guards', 'conditional'])
-    check(patterns, circular, 'Refused', guards, circle)
-    check(eta, delayed, 'Refused', guards, circle)
+    check(patterns, circular, 'Invalid', guards, circle)
+    check(eta, delayed, 'Invalid', guards, circle)
     check(patterns, both + '#ASSERT both b a b == b.', 'Accepted', guards)
-    check(patterns, both + '#EVAL both b a a.', 'Refused', guards, failure)
-    check(patterns, both + '#CHECK both b b b == b.', 'Refused', guards, failure)
+    check(patterns, both + '#EVAL both b a a.', 'Invalid', guards, failure)
+    check(patterns, both + '#CHECK both b b b == b.', 'Invalid', guards, failure)
     check(patterns, both + '#EVAL[WHNF,0] (both b a a).', 'Accepted', guards)
     check(patterns, both + '#INFER (both b a a).', 'Accepted', guards)
     check(patterns, both + '#CHECK a == b.', 'Accepted', guards)
     check(patterns, mismatched, 'Accepted')
-    check(patterns, mismatched, 'Refused', guards, failure)
+    check(patterns, mismatched, 'Invalid', guards, failure)
     check(patterns, match, 'Accepted', guards)
     check(base, match, 'Accepted')
-    check(patterns, under + '#CHECK (f a (y => a)) == a.', 'Refused', guards, failure)
+    check(patterns, under + '#CHECK (f a (y => a)) == a.', 'Invalid', guards, failure)
     check(patterns, both + '[x] both x a a --> a. #EVAL (both b a a).', 'Accepted', guards)
     check(patterns, both + 'def k : A -> A -> A. [x] k x x --> x. #EVAL (k a b).',
           'Accepted', guards)
@@ -151,15 +151,15 @@ def exercise(binary, programs, directory):
     alias = types + 'def T := A. [] T --> B. '
     check(base, one + 'def x : T := b.', 'Accepted', ['--roots', 'all'])
     check(patterns, one + 'def x : T := a.', 'Accepted', roots)
-    check(patterns, one + 'def x : T := b.', 'Refused', roots, 'ValueOf')
+    check(patterns, one + 'def x : T := b.', 'Invalid', roots, 'ValueOf')
     check(eta, reverse + 'def x : T := b.', 'Accepted', roots)
-    check(eta, reverse + 'def x : T := a.', 'Refused', roots, 'ValueOf')
-    check(base, alias + 'def x : T := b.', 'Refused', roots, 'ValueOf')
-    check(patterns, one + '[] T --> a.', 'Refused', roots, 'a rewrite rule')
+    check(eta, reverse + 'def x : T := a.', 'Invalid', roots, 'ValueOf')
+    check(base, alias + 'def x : T := b.', 'Invalid', roots, 'ValueOf')
+    check(patterns, one + '[] T --> a.', 'Invalid', roots, 'a rewrite rule')
     check(patterns, one + '[] T --> A. #ASSERTNOT T == B.', 'Accepted', roots)
-    check(base, one + '#ASSERTNOT T == B.', 'Refused')
+    check(base, one + '#ASSERTNOT T == B.', 'Invalid')
     check(patterns, types + 'def T : Type. [] T --> B [] T --> A. def x : T := a.',
-          'Refused', roots, 'ValueOf')
+          'Invalid', roots, 'ValueOf')
     check(patterns, types + 'def flip : A -> A. a1 : A. [] flip a --> a1. [] flip a1 --> a. '
           '#ASSERT flip a == a1. #ASSERT flip a1 == a.', 'Accepted', roots)
     check(patterns, one, 'Error', roots + roots, readers=('parser',))

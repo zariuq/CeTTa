@@ -146,13 +146,18 @@ void mg_elab_free(MgElab *e);
  * theorems. */
 void mg_elab_begin_file(MgElab *e, bool signature);
 
+/* Keep the original request when the elaborator has no evidence for a
+ * tactic. No later item can finish the interrupted proof. */
+enum { MG_ELAB_PENDING = -5 };
+
 /* Evaluate one item that mg_source_next returned, at the position
  * Megalodon evaluates it (item->end_line, item->end_char).  0, or -1 with
  * mg_elab_error; -2 when Megalodon itself would stop with an uncaught
  * exception (it exits 2 then); -3 when the kernel refuses an item that
  * Megalodon accepts (a disagreement, never Megalodon's own outcome); -4 when
  * memory or stack ran out, or the caller gave the run up: nothing is said of
- * the item. */
+ * the item. MG_ELAB_PENDING leaves the current goal open, without an
+ * error message or an admission. */
 int mg_elab_item(MgElab *e, const MgSourceItem *item);
 
 /* "Failure at line L char C: MESSAGE", as Megalodon prints it, the uncaught
@@ -160,14 +165,15 @@ int mg_elab_item(MgElab *e, const MgSourceItem *item);
  * item is not decided. */
 const char *mg_elab_error(const MgElab *e);
 
-/* Proofs not yet checked: tactics other than proof structure, admit and
- * the closing commands are counted, not evaluated. */
+/* Tactics passed over on budget exhaustion. A pending tactic instead
+ * stops elaboration at the open goal. */
 uint64_t mg_elab_unchecked_tactics(const MgElab *e);
 
 MgTheory *mg_elab_theory(MgElab *e);
 
 /* End the kernel admission (with options.kernel): the report of what the
- * kernel admitted, and MG_OK or why it stopped. */
+ * kernel admitted, and MG_OK or why it stopped. MG_ELAB_PENDING gives
+ * MG_UNFINISHED even when no kernel was requested. */
 MgStatus mg_elab_finish(MgElab *e, char *summary, size_t cap);
 
 #endif

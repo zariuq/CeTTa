@@ -131,7 +131,7 @@ struct SpRun {
     RunBudget budget;
     uint32_t *outcome; size_t outcomes, outcome_cap;
     bool declined;   /* a firing made an atom with unknowns: tcalc's own store runs it */
-    bool binding_free;
+    bool binding_free, outstanding;
     /* the reads of the state expanded: each pattern read once, its atoms a
      * run of `read`, found again by the pattern (a term of tcalc's table,
      * equal patterns one term) */
@@ -871,17 +871,24 @@ static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
     r->image.input_names = r->state[q].spellings;
     r->image.branching = true;
     r->image.input_issued = r->state[q].issued;
+    bool pending = false;
     for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
         uint64_t count = 0;
         uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
         TcDecision d = tc_find_firings_in_view(r->terms, &program, rule, &r->how, &ops, false, &count,
                                                &remaining, &r->image);
         r->budget.spent += before - remaining;
-        if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
+        if (d == TC_DECIDED_INTERRUPTED) {
+            /* The entry space is unchanged. Another rule can give a
+             * witness even when a higher-order match is inconclusive. */
+            if (!remaining) return RUN_STOP;
+            pending = r->outstanding = true;
+            continue;
+        }
         if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
     }
     if (!run_steps(g, r->next, r->nexts)) return RUN_FAILED;
-    if (!r->nexts && !sp_outcome(r, q)) return RUN_FAILED;
+    if (!pending && !r->nexts && !sp_outcome(r, q)) return RUN_FAILED;
     return RUN_EXPANDED;
 }
 
@@ -1019,7 +1026,7 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     report->states = graph.len;
     report->work = r->budget.spent;
     ok = ok && run_cyclic(&graph, &report->cyclic);
-    report->finished = ok && finished;
+    report->finished = ok && finished && !r->outstanding;
     report->memory_ok = ok;
     run_graph_free(&graph);
     TcTerm **terms_of = calloc(r->outcomes ? r->outcomes : 1, sizeof *terms_of);

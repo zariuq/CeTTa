@@ -40,14 +40,16 @@ static Atom *form(Arena *arena, const char *name, Atom **arguments, size_t len) 
     return atom_expr(arena, items, len + 1u);
 }
 
-static Atom *refused(Arena *arena, const char *reason, Atom *witness) {
+static Atom *diagnostic(Arena *arena, const char *reason, Atom *witness) {
     Atom *arguments[] = {atom_symbol(arena, reason), witness};
-    return atom_deep_copy(arena, form(arena, "SyntaxGSLTRefusedV1", arguments, 2u));
+    bool limited = !strcmp(reason, "allocation-failure") || !strcmp(reason, "resource-limit");
+    const char *tag = limited ? "SyntaxGSLTIncompleteV1" : "SyntaxGSLTInvalidV1";
+    return atom_deep_copy(arena, form(arena, tag, arguments, 2u));
 }
 
 static Atom *message(Arena *arena, const char *reason, const char *detail) {
     Atom *argument = atom_string(arena, detail);
-    return refused(arena, reason, form(arena, "SyntaxDiagnosticV1", &argument, 1u));
+    return diagnostic(arena, reason, form(arena, "SyntaxDiagnosticV1", &argument, 1u));
 }
 
 static bool origin_valid(Atom *origin) {
@@ -143,14 +145,14 @@ static Atom *validate(Arena *arena, SyntaxViewV1 *view,
         !head_is(view->origins, "SyntaxOriginsV1", 4u))
         return message(arena, "malformed-envelope", "expected LanguageDef, parser profile and four origin lists");
     if (!head_is(view->policy, "SyntaxLexicalPolicyV1", 1u))
-        return message(arena, "unsupported-policy", "expected an explicit named lexical policy");
+        return message(arena, "invalid-policy", "expected an explicit named lexical policy");
     if (view->tokenized) {
         view->tokens = view->profile->expr.elems[5];
         if (!head_is(view->tokens, "ParserTokenLayerV1", 5u) ||
             !atom_eq(view->tokens->expr.elems[1], view->policy))
             return message(arena, "policy-mismatch", "the syntax envelope and token profile must name the same policy");
     } else if (!symbol_is(view->policy->expr.elems[1], "ScalarScannerlessAllV1")) {
-        return message(arena, "unsupported-policy", "the scalar profile retains all scannerless scalar parses");
+        return message(arena, "invalid-policy", "the scalar profile retains all scannerless scalar parses");
     }
     if (!admit || !admit(view->language, view->profile, error, sizeof(error)))
         return message(arena, "grammar-admission", error[0] ? error : "LanguageDef/profile admission failed");
@@ -253,7 +255,7 @@ static Atom *constructor_conflict(Arena *arena, SyntaxViewV1 *first,
                                    SyntaxViewV1 *second) {
     if (!first->tokenized || !second->tokenized) return NULL;
     /* Each operand has already admitted its constructor skeletons. Check
-     * the cross-operand pairs before union so a refusal retains both
+     * the cross-operand pairs before union so a diagnostic retains both
      * declaration occurrences instead of only a compiler diagnostic. */
     for (size_t i = 0u; i < first->len; ++i) {
         Atom *a = constructor_projection(&first->entries[i]);
@@ -263,7 +265,7 @@ static Atom *constructor_conflict(Arena *arena, SyntaxViewV1 *first,
             if (b && atom_eq(a->expr.elems[1], b->expr.elems[1]) && !atom_eq(a, b)) {
                 Atom *arguments[] = {entry_witness(arena, &first->entries[i], i),
                     entry_witness(arena, &second->entries[j], first->len + j)};
-                return refused(arena, "constructor-signature-conflict",
+                return diagnostic(arena, "constructor-signature-conflict",
                     form(arena, "SyntaxConflictWitnessV1", arguments, 2u));
             }
         }
@@ -283,7 +285,7 @@ static Atom *join_failure(Arena *arena, SyntaxViewV1 *first, SyntaxViewV1 *secon
             : &second->entries[witness.second - first->len];
         Atom *arguments[] = {entry_witness(arena, a, witness.first),
                              entry_witness(arena, b, witness.second)};
-        return refused(arena,
+        return diagnostic(arena,
             witness.status == CETTA_GSLT_ORIGIN_JOIN_LABEL_CONFLICT_V1
                 ? "label-conflict" : "origin-conflict",
             form(arena, "SyntaxConflictWitnessV1", arguments, 2u));
@@ -354,7 +356,7 @@ Atom *cetta_syntax_gslt_join_v1(
         return message(arena, "unadmitted-value", "join operands must be admitted syntax GSLT envelopes");
     if (!atom_eq(first.policy, second.policy)) {
         Atom *arguments[] = {first.policy, second.policy};
-        return refused(arena, "policy-mismatch", form(arena, "SyntaxPolicyMismatchV1", arguments, 2u));
+        return diagnostic(arena, "policy-mismatch", form(arena, "SyntaxPolicyMismatchV1", arguments, 2u));
     }
     result = validate(arena, &first, admit);
     if (result) goto done;

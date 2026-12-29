@@ -115,52 +115,52 @@ MS='(evaluation (values "True" "False" "Zero" "One" "Lam") (strict "And" 0) (str
 # 1. Static Attainability Boundaries (ResolverAttainment theorems in CeTTa!)
 # ==============================================================================
 
-# 1a. Powerset is idempotent yet NOT totally ordered -> argmax MUST be refused!
-run_prefix "refused_powerset_argmax" \
-  "(tcalc:resolve-refused \"point selection requires a totally ordered valuation\"" \
+# 1a. Powerset is idempotent yet NOT totally ordered -> argmax MUST be checked!
+run_prefix "invalid_powerset_argmax" \
+  "(tcalc:resolve-invalid \"point selection requires a totally ordered valuation\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation powerset) (resolver argmax)))"
 
-# 1b. Stochastic weighted sum is NOT point-selectable -> bare argmax MUST be refused!
-run_prefix "refused_stochastic_argmax" \
-  "(tcalc:resolve-refused \"weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode\"" \
+# 1b. Stochastic weighted sum is NOT point-selectable -> bare argmax MUST be checked!
+run_prefix "invalid_stochastic_argmax" \
+  "(tcalc:resolve-invalid \"weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation stochastic) (resolver argmax)))"
 
-# 1c. Raw 2D PLN STV is partially ordered -> bare argmax MUST be refused!
-run_prefix "refused_raw_pln_argmax" \
-  "(tcalc:resolve-refused \"point selection on raw PLN truth values requires a scalarizing valuation (pln-scalar expected-utility)\"" \
+# 1c. Raw 2D PLN STV is partially ordered -> bare argmax MUST be checked!
+run_prefix "invalid_raw_pln_argmax" \
+  "(tcalc:resolve-invalid \"point selection on raw PLN truth values requires a scalarizing valuation (pln-scalar expected-utility)\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation pln) (resolver argmax)))"
 
-# 1d. Tropical-min with argmax refused (wrong polarity)
-run_prefix "refused_tropical_min_argmax" \
-  "(tcalc:resolve-refused \"tropical-min optimizes minimum cost; use argmin or tropical-max\"" \
+# 1d. Tropical-min with argmax checked (wrong polarity)
+run_prefix "invalid_tropical_min_argmax" \
+  "(tcalc:resolve-invalid \"tropical-min optimizes minimum cost; use argmin or tropical-max\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation tropical-min) (resolver argmax)))"
 
-# 1e. Floor on non-stochastic valuation refused
-run_prefix "refused_floor_on_boolean" \
-  "(tcalc:resolve-refused \"floor is only valid on stochastic valuation\"" \
+# 1e. Floor on non-stochastic valuation checked
+run_prefix "invalid_floor_on_boolean" \
+  "(tcalc:resolve-invalid \"floor is only valid on stochastic valuation\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation boolean) (resolver argmax) (floor 0.1)))"
 
-# 1f. Non-empty effect plan refused under lifted aggregator (distribution) and pure effects
-run_prefix "refused_effect_plan_under_lifted_dist" \
-  "(tcalc:resolve-refused \"non-empty effect plan refused under pure or lifted-aggregator resolver\"" \
+# 1f. Non-empty effect plan checked under lifted aggregator (distribution) and pure effects
+run_prefix "invalid_effect_plan_under_lifted_dist" \
+  "(tcalc:resolve-invalid \"non-empty effect plan conflicts with a pure or lifted-aggregator resolver\"" \
 "!(import! &self \"$resolve_lib\")
 !(bind! &s (new-space))
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution))
    ((cand a (verdict (observed yes)) (Weight 1.0) ((make &s (x))) a)))"
 
-run_prefix "refused_negative_stochastic_weight" \
-  "(tcalc:resolve-refused \"stochastic weight must be non-negative\"" \
+run_prefix "invalid_negative_stochastic_weight" \
+  "(tcalc:resolve-invalid \"stochastic weight must be non-negative\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution))
    ((cand a (verdict (observed yes)) (Weight -0.5) () a)))"
 
-run_prefix "refused_out_of_range_pln_stv" \
-  "(tcalc:resolve-refused \"PLN STV strength and confidence must lie in [0, 1]\"" \
+run_prefix "invalid_out_of_range_pln_stv" \
+  "(tcalc:resolve-invalid \"PLN STV strength and confidence must lie in [0, 1]\"" \
 "!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation pln) (resolver collapse-evidence))
    ((cand a (verdict (observed yes)) (STV 1.5 0.5) () a)))"
@@ -249,7 +249,7 @@ run_prog "pln_scalar_from_evidence_counts" \
 # 3. Lifted Aggregators & Samplers: Powerset Union, Stochastic Dist/Sample/Floor, PLN Revision
 # ==============================================================================
 
-# 3a. Powerset collect-join computes exact set union (admitted where argmax was refused!)
+# 3a. Powerset collect-join computes exact set union (admitted where argmax was checked!)
 run_prog "powerset_collect_join_union" \
   "(resolved-join (Set (a b c)) (arm1 arm2))" \
 "!(import! &self \"$resolve_lib\")

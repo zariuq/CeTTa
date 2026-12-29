@@ -33,10 +33,11 @@
 ; Producer.
 (= (ring:produce $program $direction $maps)
    (let* (($goal (ring:goal $direction))
-          ($run (theory:run-command $program (quote (derive $goal)) 5000000))
+          ((Evidence Transport $q $proof $fields)
+            (theory:inquire Transport $program $goal Explain 5000000))
           ($premise (ring:premise $direction $maps)))
      (Route $maps (reading:start $premise 0 0)
-        (theory:article (theory:result Transport $goal $run)))))
+        $proof)))
 ; Receiver.
 (= (ring:replay $program $direction $maps $route)
    (case $route
@@ -47,7 +48,7 @@
                (let $q (ring:premise $direction $maps)
                  (case (observe:replay $q $evidence 0)
                    (((Checked (InModel True))
-                      (case (theory:inspect Transport $program (ring:goal $direction)
+                      (case (theory:review-in Transport $program (ring:goal $direction)
                                            $proof 5000000 Check)
                         (((Checked Transport)
                            (let $target (ring:target $direction $maps)

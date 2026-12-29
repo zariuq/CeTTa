@@ -13,6 +13,9 @@ typedef enum {
 
 typedef enum { TC_SCOPED_SOLVE, TC_SCOPED_EQUAL, TC_SCOPED_DIFFERENT, TC_SCOPED_NORMALIZE, TC_SCOPED_MAKE } TcScopedRequest;
 
+/* Explicit comparison and kernel requests always use the selected backend. */
+bool tc_native_pattern_enabled(void);
+
 /* Rigid matches and direct projections use native scoped substitution.
  * The general solver handles the remaining cases. Inputs contain
  * state unknowns, with rule locals already opened in the caller's frame.

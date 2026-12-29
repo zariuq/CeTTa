@@ -11,10 +11,18 @@
 (= (ind:goal (sequent-at $given $claim)) (entails $given $claim))
 (= (ind:ask (sequent-at $given $claim) $depth) (sequent-at $given $claim))
 
-(= (seq:bindings LNil) True)
-(= (seq:bindings (LCons $entry $rest))
+(= (seq:slot $name)
+   (let $text (repr $name)
+     (if (and (str:starts-with $text "@") (> (str:byte-length $text) 1))
+         (let $index (parse (str:byte-slice $text 1 (str:byte-length $text)))
+           (if (price:natural $index) (gslt:same $name (gslt:scope-name-atom $index)) False))
+         False)))
+(= (seq:bindings LNil $used) True)
+(= (seq:bindings (LCons $entry $rest) $used)
    (case $entry
-     (((binding $name $sort) (seq:bindings $rest))
+     (((binding $name $sort)
+       (if (and (seq:slot $name) (not (gslt:member $name $used)))
+           (seq:bindings $rest (LCons $name $used)) False))
       ($other False))))
 
 ; An explicit assignment carries each source binding to a term of
@@ -31,11 +39,11 @@
          (((Ok $bindings $terms)
            (Ok (LCons (binding $name $sort) $bindings) (LCons $term $terms)))
           ($bad $bad))))
-      ($bad (gslt:refused "a frame assignment needs a source name, its sort and its image" $bad)))))
+      ($bad (gslt:invalid "a frame assignment needs a source name, its sort and its image" $bad)))))
 
 (= (seq:telescope $scope)
    (case (ind:fields context $scope)
-     (((Ok $bindings) (seq:bindings $bindings)) ($bad False))))
+     (((Ok $bindings) (seq:bindings $bindings LNil)) ($bad False))))
 
 (= (seq:explicit $stage $scope $claim)
    (case (ind:fields into $scope)
@@ -43,17 +51,19 @@
        (if (seq:telescope $target)
            (case (seq:assignments $values)
              (((Ok $bindings $images)
-               (Ok $stage (gslt:tagged context $bindings) (Into $target $images) $claim))
+               (if (seq:bindings $bindings LNil)
+                   (Ok $stage (gslt:tagged context $bindings) (Into $target $images) $claim)
+                   (gslt:invalid "a scope needs distinct nominal binders" $scope)))
               ($bad $bad)))
-           (gslt:refused "an assignment must name its receiving telescope" $target)))
-      ($bad (gslt:refused "expected a caller telescope or a typed frame assignment" $scope)))))
+           (gslt:invalid "an assignment must name its receiving telescope" $target)))
+      ($bad (gslt:invalid "expected a caller telescope or a typed frame assignment" $scope)))))
 
 (= (seq:point $point)
    (case $point
      (((at $stage $claim) (Ok $stage (context) none $claim))
       ((at $stage $scope $claim)
        (if (seq:telescope $scope) (Ok $stage $scope none $claim) (seq:explicit $stage $scope $claim)))
-      ($bad (gslt:refused "expected a judgment at a stage" $point)))))
+      ($bad (gslt:invalid "expected a judgment at a stage" $point)))))
 
 ; All uses from one origin must use the same caller and substitution.
 (= (seq:points LNil $seen) True)
@@ -95,17 +105,15 @@
 ; noninjective sort map could make an ill-formed input appear valid.
 ; Keep a quoted head throughout a telescope. Even an inert request
 ; could match a host equation after substituting for its variables.
-(= (seq:form (StageProgram $stage $source $program) $scope $claim $profile)
-   (let $world (StageProgram $stage $source $program)
+(= (seq:form (StageProgram $stage (Presented $q $lang $page) $program) $scope $claim $profile)
+   (let $world (StageProgram $stage (Presented $q $lang $page) $program)
      (case (gslt:index-of (gslt:claim-name $claim) (ind:judgments $world) 0)
        (((some $mode)
-         (case (gslt:run-stage-goal $program (form-sequent $scope $claim) $profile)
-           ((((formed-judgment $full))
-             (Ok (StagePoint $world (ScopedClaim $scope $mode)
-                   (gslt:prepend-field (gslt:claim-name $claim) (cdr-atom $full)))))
-            (((queried $head refused)) (gslt:refused "the judgment is not formed in this telescope" $claim))
+         (case (stage:form-at $lang $page (gslt:receipt-fields context $scope) $claim $profile)
+           (((Found formed $_ $_1) (Ok (StagePoint $world (ScopedClaim $scope $mode) $claim)))
+            ((Exhausted $_2) (gslt:invalid "the judgment is not formed in this telescope" $claim))
             ($other (TransportPending sequent-formation $claim)))))
-        (none (gslt:refused "the stage has no such judgment" (car-atom $claim)))))))
+        (none (gslt:invalid "the stage has no such judgment" (car-atom $claim)))))))
 
 (= (seq:carry $map LNil $profile) (Ok LNil))
 (= (seq:carry $map (LCons (binding $name $sort) $tail) $profile)
@@ -135,13 +143,15 @@
 ; Sorts in a telescope can depend on previous arguments. Applications
 ; introduced by substitution are evaluated with the native binder.
 (= (seq:substitution $program $target LNil LNil $done $profile) (Ok $done))
-(= (seq:substitution $program $target (LCons (binding $name $sort) $tail) (LCons $v $vs) $done $profile)
+(= (seq:substitution (StageActions $code $lang $page $rows) $target
+                     (LCons (binding $name $sort) $tail) (LCons $v $vs) $done $profile)
    (case (gslt:instantiate-scope $done $sort $profile)
      (((Ok $type)
-       (case (gslt:run-stage-goal $program (form-term $target $type $v) $profile)
-         ((((formed-term $s $value))
-           (seq:substitution $program $target $tail $vs (LCons ($name $value) $done) $profile))
-          (((queried form-term refused)) (gslt:refused "the assignment does not preserve the sort" ($name $type $v)))
+       (case (stage:form-fields $lang $page (gslt:receipt-fields context $target)
+               (LCons $type LNil) (LCons $v LNil) $profile)
+         (((Found formed $_ $_1)
+           (seq:substitution (StageActions $code $lang $page $rows) $target $tail $vs (LCons ($name $v) $done) $profile))
+          ((Exhausted $_2) (gslt:invalid "the assignment does not preserve the sort" ($name $type $v)))
           ($other (TransportPending sequent-assignment $name)))))
       ($bad $bad))))
 
@@ -168,7 +178,7 @@
                  (((Ok (StagePoint (StageProgram $end $source $text) (ScopedClaim $frame $index) $image))
                    (if (gslt:same $tip $end)
                        (seq:assign (StageProgram $end $source $text) $frame $images $image $profile)
-                       (gslt:refused "the sequent route misses its receiving stage" $tip)))
+                       (gslt:invalid "the sequent route misses its receiving stage" $tip)))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
@@ -182,30 +192,19 @@
            (case (seq:images $points $visits $target $scope $library $profile)
              (((Ok $tail) (Ok (LCons $claim $tail)))
               ($bad $bad)))
-           (gslt:refused "assumptions and conclusion need one receiving stage and telescope" $point)))
+           (gslt:invalid "assumptions and conclusion need one receiving stage and telescope" $point)))
       ($bad $bad))))
 
-; A family identifies the judgment of an assumption. Its declaration
-; alone proves nothing. The native context supplies the individual fact.
-(= (seq:families $prefix $n LNil) (Families "" LNil))
-(= (seq:families $prefix $n (LCons $claim $rest))
-   (let* ((($head $args) (decons-atom $claim))
-          ($name (format-args "{}{}" ($prefix $n)))
-          ((Families $suffix $context) (seq:families $prefix (+ $n 1) $rest))
-          ($entry (gslt:prepend-field (parse $name) $args)))
-     (Families (gslt:format "(family {} {})\n{}" $name (gslt:judgment-label $head) $suffix)
-       (LCons (given $entry) $context))))
-
-(= (seq:prepare (StageProgram $stage (Presented $q $lang (gvalue $items $exports $origins $collections $bare)) $text)
-                $scope $claims $goal)
-   (let* (((JudgmentPresentation $modes $rules $families) (gslt:judgment-presentation $items))
-          ($used (gslt:append $families
-                  (gslt:append (gslt:transform-rule-names $items)
-                    (gslt:judgment-names (gslt:declaration-bodies $modes)))))
-          ((Families $extra $entries) (seq:families (gslt:unused-rule-prefix "Given" $used) 0 $claims))
-          ($bindings (gslt:receipt-fields context $scope))
-          ($context (gslt:tagged context (gslt:append $bindings $entries))))
-     (Ok (Sequent (str:concat $text $extra) $context $goal))))
+; Every ordinary assumption becomes one additional proof parameter.
+; The proof abstraction closes over the whole caller telescope. Its
+; receiving type is built again from the two lists in their given order.
+(= (seq:prepare (StageProgram $stage (Presented $q $lang $page) $_) $scope $claims $goal)
+   (let* (($params (gslt:receipt-fields context $scope))
+          ($body (question:inputs $lang $params $claims $goal))
+          ($statement (sequent $scope (gslt:tagged assumptions $claims) $goal)))
+     (case (gslt:bad-in $body)
+       ((none (Ok (Sequent (ScopedQuestion $lang $page $body) $statement)))
+        ((some $bad) (gslt:diagnostic $bad))))))
 
 ; Visits are recomputed by the family reader from the selected cone.
 (= (seq:at $given $claim $probe $library $profile)
@@ -218,88 +217,67 @@
            (((Ok $images) (seq:prepare $world $scope $images $goal)) ($bad $bad))))
         ($bad $bad)))))
 
-; A malformed node can fail while reading the submitted derivation,
-; before the kernel can emit (sequent-proof invalid). Exhaustion,
-; lost resources and an undecided sequent leave the question open.
-(: seq:failure (-> %Undefined% Atom %Undefined%))
-(= (seq:failure $goal $result)
-   (case (gslt:as-data $result)
-     (((Error $_ $message)
-       (if (and (str:starts-with $message "error: ") (not (str:ends-with $message "out of memory")))
-           (gslt:refused "the sequent receipt cannot be read" $message)
-           (TransportPending sequent-proof $goal)))
-      (((sequent-proof stale)) (gslt:refused "stale sequent receipt" $goal))
-      ($_2 (TransportPending sequent-proof $goal)))))
-
+; The submitted context, conclusion and complete proof are all checked.
+; In particular a witness at two coincident names is not a witness at
+; two arbitrary names of the same type.
 (: seq:check (-> %Undefined% Atom %Undefined% %Undefined%))
-(= (seq:check (Sequent $program $context $goal) $proof $profile)
-   (case (gslt:run-stage-goal $program (read-sequent $context $proof (conclusion $goal)) $profile)
-     ((((sequent-proof checked $root)) (Ok $root))
-      (((sequent-proof invalid)) (gslt:refused "the proof does not establish this sequent" $goal))
-      ($other (seq:failure $goal $other)))))
+(= (seq:check (Sequent $query $statement) $receipt $profile)
+   (let $invalid (gslt:invalid "the proof does not establish this sequent" $statement)
+     (case $receipt
+       (((derivation $conclusion (by $p))
+         (if (gslt:alpha-eq $statement $conclusion)
+             (case (question:check $query $p $profile)
+               (((Found checked $_ $_1) (Ok $statement))
+                ((Exhausted $_2) $invalid)
+                ((Pending $_3) (TransportPending sequent-proof $statement))
+                ($bad $bad)))
+             $invalid))
+        ($_ $invalid)))))
 
 (= (gslt:try-probe (sequent-at $given $claim) $probe $library $work)
    (let* (((Ok $n $reading) (gslt:stage-work $work))
           ($profile (gslt:stage-profile $n $reading)))
      (case (seq:at $given $claim $probe $library $profile)
-       (((Ok (Sequent $program $context $goal))
-         (let $trace (gslt:run-stage-goal $program (derive-sequent $context $goal) $profile)
-           (case (gslt:find-derivation $trace)
-             (((some $proof)
-               (case (seq:check (Sequent $program $context $goal) $proof $profile)
-                 (((Ok $_) (Hit (sequent-at $given $claim) $proof)) ($bad $bad))))
-              (none none)))))
+       (((Ok (Sequent $query $statement))
+         (case (question:discover $query $profile)
+           (((Found $p $_ $cost)
+             (let $proof (derivation $statement (by $p))
+               (case (seq:check (Sequent $query $statement) $proof $profile)
+                 (((Ok $_1) (Hit (sequent-at $given $claim) $proof)) ($bad $bad)))))
+            ((Exhausted $_2) none)
+            ((Pending $_3) none)
+            ($bad $bad))))
         ($bad $bad)))))
 
 (= (ind:replay (sequent-at $given $claim) $probe $proof $library $profile)
    (case (seq:at $given $claim $probe $library $profile)
      (((Ok $sequent) (seq:check $sequent $proof $profile)) ($bad $bad))))
 
-; Assumptions of a sequent add one family per occurrence after the
-; declared families. Both sides use the same positions, even if the
-; surrounding declarations have changed or two assumptions coincide.
-(= (seq:origins LNil $i) LNil)
-(= (seq:origins (LCons $point $rest) $i)
-   (LCons (assumed $i) (seq:origins $rest (+ $i 1))))
+; The mapped proof must be a term over the receiving constructors.
+; The caller supplies the new telescope independently of this image.
+(= (seq:read (Sequent $query $statement) $receipt $profile)
+   (case $receipt
+     (((derivation $actual (by $p))
+       (if (gslt:alpha-eq $statement $actual)
+           (case (question:read $query $p $statement $profile)
+             (((Ok ($_ $tree)) (Ok (ReadSequent $p $tree))) ($bad $bad)))
+           (gslt:invalid "the source derivation has a different sequent" $actual)))
+      ($other (gslt:invalid "a sequent needs a checked derivation" $statement)))))
 
-(= (seq:read (Sequent $program $context $goal) $proof $profile)
-   (case (gslt:receipt-result (gslt:tuple-list
-           (gslt:run-stage-goal $program
-             (read-sequent $context $proof (instances scopes computations citations definitions)) $profile)))
-     ((((sequent-proof checked $root) $instances $frames $computations $readings)
-       (let (ReceiptParts $definitions $body) (gslt:receipt-parts $proof)
-         (Ok (gslt:receipt-fields context (gslt:proof-context $root))
-           (gslt:observed-derivation $body $instances $frames $computations
-             (SourceProofs $definitions (gslt:receipt-fields definitions $readings))))))
-      (((sequent-proof invalid)) (gslt:refused "the sequent does not replay" $goal))
-      ($other (seq:failure $goal $other)))))
-
-(= (seq:image (CompiledRoute $map $_ $_2) $origins $ambient $proof
-     (SourceDerivation $_3 $_4 $_5 $computations (SourceProofs $_6 $readings)) $profile)
-   (let* (((Indexed $modes $families $rules) (gslt:interp-judgments $map))
-          ($extended (gslt:interp-with-judgments $map
-            (Indexed $modes (gslt:extend-proof-positions $families $origins) $rules)))
-          ($image (gslt:stage-receipt $extended $computations $readings $proof)))
+(= (seq:proof-term $map $proof)
+   (let $image (gslt:stage-written-term $map $proof)
      (case (gslt:bad-in $image)
-       ((none (Ok $map $image)) ((some $bad) $bad)))))
-
-(= (seq:image (TheoryMapWitnesses
-        (MapSource $map $_ $rules (ScopeBoundary $family-limit $rule-limit
-          (ContextImages $modes $families $prefix)) $calculus) $_2 $_3 $proofs)
-     $origins $ambient $proof $source $profile)
-   (let* (($all (gslt:extend-proof-positions $families $origins))
-          ($boundary (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $all $prefix)))
-          ($target (gslt:stage-hypotheses $map $modes $all $ambient)))
-     (case (gslt:bad-in $target)
-       ((none
-         (case (gslt:instantiate-scope LNil (gslt:tagged context $target) $profile)
-           (((Ok $context)
-             (case (gslt:image-receipt (gslt:compose-in-context
-                      (ProofMap $map $rules $proofs $boundary $calculus)
-                      $source (gslt:receipt-fields context $context) $profile))
-               (((Ok $result) (Ok $map $result)) ($bad $bad))))
-            ($bad $bad))))
-        ((some $bad) $bad)))))
+       ((none (Ok $map $image))
+        ((some $bad) (gslt:diagnostic $bad))))))
+(= (seq:image (CompiledRoute $map $_ $_1) (ReadSequent $p $_2) $profile)
+   (seq:proof-term $map $p))
+(= (seq:image (TheoryMapWitnesses (MapSource $map $_ $rules $_2 $_3) $_4
+               (Readings (Presentation $_5 $before) $_6) $proofs)
+               (ReadSequent ($op $_7) $tree) $profile)
+   (let $action (mapping:action $map $rules $proofs $before)
+     (case (mapping:move $action 0 $tree $profile)
+       (((Ok $new) (Ok $map ($op $new)))
+        ($bad (gslt:map-result $bad))))))
 
 ; A caller assignment has two boundaries. Its domain names and sorts
 ; belong to the origin and stay fixed. Its codomain telescope and the
@@ -352,34 +330,34 @@
    (case (seq:at $given $claim $probe $library $profile)
      (((Ok $before)
        (case (seq:read $before $proof $profile)
-         (((Ok $ambient $source)
+         (((Ok $p)
            (case (gslt:route-arrow $here $hop $library)
              (((Ok $there $written)
                (case (ind:hop-action $here $there $written $library $profile)
                  (((Action $action $_ $_2)
                    (seq:advance $action $given $claim $probe $hop $tail $there
-                     $proof $ambient $source $library $profile))
+                     $p $library $profile))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
 
-(= (seq:advance $action $given $claim $probe $hop $tail $there $proof $ambient $source $library $profile)
+(= (seq:advance $action $given $claim $probe $hop $tail $there $proof $library $profile)
    (let* (($points (gslt:receipt-fields assumptions $given))
-          ($origins (seq:origins $points 0))
           (($tag $visits) (decons-atom $probe))
           ($next (gslt:prepend-field visits (map-atom $visits $v (seq:continue $there $hop $v)))))
-     (case (seq:image $action $origins $ambient $proof $source $profile)
-       (((Ok $map $result)
+     (case (seq:image $action $proof $profile)
+       (((Ok $map $value)
          (case (seq:push-points $map (LCons $claim $points) $profile)
            (((Ok (LCons $goal $images))
              (let $assumptions (gslt:tagged assumptions $images)
                (case (seq:at $assumptions $goal $next $library $profile)
-                 (((Ok $after)
-                   (case (seq:check $after $result $profile)
-                     (((Ok $_) (seq:carry-proof (sequent-at $assumptions $goal)
-                                $there $next $tail $result $library $profile))
-                      ($bad $bad))))
+                 (((Ok (Sequent $query $statement))
+                   (let $result (derivation $statement (by $value))
+                     (case (seq:check (Sequent $query $statement) $result $profile)
+                       (((Ok $_) (seq:carry-proof (sequent-at $assumptions $goal)
+                                  $there $next $tail $result $library $profile))
+                        ($bad $bad)))))
                   ($bad $bad)))))
             ($bad $bad))))
         ($bad $bad)))))

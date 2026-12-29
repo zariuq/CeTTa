@@ -156,7 +156,7 @@ check_3way no_operands_demanded '(observed yes)' "$unreturning" \
 
 for slot in bogus 0.5 1.0 -1; do
     expected="\"a strict position must be a nonnegative integer\" (Pt \"Pair\" $slot)"
-    run_prog "invalid_slot_$slot" "(three (tcalc:control-refused $expected) (tcalc:cek-refused $expected) (tcalc:cek-refused $expected))" \
+    run_prog "invalid_slot_$slot" "(three (tcalc:control-invalid $expected) (tcalc:cek-invalid $expected) (tcalc:cek-invalid $expected))" \
 "!(import! &self \"$profile_lib\")
 !(let \$decl (evaluation (values \"Ok\") (strict \"Pair\" $slot))
    (three (tcalc:control-generate \"$unreturning\" \"\" LNil \$decl)
@@ -164,8 +164,8 @@ for slot in bogus 0.5 1.0 -1; do
           (tcalc:cek-generate \"$unreturning\" \"\" LNil \$decl)))"
 done
 
-raw_bad='(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Use"))'
-cek_bad='(tcalc:cek-refused "an invalid source binding declaration" "Use")'
+raw_bad='(tcalc:gslt-invalid "a binding declaration the clauses do not read" (reading declaredBinding "Use"))'
+cek_bad='(tcalc:cek-invalid "an invalid source binding declaration" "Use")'
 run_prog invalid_binding_at_dead_root "(three $raw_bad $raw_bad $cek_bad)" \
 "!(import! &self \"$cek/compound_uses.metta\")
 !(let \$loaded (import! &self \"$profile_lib\")
@@ -207,20 +207,43 @@ check_3way "multisort_let_strict_rhs_stuck" "(observed no)" "$multi_mod" "$MS" "
 # ==============================================================================
 # 3. Bare Inert Theory Honesty (Never Silently Executes Without a Profile!)
 # ==============================================================================
-run_prefix "inert_theory_refuses_observe" \
-  "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
+# The pure library can inspect a live policy, but it does not execute
+# a transaction. The untouched request can be interpreted elsewhere.
+pure_lib="$root/lib/tcalc_gslt_profile_pure.metta"
+run_prog held_executor \
+  "(tcalc:resolve (profile (valuation tropical-max) (resolver first-commit) (effects speculative-commit)) ((cand A (verdict (observed yes)) (Score 2) () ok)))" \
+"!(import! &self \"$pure_lib\")
+!(tcalc:resolve (profile (valuation tropical-max) (resolver first-commit) (effects speculative-commit)) ((cand A (verdict (observed yes)) (Score 2) () ok)))"
+
+# A held argument list is data. In particular its head cannot run as
+# an operation and a candidate answer cannot perform an effect.
+run_prog held_arguments "(kept tcalc:resolve () (probe first a b))" \
+"!(import! &self \"$pure_lib\")
+!(let* ((\$cell (new-space))
+        (\$r (tcalc:resolve (profile (valuation other) (resolver first-commit))
+              ((cand A (verdict (observed yes)) (Score 2) () (add-atom \$cell forced)))))
+        (\$head (car-atom \$r)) (\$after (collapse (match \$cell forced observed)))
+        (\$call (gslt:reply-or-hold (gslt:no-reading policy) probe (first a b))))
+   (kept \$head \$after \$call))"
+
+run_prog invalid_seed '(tcalc:resolve-invalid "sample seed must be non-negative" -1)' \
+"!(import! &self \"$pure_lib\")
+!(tcalc:resolve-check (profile (valuation stochastic) (resolver (sample -1))))"
+
+run_prefix "inert_theory_holds_observe" \
+  "(tcalc:profile-observe (tcalc:inert-theory " \
 "!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-observe \$th (query-obs (observe (target (term \"\\\"False\\\"\"))) \"Exp\" \"\\\"And\\\"(\\\"False\\\", \\\"Loop\\\")\")))"
 
-run_prefix "inert_theory_refuses_resolve_governor" \
-  "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
+run_prefix "inert_theory_holds_resolve_governor" \
+  "(tcalc:profile-resolve (tcalc:inert-theory " \
 "!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-resolve \$th ()))"
 
-run_prefix "inert_theory_refuses_candidate_guard" \
-  "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
+run_prefix "inert_theory_holds_candidate_guard" \
+  "(tcalc:profile-resolve (profile " \
 "!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-resolve (profile (valuation boolean) (resolver first-commit) (effects pure))
@@ -297,27 +320,27 @@ run_prog "profile_resolve_lazy_first_commit_budget_1" \
       (pcand flArm  \$pLog (query-logic (\"\\\"Good\\\"(x)\")) True () never))))"
 
 # ==============================================================================
-# 6. Static Profile Refusals (Unknown Focus, Attainability Violation, Non-Value Strict)
+# 6. Static Profile Diagnostics (Unknown Focus, Attainability Violation, Non-Value Strict)
 # ==============================================================================
-run_prefix "refused_unknown_focus_schema" \
-  "(tcalc:profile-unadmitted \"unknown focus schema (expected agenda, evaluation-linear, cek, dispatch, or logic)\"" \
+run_prefix "held_unknown_focus_schema" \
+  "(tcalc:profile-def (tcalc:inert-theory " \
 "!(import! &self \"$profile_lib\")
 !(tcalc:profile-def (tcalc:theory-def \"$sc_mod\" \"\" LNil) (exec-profile (focus (bogus-mode))))"
 
-run_prefix "refused_profile_powerset_argmax" \
-  "(tcalc:resolve-refused \"point selection requires a totally ordered valuation\"" \
+run_prefix "invalid_profile_powerset_argmax" \
+  "(tcalc:resolve-invalid \"point selection requires a totally ordered valuation\"" \
 "!(import! &self \"$profile_lib\")
 !(tcalc:profile-def (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (exec-profile (focus (evaluation-linear (values \"True\" \"False\" \"Boom\") (strict \"And\" 0)))
                  (valuation powerset) (resolver argmax)))"
 
-run_prefix "refused_evlin_nonvalue_strict" \
-  "(tcalc:eval-linear-refused \"a strict operand whose pattern head is not a declared value\"" \
+run_prefix "invalid_evlin_nonvalue_strict" \
+  "(tcalc:eval-linear-invalid \"a strict operand whose pattern head is not a declared value\"" \
 "!(import! &self \"$profile_lib\")
 !(tcalc:eval-linear-generate \"$ctrl/refused_eval_nonvalue_strict.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))"
 
-run_prefix "refused_evlin_reducible_value" \
-  "(tcalc:eval-linear-refused \"a value constructor has a root rewrite rule\"" \
+run_prefix "invalid_evlin_reducible_value" \
+  "(tcalc:eval-linear-invalid \"a value constructor has a root rewrite rule\"" \
 "!(import! &self \"$profile_lib\")
 !(tcalc:eval-linear-generate \"$ctrl/refused_eval_reducible_value.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0)))"
 

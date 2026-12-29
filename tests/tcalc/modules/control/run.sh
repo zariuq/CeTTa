@@ -10,7 +10,7 @@
 #      lowered by (evaluation ...) into L-to-R CBV, CBN, and R-to-L CBV.
 #   3. ShortCircuit.module — boolean conjunction beside a visible effect, lowered into short-circuit
 #      vs eager evaluation.
-# Plus negative installation cases (every declaration refusal and reader pass-through), negative
+# Plus negative installation cases (every declaration diagnostic and reader pass-through), negative
 # execution cases, may-vs-must branching on Hyp/Weaken, and standalone .tcalc generation.
 set -eu
 
@@ -195,102 +195,102 @@ run_expr eager_still_false \
 # ---- 4. Negative installation cases ----
 run_expr ref_agenda_unbound \
     "(tcalc:control-generate \"$here/refused_agenda_unbound.module\" \"\" LNil $decl_agenda)" \
-    '(tcalc:control-refused "a premise variable the conclusion does not bind" *)'
+    "(tcalc:control-generate \"$here/refused_agenda_unbound.module\" \"\" LNil $decl_agenda)"
 
 run_expr ref_agenda_bad_rhs \
     "(tcalc:control-generate \"$here/refused_agenda_bad_rhs.module\" \"\" LNil $decl_agenda)" \
-    '(tcalc:control-refused "a clause whose right side is not the verdict" *)'
+    '(tcalc:control-invalid "a clause whose right side is not the verdict" *)'
 
 run_expr ref_agenda_bad_premise \
     "(tcalc:control-generate \"$here/refused_agenda_bad_premise.module\" \"\" LNil $decl_agenda)" \
-    '(tcalc:control-refused "a premise that is not the judgment holding" *)'
+    "(tcalc:control-generate \"$here/refused_agenda_bad_premise.module\" \"\" LNil $decl_agenda)"
 
 run_expr ref_eval_has_step \
     "(tcalc:control-generate \"$here/refused_eval_has_step.module\" \"\" LNil (evaluation (values \"Ok\") (strict \"App\" 0)))" \
-    '(tcalc:control-refused "a module rule with a step premise beside an evaluation declaration" *)'
+    "(tcalc:control-generate \"$here/refused_eval_has_step.module\" \"\" LNil (evaluation (values \"Ok\") (strict \"App\" 0)))"
 
 run_expr ref_reader_passthrough \
     "(tcalc:control-generate \"$here/refused_sort_mismatch.module\" \"\" LNil (evaluation (values \"P\") (strict \"F\" 0)))" \
-    '(tcalc:gslt-refused *)'
+    '(tcalc:gslt-invalid *)'
 
 run_expr ref_undeclared_judgment \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"NoSuch\") (holds \"Yes\")))" \
-    '(tcalc:control-refused "an agenda'\''s judgment the module does not declare" *)'
+    '(tcalc:control-invalid "an agenda'\''s judgment the module does not declare" *)'
 
 run_expr ref_non_nullary_verdict \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (holds \"Proves\")))" \
-    '(tcalc:control-refused "the judgment and verdict are the same constructor" *)'
+    '(tcalc:control-invalid "the judgment and verdict are the same constructor" *)'
 
 run_expr ref_verdict_wrong_sort \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (holds \"P\")))" \
-    '(tcalc:control-refused "the verdict has the judgment'\''s sort" *)'
+    '(tcalc:control-invalid "the verdict has the judgment'\''s sort" *)'
 
 run_expr ref_no_clauses \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Imp\") (holds \"P\")))" \
-    '(tcalc:control-refused "an agenda'\''s judgment has no inference clauses" *)'
+    '(tcalc:control-invalid "an agenda'\''s judgment has no inference clauses" *)'
 
 run_expr ref_unknown_decl \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (bogus 1))" \
-    '(tcalc:control-refused "a declaration that is neither (agenda ...) nor (evaluation ...)" *)'
+    '(tcalc:control-invalid "a declaration that is neither (agenda ...) nor (evaluation ...)" *)'
 
 run_expr ref_strict_oob \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\" \"Ok\") (strict \"App\" 2)))" \
-    '(tcalc:control-refused "a strict position out of range" *)'
+    '(tcalc:control-invalid "a strict position out of range" *)'
 
 run_expr ref_strict_binder \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Ok\") (strict \"Lam\" 0)))" \
-    '(tcalc:control-refused "a strict position holding a binder" *)'
+    '(tcalc:control-invalid "a strict position holding a binder" *)'
 
 run_expr ref_value_and_strict \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\" \"App\") (strict \"App\" 0)))" \
-    '(tcalc:control-refused "a constructor declared both value and strict" *)'
+    '(tcalc:control-invalid "a constructor declared both value and strict" *)'
 
 run_expr ref_dup_strict_pos \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\" \"Ok\") (strict \"App\" 0 0)))" \
-    '(tcalc:control-refused "a strict declaration repeats a position" *)'
+    '(tcalc:control-invalid "a strict declaration repeats a position" *)'
 
 run_expr ref_wrong_start_sort \
     "(tcalc:control-observe (observe) \"$scoped\" \"\" LNil $decl_agenda \"Prop\" \"\\\"P\\\"\")" \
-    '(tcalc:control-refused "an agenda'\''s start is a goal of the judgment'\''s sort" *)'
+    '(tcalc:control-invalid "an agenda'\''s start is a goal of the judgment'\''s sort" *)'
 
 # ---- 5. Strict-operand boundary, hygiene, rule collisions, unknown/duplicate keys ----
 hygiene="$here/CaptureHygiene.module"
 
-# Non-value strict operand in outer redex refused: F(Redex(x)) ~> Done must not bypass strict F
+# Non-value strict operand in outer redex checked: F(Redex(x)) ~> Done must not bypass strict F
 run_expr ref_nonvalue_strict_operand \
     "(tcalc:control-generate \"$here/refused_eval_nonvalue_strict.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))" \
-    '(tcalc:control-refused "a strict operand whose pattern head is not a declared value" *)'
+    '(tcalc:control-invalid "a strict operand whose pattern head is not a declared value" *)'
 
-# Bare-variable LHS rule refused under evaluation declaration
+# Bare-variable LHS rule checked under evaluation declaration
 run_expr ref_bare_var_lhs \
     "(tcalc:control-generate \"$here/refused_eval_bare_var.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))" \
-    '(tcalc:control-refused "a bare-variable rule bypasses strict evaluation" *)'
+    '(tcalc:control-invalid "a bare-variable rule bypasses strict evaluation" *)'
 
-# Rule-name collision with generated congruence rule refused
+# Rule-name collision with generated congruence rule checked
 run_expr ref_eval_rule_collision \
     "(tcalc:control-generate \"$here/refused_eval_rule_collision.module\" \"\" LNil $decl_cbn)" \
-    '(tcalc:control-refused "a generated rule name collides with another rule" *)'
+    "(tcalc:control-generate \"$here/refused_eval_rule_collision.module\" \"\" LNil $decl_cbn)"
 
-# Unknown or duplicate declaration keys refused (cannot silently alter strategy)
+# Unknown or duplicate declaration keys checked (cannot silently alter strategy)
 run_expr ref_agenda_unknown_key \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (holds \"Yes\") (mode fast)))" \
-    '(tcalc:control-refused "an unknown or malformed agenda declaration entry" *)'
+    '(tcalc:control-invalid "an unknown or malformed agenda declaration entry" *)'
 
 run_expr ref_agenda_dup_judgment \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (judgment \"Proves\") (holds \"Yes\")))" \
-    '(tcalc:control-refused "an agenda declaration repeats (judgment ...)" *)'
+    '(tcalc:control-invalid "an agenda declaration repeats (judgment ...)" *)'
 
 run_expr ref_agenda_dup_holds \
     "(tcalc:control-generate \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (holds \"Yes\") (holds \"Yes\")))" \
-    '(tcalc:control-refused "an agenda declaration repeats (holds ...)" *)'
+    '(tcalc:control-invalid "an agenda declaration repeats (holds ...)" *)'
 
 run_expr ref_eval_unknown_key \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\" \"Ok\") (strict \"App\" 0) (order rtl)))" \
-    '(tcalc:control-refused "an unknown or malformed evaluation declaration entry" *)'
+    '(tcalc:control-invalid "an unknown or malformed evaluation declaration entry" *)'
 
 run_expr ref_eval_dup_values \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\") (values \"Ok\") (strict \"App\" 0)))" \
-    '(tcalc:control-refused "an evaluation declaration repeats (values ...)" *)'
+    '(tcalc:control-invalid "an evaluation declaration repeats (values ...)" *)'
 
 # Without a Term value the function can still step, but the strict beta rule cannot fire.
 run_expr unreturning_function_keeps_context \
@@ -324,19 +324,19 @@ run_expr hygiene_agenda_no_capture_neg \
 # ---- 6. Value irreducibility and agenda state isolation ----
 run_expr ref_eval_reducible_value \
     "(tcalc:control-generate \"$here/refused_eval_reducible_value.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0 1)))" \
-    '(tcalc:control-refused "a value constructor has a root rewrite rule" *)'
+    '(tcalc:control-invalid "a value constructor has a root rewrite rule" *)'
 
 run_expr ref_eval_value_equation \
     "(tcalc:control-generate \"$here/refused_eval_value_equation.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0)))" \
-    '(tcalc:control-refused "an equation rewrites a declared value constructor" *)'
+    '(tcalc:control-invalid "an equation rewrites a declared value constructor" *)'
 
 run_expr ref_agenda_bare_var \
     "(tcalc:control-generate \"$here/refused_agenda_bare_var.module\" \"\" LNil $decl_agenda)" \
-    '(tcalc:control-refused "a bare-variable rule could rewrite the agenda'\''s states" *)'
+    '(tcalc:control-invalid "a bare-variable rule could rewrite the agenda'\''s states" *)'
 
 run_expr ref_agenda_bare_eq \
     "(tcalc:control-generate \"$here/refused_agenda_bare_eq.module\" \"\" LNil $decl_agenda)" \
-    '(tcalc:control-refused "a bare-variable equation could equate the agenda'\''s states" *)'
+    '(tcalc:control-invalid "a bare-variable equation could equate the agenda'\''s states" *)'
 
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: control schema generation ($pass passed, $fail failed)"

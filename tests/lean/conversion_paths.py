@@ -203,9 +203,9 @@ def native(program, case, source, timeout):
     return reply['verdict']
 
 
-def refusal_line(source, line, position):
+def invalid_line(source, line, position):
     record = source.read_bytes().splitlines()[line - 1].decode()
-    return f'(Refused {position} {json.dumps(record, ensure_ascii=False)})'.encode()
+    return f'(Invalid {position} {json.dumps(record, ensure_ascii=False)})'.encode()
 
 
 def authored(program, source, timeout, root, work, *, policy='open'):
@@ -229,7 +229,7 @@ def authored(program, source, timeout, root, work, *, policy='open'):
         return 'verified'
     if producer.returncode == 1:
         # The preceding library is shared with the positive controls.
-        # A refusal must name the final theorem or definition and replay at that record.
+        # An invalid result must name the final theorem or definition and replay at that record.
         lines = source.read_bytes().splitlines()
         records = [json.loads(line) for line in lines]
         # The quotient package is installed once by its type record.
@@ -237,13 +237,13 @@ def authored(program, source, timeout, root, work, *, policy='open'):
         kinds = {'axiom', 'def', 'thm', 'opaque', 'inductive'}
         position = sum(bool(kinds.intersection(r)) or r.get('quot', {}).get('kind') == 'type'
                        for r in records[:-1])
-        if {'thm', 'def'}.intersection(records[-1]) and last == [refusal_line(source, len(lines), position)]:
+        if {'thm', 'def'}.intersection(records[-1]) and last == [invalid_line(source, len(lines), position)]:
             witness = source.with_suffix('.witness')
             witness.write_bytes(producer.stdout)
             reply = invoke('lean_check', f'check:main-with {mode} {path} {json.dumps(str(witness), ensure_ascii=False)}')
             if reply.returncode == 1 and reply.stdout.splitlines() == last:
-                return 'refused'
-            raise ValueError((source.name, 'independent refusal differed', reply.stdout[-240:]))
+                return 'invalid'
+            raise ValueError((source.name, 'independent invalid result differed', reply.stdout[-240:]))
     if producer.returncode == 2 and last[0].startswith(b'(Unproved '):
         return 'unproved'
     raise ValueError((source.name, 'unexpected finder outcome', last, producer.stderr[-240:]))
@@ -294,7 +294,7 @@ def main():
                 results['native'] = (actual, 'accepted' if positive else 'rejected')
             if args.petta:
                 actual = authored(args.petta.resolve(), path, args.timeout, args.root.resolve(), args.work)
-                results['petta'] = (actual, 'verified' if positive else 'refused')
+                results['petta'] = (actual, 'verified' if positive else 'invalid')
             for engine, (actual, expected) in results.items():
                 if actual != expected:
                     raise ValueError((stem, engine, actual, expected))

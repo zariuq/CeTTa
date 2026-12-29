@@ -11,8 +11,8 @@
 ; A page that is in no notation is refused at the same place as without a family.
 (= (place-of $refused)
    (case $refused
-     (((gslt:refused $why ($page (note:at $line $column $found $expected))) (note:at $line $column $found $expected))
-      ((gslt:refused $why2 $place) $place)
+     (((gslt:invalid $why ($page (note:at $line $column $found $expected))) (note:at $line $column $found $expected))
+      ((gslt:invalid $why2 $place) $place)
       ($other $other))))
 !(println!
   (let* (($family (place-of (question-of "tests/langdef/notation/unclosed.module" "step")))

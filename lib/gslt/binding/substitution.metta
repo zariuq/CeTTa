@@ -120,8 +120,6 @@
        (case $edit
          (((CheckNotation $formals $items)
            (if (== $rest none) $p (gslt:bad "a notation body uses terms for collection members" $rest)))
-          ((gslt:drop-rests $names)
-           (case $rest (((some $name) (if (gslt:member $name $names) (coll $kind $elems none) $p)) (none $p))))
           ($other $p))))
       ($other $other))))
 

@@ -118,8 +118,7 @@ static bool fail_error(Call *c, const Mm0Error *e) {
 }
 
 static Atom *error_atom(Call *c) {
-    bool refusal = c->status == MM0_REFUSED || c->status == MM0_FOREIGN ||
-                   c->status == MM0_UNSUPPORTED;
+    bool refusal = c->status == MM0_REFUSED || c->status == MM0_FOREIGN;
     Atom *items[4] = {atom_symbol(c->arena, refusal ? "mm0:refused" : "mm0:error"),
                       atom_string(c->arena, mm0_status_name(c->status)),
                       atom_string(c->arena, c->reason ? c->reason : "failed"),
@@ -827,10 +826,13 @@ int cetta_mm0_run_files(const char *proof_path, const char *spec_path,
             fail_error(&call, &error);
             result = resource_status(status) ? 4 : status == MM0_UNSUPPORTED ? 2 :
                      status == MM0_REFUSED || status == MM0_MALFORMED ? 1 : 3;
-            fprintf(stderr, "(mm0:%s %s \"%s\" \"%s\")\n",
-                    result == 1 ? "refused" : result == 2 ? "declined" :
-                    result == 4 ? "resource" : "error",
-                    mm0_status_name(status), call.reason ? call.reason : "failed", call.detail);
+            if (status == MM0_UNSUPPORTED) {
+                if (!silent) fputs("(mm0:pending)\n", stdout);
+            } else {
+                fprintf(stderr, "(mm0:%s %s \"%s\" \"%s\")\n",
+                        result == 1 ? "refused" : result == 4 ? "resource" : "error",
+                        mm0_status_name(status), call.reason ? call.reason : "failed", call.detail);
+            }
         } else if (!silent) {
             if (count_only) printf("%zu\n", counts.theorems);
             else printf("(mm0:verified %zu %zu %zu)\n", counts.sorts, counts.terms, counts.theorems);
@@ -1088,6 +1090,16 @@ Atom *cetta_mm0_dispatch(struct CettaLibraryContext *host, Space *space, Arena *
             pthread_mutex_lock(&t->gate);
             result = theory_call(&c, op, args, n);
             pthread_mutex_unlock(&t->gate);
+        }
+    }
+    /* A document outside the specification reader's language has no
+     * verdict. The temporary theory has already been discarded. */
+    if (c.status == MM0_UNSUPPORTED) {
+        if (n == 2 && !strcmp(op, "check-mmb"))
+            return atom_expr3(arena, atom_symbol(arena, "mm0:check-mmb"), args[0], args[1]);
+        if (n == 3 && !strcmp(op, "load-mmb")) {
+            Atom *request[] = {atom_symbol(arena, "mm0:load-mmb"), args[0], args[1], args[2]};
+            return atom_expr(arena, request, 4);
         }
     }
     if (c.status != MM0_OK) return error_atom(&c);

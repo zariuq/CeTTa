@@ -7,8 +7,8 @@
 #   0  only if every started run printed a complete single-line `(Verified N ...)`
 #      verdict with exit 0 (and in `both` mode, both searches and both cross-replays
 #      agreed on the exact same N and axioms);
-#   1  if every started run refused the export (`(Refused N ...)` with exit 1,
-#      excluding `(Refused 0 (Unread ...))`) and agreed on the exact verdict line
+#   1  if every started run found the export invalid (`(Invalid N ...)` with exit 1,
+#      excluding `(Invalid 0 (Unread ...))`) and agreed on the exact verdict line
 #      (both searches and both cross-replays in `both` mode);
 #   2  otherwise (Declined, Unproved, Unread, Failed, signals, mktemp failure,
 #      malformed/missing verdict, invalid CLI arguments, or any disagreement).
@@ -155,11 +155,11 @@ is_verified_verdict() {
     printf '%s\n' "$1" | grep -Eq '^\(Verified [1-9][0-9]*( \(Assuming .+\))?\)$'
 }
 
-is_refused_verdict() {
+is_invalid_verdict() {
     case "$1" in
-        '(Refused 0 (Unread '*) return 1 ;;
+        '(Invalid 0 (Unread '*) return 1 ;;
     esac
-    printf '%s\n' "$1" | grep -Eq '^\(Refused [0-9]+ (End|InvalidUtf8|\(InvalidUtf8 [0-9]+\)|".*")\)$'
+    printf '%s\n' "$1" | grep -Eq '^\(Invalid [0-9]+ (End|InvalidUtf8|\(InvalidUtf8 [0-9]+\)|".*")\)$'
 }
 
 is_policy_decline() {
@@ -186,7 +186,7 @@ classify_run() {
     fi
     if [ "$rc" -eq 0 ] && is_verified_verdict "$verdict"; then
         echo 0
-    elif [ "$rc" -eq 1 ] && is_refused_verdict "$verdict"; then
+    elif [ "$rc" -eq 1 ] && is_invalid_verdict "$verdict"; then
         echo 1
     else
         echo 2
@@ -315,7 +315,7 @@ case "$RUNTIME" in
             exit 2
         fi
 
-        # A refusal can depend on witnesses for the whole accepted prefix
+        # A negative result can depend on witnesses for the whole accepted prefix
         # and a checked counterexample at the failing declaration.
         # A policy decline has a checked prefix and a checked type too.
         if [ "$s_swi" -eq 0 ] || [ "$s_swi" -eq 1 ] ||

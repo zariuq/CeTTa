@@ -117,18 +117,30 @@ static int relay_local_scope(TmMachine *m, int value, TmScope *parent,
     if (!value) return 0;
     uint32_t count = bindings_frame_schema_len(schema);
     TmScope *scope = parent ? parent : &m->empty_scope;
-    Atom **slots = NULL;
-    if (count) {
-        slots = work(m, (size_t)count * sizeof *slots);
-        if (!slots) return -1;
-        memset(slots, 0, (size_t)count * sizeof *slots);
-        scope = scope_view(m, parent, schema, keys, slots);
-        if (!scope) return -1;
+    if (!count) {
+        int result = relay_match_slots(m, scope, pattern, datum);
+        if (result == 1) *out = scope;
+        return result;
     }
-    int result = relay_match_slots(m, scope, pattern, datum);
+
+    /* A failed candidate owns no lexical scope. In particular a tuple
+     * used as a call can meet many equations before one matches. Retain
+     * the schema and slots only for the branch that will read them. */
+    Atom *local[16] = {0};
+    Atom **slots = count <= sizeof local / sizeof *local ? local : calloc(count, sizeof *slots);
+    if (!slots) return -1;
+    TmScope trial = {.schema = schema, .parent = parent, .keys = keys, .slots = slots};
+    int result = relay_match_slots(m, &trial, pattern, datum);
     for (uint32_t i = 0; result == 1 && i < count; ++i)
         if (!slots[i] || registry_lookup_ref(m->registry, slots[i]) || tm_named(slots[i], "&self"))
             result = 2;
-    if (result == 1) *out = scope;
+    if (result == 1) {
+        Atom **kept = work(m, (size_t)count * sizeof *kept);
+        if (kept) memcpy(kept, slots, (size_t)count * sizeof *kept);
+        scope = kept ? scope_view(m, parent, schema, keys, kept) : NULL;
+        if (scope) *out = scope;
+        else result = -1;
+    }
+    if (slots != local) free(slots);
     return result;
 }

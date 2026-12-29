@@ -56,7 +56,7 @@ def main():
             if not valid:
                 require(answer.reason == 'Flags' and answer.line == data.count(b'\n'), (name, answer))
             verdict, why, phase = check_export(portable, path, None, 155000)
-            require(verdict == ('Verified' if valid else 'Refused'), (name, verdict, why, phase))
+            require(verdict == ('Verified' if valid else 'Invalid'), (name, verdict, why, phase))
             count += 1
     print(f'PASS: {count} original and single-bit recursion flag controls')
 

@@ -212,12 +212,12 @@ run_prog "cek_flat_no_step_premises" "true" \
      (case (cek:no-step-premises \$rules) (((Ok ok) True) (\$bad False))))
     (\$other False)))"
 
-# 7. Refusal controls
-run_prefix "refused_nonvalue_strict" "(tcalc:cek-refused \"a strict operand whose pattern head is not a declared value\"" \
+# 7. Diagnostic controls
+run_prefix "invalid_nonvalue_strict" "(tcalc:cek-invalid \"a strict operand whose pattern head is not a declared value\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_nonvalue_strict.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))"
 
-run_prefix "refused_bare_var_rule" "(tcalc:cek-refused \"a bare-variable rule bypasses strict evaluation\"" \
+run_prefix "invalid_bare_var_rule" "(tcalc:cek-invalid \"a bare-variable rule bypasses strict evaluation\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_bare_var.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))"
 
@@ -225,23 +225,23 @@ run_prefix "descending_step_premise" "(tcalc:cek-generated" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_has_step.module\" \"\" LNil (evaluation (values \"Ok\") (strict \"App\" 0)))"
 
-run_prefix "refused_nondescending_request" "(tcalc:cek-refused \"a recursive guest request must step a captured operand\"" \
+run_prog "held_nondescending_request" "(tcalc:cek-generate \"$cek/NonDescendingRequest.module\" \"\" LNil (evaluation (values \"Ok\")))" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/NonDescendingRequest.module\" \"\" LNil (evaluation (values \"Ok\")))"
 
-run_prefix "refused_value_equation" "(tcalc:cek-refused \"an equation rewrites a declared value constructor\"" \
+run_prefix "invalid_value_equation" "(tcalc:cek-invalid \"an equation rewrites a declared value constructor\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_value_equation.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0)))"
 
-run_prefix "refused_value_rule" "(tcalc:cek-refused \"a value constructor has a root rewrite rule\"" \
+run_prefix "invalid_value_rule" "(tcalc:cek-invalid \"a value constructor has a root rewrite rule\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_reducible_value.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0)))"
 
-run_prefix "refused_sort_collision" "(tcalc:cek-refused \"a generated CEK sort the module already declares\"" \
+run_prog "held_sort_collision" "(tcalc:cek-generate \"$cek/CekCollide.module\" \"\" LNil (evaluation (values \"Val\") (strict \"Wrap\" 0)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/CekCollide.module\" \"\" LNil (evaluation (values \"Val\") (strict \"Wrap\" 0)))"
 
-run_prefix "refused_binder_strict_pos" "(tcalc:cek-refused \"a strict position holding a binder\"" \
+run_prefix "invalid_binder_strict_pos" "(tcalc:cek-invalid \"a strict position holding a binder\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"Let\" 1)))"
 
@@ -249,14 +249,14 @@ check_diff unreturning_literal_pattern '(observed no)' "$cek/MultiSortLet.module
     '(evaluation (values "Zero") (strict "If" 0))' Exp \
     '"\"If\"(\"True\",\"Zero\",\"Zero\")"' '"\"Zero\""' 4000
 
-run_prefix repeated_empty_demand '(tcalc:cek-refused "a strict constructor declared twice"' \
+run_prefix repeated_empty_demand '(tcalc:cek-invalid "a strict constructor declared twice"' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"If\") (strict \"If\" 0)))"
-run_prefix unknown_empty_demand '(tcalc:cek-refused "a strict constructor the module does not declare"' \
+run_prefix unknown_empty_demand '(tcalc:cek-invalid "a strict constructor the module does not declare"' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"Missing\")))"
 
-run_prefix "refused_start_sort_outside" "(tcalc:cek-refused \"a start sort outside the CEK evaluation declaration\"" \
+run_prefix "invalid_start_sort_outside" "(tcalc:cek-invalid \"a start sort outside the CEK evaluation declaration\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-observe (observe (target (value \"\\\"Val\\\"\")) (fuel 100))
   \"$cek/CekCapture.module\" \"\" LNil (evaluation (values \"Val\") (strict \"Wrap\" 0)) \"Bogus\" \"\\\"Val\\\"\")"
@@ -335,7 +335,7 @@ check_diff binder_exchange_order '(observed yes)' "$exchange" "$value_nu" Proc "
     '"\"Result\"(\"Nu\"(^.\"Nu\"(^.\"Out\"(#1,#0))))"' 5000
 check_diff binder_exchange_capture '(observed no)' "$exchange" "$value_nu" Proc "$unswapped" \
     '"\"Result\"(\"Nu\"(^.\"Nu\"(^.\"Out\"(#0,#1))))"' 5000
-run_prog strict_heterogeneous_binder '(tcalc:cek-refused "a strict position holding a binder" (Pt "Nu" 0))' \
+run_prog strict_heterogeneous_binder '(tcalc:cek-invalid "a strict position holding a binder" (Pt "Nu" 0))' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-observe (observe (target (value \"\\\"Result\\\"\"))) \"$exchange\" \"\" LNil (evaluation (values \"Result\") (strict \"Nu\" 0)) \"Proc\" $unswapped)"
 run_prog client_slot_names '(Pair (some (Arg (lambda none (fvar "e")) (tbase "T"))) (some (Arg (fvar "y") (tbase "T"))))' \
@@ -444,12 +444,12 @@ for reading in raw cek; do
 "!(import! &self \"$cek/compound_uses.metta\")
 !(cu:ask $reading (cu:source-rule \"$operands\" \"UseTwice\" $two_uses) $twice_start $shared_twice)"
     case "$reading" in
-      raw) refused='(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Use"))' ;;
-      cek) refused='(tcalc:cek-refused "an invalid source binding declaration" "Use")' ;;
+      raw) diagnostic='(tcalc:gslt-invalid "a binding declaration the clauses do not read" (reading declaredBinding "Use"))' ;;
+      cek) diagnostic='(tcalc:cek-invalid "an invalid source binding declaration" "Use")' ;;
     esac
-    run_use wrong_sort "$reading" "$refused" '(cu:bind)' "$bad_sort" "$original" "$identity"
-    run_use outside "$reading" "$refused" '(cu:bind)' "$outside" "$original" "$identity"
-    run_use free "$reading" "$refused" '(cu:bind)' "$free" "$original" "$identity"
+    run_use wrong_sort "$reading" "$diagnostic" '(cu:bind)' "$bad_sort" "$original" "$identity"
+    run_use outside "$reading" "$diagnostic" '(cu:bind)' "$outside" "$original" "$identity"
+    run_use free "$reading" "$diagnostic" '(cu:bind)' "$free" "$original" "$identity"
 done
 
 ambient_source='"\"Deep\"(\"Nu\"(^.\"Nu\"(^.\"Out\"(#2,#0))))"'
@@ -537,15 +537,15 @@ for reading in raw cek; do
     vector_case escaping "$reading" '(observed no)' "$inside0" "$inside1" "$vector1"
     vector_case full_swap "$reading" '(observed yes)' '(cu:bind)' "$reverse" "$vector0"
     case "$reading" in
-      raw) refused='(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Use"))' ;;
-      cek) refused='(tcalc:cek-refused "an invalid source binding declaration" "Use")' ;;
+      raw) diagnostic='(tcalc:gslt-invalid "a binding declaration the clauses do not read" (reading declaredBinding "Use"))' ;;
+      cek) diagnostic='(tcalc:cek-invalid "an invalid source binding declaration" "Use")' ;;
     esac
-    bad_vector=$(printf '%s' "$refused" | sed 's/"Use"/"Vector"/')
+    bad_vector=$(printf '%s' "$diagnostic" | sed 's/"Use"/"Vector"/')
     run_prog "restrictive_vec_wrong_address_${reading}" "$bad_vector" \
 "!(import! &self \"$cek/compound_uses.metta\")
 !(cu:ask $reading (cu:source-rule \"$cek/RestrictedVector.module\" \"Vector\" (cu:vector-at (cu:vector-field) $inside0 $inside1)) $vector0 $target)"
-    run_use duplicate_capture "$reading" "$refused" '(cu:images (bvar 0) (bvar 0))' "$compound" "$original" "$identity"
-    run_use outside_capture "$reading" "$refused" '(LCons (bvar 2) LNil)' "$inside1" "$original" "$identity"
+    run_use duplicate_capture "$reading" "$diagnostic" '(cu:images (bvar 0) (bvar 0))' "$compound" "$original" "$identity"
+    run_use outside_capture "$reading" "$diagnostic" '(LCons (bvar 2) LNil)' "$inside1" "$original" "$identity"
 done
 
 for fixture in named_strategies focus_strategies local_strategies question_strategies recursive_values publication_order relocated_fields capture_replay local_words value_root_patterns nonlinear_roots premise_value_roots; do

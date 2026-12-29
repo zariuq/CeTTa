@@ -12,13 +12,13 @@
           (not (modal:unary MNeg (modal:formula $stage $profile $x)))
           (dia (modal:unary MDia (modal:formula $stage $profile $x)))
           (box (modal:unary MBox (modal:formula $stage $profile $x)))
-          ($bad (gslt:refused "unknown unary modality" (repr $bad))))))
+          ($bad (gslt:invalid "unknown unary modality" (repr $bad))))))
       (($op $x $y)
        (case (gslt:as-data $op)
          ((and (modal:binary no (modal:formula $stage $profile $x) (modal:formula $stage $profile $y)))
           (or (modal:binary yes (modal:formula $stage $profile $x) (modal:formula $stage $profile $y)))
-          ($bad (gslt:refused "unknown binary connective" (repr $bad))))))
-      ($bad (gslt:refused "malformed modal formula" (repr $bad))))))
+          ($bad (gslt:invalid "unknown binary connective" (repr $bad))))))
+      ($bad (gslt:invalid "malformed modal formula" (repr $bad))))))
 
 ; A formula is checked before it is read. Its connectives and, or and not
 ; are operations of HE, so the check follows them, and no other part of
@@ -50,14 +50,14 @@
        (case (gslt:form-probe-point $stage (gslt:as-data $sort) (gslt:as-data $term) $profile)
          (((Ok (StagePoint $_ (Object $s) $v)) (Ok (MIs (point $s $v))))
           ($bad $bad))))
-      ($bad (gslt:refused "is expects a typed point" (repr $bad))))))
+      ($bad (gslt:invalid "is expects a typed point" (repr $bad))))))
 (= (modal:unary $tag $parsed)
    (case $parsed (((Ok $p) (Ok ($tag $p))) ($bad $bad))))
 (= (modal:binary $stop $a $b)
    (case (Pair $a $b)
      (((Pair (Ok $p) (Ok $q)) (Ok (MBinary $stop $p $q)))
-      ((Pair (gslt:refused $why $where) $_) (gslt:refused $why $where))
-      ((Pair $_2 (gslt:refused $why $where)) (gslt:refused $why $where))
+      ((Pair (gslt:invalid $why $where) $_) (gslt:invalid $why $where))
+      ((Pair $_2 (gslt:invalid $why $where)) (gslt:invalid $why $where))
       ((Pair (Ok $_3) $bad) $bad)
       ((Pair $bad $_4) $bad))))
 
@@ -86,7 +86,7 @@
 (= (modal:decide $ctx $point (MBinary $stop $a $b))
    (case (modal:decide $ctx $point $a)
      (((Decision $stop $p) (Decision $stop (from-left $p)))
-      ((gslt:refused $why $where) (gslt:refused $why $where))
+      ((gslt:invalid $why $where) (gslt:invalid $why $where))
       ($left
        (case (modal:decide $ctx $point $b)
          (((Decision $stop $q) (Decision $stop (from-right $q)))
@@ -140,11 +140,11 @@
            (Decision (modal:flip $stop) (coverage (gslt:reverse $seen))) $wait))
       ((LCons (outgoing unfinished (work $n)) LNil) (TransportPending outgoing (work $n)))
       ((LCons (outgoing undecided (work $n)) LNil) (TransportPending outgoing (undecided (work $n))))
-      ($bad (gslt:refused "invalid outgoing frontier" $bad)))))
+      ($bad (gslt:invalid "invalid outgoing frontier" $bad)))))
 
 ; Replay the supplied branch. No successful edge or counterexample needs
 ; to be rediscovered by exhaustively enumerating the state.
-(= (modal:invalid) (gslt:refused "invalid modal evidence" proof))
+(= (modal:invalid) (gslt:invalid "invalid modal evidence" proof))
 (: modal:edge (-> %Undefined% %Undefined% Atom %Undefined%))
 (= (modal:edge (Access $frames $program $profile) (point $sort $source) $claim)
    (case (gslt:as-data $claim)
@@ -282,9 +282,9 @@
 
 (: modal:start (-> %Undefined% Atom Atom %Undefined% %Undefined% Atom %Undefined%))
 (= (modal:start $frames $endpoint $formula $library $work $mode)
-   (if (not (view:frames $frames)) (gslt:refused "unknown frame policy" $frames)
+   (if (not (view:frames $frames)) (gslt:invalid "unknown frame policy" $frames)
        (if (not (and (modal:closed-formula $formula) (gslt:closed-data $mode)))
-           (gslt:refused "expected a closed modal query and receipt" ground)
+           (gslt:invalid "expected a closed modal query and receipt" ground)
            (case (gslt:stage-work $work)
              (((Ok $n $reading)
                (let $profile (gslt:stage-profile $n $reading)
@@ -304,8 +304,8 @@
      (((TransportPending $why $detail) (modal pending $why $detail))
       ((modal $s $question $p) (modal $s $question $p))
       ((CheckedModal $_ $s $_2 $_3) (modal-checked $s))
-      ((gslt:refused $why $where) (gslt:refused $why $where))
-      ($bad (gslt:refused "unexpected modal outcome" (repr $bad))))))
+      ((gslt:invalid $why $where) (gslt:invalid $why $where))
+      ($bad (gslt:invalid "unexpected modal outcome" (repr $bad))))))
 
 ; Both deciding and replaying a closed query must give an outcome.
 ; A missing case in the service cannot certify a negative observation.
@@ -386,7 +386,7 @@
      ((complete (Bank complete (gslt:reverse $out)))
       (unfinished (Bank open (gslt:reverse $out)))
       (undecided (Bank open (gslt:reverse $out)))
-      ($_ (gslt:refused "a weighted query needs a formed source" $status)))))
+      ($_ (gslt:invalid "a weighted query needs a formed source" $status)))))
 
 (= (mass:bank (Access $frames $program $profile) (point $sort $source) $policy)
    (let $question (view:wrap $frames ~> (derivations $sort $source))
@@ -466,8 +466,8 @@
        (if (gslt:stage-search-natural (gslt:as-data $limit))
            (mass:answer $visited $ctx $point $code (question $frames $at $reading (at-least $limit $policy $code))
              $limit (if (== (gslt:as-data $limit) 0) (Bank open LNil) (mass:bank $ctx $point $table)) $mode)
-           (gslt:refused "expected a natural threshold" (repr $limit))))
-      ($_2 (gslt:refused "expected unit or distinct rule names with natural weights" (repr $policy))))))
+           (gslt:invalid "expected a natural threshold" (repr $limit))))
+      ($_2 (gslt:invalid "expected unit or distinct rule names with natural weights" (repr $policy))))))
 
 (: gslt:observe-transform-weight (-> %Undefined% %Undefined% Atom Atom Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:observe-transform-weight $frames $endpoint $limit $policy $formula $library $work)

@@ -1,38 +1,9 @@
-; A judgment belongs to the guest language. The public notation (j ...)
-; works when j is a free symbol in the host. A declared operation or a
-; matching MeTTa equation would instead run the question as code. In
-; that case ("j" ...) denotes the very same Transform call. Resolving
-; &self here as a symbol checks the caller's equations. The literal
-; &self in an imported HE file would see the library alone.
-(= (gslt:claim-application $name $fields)
-   (case (collapse (str:string->symbol $name))
-     ((($head)
-       (if (and (== (get-metatype $head) Symbol)
-                (== (collapse (get-type $head)) (%Undefined%)))
-           (let $form (cons-atom $head $fields)
-             (let $caller (str:string->symbol "&self")
-               (if (== (collapse (match $caller (= $form $body) True)) ())
-                   $form (cons-atom $name $fields))))
-           (cons-atom $name $fields)))
-      ($_ (cons-atom $name $fields)))))
-
-(= (gslt:judgment-label $head)
-   (if (== (get-type $head) String) $head (repr $head)))
-
-(= (gslt:claim-name $claim) (gslt:judgment-label (car-atom $claim)))
-
-; Formation and pinned proof checking both fix the mode. Read its
-; resulting ports as data, even when the answer has a different arity.
-(: gslt:claim-result (-> %Undefined% Atom %Undefined%))
-(= (gslt:claim-result $claim $full)
-   (gslt:claim-application (gslt:claim-name $claim) (cdr-atom $full)))
-
 (= (gslt:stage-specification $stage)
    (case $stage
      (((stage $file $name) (Ok $file $name relations))
       ((stage $file $name $relations) (Ok $file $name $relations))
       ((stage-at $index $presentation) (gslt:stage-specification $presentation))
-      ($other (gslt:refused "expected a stage with a file and theory" $other)))))
+      ($other (gslt:invalid "expected a stage with a file and theory" $other)))))
 
 (= (gslt:compile-probe-stage $stage $library)
    (case (gslt:stage-reading $stage $library)
@@ -43,11 +14,12 @@
      (((Ok $file $name $relations)
        (case (gslt:map-reading $file $name $library)
          (((MapReading (MapTheory $lang $named) $scope)
-           (case (gslt:transform-theory $lang $named)
+           (case (gslt:compile-declarations $lang $named LNil)
              (((Compiled $rules $frames $source)
-               (case (gslt:relation-environment $source $relations)
-                 (((Ok $program) (Ok (StageProgram $stage (Presented $source $lang $named) $program) $scope))
-                  ($bad (gslt:map-result $bad)))))
+               (case (gslt:with-providers (StageActions $source $lang $named "")
+                          (gslt:receipt-fields relations $relations))
+                 (((Ok $linked) (Ok (StageProgram $stage (Presented $source $lang $named) $linked) $scope))
+                  ($problem $problem))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
@@ -86,10 +58,10 @@
       (((canonical unfinished (work $w)))
        (let (Presented $_ $lang $_2) $source
          (case (gslt:missing-head (gslt:language-terms $lang) $value)
-           (((some $head) (gslt:refused "the stage has no such constructor" ($stage $head)))
+           (((some $head) (gslt:invalid "the stage has no such constructor" ($stage $head)))
             (none (TransportPending stage-point ($stage $sort)))))))
-      (((canonical refused (work $w)))
-       (gslt:refused "the endpoint is not formed at its stage" (at $stage $sort $value)))
+      (((canonical invalid (work $w)))
+       (gslt:invalid "the endpoint is not formed at its stage" (at $stage $sort $value)))
       ($other $other))))
 
 (= (gslt:probe-point $endpoint $library $profile)
@@ -104,7 +76,7 @@
            (case (gslt:form-probe-point $program $sort $term $profile)
              (((Ok $point) (Ok $point $scope)) ($bad $bad))))
           ($bad $bad))))
-      ($other (gslt:refused "expected an endpoint at a named stage" $other)))))
+      ($other (gslt:invalid "expected an endpoint at a named stage" $other)))))
 
 ; A provider observes a single step at its input sort. Other sorts
 ; can use paths when no strict consumer depends on them.
@@ -259,7 +231,7 @@
 (= (gslt:check-declarations LNil $available) (Ok))
 (= (gslt:check-declarations (LCons $value $more) $available)
    (if (gslt:provides $value $available) (gslt:check-declarations $more $available)
-       (gslt:refused "the receiving stage drops a relation declaration or fact" $value)))
+       (gslt:invalid "the receiving stage drops a relation declaration or fact" $value)))
 
 (= (gslt:check-providers LNil $available $profile) (Ok))
 (= (gslt:check-providers (LCons $image $rest) $available $profile)
@@ -305,10 +277,10 @@
 
 (= (gslt:probe-map $action)
    (case $action
-     (((CompiledRoute $map $before $after) (Ok $map $before $after $action))
+     (((CompiledRoute $map $before $after) (Ok $map (gslt:action-code $before) (gslt:action-code $after) $action))
       ((TheoryMapWitnesses (MapSource $map $before $_ $_2 $_3) $after $_4 $_5)
        (case (gslt:bad-in (gslt:interp-ops $map))
-         ((none (Ok $map $before $after $action))
+         ((none (Ok $map (gslt:action-code $before) (gslt:action-code $after) $action))
           ((some $bad) $bad))))
       ($bad $bad))))
 
@@ -357,10 +329,10 @@
                                (StageProgram $name (Presented $target $new-lang $new-named) $text)
                                (Action $action $relations $target-relations)))
                       ($bad $bad)))
-                   (gslt:refused "the compiled map has different stage presentations" ($stage $dest))))
+                   (gslt:invalid "the compiled map has different stage presentations" ($stage $dest))))
               ($bad $bad))))
           ($bad $bad))))
-      ((Pair (gslt:refused $why $info) $other) (gslt:refused $why $info))
+      ((Pair (gslt:invalid $why $info) $other) (gslt:invalid $why $info))
       ((Pair $first $bad) $bad))))
 
 (= (gslt:applied-stage $file $theory $extension $relations)
@@ -406,7 +378,7 @@
          (((Ok $file $theory $relations)
            (gslt:growth-target $stage (Ok (gslt:applied-stage $file $theory $extension $supplied) (extend $extension))))
           ($bad $bad))))
-      ($bad (gslt:refused "a route hop needs a stage map or a theory extension" $bad)))))
+      ($bad (gslt:invalid "a route hop needs a stage map or a theory extension" $bad)))))
 
 (= (gslt:follow-probe-route $point LNil $library $profile) (Ok $point))
 (= (gslt:follow-probe-route (StagePoint (StageProgram $stage $raw $program) $sort $term)
@@ -418,13 +390,6 @@
          (((Ok $next) (gslt:follow-probe-route $next $rest $library $profile)) ($bad $bad))))
       ($bad $bad))))
 
-; Choices are written in the visited language. Formation and map checks
-; on the way there are independent of its interpretation of premises.
-(= (gslt:route-profile $profile)
-   (case $profile
-     (((ListedProfile $n $listing) (format-args "budget={}" ($n)))
-      ($plain $plain))))
-
 (= (gslt:follow-probe $endpoint $route $library $settings)
    (gslt:follow-formed-probe $endpoint $route $library (gslt:route-profile $settings)))
 
@@ -433,7 +398,7 @@
        (case (gslt:probe-point $endpoint $library $profile)
          (((Ok $point) (gslt:follow-probe-route $point (gslt:receipt-fields via $route) $library $profile))
           ($bad $bad)))
-       (gslt:refused "expected a route of stage maps" $route)))
+       (gslt:invalid "expected a route of stage maps" $route)))
 
 (= (gslt:prepare-stage-probe $left $right $probe $library $profile)
    (case $probe
@@ -444,21 +409,15 @@
                  (Ok (StagePoint (StageProgram $b $target $text) (Object $b-sort) $to)))
            (if (and (gslt:same ($a $b) ($common $common)) (gslt:same $program $text))
                (Ok $lang (StageGoal $program (prove (gslt:probe-path-sort $a-sort $b-sort) $from ~>* $to)))
-               (gslt:refused "the routes must reach the same named stage and presentation" ($a $b $common))))
+               (gslt:invalid "the routes must reach the same named stage and presentation" ($a $b $common))))
           ((Pair (Ok $point) $bad) $bad)
           ((Pair $bad $other) $bad))))
-      ($bad (gslt:refused "expected a common stage and two routes" $bad)))))
+      ($bad (gslt:invalid "expected a common stage and two routes" $bad)))))
 
 ; A native path may retain a written collection while the observer uses
 ; its canonical carrier. Normalize the submitted exterior in that same
 ; program, then read the submitted proof itself. Never replace a chosen
 ; ordinal with the proof of another occurrence at the same endpoint.
-(= (gslt:probe-coordinate $program $sort $value $profile)
-   (case (gslt:run-stage-goal $program (canonical $sort $value) (gslt:route-profile $profile))
-     ((((canonical-value $term) (canonical checked (work $_))) (Ok $term))
-      (((canonical refused (work $_2))) (gslt:refused "the endpoint is not formed at its stage" $value))
-      ($_3 (TransportPending stage-point ($sort $value))))))
-
 (= (gslt:probe-exterior $program (prove $s $x ~>* $y) $profile)
    (let (Pair $from $to) (gslt:path-sorts $s)
      (case (gslt:probe-coordinate $program $from $x $profile)
@@ -477,7 +436,7 @@
            (case (gslt:probe-exterior $program (prove $s $x ~>* $y) $profile)
              (((Ok $read)
                (if (gslt:alpha-eq $goal $read) (Ok $claim)
-                   (gslt:refused "the computation proves a different exterior" $read)))
+                   (gslt:invalid "the computation proves a different exterior" $read)))
               ($bad $bad))))
           ($_3 (TransportPending stage-reading $claim))))
        (TransportPending stage-reading $claim)))
@@ -486,7 +445,7 @@
    (case (gslt:run-stage-goal $program (read-proof $claim) $profile)
      ((((proof-reading (prove $s $x ~>* $y $_)) (proof checked (work $_2)))
        (if (gslt:alpha-eq $goal (prove $s $x ~>* $y)) (Ok $claim)
-           (gslt:refused "the path has different endpoints from the probe" $claim)))
+           (gslt:invalid "the path has different endpoints from the probe" $claim)))
       (((proof-reading $receipt) (proof checked (work $_3)))
        (gslt:probe-board $program $goal $claim $receipt $profile))
       ($other (gslt:replay-failure stage-replay $claim
@@ -499,7 +458,7 @@
          (((Ok $actual)
            (if (gslt:alpha-eq $requested $actual)
                (gslt:read-probe-witness $program $requested $claim $profile)
-               (gslt:refused "the path has different endpoints from the probe" $claim)))
+               (gslt:invalid "the path has different endpoints from the probe" $claim)))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -512,7 +471,7 @@
               ($other (gslt:replay-failure stage-replay $claim
                          "the path does not replay at the common stage" $other))))
            (gslt:written-probe $program $goal (prove $sort $left ~>* $right) $claim $profile)))
-      ($bad (gslt:refused "expected a native path claim" $bad)))))
+      ($bad (gslt:invalid "expected a native path claim" $bad)))))
 
 ; The reading belongs to the run. A replay may use more work but must
 ; use the same interpretation, chosen independently by the receiver.
@@ -530,13 +489,13 @@
    (case $work
      (((work $n (internal $reading))
        (if (gslt:stage-reading $reading) (gslt:work-at-reading $n $reading)
-           (gslt:refused "expected a concrete internal reading" $work)))
+           (gslt:invalid "expected a concrete internal reading" $work)))
       ($n (gslt:work-at-reading $n presentation)))))
 
 (= (gslt:work-at-reading $n $reading)
    (if (gslt:stage-search-natural $n)
-       (if (> $n 0) (Ok $n $reading) (gslt:refused "stage search needs positive work" $n))
-       (gslt:refused "expected a natural work allowance" $n)))
+       (if (> $n 0) (Ok $n $reading) (gslt:invalid "stage search needs positive work" $n))
+       (gslt:invalid "expected a natural work allowance" $n)))
 
 ; Only the caller supplies the function. Store the selected reading in
 ; the receipt, so the receiver can choose it independently at this stage.
@@ -555,13 +514,13 @@
      (((Ok $n (by-stage $choose))
        (case (gslt:probe-stage $probe)
          (((some $stage) (gslt:choose-reading $stage $choose $n))
-          ($bad (gslt:refused "expected a common stage or a visit" $probe)))))
+          ($bad (gslt:invalid "expected a common stage or a visit" $probe)))))
       ($fixed $fixed))))
 
 (= (gslt:choose-reading $stage $choose $n)
    (case (collapse ($choose $stage))
      ((($reading) (gslt:stage-work (work $n (internal $reading))))
-      ($other (gslt:refused "a stage needs exactly one internal reading" $stage)))))
+      ($other (gslt:invalid "a stage needs exactly one internal reading" $stage)))))
 
 (= (gslt:stage-allowance $n $reading)
    (if (== $reading presentation) $n (work $n (internal $reading))))
@@ -589,21 +548,49 @@
      (((Pair (Ok $a $used) (Ok $b $pinned))
        (if (gslt:same $used $pinned)
            (Ok $b (gslt:stage-profile $b $pinned))
-           (gslt:refused "the probe and receiver use different internal readings" ($used $pinned))))
+           (gslt:invalid "the probe and receiver use different internal readings" ($used $pinned))))
       ((Pair (Ok $a $used) $bad) $bad)
       ((Pair $bad $other) $bad))))
 
 (= (gslt:check-transform-stage-path (found (probe-at $index $original) (between $left $right) $probe $claim)
                                     $library $work)
    (case (gslt:given-data (found (probe-at $index $original) (between $left $right) $probe $claim))
-     (((gslt:refused $why $where) (gslt:refused $why $where))
+     (((gslt:invalid $why $where) (gslt:invalid $why $where))
       ($_ (case (gslt:stage-replay-work $probe $original $work)
             (((Ok $budget $profile) (gslt:check-at-probe $left $right $probe $claim $library $profile))
              ($bad $bad)))))))
 
+; Recompute the vertices of a supplied path. The receiver chooses the
+; trace fold. The proof supplies no vertices, only its firing choices.
+(: gslt:inspect-stage-path (-> %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:inspect-stage-path $stage $incoming $library $work)
+   (case (gslt:given-data $incoming)
+     (((prove $types $x $op $y $witness)
+       (if (gslt:member (repr $op) (gslt:tuple-list ("=" "~>" "~>*")))
+           (case (gslt:stage-work $work)
+             (((Ok $n $reading)
+               (let* (($profile (gslt:stage-profile $n $reading))
+                      ($question (prove $types $x $op $y)))
+                 (case (gslt:compile-probe-stage $stage $library)
+                   (((Ok (StageProgram $_ $_1 $program))
+                     (stage:inspect $program $question $witness $profile))
+                    ($bad $bad)))))
+              ($bad $bad)))
+           (gslt:invalid "expected equality, a step or a path" $op)))
+      ($bad (gslt:invalid "expected a recorded path" $bad)))))
+
 ; Judgment queries can also have a producer of extra arguments.
+; A bare collection at length zero is a closed value of its own
+; declared sort. A wrapped constructor still requires its argument.
+(= (stage:empty-carriers LNil) LNil)
+(= (stage:empty-carriers (LCons $rule $more))
+   (let $tail (stage:empty-carriers $more)
+     (case (gslt:bare-carrier $rule)
+       (((some $_) (LCons (gslt:rule-label $rule) $tail))
+        (none $tail)))))
 (= (gslt:language-candidates $lang $extra $args)
-   (let $constants (gslt:nullary-values (gslt:nullaries (gslt:language-terms $lang)))
+   (let* (($terms (gslt:language-terms $lang))
+          ($constants (gslt:nullary-values (gslt:append (gslt:nullaries $terms) (stage:empty-carriers $terms)))))
      (gslt:dedup (gslt:append $extra (gslt:append $args $constants)))))
 
 (= (gslt:prove-stage-probe $lang (StageGoal $program (prove $sort $left ~>* $right)) $profile)
@@ -617,7 +604,7 @@
        ((($witness (proof proved (work $w)))
          (gslt:check-probe-witness (StageGoal $program $goal)
            (gslt:share-computation (prove $sort $left ~>* $right $witness)) $profile))
-        (((proof refused (work $w))) (stage-path absent))
+        (((proof absent (work $w))) (stage-path absent))
         (((proof unfinished (work $w))) (stage-path pending))
         (((proof undecided (work $w))) (stage-path pending))
         (() (stage-path pending))
@@ -651,8 +638,8 @@
               ((verify (closed $keys))
                (if (heads:check $lang $a $b (gslt:tuple-list $keys))
                    (stage-path absent)
-                   (gslt:refused "the proposed invariant does not separate these endpoints" $keys)))
-              ($bad (gslt:refused "expected a closed family of constructors" $bad)))))
+                   (gslt:invalid "the proposed invariant does not separate these endpoints" $keys)))
+              ($bad (gslt:invalid "expected a closed family of constructors" $bad)))))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -670,8 +657,8 @@
    (if (gslt:stage-search-natural $index)
        (if (gslt:member (some $probe) (gslt:stage-samples $producer $index))
            (Ok)
-           (gslt:refused "the probe is absent from the supplied listing" $index))
-       (gslt:refused "expected a natural probe index" $index)))
+           (gslt:invalid "the probe is absent from the supplied listing" $index))
+       (gslt:invalid "expected a natural probe index" $index)))
 
 ; For a particular diagram the receiver supplies both the query and
 ; the listing. Every alternative at the cited index is eligible.
@@ -684,8 +671,8 @@
            (case (gslt:listed-probe $probes $index $probe)
              (((Ok) (gslt:check-transform-stage-path $receipt $library $work))
               ($bad $bad)))
-           (gslt:refused "the receipt belongs to different endpoints" (between $a $b))))
-      ($other (gslt:refused "expected a stage path receipt" $other)))))
+           (gslt:invalid "the receipt belongs to different endpoints" (between $a $b))))
+      ($other (gslt:invalid "expected a stage path receipt" $other)))))
 
 (= (gslt:try-probe (between $left $right) $probe $library $work)
    (case (gslt:probe-transform-stage $left $right $probe $library $work)
@@ -695,7 +682,7 @@
 (= (gslt:probe-alternatives LNil $query $library $work $index) none)
 (= (gslt:probe-alternatives (LCons $value $rest) $query $library $work $index)
    (case $value
-     (((gslt:bad $why $where) (gslt:refused $why $where))
+     (((gslt:bad $why $where) (gslt:invalid $why $where))
       ((some $probe)
        (case (gslt:try-at-probe $query $probe $library $index (gslt:at-probe $probe $work))
          (((found $at $question $visited $claim) (found $at $question $visited $claim))
@@ -740,7 +727,7 @@
        (case (gslt:stage-plan $unit)
          (((Ok $n $reading) (gslt:stage-search-rounds $probes $query $library $first $last (Ok $n $reading)))
           ($bad $bad)))
-       (gslt:refused "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
+       (gslt:invalid "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
 
 ; A positive observation needs only one route. The client supplies its
 ; predicate separately on both search and replay. Receipts contain data.
@@ -748,7 +735,7 @@
    (case (gslt:follow-probe $point $via $library $profile)
      (((Ok (StagePoint (StageProgram $s (Presented $text $lang $named) $program) (Object $sort) $x))
        (if (gslt:same $s $stage) (Ok $program $lang $sort $x)
-           (gslt:refused "the route ends at a different stage" ($stage $s))))
+           (gslt:invalid "the route ends at a different stage" ($stage $s))))
       ($bad $bad))))
 
 (= (gslt:reached-sort $annotation)
@@ -763,14 +750,11 @@
 (= (gslt:first-observation (LCons $item $rest) $observer $stage $budget
                            (Start $program $sort $from) $profile)
    (case $item
-     (((reached (prove $types $x ~>* $y $witness))
-       (let $result (gslt:reached-sort $types)
-         (if (gslt:observed $observer $stage $result $y $budget)
-             (gslt:check-probe-witness
-               (StageGoal $program (prove (gslt:probe-path-sort $sort $result) $from ~>* $y))
-               (gslt:share-computation (prove $types $x ~>* $y $witness)) $profile)
-             (gslt:first-observation $rest $observer $stage $budget (Start $program $sort $from) $profile))))
-      ($other none))))
+     (((outcome (answer (at $result $y)))
+       (if (gslt:observed $observer $stage $result $y $budget)
+           (gslt:search-stage-path $program (gslt:probe-path-sort $sort $result) $from $y $profile)
+           (gslt:first-observation $rest $observer $stage $budget (Start $program $sort $from) $profile)))
+      ($other (gslt:first-observation $rest $observer $stage $budget (Start $program $sort $from) $profile)))))
 
 (= (gslt:try-probe (seek $point $observer) (visit $stage $via) $library $work)
    (let* (((Ok $budget $mode) (gslt:stage-work $work))
@@ -800,7 +784,7 @@
          (case (gslt:check-probe-witness $goal (prove $types $x ~>* $y $witness) $profile)
            (((Ok $claim)
              (if (gslt:observed $observer $stage $result $y $budget) (Ok $claim)
-                 (gslt:refused "the observation did not accept the reached term" $y)))
+                 (gslt:invalid "the observation did not accept the reached term" $y)))
             ($bad $bad)))))
       ($bad $bad))))
 
@@ -819,24 +803,21 @@
                      (prove $types $x ~>* $y $witness) $library (AtWork $budget $profile)))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "the receipt belongs to a different starting point" $input)))
-      ($other (gslt:refused "expected a stage observation receipt" $other)))))
+           (gslt:invalid "the receipt belongs to a different starting point" $input)))
+      ($other (gslt:invalid "expected a stage observation receipt" $other)))))
 
 ; A judgment point carries every argument in declaration order. It may
 ; be well formed at its stage even if it is only derivable later.
-(= (gslt:probe-declarations (gvalue $items $exports $origins $collections $bare))
-   (gslt:declaration-bodies (gslt:declarations-of-kind judgment $items)))
-
 (= (gslt:form-judgment-point (StageProgram $stage (Presented $text $lang $named) $program) $claim $profile)
    (case (gslt:index-of (gslt:claim-name $claim) (gslt:judgment-names (gslt:probe-declarations $named)) 0)
      (((some $index)
-       (case (gslt:run-stage-goal $program (form-judgment $claim) $profile)
-         ((((formed-judgment $full))
+       (case (stage:form-claim $lang $named $claim $profile)
+         (((Found formed $_ $w)
            (Ok (StagePoint (StageProgram $stage (Presented $text $lang $named) $program)
-                 (Claim $index) (gslt:claim-result $claim $full))))
-          (((queried $name refused)) (gslt:refused "the judgment is not formed at its stage" $claim))
+                 (Claim $index) $claim)))
+          ((Exhausted $_2) (gslt:invalid "the judgment is not formed at its stage" $claim))
           ($other (TransportPending judgment-formation $claim)))))
-      (none (gslt:refused "the stage has no such judgment" (car-atom $claim))))))
+      (none (gslt:invalid "the stage has no such judgment" (car-atom $claim))))))
 
 (= (gslt:claim-image-target $judgments $index $head $named)
    (case $judgments
@@ -881,7 +862,7 @@
              (((Ok (StagePoint (StageProgram $end $source $text) (Claim $index) $image))
                (if (and (gslt:same $target $end) (== (car-atom $route) via))
                    (Ok (StageProgram $end $source $text) $image)
-                   (gslt:refused "the judgment route ends at a different stage" ($target $end))))
+                   (gslt:invalid "the judgment route ends at a different stage" ($target $end))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
@@ -907,24 +888,13 @@
      (gslt:list-to-tuple (gslt:append $fixed
        (gslt:hypothesis-choices (gslt:declaration-bodies $modes) $families $fixed)))))
 
-(= (gslt:observe-judgments (StageProgram $stage (Presented $raw $lang $named) $program) $choices)
-   (if (== $choices ()) (Ok $program)
-       (case (gslt:transform-theory-observing $lang $named (gslt:tuple-list $choices))
-         (((Compiled $rules $frames $projected)
-           (let (Ok $file $name $relations) (gslt:stage-specification $stage)
-             (gslt:relation-environment $projected $relations)))
-          ($bad $bad)))))
-
-; Pin the conclusion in the reader, including every inferred port.
+; Only the proof value travels. Check it at all the original ports of
+; the receiving language, independently of the search input positions.
 (: gslt:replay-claim (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
-(= (gslt:replay-claim $program $claim $submitted $profile)
+(= (gslt:replay-claim (StageActions $raw $lang $named $rows) $claim $submitted $profile)
    (case (gslt:given-data $submitted)
-     (((gslt:refused $why $where) (gslt:refused $why $where))
-      ($proof
-       (case (gslt:run-stage-goal $program (read-judgment $proof (conclusion $claim)) $profile)
-         ((((judgment-proof checked $root)) (Ok (gslt:claim-result $claim $root)))
-          (((judgment-proof invalid)) (gslt:refused "the derivation does not establish this judgment" $claim))
-          ($other (TransportPending judgment-proof $claim))))))))
+     (((gslt:invalid $why $where) (gslt:invalid $why $where))
+      ($proof (stage:check-in $lang $named $rows $claim $proof $profile)))))
 
 ; Skip administrative events without interpreting their labels.
 (: gslt:find-derivation (-> Atom %Undefined%))
@@ -933,19 +903,20 @@
        (let ($item $rest) (decons-atom $events)
          (if (== (car-atom $item) derivation) (some $item) (gslt:find-derivation $rest)))))
 
-(= (gslt:run-derivation $declared $text $claim $question $profile)
-   (let $trace (gslt:run-stage-goal $text $question $profile)
-     (case (gslt:find-derivation $trace)
-       (((some $proof)
-         (case (gslt:replay-claim $declared $claim $proof $profile)
-           (((Ok $root) (Ok $proof))
-            ($bad $bad))))
-        (none none)))))
+(= (gslt:publish-derivation $declared $claim $candidate $profile)
+   (case $candidate
+     (((some $proof)
+       (case (gslt:replay-claim $declared $claim $proof $profile)
+         (((Ok $root) (Ok $proof)) ($bad $bad))))
+      ($other $other))))
 
-(= (gslt:derive-at (StageProgram $stage $source $declared) $claim $choices $profile)
-   (case (gslt:observe-judgments (StageProgram $stage $source $declared) $choices)
-     (((Ok $text) (gslt:run-derivation $declared $text $claim (derive $claim) $profile))
-      ($bad $bad))))
+; The written page fixes the syntax action. The linked page includes
+; any given relation at its declared ports for both discovery and replay.
+(= (stage:environment (StageActions $_ $_1 $_2 $rows)) $rows)
+(= (stage:linked (StageActions $_ $_1 $page $_2)) $page)
+
+(= (gslt:derive-at (StageProgram $stage (Presented $raw $lang $page) $declared) $claim $choices $profile)
+   (gslt:publish-derivation $declared $claim (stage:discover $lang (stage:linked $declared) (stage:environment $declared) $claim $choices $profile) $profile))
 
 (= (gslt:try-inputs $image $claim $previous $choices $profile)
    (if (or (== $choices ()) (gslt:same $choices $previous)) none
@@ -975,9 +946,10 @@
      (gslt:language-candidates $lang $extra (gslt:tuple-list $args))))
 
 (= (gslt:try-values (StageProgram $stage $source $declared) $claim LNil $profile) none)
-(= (gslt:try-values (StageProgram $stage $source $declared) $claim (LCons $first $rest) $profile)
-   (let $values (gslt:tagged suggest (LCons $first $rest))
-     (gslt:run-derivation $declared $declared $claim (derive $claim $values) $profile)))
+(= (gslt:try-values (StageProgram $stage (Presented $text $lang $page) $declared)
+                      $claim (LCons $first $rest) $profile)
+   (let $terms (LCons $first $rest)
+     (gslt:publish-derivation $declared $claim (stage:with-inputs $lang (stage:linked $declared) (stage:environment $declared) $claim $terms $profile) $profile)))
 
 (= (gslt:try-judgment $point $visit $supply $library $rank $profile)
    (case (gslt:visit-judgment $point $visit $library $profile)
@@ -1021,5 +993,5 @@
                    (gslt:check-visited-judgment $point $visit $proof $library $profile))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "the derivation belongs to a different question" $input)))
-      ($other (gslt:refused "expected a stage derivation" $other)))))
+           (gslt:invalid "the derivation belongs to a different question" $input)))
+      ($other (gslt:invalid "expected a stage derivation" $other)))))

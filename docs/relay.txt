@@ -2552,25 +2552,27 @@ For a single batch use (rotation:run mode page-size quantum visits
 events jobs), where quantum is positive fuel, (Dispatches N) or
 (Dispatches tree N) with positive N.
 
-A native Transform proof question has its own retained reader:
+A step-one Transform program with a closed answer can retain a search
+across turns.
 
     !(bind! &proofs (transform:frontier
-         "(step one) (result-sort A T) (rewrite again (at T (A) ~> (A)))
-          (derivations T (A) ~>* (A))" 10000))
-    !(take &proofs 2 4)
+         "(step one)
+          (transform ab (take (A)) (make (B)))
+          (transform bc (take (B)) (make (answer C)))
+          (A)" 10000))
+    !(take &proofs 1 1)
     !(work:view &proofs)
     !(bind! &copy (work:fork &proofs))
     !(take &copy 1 4)
     !(work:cancel &copy)
     !(take &proofs 1 4)
 
-The empty proof, a one-step proof and a two-step proof all have the
-same endpoints. Neither reader consumes the other's copy. Use a closed
-contextual prove or derivations question and a positive total work
-budget. The results are proposed claims, not permission to act. A
-normal take asks for a number of claims. Its optional third argument
-bounds cursor advances; one advance can cost several work units or
-yield no proof. A limit on enclosing Relay work is not guest fuel.
+The first page pauses after one advance. Each reader then returns
+(steps (0 "ab") (0 "bc")) independently. The native reader selects
+one shortest word. Replay it in the receiving program before relying
+on the result. The optional third argument of take bounds advances.
+One advance can cost several work units or yield no proof. The
+enclosing Relay computation and this reader have separate budgets.
 
     (ProofFrontier CLAIMS ADVANCES SPENT REMAINING STATUS)
 
@@ -3790,12 +3792,36 @@ choice of rules and any fields their premises leave undetermined.
 The second request recovers zero and Nat using just that proof.
 The last request returns NotDerived. A budget limit yields Pending.
 
-With an existing derivation, use (article:export name claim article budget).
-This checks the supplied article against the claim before extracting the
-proof term. It accepts both inline terms and a shared term dictionary.
-Local contexts may also be inline or listed in a separate table.
-Changing the application invalidates the article even if its type stays
-the same.
+For an installed profile, theory:check runs a Transform goal without
+asking for an article. On every installed profile, theory:derive
+returns the chosen proof as a ByProof receipt. A caller can request a
+shared receipt in Q-DAG form. DependentProofs and ExplicitPathsProofs
+also expose their proof-input judgments for direct use.
+
+    !(bind! &q (quote (has (fn x Nat x) (Pi y Nat Nat))))
+    !(let (Derived $name $claim $packet)
+       (theory:request Dependent &q 60000 (Shared Discover))
+       (theory:replay Dependent &q $packet 60000))
+
+Replay uses the receiver's own page and goal. It checks all output
+fields and the supplied proof. The rule's display label plays no part
+in this comparison. The proof constructor and the scope
+of each local hypothesis do. The generated checking pages can also
+infer statements from proofs. A different page, a different proof or
+a changed output can invalidate the receipt.
+
+To export a particular derivation use
+(article:export name claim article budget). This checks that article
+against the claim before extracting its proof term. Discovery can
+choose another valid proof of the same claim. In a row article, local
+contexts may be inline or listed in a separate table.
+
+The detailed assignment requests theory:explain and theory:shared on
+source pages, row replay and general inference queries still use the
+declaration service. The two proof-input pages use the generated
+checker for all of their requests. They report the proof input and
+reconstructed outputs as ProofFields. Other profiles without a
+generated proof-input page retain row requests for derivations.
 
 The same GSLT compiler generates DependentProofs from Core and
 ExplicitPathsProofs from ExplicitPaths. Each judgment takes its proof
@@ -3830,12 +3856,40 @@ the right sorts but the proof gives the wrong type.
 The sender checks every supplied field against the original signature.
 Raw Transform matching alone can accept a reflexive comparison between
 two unknown constructors. A Goal carries a question. Receiving an answer
-still requires the right program, a finished search and a check of the
-requested observation. An interrupted search stays pending.
+still requires the right program and a check of the requested
+observation. A witness can settle a positive question early. A negative
+answer requires exhaustion. An interruption alone stays pending.
 
 The ordinary compiler gslt:compile-transform lowers local assumptions
-automatically. To take proof terms as inputs, tcalc_gslt_proofs.metta supplies
-(gslt:compile-with-proofs "langdef/relay/Dependent.module" "Core" LNil). For ordinary judgments with local
+automatically. The following entries in lib/tcalc_gslt_proofs.metta
+project the same proof constructors in opposite directions.
+
+    (gslt:compile-recording "langdef/relay/Dependent.module" "Core" LNil)
+    (gslt:compile-with-proofs "langdef/relay/Dependent.module" "Core" LNil)
+
+The recorder keeps the original inputs, places the proof first among
+the outputs and then returns the original outputs. The checker takes
+just the proof and returns every field of the original statement.
+For a source judgment has(term) -> type the respective requests are
+
+    (goal (has ("Zero") $p $t) (@ (answer $p $t)))
+    (goal (has ("proof:AtHome" ("proof:Initial" ("Here"))) $e $t) (@ (answer $e $t)))
+
+Recognition can merge states differing only in a proposed proof.
+For this reason discovery checks existence before recording. The
+budget applies separately to each Transform invocation. The same
+budget can suffice for recognition and run out during construction.
+
+The profile setting first=answer on transform:outcomes visits the
+ordinary successors in depth-first order until it finds a terminal
+state containing just one closed (answer ...) atom. Any simple symbol
+can replace answer. A selected result stops the traversal and leaves
+finished false. Only finished true with no result shows absence. An
+open matching result interrupts selection. Depth-first selection can
+spend its budget in one infinite branch. Use ordinary outcomes for
+breadth-first enumeration and complete answer sets.
+
+For ordinary judgments with local
 facts this translation passes a stack to each premise. Entry starts empty,
 with extends only its body, and fresh shifts older facts under the binder.
 The compiler adds proof fields before it introduces the stack. A proof
@@ -3847,6 +3901,53 @@ compiler handles pages without local assumptions unchanged.
 
 The tests require Transform output for both kinds of question. They compare
 the PeTTa and HE readings of tests/tcalc/modules/gslt/LocalFacts.module.
+
+A first-answer strategy on an individual source judgment acts inside
+the program. Each such child gets a search of its own. The first
+answer is committed before the caller checks the returned fields.
+A missed answer under this strategy cannot refute the unrestricted
+judgment. Negative calls use the exhaustive reading. A numerical rule allowance gives that attempt
+a turn. Exhaustion suspends its continuation while other attempts
+run. A later turn can finish a long proof. The overall Transform
+budget still bounds the search.
+
+To run a compiled focus from MeTTa, import tcalc_gslt_focus and use
+(gslt:focus-successors text sort term profile). The lightweight import
+uses the same focus and return protocol as tcalc_gslt_transform.
+
+Sharing closed Transform values
+--------------------------------
+
+    !(let $packet (transform:pack (quote (pair (x. (y. x)) (a. (b. a)))))
+       (transform:unpack $packet 256))
+
+The result is (pair (x. (y. x)) (a. (b. a))). The two fields share one
+abstraction in the term pool. Each occurrence keeps its own binder
+names. transform:pack returns a padded base64 string containing one
+TCTERM01 Q-DAG stream. The string can be saved and passed to another
+process. transform:unpack takes the string and a byte limit for the
+expanded Transform form. A damaged frame, a missing binder or an
+insufficient limit gives an Error.
+
+For a goal that returns (answer PROOF TYPE), pack PROOF and submit the
+restored value to the receiving program with its own term and type.
+The frame checks only transport integrity. The receiving program still
+decides the claim. Changing the claimed type can make the very same
+proof fail. Ordinary Transform exploration allocates no recording state.
+
+The Relay ports accept one closed value with symbols, strings, integers,
+tuples and native binding forms. Unknowns, run-local names and private
+handles cannot travel. The decoded stream and the display limit are
+each at most 4 MiB. The limit must be positive. To bound work before
+printing, the ports also limit the surface tree to 512 levels and
+2,000,000 visits, counting an extra visit per enclosing binder and
+one per byte of a binder label. Before writing a form, the packer
+bounds its escaped size conservatively at 4 MiB.
+
+Native callers can transfer a closed TcTerm without expanding it to text.
+See native/tcalc/tcalc_qdag.h for the two-sort binary profile, including
+the limits on counts and references. Run make test-tcalc-qdag to exercise
+both paths on generated recording and checking programs.
 
 Comparison under a type
 -----------------------
@@ -4226,9 +4327,9 @@ can pass unchanged. For a partial block the reader requires a locally
 generated shared proof and the same declaration frame. It keeps both
 premises of a surviving split, bypasses a split with only one wanted
 child, and rebuilds the observation under the original binders.
-It trims the premise and term tables and checks the proposed proof
-by ordinary replay against the smaller question. The budget limits
-each replay, not the cost of constructing the proposal.
+It packs the projected proof and the new fields into a Q-DAG and
+checks the proposal by replay against the smaller question. The
+budget applies to each replay. Constructing the proposal is separate.
 
 The example selects clients 2, 0, 0 from 0, 1, 2. Two leaves suffice
 for those three answers. An imported block needing a cut returns
@@ -4405,8 +4506,10 @@ refers to an article, NotDerived to this search, Outside to an input
 outside the interface. None proves the negation. A failed stage check
 does not authorize running the quoted term.
 
-theory:forms shows the installed Transform program. theory:infer takes
-only the input ports, reconstructs the output and replays the proof.
+theory:forms lists the installed signature and source sites. For example,
+(theory:program Shared plain) gives the Transform program for Shared.
+theory:infer takes only the input ports, reconstructs the output and
+replays the proof.
 theory:explain publishes the full question, proof and instantiations.
 The budget applies to each Transform invocation. Sort expansion uses
 unary levels with a separate check against the same budget.
@@ -4491,12 +4594,19 @@ Reading and running a guest supplied as text
       --relay-text source examples/relay/ExperimentPlans.module \
       examples/relay/experiment_plans.metta
 
-No guest files are fetched by the compiler. Pass text directly or use
-a text grant as above. The source grammar is the full module_v1.cf with
-the GSLT identifier policy. reader:unique requires exactly one complete
-parse. A catalog of imports is a tuple of distinct (location text) pairs.
-Supply (Bundle TEXT CATALOG) in place of TEXT. An import location is an
-exact catalog key. It is not resolved against the working directory.
+Pass guest source as text or use a text grant as above. The reader
+starts with module_v1.cf and the GSLT identifier policy. It also reads
+rules in the theory's own notation. If the syntax does not match, it
+can read module builders in the module-core grammar. Once a grammar
+accepts the source, a formation error stays with that reading. A parser
+work limit yields (Pending parser).
+
+Supply (Bundle TEXT CATALOG) to import other modules. The catalog is a
+tuple of distinct (location text) pairs. The reader looks up the exact
+import key. A module builder can also look up that key with the .module
+suffix. All lookups stay inside the supplied catalog. For example, the
+entry ("Arithmetic" "Naturals") in tests/module_values/RewriteBundles.module
+applies a builder to a named argument.
 
     !(import! &self guest)
     !(let* (((Book $pick) (guest:book (document:text &source)))
@@ -4508,10 +4618,15 @@ exact catalog key. It is not resolved against the working directory.
 
 With the workshop grant, the result is (Reply zero True).
 guest:book resolves the supplied modules once and returns a procedure
-for selecting theories. Call it with (Compile ENTRY) for the emitted
-program or (Open ENTRY) for the local service. guest:compile and
-guest:open take TEXT and ENTRY directly. No entry is installed in the
-global theory list. A selection starts a fresh instantiation. The
+for selecting theories. (Compile ENTRY) returns the executable
+Transform program, (Declarations ENTRY) returns a declaration table
+for inspection, and (Open ENTRY) creates the local service. A ports row
+gives numeric input and output positions. A rule-site row identifies
+the source declaration by its label, formal parameters, judgment and
+digest. A route compares the actual scoped operands and each receiver
+checks the transported witness.
+guest:compile, guest:declarations and guest:open take TEXT and ENTRY
+directly. The global list of installed theories stays unchanged. A selection starts a fresh instantiation. The
 parser is closed before the selector is returned.
 
 ExperimentPlans has two entries. StrictLab and LenientLab differ only
@@ -4585,12 +4700,16 @@ chosen source. Its requests are data:
     (Query (Replay ARTICLE) CLAIM BUDGET)
     (Proof Find SORT SOURCE RELATION TARGET BUDGET)
     (Proof Explore SORT SOURCE RELATION TARGET BUDGET)
+    (Proof List SORT SOURCE RELATION TARGET BUDGET)
+    (Proof Stream SORT SOURCE RELATION TARGET BUDGET)
     (Proof (Replay WITNESS) SORT SOURCE RELATION TARGET BUDGET)
 
-Infer produces one checked full claim per returned derivation. Equal
-values can have different proofs. Check and Explain take the full claim,
-including outputs. The Proof requests use the same endpoint sort, with
-= for conversion, ~> for one rewrite modulo equations or ~>* for a
+Infer reports one checked claim per top-level rule and assignment
+to its source parameters. Two proofs of the same immediate premise
+give one result for that assignment. Distinct intermediate values of
+a transitive rule stay separate even at identical endpoints. Check
+and Explain take the full claim, including outputs. Proof requests
+use = for conversion, ~> for one rewrite modulo equations or ~>* for a
 finite path. A witness cannot supply its own endpoints. A budget applies
 per Transform invocation, not to source preparation. Pending search and
 Pending replay are not rejections. An admitted guest rule is local to the
@@ -4600,10 +4719,26 @@ Use a string in head position to mean exactly a constructor with that
 label: ("Sort" ("Lam" (fn x x))) works even when the ordinary notation
 assigns another meaning to Sort or Lam. Local variables remain bound by
 fn. Inference uses the ordinary reading only when it translates back to
-the same term. This interface handles positional constructors, scoped
-judgments, rewrites and equations. It does not interpret attached
-strategies, source rules in a guest's own concrete notation, arbitrary
-indexed signatures or custom token automata.
+the same term. The in-memory reader handles explicit constructors and
+rules written in the theory's notation. A declared token takes a string.
+The receiving signature checks every Unicode character against its own
+automaton and requires an accepting final state. A scoped service checks
+these strings while retaining the ordinary binder lookup and reset rules.
+A book reads attached strategy declarations through the shared compiler.
+An indexed judgment publishes a telescope. The receiver checks each
+field at its declared type and applies the remaining telescope to
+that value. Infer can start with the input prefix. Replay checks
+the entire claim, including outputs, and checks proof constructors
+in the proof signature. For example, in tests/relay/IndexedRequests.module
+the Mark service accepts (any Z (Mk Z)) and excludes (any Z (Mk (S Z))).
+A reset on ("Bind" 0) allows the field's own binder. A reset on
+("Mk" 0) hides a reference inherited from that binder.
+
+For a Proof request that changes the endpoint type, supply both codes
+in a pair such as
+(sorts ("Vector" ("Nat") ("Zero")) ("Vector" ("Nat") ("Succ" ("Zero")))).
+The receiver checks formation of both endpoints and the visited terms.
+Use Places to study how one-step observations depend on a position.
 
 In the workshop a Fetch used to return the question. After a change it
 returns its successor. A computation that never uses Fetch keeps its
@@ -4652,8 +4787,22 @@ attempts. It does not expose a failed term as a result. Discovery
 shares one budget; each independent replay and scope call has its
 own allowance. An interrupted attempt is Pending, never an exclusion.
 NotDerived is a search verdict, not a proof of impossibility.
-See benchmarks/relay/guest_paths.py for a comparison with listing
-all the derivations before selecting a proof.
+List returns (Proposals WITNESSES END (Work N)). Distinct rule
+occurrences survive even when they visit exactly the same vertices.
+END is complete after exhaustion and (Pending search) after a cut.
+Replay each proposal at its own goal to check its ordered firings,
+binding scopes and exterior vertices. In particular a scoped guest
+can reject a proposed path that passes through an open term.
+
+Stream returns (Paths VIEW NEXT). Call NEXT with (Take COUNT ADVANCES)
+to get (Page WITNESSES STATUS (Paths NEW-VIEW AGAIN)). Each reader
+position is persistent. Reusing NEXT starts from the same unconsumed
+suffix. After each discovery the next search excludes precisely that
+history and carries the remaining discovery budget. The view reports
+the cumulative native advances and work. A loop can have witnesses
+of arbitrarily many lengths, so a finite cut leaves that listing open.
+See benchmarks/relay/guest_paths.py to compare listing all histories
+with learning a blocked vertex and searching again.
 
 Keeping a question across policies
 
@@ -5796,8 +5945,8 @@ Export elaborates the indicated instructions into a full refutes
 judgment, then asks Transform for evidence. Replay needs no search. It
 compares the source signature, packed roots and entire target, including
 the proof argument, every intermediate clause and the chosen empty row.
-The receipt is checked by read-judgment at that conclusion. Budgets are
-separate from claims. The return map decodes the addresses, reopens the
+The proof-input Transform program checks the supplied proof at that
+conclusion. Budgets are separate from claims. The return map decodes the addresses, reopens the
 two parents independently even on self-use, and checks the full result.
 It is partial: a different valid but noncanonical instantiation need
 not be expressible as a Relay instruction. No search policy is inferred
@@ -5920,8 +6069,8 @@ common signature and two roots. The flat reader already checks the
 roots once. Edit trials change one branch and replay the batch; no
 persistent cache is assumed. The optional native comparison measures
 construction and replay of the full Transform receipts per local
-problem, with and without a shared term dictionary. Its bytes include
-the whole receipt. Compare formats within each pair, not across the
+problem, as a named tree and a packed Q-DAG. Its bytes include the
+whole receipt. Compare formats within each pair, not across the
 two different process and trust boundaries. Instructions are user
 instructions; peak memory is maximum process RSS, not a sum.
 
@@ -6389,7 +6538,10 @@ Processes that meet on channels
 
     ./cetta --quiet --lang relay examples/relay/one_token.metta
 
-Import soup. A soup is one quoted term: (Send C V), (Recv C (x. P)),
+Import soup. Use (soup:rules) for the observation requests below.
+A permission to fire once on an exposed parallel composition uses
+(soup:exposed). Both derive from the same communication pattern.
+A quoted soup can contain (Send C V), (Recv C (x. P)),
 (New (c. P)) with a private channel, (Par P Q ...), and signs such as
 (Got ann 1). A value can be a channel, or a process with a hole. The one
 event is that a message meets a receiver on its channel; it is a step of
@@ -6406,8 +6558,8 @@ soup:meetings counts the meetings that are possible now, each occurrence
 by itself. (soup:parts SOUP) gives an observer the parts with the private
 channels as (Private 1), (Private 2) and so on: one number is one channel,
 and which one it has means nothing. soup:named says only Private, so (Got
-ann Private) means that ann got some private channel. A soup or a rule
-that uses the words Private or Sign itself is refused.
+ann Private) means that ann got some private channel. The observer reserves
+the names Private and Sign. It rejects a soup or rule using them.
 
 The first question asks if a sign can ever be seen. The answer
 is a report of module reach, a run that shows it or an exploration of all
@@ -6422,10 +6574,10 @@ as a function, and what it leads to holds for that scheduler.
 
     !(soup:cost-history PROGRAM FROM TO HOPS BUDGET)
 
-For a signed communication theory such as RhoCost, PROGRAM is the
-receiver's compiled Transform text. HOPS is a nonempty tuple of
-(Hop NEXT DERIVATION). Each derivation is replayed at (step CURRENT NEXT)
-with the given budget per replay; the last NEXT must equal TO. The answer
+For a signed communication theory such as RhoCost, PROGRAM contains the
+receiver's declaration table, Transform program and proof views. HOPS is
+a nonempty tuple of (Hop NEXT ARTICLE). Each article is replayed at
+(step CURRENT NEXT) with the given budget. The last NEXT must equal TO. The answer
 (History (Steps N) (Inferences K) LOG) counts transitions and checked rule
 instances, not processor time or the value of the purse. LOG keeps the
 instances of each step, including the funding assignments. Only History
@@ -6442,12 +6594,26 @@ Terms with many places that are alike
 
     ./cetta --quiet --lang relay examples/relay/many_hands.metta
 
-Import alike. RULES is a tuple of forms of the transform calculus, for
-instance what the compiler writes for a presentation, and START and GOAL
-are terms with their own binders and collections. If many places of a term
-wait for the same rules, a search tries them in every order. This module
-finds out from the forms which places are alike, and searches only once
-for each number of them.
+Import alike. START and GOAL are terms with their own binders and
+collections. RULES can be the explicit tuple used in many_hands.metta.
+For a source module, ask the receiving book for its Places view. For
+example, give tests/relay/Places.module as the source document and run
+
+    !(import! &self guest)
+    !(import! &self alike)
+    !(bind! &rules (let (Book $pick) (guest:book (document:text &source))
+                    ($pick (quote (Places "Rooms")))))
+    !(bind! &s (quote ("Room" (x. ("Beside" ("Dark" x) ("Dark" ("Wall")))))))
+    !(bind! &t (quote ("Room" (x. ("Beside" ("Lit" x) ("Lit" ("Wall")))))))
+    !(let* (($p (alike:plan &rules &s)) ($r (alike:search $p &s &t 80)))
+       (alike:check &rules &s &t $r))
+
+The result is Reachable. The two independent lamps give four concrete
+states and three classes. Reading the Visible entry adds a rule at their
+parent, so the two positions remain distinct. The Places view carries
+the receiver's formation and one-step programs. It compares dependent
+indices by scoped conversion in the declared universe. A partial set of
+representatives cannot certify absence.
 
     !(bind! &plan (alike:plan RULES START))
     !(alike:search &plan START GOAL BUDGET)
@@ -6456,8 +6622,9 @@ for each number of them.
 
 A place is a subterm (P $x ...) that a rule turns into (Q $x ...). For the
 search, what the rules can see of a place goes into a bag, and a hole stays
-where it was. The rules for places become rules for the bag, so this is a
-program of the calculus again, and its steps are the calculus's own. The
+where it was. For an explicit tuple, the rules for places become rules for
+the bag. For a Places view the observer restores a representative under
+its original binders, runs the compiled moves and groups the replies. The
 answer is a report of module reach about terms up to an exchange of places
 that are alike. alike:lift takes the way with the term itself, by steps of
 the program as it was given, and ends in the goal up to such an exchange.

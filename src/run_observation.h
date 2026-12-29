@@ -14,6 +14,9 @@ RunObservation *run_observation_open(const char *path);
 void run_observation_free(RunObservation *observation);
 bool run_observation_query_begin(RunObservation *, uint64_t query);
 void run_observation_answers(RunObservation *, Atom *const *, size_t count);
+/* An explicit exit may leave the current frontier incomplete even
+ * when delivery of the preceding effects and host cleanup succeeded. */
+void run_observation_process_exit(RunObservation *, int code, bool output_ok, bool cleanup_ok);
 void run_observation_query_end(RunObservation *, RunReportStopKind,
                                bool output_ok, bool cleanup_ok);
 bool run_observation_finish(RunObservation *, const RunReportDocStatus *,

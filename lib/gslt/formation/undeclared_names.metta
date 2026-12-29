@@ -298,13 +298,25 @@
    (let* (($rest (undeclared:asked-at-root $inputs $places $premises)) ($first (undeclared:asks-at-root $inputs $places $premise))) (gslt:append $first $rest)))
 (= (undeclared:asks-at-root $inputs $places $premise)
    (case $premise
-     (((query $relation $arguments) (undeclared:at-root (below:places-in LNil (gslt:take (below:count $inputs $relation $arguments) $arguments))))
+     (((query $relation $arguments)
+       (let $asked (undeclared:at-root (below:places-in LNil (gslt:take (below:count $inputs $relation $arguments) $arguments)))
+         (if (== (gslt:lookup-type $inputs $relation) none)
+             (undeclared:located $places $asked)
+             $asked)))
       ((step $s $t) (undeclared:in-term $s))
       ((path $s2 $t2) (undeclared:in-term $s2))
       ((allof $collection $member $body)
        (if (== (gslt:get-or (place:decisive LNil $collection $places) LNil) LNil)
            (gslt:remove-name $member (undeclared:asks-at-root $inputs $places $body)) LNil))
       ($other LNil))))
+; An undeclared relation is a row of external data. An operand
+; introduced only in that row is free even when its spelling is
+; also used by a local binder. A variable already seen under a
+; binder still has to satisfy the declared capture conditions.
+(= (undeclared:located $places LNil) LNil)
+(= (undeclared:located $places (LCons $name $more))
+   (let $rest (undeclared:located $places $more)
+     (if (== (place:decisive LNil $name $places) none) $rest (LCons $name $rest))))
 (= (undeclared:in-term $term) (case $term (((fvar $x) LNil) ($several (undeclared:at-root (below:places-in LNil (LCons $several LNil)))))))
 (= (undeclared:at-root LNil) LNil)
 (= (undeclared:at-root (LCons (place:at $x $slots $role) $places))

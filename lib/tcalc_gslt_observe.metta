@@ -25,8 +25,8 @@
 ;   search       raw or canonical; default canonical where the module's checks admit it
 ;                (tcalc:gslt-checks), raw otherwise
 ; The answer is (observed VERDICT) or (observed VERDICT DETAIL), VERDICT yes, no or unknown, unknown
-; when a bound, of depth or fuel, stops the run before the answer is determined; a parameter outside
-; the family is refused, (tcalc:gslt-refused REASON DETAIL).  The program's first line says the
+; when a bound, of depth or fuel, stops the run before the answer is determined; a malformed observation
+; gives (tcalc:gslt-invalid REASON DETAIL). Other interpretations keep the original request.  The program's first line says the
 ; search it was written under and why.
 ;
 ; An answer is returned on a prefix of the exploration when it is allowed for every completion of

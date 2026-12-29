@@ -76,7 +76,7 @@ def compile_pages(binary, library, work, dialect, jobs):
     answers = {}
     for line in run(binary, "--lang", dialect, driver).splitlines():
         compiled = re.search(r'\(compiled "([^"]*)" (\d+)\)', line)
-        refused = re.search(r'\(answer "([^"]*)" \(gslt:refused "([^"]*)"', line)
+        refused = re.search(r'\(answer "([^"]*)" \(gslt:invalid "([^"]*)"', line)
         if compiled:
             answers[compiled[1]] = int(compiled[2])
         elif refused:
@@ -84,22 +84,52 @@ def compile_pages(binary, library, work, dialect, jobs):
     return answers
 
 
-def ask(binary, work, key, questions):
-    """What each question is answered with, None for a refusal."""
+def answers(binary, work, key, requests):
+    program = (work / f"{key}-petta.tcalc").read_text()
     path = work / f"{key}-questions.tcalc"
-    path.write_text((work / f"{key}-petta.tcalc").read_text() + "\n" + "\n".join(questions) + "\n")
-    answers, given = [], None
-    for line in run(binary, "--lang", "tcalc", path).splitlines():
-        if line.startswith("(answer "):
-            [answer] = forms(line)
-            given = answer[2][1:]
-        elif line.startswith("(queried "):
-            verdict = line.rstrip(")").split()[-1]
-            assert verdict == ("answered" if given else "refused"), (questions[len(answers)], line)
-            answers.append(given)
-            given = None
-    assert len(answers) == len(questions), (key, questions[len(answers)])
-    return answers
+    result = []
+    for job in requests:
+        path.write_text(program + job + "\n")
+        _, *reply, summary = forms(run(binary, "--lang", "tcalc", "--profile", "first=answer", path))
+        assert summary[0] == "explored", (job, summary)
+        if reply:
+            [(kind, (label, *outputs))] = reply
+            assert (kind, label) == ("selected", "answer"), reply
+            result.append(tuple(outputs))
+        else:
+            assert ("finished", "true") in summary, (job, summary)
+            result.append(None)
+    return result
+
+
+def ask(binary, work, key, head, proofs, fields):
+    slots = " ".join(f"$x{i}" for i in range(fields))
+    return answers(binary, work, key, [
+        f"(goal ({head} {display(proof)} {slots}) (@ (answer {slots})))" for proof in proofs])
+
+
+def recorded_fields(program):
+    """Recover the proof pattern from each actual take, below its binder."""
+    found = {}
+    for step in forms(program):
+        assert step[0] in ("transform", "step", "native-binder"), step[:2]
+        if step[0] != "transform":
+            continue
+        label = json.loads(step[1]) if step[1].startswith('"') else step[1]
+        pattern = step[2][1]
+        if pattern[0] == "under":
+            pattern = pattern[1][1]
+        elif pattern[0] == "goal":
+            pattern = pattern[1]
+        else:
+            continue
+        for field in pattern[1:]:
+            if isinstance(field, tuple) and field and field[0] == json.dumps(f"proof:{label}"):
+                names = [arg[1] if isinstance(arg, tuple) and arg[0] == "@apply" else arg
+                         for arg in field[1:]]
+                assert label not in found and all(x.startswith("$") for x in names), field
+                found[label] = " ".join(x[1:] for x in names if not x.startswith("$proof"))
+    return found
 
 
 # ---- the page read by hand ----
@@ -284,13 +314,13 @@ def check_typing(binary, work, call, count):
     expected = [answer for _, answer in right] + [None] * len(wrong) + [proved(proof, {}) for proof in proofs[len(right) + len(wrong):]]
     # The reader agrees with the verdicts that are written out above.
     assert [nameless(proved(proof, {}) or ()) for proof in proofs] == [nameless(answer or ()) for answer in expected]
-    answers = ask(binary, work, f"Typing-{call}", [f"(query typed {display(proof)})" for proof in proofs])
-    for proof, answer, statement in zip(proofs, answers, expected):
+    results = ask(binary, work, f"Typing-{call}", "typed", proofs, 2)
+    for proof, answer, statement in zip(proofs, results, expected):
         assert nameless(answer or ()) == nameless(statement or ()), (display(proof), answer, statement)
     # A statement that is given has to be the one that the proof proves.
-    given = [f"(query (typed {display(proof)} {display(term)} {display(kind)}))"
+    given = [f"(goal (typed {display(proof)} {display(term)} {display(kind)}) (@ (answer yes)))"
              for proof, (term, kind) in right for kind in (kind, endo(kind))]
-    verdicts = ask(binary, work, f"Typing-{call}", given)
+    verdicts = answers(binary, work, f"Typing-{call}", given)
     assert [bool(verdict) for verdict in verdicts] == [True, False] * len(right), verdicts
     return len(proofs), sum(statement is not None for statement in expected)
 
@@ -302,15 +332,14 @@ def check_others(binary, work):
     empty, rest = form("proof:ReverseNil", TYPES), form("Nil", TYPES)
     turned = form("Reverse", TYPES, rest)
     for call in CALLS:
-        assert ask(binary, work, f"Lists-{call}", [
-            f"(query equal {display(empty)})",
-            f'(query equal {display(form("proof:Map", lists, lists, turn, empty))})',
-            f'(query equal {display(form("proof:Map", lists, lists, turn, form("proof:ReverseNil", lists)))})',
-        ]) == [(lists, turned, rest), (lists, form("Reverse", TYPES, turned), turned), None]
+        assert ask(binary, work, f"Lists-{call}", "equal", [
+            empty, form("proof:Map", lists, lists, turn, empty),
+            form("proof:Map", lists, lists, turn, form("proof:ReverseNil", lists)),
+        ], 3) == [(lists, turned, rest), (lists, form("Reverse", TYPES, turned), turned), None]
     # The proof that Base is small says for which type the equation is used.
     shorter = equality("by:grow", form("proof:Small"))
     proofs = [form("proof:Conversion", shorter, function(kind, "x", "h", "h")) for kind in (BASE, arrow(BASE, BASE))]
-    [answer, refused] = ask(binary, work, "Conditional-recorded", [f"(query typed {display(proof)})" for proof in proofs])
+    [answer, refused] = ask(binary, work, "Conditional-recorded", "typed", proofs, 2)
     assert answer and nameless(answer) == nameless((fun("x", "x"), BASE)) and refused is None, (answer, refused)
 
 
@@ -318,15 +347,29 @@ def check_logics(binary, library, work, modules):
     """Each inference records the unknowns that no answer determines, and no others."""
     jobs = [(f"{page}-{call}", modules / f"{page}.module", theory, call) for page, theory, call, _, _ in LOGICS]
     answers = compile_pages(binary, library, work, "petta", jobs)
-    assert answers == {f"{page}-{call}": count for page, _, call, count, _ in LOGICS}, answers
-    for page, _, call, _, expected in LOGICS:
-        recorded = {}
-        for item in forms((work / f"{page}-{call}-petta.tcalc").read_text()):
-            if item[0] == "infer":
-                [_, *arguments] = item[-1][1]
-                names = [name[1:] for name in arguments if isinstance(name, str) and not name.startswith("$proof")]
-                recorded[json.loads(item[1]) if item[1].startswith('"') else item[1]] = " ".join(names)
+    for page, _, call, count, expected in LOGICS:
+        key = f"{page}-{call}"
+        assert isinstance(answers.get(key), int), (key, answers)
+        recorded = recorded_fields((work / f"{key}-petta.tcalc").read_text())
+        assert len(recorded) == count, (page, call, count, recorded)
         assert {name: names for name, names in recorded.items() if names} == expected, (page, call, recorded)
+
+
+def conversions(binary, work):
+    # The outer binder represents a surrounding scope. Eta may discard
+    # a binder only when its function is independent of the bound name.
+    def compare(lhs, rhs):
+        return f"(compare-normal (e. {lhs}) (e. {rhs}) (@ (answer yes)))"
+
+    ty, kind = '("Sort" ("Type"))', '("Sort" ("Kind"))'
+    identity = f'("Lam" {ty} (x. x))'
+    nested = f'("App" ("Lam" {ty} (f. ("App" f {ty}))) {identity})'
+    assert answers(binary, work, "DeduktiLogic-searched",
+                   [compare(nested, ty), compare(nested, kind)]) == [("yes",), None]
+    prop = '("Prop")'
+    eta = f'("Lam" {prop} {prop} (x. ("Ap" {prop} {prop} e x)))'
+    assert answers(binary, work, "MegalodonLogic-searched",
+                   [compare(eta, "e"), compare(eta.replace(" e x", " x x"), "e")]) == [("yes",), None]
 
 
 def main():
@@ -347,7 +390,20 @@ def main():
         chosen = [job for job in COMPILED if dialect == "petta" or job[:2] in HE]
         jobs = [(f"{theory}-{call}", page, theory, call) for theory, call, _ in chosen]
         answers = compile_pages(binary, library, work, dialect, jobs)
-        assert answers == {f"{theory}-{call}": result for theory, call, result in chosen}, (dialect, answers)
+        for theory, call, expected in chosen:
+            key = f"{theory}-{call}"
+            if isinstance(expected, str):
+                assert answers.get(key) == expected, (dialect, key, answers)
+            else:
+                program = (work / f"{key}-{dialect}.tcalc").read_text()
+                assert answers[key] == sum(row[0] == "transform" for row in forms(program))
+                # Steps also declares one directed contraction. Count it
+                # at its focus and keep the proof fields separate.
+                contractions = [t[1] for t in forms(program) if t[0] == "transform"
+                                and t[2][1][0] == "redex"]
+                assert contractions == (['"beta"'] if theory == "Steps" else []), contractions
+                assert len(recorded_fields(program)) + len(contractions) == expected, (
+                    dialect, key, expected, recorded_fields(program))
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(compiled, ("petta", "he")))
@@ -360,6 +416,7 @@ def main():
     check_others(binary, work)
     if options.modules:
         check_logics(binary, library, work, options.modules.resolve(strict=True))
+        conversions(binary, work)
     print(f"{len(COMPILED)} pages compiled or refused, {len(HE)} of them in both dialects; "
           f"{sum(all_ for all_, _ in counts)} proofs, {sum(right for _, right in counts)} of them right"
           + (f"; {len(LOGICS)} checkers of logics" if options.modules else ""))

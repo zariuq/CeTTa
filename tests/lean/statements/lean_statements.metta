@@ -10,14 +10,14 @@
 !(import! &self "changes.metta")
 (= (lines $name) (let $path (str:concat (str:concat "files/" $name) ".ndjson") (fs:read-lines $path)))
 (= (reads $name $to) (let $lines (lines $name) (said $lines $to)))
-; The verdict, without the reason that a refusal gives.
+; The verdict, without the reason that a negative verdict gives.
 (= (said $lines $to)
    (case (statement:read $lines $to)
-     (((Refused $_stated $line $_why) (Refused $line)) ($verdict $verdict))))
+     (((Invalid $_stated $line $_why) (Invalid $line)) ($verdict $verdict))))
 ; The same with the reason.
 (= (refusal $lines $to)
    (case (statement:read $lines $to)
-     (((Refused $_stated $line $why) (Refused $line $why)) ($verdict $verdict))))
+     (((Invalid $_stated $line $why) (Invalid $line $why)) ($verdict $verdict))))
 
 ; ---- The sentences. The file identity declares
 ;     def identity.{u} : {A : Sort u} -> A -> A := fun {A} x => x
@@ -67,7 +67,7 @@
 !(test (reads "small" Nobody) (Stated 3))
 !(test (reads "records" Nobody) (Stated 17))
 !(test (reads "nested" Knows) (Stated 11))
-!(test (reads "nested" Nobody) (Refused 861))
+!(test (reads "nested" Nobody) (Invalid 861))
 !(test (reads "levels" Nobody) (Stated 9))
 
 ; ---- The format 3.1 says of a type that it is recursive, or reflexive, and none of the other flags. The
@@ -173,10 +173,10 @@
        (((Stated 3) 0) ((Stated 3) 1)))
 ; What it says is compared all the same.
 !(test (let* (($lines (lines "records")) ($older (older-lines $lines))
-              ($new (changed $older ((58 "inductive" "types" 0 "isRec" false))))) (said $new Knows)) (Refused 58))
+              ($new (changed $older ((58 "inductive" "types" 0 "isRec" false))))) (said $new Knows)) (Invalid 58))
 ; Every member reports the same written domains, including the second member.
 !(test (let* (($lines (lines "records")) ($older (older-lines $lines))
-              ($new (changed $older ((58 "inductive" "types" 1 "isReflexive" true))))) (said $new Knows)) (Refused 58))
+              ($new (changed $older ((58 "inductive" "types" 1 "isReflexive" true))))) (said $new Knows)) (Invalid 58))
 ; In this format a recursor into Prop says how it computes, as every other one does: line 204 has the two
 ; rules of Or.rec. One of them alone, or both in another order, are not what belongs to Or. In the newer
 ; format such a recursor has no rules, as the first one in line 58 of the records.
@@ -185,10 +185,10 @@
      (said $new Nobody)))
 !(test (reads "older" Nobody) (Stated 7))
 !(test (collapse (with-rules "older" 204 (superpose ((Without 0) (Without 1) (Twice 1) (Exchanged 1)))))
-       ((Refused 204) (Refused 204) (Refused 204) (Refused 204)))
+       ((Invalid 204) (Invalid 204) (Invalid 204) (Invalid 204)))
 !(test (let $rule (JsonObject ((JsonPair "ctor" 4) (JsonPair "nfields" 1) (JsonPair "rhs" 1)))
          (with-rules "records" 58 (And $rule)))
-       (Refused 58))
+       (Invalid 58))
 ; Neither does this format say that a recursor does less than it could, so the reader asks whether one that
 ; does more would be admitted. If it is, then the file is wrong: the recursor of Iff, in line 66, does not
 ; compute with K. Without an answer nothing is known, and the reading ends there too. The newer format says
@@ -197,8 +197,8 @@
 (= (statement:computed Admits (Admitted $_scheme) $_levels $_variables) (Admitted))
 (= (statement:tell Silent $_sentence) ())
 (= (statement:computed Silent $_question $_levels $_variables) (empty))
-!(test (reads "older" Admits) (Refused 66))
-!(test (reads "older" Silent) (Refused 66))
+!(test (reads "older" Admits) (Invalid 66))
+!(test (reads "older" Silent) (Invalid 66))
 !(test (reads "records" Admits) (Stated 17))
 !(test (reads "records" Silent) (Stated 17))
 
@@ -213,8 +213,8 @@
      (if (as-said $who $n 3 $verdict) right ($n $what $verdict))))
 (= (as-said $who $n $stated $verdict)
    (case $verdict
-     (((Refused $n) (== $who reader))
-      ((Refused $m) (and (== $who later) (< $n $m)))
+     (((Invalid $n) (== $who reader))
+      ((Invalid $m) (and (== $who later) (< $n $m)))
       ((Stated $stated) (or (== $who kernel) (== $who nobody)))
       ($_ false))))
 !(test (let* (($texts (fs:read-lines "files/lines.tsv")) ($table (rows $texts)) ($lines (lines "identity")))
@@ -223,32 +223,32 @@
 ; The format in the first record selects the applicable family of declarations.
 (= (with-header $text)
    (let* (($lines (lines "identity")) ($new (with-text $lines 1 $text))) (said $new Nobody)))
-!(test (with-header "{\"meta\":{}}") (Refused 1))
-!(test (with-header "{\"meta\":{\"format\":{\"version\":3},\"more\":[]}}") (Refused 1))
+!(test (with-header "{\"meta\":{}}") (Invalid 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":3},\"more\":[]}}") (Invalid 1))
 !(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"more\":[]}}") (Stated 3))
-!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.10\"}}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.10\"}}}") (Invalid 1))
 !(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1, commit 0123456789012345678901234567890123456789\"}}}") (Stated 3))
-!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1\",\"version\":\"4.36.0\"}}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1\",\"version\":\"4.36.0\"}}}") (Invalid 1))
 !(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"lean\":{\"version\":\"4.37.10\"}}}") (Stated 3))
-!(test (with-header "{\"meta\":null}") (Refused 1))
-!(test (with-header "{\"meta\":{},\"in\":1}") (Refused 1))
+!(test (with-header "{\"meta\":null}") (Invalid 1))
+!(test (with-header "{\"meta\":{},\"in\":1}") (Invalid 1))
 ; A line is not there, or it stands there twice; or an empty one follows.
 (= (with-other-lines $how $n)
    (let* (($lines (lines "identity")) ($new ($how $lines $n))) (said $new Nobody)))
-!(test (with-other-lines without 0) (Refused 1))
-!(test (with-other-lines without 15) (Refused 16))
-!(test (with-other-lines twice 0) (Refused 2))
-!(test (with-other-lines twice 13) (Refused 15))
-!(test (with-other-lines twice 15) (Refused 17))
-!(test (with-other-lines append ("")) (Refused 25))
+!(test (with-other-lines without 0) (Invalid 1))
+!(test (with-other-lines without 15) (Invalid 16))
+!(test (with-other-lines twice 0) (Invalid 2))
+!(test (with-other-lines twice 13) (Invalid 15))
+!(test (with-other-lines twice 15) (Invalid 17))
+!(test (with-other-lines append ("")) (Invalid 25))
 
 ; The format can be unknown without making a second header legal.
 !(test (let $other "{\"meta\":{\"format\":{\"version\":\"9.0.0\"}}}"
-         (refusal (cons $other (lines "identity")) Nobody)) (Refused 2 RepeatedHeader))
+         (refusal (cons $other (lines "identity")) Nobody)) (Invalid 2 RepeatedHeader))
 ; A constructor cannot use a sibling's alternative. The two alternatives
 ; have the same number of fields and both bodies are closed.
 !(test (let* (($file (lines "records")) ($copy (changed $file ((86 "inductive" "recs" 0 "rules" 1 "rhs" 48)))))
-         (refusal $copy Nobody)) (Refused 86 (Minor 25 1 0)))
+         (refusal $copy Nobody)) (Invalid 86 (Minor 25 1 0)))
 
 ; Gaps and descending labels are local to each table. References name
 ; preceding entries even when the new label is smaller than the old.
@@ -260,13 +260,13 @@
     "{\"ie\":91,\"sort\":3}" "{\"ie\":3,\"sort\":91}"
     "{\"def\":{\"name\":3,\"levelParams\":[],\"type\":91,\"value\":3,\"all\":[3],\"hints\":\"opaque\",\"safety\":\"safe\"}}"))
 !(test (said (sparse-lines) Nobody) (Stated 1))
-!(test (let $new (with-text (sparse-lines) 7 "{\"ie\":91,\"sort\":91}") (said $new Nobody)) (Refused 7))
-!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":3}") (said $new Nobody)) (Refused 5))
-!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":1}") (said $new Nobody)) (Refused 5))
+!(test (let $new (with-text (sparse-lines) 7 "{\"ie\":91,\"sort\":91}") (said $new Nobody)) (Invalid 7))
+!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":3}") (said $new Nobody)) (Invalid 5))
+!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":1}") (said $new Nobody)) (Invalid 5))
 !(test (let $new (with-text (sparse-lines) 3 "{\"in\":3,\"str\":{\"pre\":3,\"str\":\"A\"}}")
-         (said $new Nobody)) (Refused 3))
+         (said $new Nobody)) (Invalid 3))
 !(test (let $new (with-text (sparse-lines) 2 "{\"in\":1.0,\"str\":{\"pre\":0,\"str\":\"A\"}}")
-         (said $new Nobody)) (Refused 2))
+         (said $new Nobody)) (Invalid 2))
 
 ; ---- One value of a file is another one. Each change in the table values-of-records begins with who
 ; refuses the file then, as above.
@@ -313,20 +313,20 @@
 (= (unlike-the-names)
    (let* (($table (other-names)) ((cons $name (cons $line $changes)) (superpose $table))
           ($file (repr $name)) ($verdict (with $file $changes)))
-     (if (== $verdict (Refused $line)) right ($name $line $changes $verdict))))
+     (if (== $verdict (Invalid $line)) right ($name $line $changes $verdict))))
 !(test (tally (collapse (unlike-the-names))) (24 ()))
 ; The recursors for nested types have numbers in the order in which Lean finds these types; where they
 ; stand in the record says nothing. Exchanging only the names makes the
 ; selected minor disagree with the constructor position.
 !(test (with "nested" ((406 "inductive" "recs" (Exchanged 2)))) (Stated 11))
 !(test (with "nested" ((564 "inductive" "recs" 0 "name" 46) (564 "inductive" "recs" 2 "name" 44)))
-       (Refused 564))
+       (Invalid 564))
 ; The recursor of N is not in the file. Lean makes it all the same, so its name is taken.
 !(test (with "small" ((24 "inductive" "recs" (Without 0)))) (Stated 3))
 !(test (let* (($lines (lines "small")) ($older (older-lines $lines))
               ($new (changed $older ((24 "inductive" "recs" (Without 0)))))) (said $new Knows)) (Stated 3))
 !(test (with "small" ((24 "inductive" "recs" (Without 0)) (28 "str" "pre" 2) (28 "str" "str" "rec")))
-       (Refused 29))
+       (Invalid 29))
 
 ; ---- What the sentences mean. One who keeps the entries can say what a number or a text is, and which
 ; constants are cited.
@@ -431,7 +431,7 @@
 !(test (let $lines (lines "small") (citations $lines))
        (((of in 2) cites ()) ((of in 5) cites ((of in 2))) ((of in 6) cites ((of in 5) (of in 2)))))
 !(test (let* (($lines (lines "small")) ($new (changed $lines ((29 "def" "safety" "partial"))))) (refusal $new Nobody))
-       (Refused 33 (Undeclared 5)))
+       (Invalid 33 (Undeclared 5)))
 (= (rests-on $lines)
    (let $_verdict (said $lines Keeps) (collapse (match &kept (Named $what $c) ($what $c)))))
 !(test (let* (($lines (lines "small")) ($new (changed $lines ((29 "def" "safety" "partial"))))) (rests-on $new))
@@ -446,11 +446,11 @@
        ((aside (of in 11)) (assumes (of in 66))))
 
 ; A name may stand before its declaration, and so two theorems can cite each other in a file. The first
-; of the two is refused, because it cites what is not published yet. Whoever is told (publish C S) must
+; of the two is invalid, because it cites what is not published yet. Whoever is told (publish C S) must
 ; have S admitted before it issues C all the same: if a whole file were issued first and asked for
 ; afterwards, then each of them would prove the other. The second file has the same two theorems,
 ; and there the first one has a proof of its own.
-!(test (let $lines (lines "each-other") (refusal $lines Nobody)) (Refused 10 (Undeclared 3)))
+!(test (let $lines (lines "each-other") (refusal $lines Nobody)) (Invalid 10 (Undeclared 3)))
 !(test (let $lines (lines "one-after-the-other") (citations $lines))
        (((of in 1) cites ()) ((of in 2) cites ((of in 1))) ((of in 3) cites ((of in 1) (of in 2)))))
 
@@ -478,7 +478,7 @@
           ($change (if (stands-in $line "\"const\":{") ($n "const" "name" 0)
                        (if (stands-in $line "\"proj\":{") ($n "proj" "typeName" 0) (empty))))
           ($new (changed $lines ($change))) ($verdict (refusal $new Nobody)))
-     (case $verdict (((Refused $_line (Undeclared 0)) refused) ($_ ($n $verdict))))))
+     (case $verdict (((Invalid $_line (Undeclared 0)) refused) ($_ ($n $verdict))))))
 !(test (let $lines (lines "places") (counted (collapse (undeclared $lines)))) ((refused 71) (stated 0) ()))
 ; Each declaration at the end, or marked as an unsafe one, which a theorem cannot be. What cites it is
 ; refused then. The Quot package supplies all four constants. Moving a
@@ -488,7 +488,7 @@
      (if (stands-in $line (str:join "" ("\"" $kind "\":{"))) $kind (empty))))
 (= (is-missing $line $new)
    (case (refusal $new Nobody)
-     (((Refused $_line (Undeclared $c))
+     (((Invalid $_line (Undeclared $c))
        (if (stands-in $line (str:join "" ("\"name\":" (repr $c) ","))) refused ($line $c)))
       ((Stated $_n) stated)
       ($other ($line $other)))))
@@ -516,7 +516,7 @@
           ($axiom (str:join "" ($front (repr $n) ",\"type\":0}}")))
           ($new (append $lines ($axiom))))
      (case (refusal $new Knows)
-       (((Refused $_line (Twice $_p $_x)) refused) ((Refused $_line (Reserved $n)) refused)
+       (((Invalid $_line (Twice $_p $_x)) refused) ((Invalid $_line (Reserved $n)) refused)
         ((Stated $_m) stated) ($other ($n $other))))))
 (= (names-of $lines)
    (collapse (let $line (superpose $lines) (if (stands-in $line "\"in\":") $line (empty)))))
@@ -571,8 +571,8 @@
      (str:join "\n" $lines)))
 !(test (let $text (with-a-long-second-line) (if-the-longest-is 139 $text)) (Stated 3))
 !(test (let $text (with-a-long-second-line) (if-the-longest-is 138 $text)) (Unread (TooLong 2)))
-; A line that is refused ends the reading. A stream does not go back: with a second answer for a
-; line before it the reading would go on behind the line that is refused.
+; A line that is invalid ends the reading. A stream does not go back: with a second answer for a
+; line before it the reading would go on behind the line that is invalid.
 (= (refuses-axioms $line) (if (stands-in $line "\"axiom\"") (empty) true))
 (= (says-it-twice $line)
    (if (stands-in $line "\"meta\"") (superpose (true true)) (refuses-axioms $line)))

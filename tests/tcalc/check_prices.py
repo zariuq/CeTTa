@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 from check_petta_definition import Writer, atoms_of
+from guest_transform import run, verify
 from transform_program import ROOT, check_program, trees
 
 
@@ -137,10 +138,15 @@ class Checks:
             assert spent + purse(out) == units, (units, spent, out)
         return outcomes
 
-    def compare(self, plain, paid, question, result, price, funds):
+    def compare(self, plain, paid, question, result, price, funds, occurrences=None):
         expected = [result]
         assert [x for x, _ in answers(self.run(plain, question), False)] == expected, question
         work = [self.work]
+        if occurrences is not None:
+            path = run(self.binary, plain, question, 60000000, record=True, limit=75)
+            assert path.answer == result and not verify(self.binary, plain, question, path, 60000000, limit=75), path
+            visited = Counter({k: n for k, n in path.used.items() if not k.startswith("search.") and k != "await"})
+            assert visited == occurrences and sum(visited.values()) == price, (visited, occurrences)
         if price is None:
             price = self.states - 1
             funds = [price, *funds]
@@ -148,6 +154,8 @@ class Checks:
             good = answers(self.ask(paid, question, n))
             assert [x for x, _ in good] == expected, question
             assert n - purse(good[0][1]) == price, (price, bills(good[0][1]))
+            if occurrences is not None:
+                assert bills(good[0][1]) == Counter({(k, 1): v for k, v in occurrences.items()})
             work.append(self.work)
         assert not answers(self.ask(paid, question, price - 1)), question
         return work
@@ -175,10 +183,10 @@ class Checks:
                      "(step one) (normal-carrier purse bag) (transform work (take (job)))"]:
             commands.append(f'!(println! (gslt:prices (Compiled 1 0 {json.dumps(text)}) '
                             '(LCons ("work" (bill 1)) LNil)))')
-        refusals = trees(self.metta("\n".join(commands)))
-        assert len(refusals) == len(commands) and all(f[0] == "gslt:refused" for f in refusals), refusals
-        assert all(f'"leak{i}"' in show(f) for i, f in enumerate(refusals[:len(invalid)])), refusals
-        print(f"{len(refusals)} refusals including every region observer and dynamic code")
+        diagnostics = trees(self.metta("\n".join(commands)))
+        assert len(diagnostics) == len(commands) and all(f[0] == "gslt:invalid" for f in diagnostics), diagnostics
+        assert all(f'"leak{i}"' in show(f) for i, f in enumerate(diagnostics[:len(invalid)])), diagnostics
+        print(f"{len(diagnostics)} invalid pricing cases including every region observer and dynamic code")
 
     def resources(self):
         raw = '''(step one)
@@ -294,12 +302,20 @@ class Checks:
             ('truth ("tt") $a', '$a', word, 1),
             (f'leaf {end} $r', '$r', '("End")', 1),
             (f'leaf ("Void") ("Choose" {word} ("End") ("Fail")) $r', '$r', '("End")', 2),
-            (f'goes {end} $r', '$r', '("End")', 11),
-            (f'runs {end} $w $r $s', '($w $r $s)', '(("Void") ("End") ("Fail"))', 12),
+            (f'goes {end} $r', '$r', '("End")', 10),
+            (f'runs {end} $w $r $s', '($w $r $s)', '(("Void") ("End") ("Fail"))', 11),
         ]
         for call, output, result, cost in inputs:
             goal = f'(goal ({call}) (@ (answer {output})))'
-            work = self.compare(plain, paid, goal, result, cost, [cost, 40, 80])
+            expected = None
+            if call.startswith(("goes ", "runs ")):
+                # The indexed search visits Equalities twice, once apiece
+                # for Splits and Binds. Its failed branch still costs money.
+                expected = Counter(Goes=2, GoesOn=1, Finished=1, Stays=1, Equalities=2, Splits=1, Binds=1)
+                expected["Reads" if dialect == "PeTTa" else "Forms"] = 1
+                if call.startswith("runs "):
+                    expected["Ends"] = 1
+            work = self.compare(plain, paid, goal, result, cost, [cost, 40, 80], expected)
             print(f"{dialect} {call.split()[0]} paid {cost}, engine work (plain, exact, 40, 80) {work}", flush=True)
         if dialect == "PeTTa":
             source = self.directory / "spin.metta"

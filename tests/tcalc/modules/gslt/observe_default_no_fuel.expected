@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "a module observed raw, its search by representatives refused, with no fuel" (refusal unoriented (equation "ReplicationUnfold" "a decreasing orientation only with a collection on its left")))
+(tcalc:gslt-observe (observe (target (term "\"PiNil\""))) "tests/tcalc/modules/gslt/Pi.module" "" LNil "Proc" "\"PiNu\"(^.\"PiNu\"(^.{\"PiInp\"(#1, ^.\"PiNil\"), \"PiOut\"(#1, #0)}))" LNil)

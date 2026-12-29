@@ -192,7 +192,7 @@ def application_images(binary, work):
         send("Rows", "Rows", "A", '(subst ^z.z "B"())'),
     )
     assert member == carrier == "(checked steps)", (member, carrier)
-    assert changed.startswith("(TransportPending ") or changed.startswith("(gslt:refused "), changed
+    assert changed.startswith("(TransportPending ") or changed.startswith("(gslt:invalid "), changed
 
 
 def declarations(evaluate):
@@ -206,8 +206,8 @@ def declarations(evaluate):
         '(am:status steps "Immediate" "Immediate" (am:copy))',
     )
     assert strict == requested == unused == yes
-    assert long.startswith('(gslt:refused "the target cannot derive one step'), long
-    assert written.startswith('(gslt:refused "a judgment image needs its declared computation'), written
+    assert long.startswith('(gslt:invalid "the target cannot derive one step'), long
+    assert written.startswith('(gslt:invalid "a judgment image needs its declared computation'), written
     rejected, left, misplaced, reverse, right, eta, missing, derived = evaluate(
         "frames",
         '(am:status steps "Below" "Immediate" (am:identity))',
@@ -242,12 +242,12 @@ def arguments(evaluate):
         '(interpret (sorts) (operators) (judgments ("joint" "result" (ports "port0")))))',
         '(am:status steps "Source" "Target" (am:image "port1" "port2"))',
     )
-    assert rename.startswith('(gslt:refused "a judgment image needs'), rename
+    assert rename.startswith('(gslt:invalid "a judgment image needs'), rename
     assert swapped == binder == "(checked steps)", (swapped, binder)
-    assert ill.startswith('(gslt:refused "a judgment image has an ill-typed argument'), ill
-    assert captured == '(gslt:refused "the target cannot derive the image of the rule" "Hold")', captured
-    assert short.startswith('(gslt:refused "a judgment image needs one term per target'), short
-    assert lost.startswith('(gslt:refused '), lost
+    assert ill.startswith('(gslt:invalid "a judgment image has an ill-typed argument'), ill
+    assert captured == '(gslt:invalid "the target cannot derive the image of the rule" "Hold")', captured
+    assert short.startswith('(gslt:invalid "a judgment image needs one term per target'), short
+    assert lost.startswith('(gslt:invalid '), lost
 
     index, wrong, fixed = evaluate(
         "indexed",
@@ -256,7 +256,7 @@ def arguments(evaluate):
         '(am:status steps "Mark" "Mark" (am:identity))',
     )
     assert index == fixed == "(checked steps)", (index, fixed)
-    assert wrong.startswith('(gslt:refused "a judgment image has an ill-typed argument'), wrong
+    assert wrong.startswith('(gslt:invalid "a judgment image has an ill-typed argument'), wrong
 
     exchanged, inverse, alpha = evaluate(
         "actions",
@@ -265,7 +265,7 @@ def arguments(evaluate):
         '(gslt:compare-transform-maps (am:diagram "BinderSource" "BinderTarget" (am:opened)) '
         '(am:diagram "BinderSource" "BinderTarget" (am:renamed)) LNil 18000)',
     )
-    assert exchanged.startswith('(gslt:refused "the maps have different actions'), exchanged
+    assert exchanged.startswith('(gslt:invalid "the maps have different actions'), exchanged
     assert inverse.startswith("(Ok (same-syntax-action ") and alpha.startswith("(Ok (same-syntax-action "), (inverse, alpha)
     print("Checked argument order, output dependencies, composition and binder renaming.")
 
@@ -289,7 +289,7 @@ def replay(evaluate, name, source, target, image, claim, change=None):
     checked, *controls = evaluate(name + "-replay", *commands)
     assert checked.startswith("(Ok "), checked
     if controls:
-        assert controls[0].startswith("(gslt:refused "), (name, controls[0])
+        assert controls[0].startswith("(gslt:invalid "), (name, controls[0])
     return checked, witness
 
 
@@ -377,7 +377,7 @@ def paths(evaluate):
     assert proof.startswith("(found ") and proof.count("(at-probe ") == 2, proof
     assert re.findall(r'\(rewrite "([^"]+)"', proof) == ["First", "Second"] * 2
     assert absent.startswith("(absent-at ") and pending == "(not-yet 1)", (absent, pending)
-    assert uncovered.startswith('(gslt:refused "a source step does not map to a single target step"'), uncovered
+    assert uncovered.startswith('(gslt:invalid "a source step does not map to a single target step"'), uncovered
 
     wrong = proof.replace('(rewrite "Second"', '(rewrite "First"', 1)
     grade = proof.replace("(observed declared reach ", "(observed declared step ", 1)
@@ -388,8 +388,8 @@ def paths(evaluate):
         check(arrow, together, proof, "(work 20000 (internal equational))"),
     )
     assert ok.startswith("(Ok (together "), ok
-    assert altered.startswith("(gslt:refused ") and changed.startswith("(gslt:refused "), (altered, changed)
-    assert other.startswith('(gslt:refused "the probe and receiver use different internal readings"'), other
+    assert altered.startswith("(gslt:invalid ") and changed.startswith("(gslt:invalid "), (altered, changed)
+    assert other.startswith('(gslt:invalid "the probe and receiver use different internal readings"'), other
     print("A two-step path preserves the source move as reachability. Single-step and covering claims fail.")
 
 
@@ -411,7 +411,7 @@ def aliases(evaluate):
         check(fixed("Returning"), ask, cycle),
         check(fixed("Returning"), ask, cycle.replace('"Equal"', '"Missing"')))
     assert all(r.startswith("(Ok (observed ") for r in replies[:3]), replies
-    assert replies[3].startswith("(gslt:refused "), replies[3]
+    assert replies[3].startswith("(gslt:invalid "), replies[3]
     print("Conversion alone suffices modulo equations. A proper cycle allows the last step to change representative.")
 
 
@@ -425,8 +425,8 @@ def regions(evaluate):
         inspect(fixed("StepOnly"), cover("A")),
         inspect(branch, cover()), inspect(extra, cover()), inspect(extra, cover("ABC")),
         inspect(collapse, cover("ABC")), inspect(fixed("StepOnly"), cover(), 1))
-    assert missing.startswith('(gslt:refused "the map omits a successor"'), missing
-    assert split.startswith('(gslt:refused "a target successor at this image has no source lift"'), split
+    assert missing.startswith('(gslt:invalid "the map omits a successor"'), missing
+    assert split.startswith('(gslt:invalid "a target successor at this image has no source lift"'), split
     assert extended.endswith('(point "T" ("C")))'), extended
     assert small.startswith("(found ") and small.count("(at-image ") == 2, small
     assert '(at-image (point "T" ("C")) (point "T" ("B"))' in joined, joined
@@ -438,8 +438,8 @@ def regions(evaluate):
         check(extra, cover(), small), check(extra, cover(), omitted),
         check(collapse, cover("ABC"), joined), check(extra, cover(reading="equational"), small))
     assert valid.startswith("(Ok (closed-region ") and identified.startswith("(Ok (closed-region "), (valid, identified)
-    assert wrong.startswith('(gslt:refused "the coverage evidence has different successors"'), wrong
-    assert changed.startswith('(gslt:refused "the family answer has a different question"'), changed
+    assert wrong.startswith('(gslt:invalid "the coverage evidence has different successors"'), wrong
+    assert changed.startswith('(gslt:invalid "the family answer has a different question"'), changed
     print("Coverage is exact at the images of a closed region. New moves outside the region are permitted.")
 
 
@@ -458,7 +458,7 @@ def contexts(evaluate):
     changed = opened.replace("(observed compatible step ", "(observed declared step ")
     a, b, d = evaluate("contextual-read", check(diagram, broad, opened),
                        check(diagram, broad, changed), check(diagram, same, equivalent))
-    assert a.startswith("(Ok ") and d.startswith("(Ok ") and b.startswith("(gslt:refused "), (a, b, d)
+    assert a.startswith("(Ok ") and d.startswith("(Ok ") and b.startswith("(gslt:invalid "), (a, b, d)
     print("The same two binder bodies are distinguishable only in the compatible observation.")
 
 
@@ -501,8 +501,8 @@ def named_parameters(binary, work):
         f'(gslt:compile-transform {name} "Crossed" LNil)',
         f'(gslt:compile-transform {name} "Unknown" LNil)')
     assert compiled == "(counts 1 0)", compiled
-    assert crossed.startswith('(gslt:refused "incompatible sorts"') and '"Cross"' in crossed, crossed
-    assert unknown.startswith('(gslt:refused "unavailable judgment signature"'), unknown
+    assert crossed.startswith('(gslt:invalid "incompatible sorts"') and '"Cross"' in crossed, crossed
+    assert unknown.startswith('(gslt:invalid "unavailable judgment signature"'), unknown
 
     replay(evaluate, "named-growth", "Basic", "Added", "(am:identity)", '(ok ("A"))')
     claim = '(boxed ("A") ("MkP" ("Term") ("A")))'

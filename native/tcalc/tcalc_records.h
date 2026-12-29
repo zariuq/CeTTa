@@ -232,6 +232,7 @@ struct TcTerms {
     TcTerm clauses_head, rest_head;
     uint64_t issued; /* names exported by earlier decisions on this table */
     bool inverse_patterns, clause_patterns;
+    bool text_marker;  /* conservative for the lifetime of the arena */
     /* Opt-in per-table inline 0..3 items inside 32-byte TcNode (non-program stores). */
     bool inline_small;
     uint32_t programs;  /* programs borrowing the offset representation */
@@ -286,6 +287,13 @@ static inline bool tc_name_label(const char *text, size_t length) {
 
 static inline bool tc_flexible_patterns(const TcTerms *t) {
     return t->inverse_patterns || t->clause_patterns;
+}
+
+/* Text splices and scoped names share a summary bit. Without a
+ * splice marker the bit can only denote rigid names. Overlays and
+ * integer-tagged compiled terms keep the general decision. */
+static inline bool tc_rigid_names(const TcTerms *terms) {
+    return !terms->text_marker && !terms->base && !terms->integer_marks;
 }
 
 static inline bool tc_clause_sequence(const TcTerms *t, TcTerm head) {

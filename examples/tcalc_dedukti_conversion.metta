@@ -20,9 +20,9 @@
         ($fr (tcalc:view $s frames)) ($after (tcalc:infer $fr CONV ($x-old $A-type)))
         ($again (tcalc:declare $s INSTALL ($typed))))
    (dedukti-rewrite
-     (staged-only (case $before (((tcalc:refused "CONV") True) ($other False))))
+     (staged-only (case $before (((tcalc:invalid "CONV") True) ($other False))))
      (converted (tcalc:same (tcalc:inspect $s TYPEOF ($after)) $A))
      (preserved-input (tcalc:same (tcalc:inspect $s TYPEOF ($x-old)) $Fa))
      (ordered-premises (case (tcalc:inspect $s PARENTS ($after))
         ((($first $second) (if (tcalc:same $first $x-old) (tcalc:same $second $A-type) False)))))
-     (second-install (case $again (((tcalc:refused "INSTALL") refused) ($unexpected accepted))))))
+     (second-install (case $again (((tcalc:invalid "INSTALL") invalid) ($unexpected accepted))))))

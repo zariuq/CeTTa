@@ -5,8 +5,8 @@
  * `megalodon -sexprinfo` prints: the -sexprinfo rows, then Megalodon's
  * syntax error or failure line.  The exit status is Megalodon's: 0, 1 on a
  * syntax error or failure, 2 where Megalodon stops with an uncaught
- * exception.  Proof tactics beyond structure, admit, aby and the closing
- * commands are counted as unchecked (stderr), not evaluated.
+ * exception. A pending proof tactic stops the stream with exit status 4.
+ * No proof or closing row is emitted for the unfinished theorem.
  *
  * -kernel also admits every declaration into the native kernel as it is
  * evaluated and prints the kernel's report on stderr; a kernel refusal of
@@ -58,6 +58,7 @@ int main(int argc, char **argv) {
     case MG_RUN_FAILURE: printf("%s\n", message); status = 1; break;
     case MG_RUN_EXCEPTION: fprintf(stderr, "%s\n", message); status = 2; break;
     case MG_RUN_REFUSED: fprintf(stderr, "%s\n", message); status = 3; break;
+    case MG_RUN_PENDING: status = 4; break;
     case MG_RUN_UNREADABLE:
     case MG_RUN_RESOURCE:
     case MG_RUN_INTERRUPTED: fprintf(stderr, "mg-sexprinfo: %s\n", message); status = 2; break;

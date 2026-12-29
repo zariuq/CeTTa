@@ -114,7 +114,23 @@ static bool relay_proof_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
         }
         b->code = NULL;
         b->value = out.term;
-        return true;
+        /* A partial operation can give the application back intact. The
+         * adapter temporarily replaced its document grants with private
+         * reader inputs. Retain the public head and the original operands. */
+        if ((op->documents || op->signatures) && out.term->kind == ATOM_EXPR &&
+            out.term->expr.len == call->expr.len) {
+            bool unchanged = true;
+            for (uint32_t j = 0; j < op->arity; ++j) {
+                if (out.term->expr.elems[j + 1] != args[j]) { unchanged = false; break; }
+            }
+            if (unchanged) {
+                Atom *held[33];
+                held[0] = out.term->expr.elems[0];
+                for (uint32_t j = 0; j < op->arity; ++j) held[j + 1] = xs[j + 1];
+                b->value = atom_expr(a, held, call->expr.len);
+            }
+        }
+        return b->value != NULL;
     case CETTA_CALL_RAISED:
         m->error = out.term;
         return m->error != NULL;

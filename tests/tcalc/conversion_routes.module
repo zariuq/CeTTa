@@ -1,0 +1,49 @@
+Module ConversionRoutes {
+  Theory Semigroup() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Ok . |- "ok" : T;
+      Join . x:T, y:T |- "join" x y : T;
+      Box . x:T |- "box" x : T;
+      Bind . ^p:[T -> T] |- "bind" p : T;
+    }
+    Equations {
+      Assoc . x:T, y:T, z:T |- "Join"("Join"(x, y), z) = "Join"(x, "Join"(y, z));
+    }
+    Rewrites {
+      Select : "Box"("Join"("A", "Join"("B", "C"))) ~> "Ok";
+      Release : "Ok" ~> "Join"("Join"("A", "C"), "C");
+    }
+  }
+  Theory Commutative(s:Semigroup) {
+    s
+    Equations { Comm . x:T, y:T |- "Join"(x, y) = "Join"(y, x); }
+  }
+  Theory Paths() {
+    Types { T; }
+    Terms {
+      A . T ::= "a";
+      B . T ::= "b";
+      C . T ::= "c";
+      Ok . T ::= "ok";
+      Direct . T ::= "direct" T;
+      Indirect . T ::= "indirect" T;
+    }
+    Judgments { reaches(T, T); }
+    Inferences {
+      Stay: reaches(x, x);
+      Next . x:T, y:T, z:T | [T] x ~> y, reaches(y, z) |- reaches(x, z);
+    }
+    Rewrites {
+      AB: a ~> b;
+      BC: b ~> c;
+      Route: if x ~>* c then direct x ~> ok;
+      Derived: if reaches(x, c) then indirect x ~> ok;
+    }
+  }
+  Theory AC() { Commutative(Semigroup()) }
+  theory AC()
+}

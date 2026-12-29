@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "the variables of an equation have no unique sort" (declaration "Bad" (undetermined "x")))
+(tcalc:gslt-invalid "the variables of an equation have no unique sort" (declaration "Bad" (undetermined "x")))

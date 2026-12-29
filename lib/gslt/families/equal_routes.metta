@@ -174,7 +174,7 @@
                (square:all (Square $from $direct $via $edges $library $profile)
                  (LCons $point $rest) $library $profile (+ (+ 1 (gslt:length $edges)) $depth)))
               ($bad $bad))))
-          ($_ (gslt:refused "the two routes give different syntax actions" $where))))))
+          ($_ (gslt:invalid "the two routes give different syntax actions" $where))))))
 
 (= (square:purpose $use $edges)
    (case $use

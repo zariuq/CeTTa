@@ -56,7 +56,7 @@
 !(test (let* (($lines (fs:read-lines "../statements/files/identity.ndjson"))
               ($changed (collapse (let $line (superpose $lines) (unsafe $line)))))
          (statement:read $changed (Axioms Nobody)))
-  (Refused 2 24 (Undeclared 5)))
+  (Invalid 2 24 (Undeclared 5)))
 !(test (rests "P") ("P"))
 !(test (axioms:of "P.7") (NotDeclared "P.7"))
 
@@ -80,7 +80,7 @@
 !(test (rests "text") ("UInt8.ofNat"))
 
 ; Two theorems citing each other cannot supply the first proof.
-!(test (reads-another "each-other") (Refused 1 10 (Undeclared 3)))
+!(test (reads-another "each-other") (Invalid 1 10 (Undeclared 3)))
 !(test (axioms:of "P") (Rests "P" ("P")))
 !(test (axioms:of "first") (NotDeclared "first"))
 !(test (axioms:of "second") (NotDeclared "second"))
@@ -88,6 +88,6 @@
 !(test (let* (($lines (fs:read-lines "../statements/files/each-other.ndjson"))
               ((cons $_last $more) (reverse $lines)) ($before (reverse $more)))
          (statement:read $before (Axioms Nobody)))
-  (Refused 1 10 (Undeclared 3)))
+  (Invalid 1 10 (Undeclared 3)))
 !(test (axioms:of "first") (NotDeclared "first"))
 !(test (axioms:of "second") (NotDeclared "second"))

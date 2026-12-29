@@ -16,16 +16,16 @@
 ;   (Checked VERDICT (asked N) (specified S) (theorems T) (axioms A) (defs D))
 ; where the specification has S declarations. The verdict is
 ;   (Accepted N)                   all N declarations of the proof file are right, and it proves the specification
-;   (Refused (specification LINE) WHY)   what begins at this line of the specification is wrong, or in the imported
+;   (Invalid (specification LINE) WHY)   what begins at this line of the specification is wrong, or in the imported
 ;                                  FILE at (specification FILE LINE). WHY is one of the reasons below, or it says
 ;                                  where the text is no statement
-;   (Refused LINE NAME WHY)        the declaration NAME at this line of the proof file is wrong: it is not the one
+;   (Invalid LINE NAME WHY)        the declaration NAME at this line of the proof file is wrong: it is not the one
 ;                                  that the specification has at PLACE, for one of these reasons, or it is wrong as
 ;                                  mm0_session.metta says:
 ;     (Expected KIND OTHER PLACE)    the specification has this next
 ;     (Differs PART PLACE)           this part is another one: Flags, Binders, Type, Value, Hypotheses, Conclusion
 ;     NotSpecified                   the specification has nothing more
-;   (Refused (specification LINE) (Missing KIND NAME))   the proof file ends without this
+;   (Invalid (specification LINE) (Missing KIND NAME))   the proof file ends without this
 ;   (NotRead PLACE... WHAT)        something that is not read here. WHAT is a reason of mm0_math.metta or below, or
 ;                                  InvisibleCharacter, for a character other than a space that nobody sees, or
 ;                                  (ImportsItself FILE), for an import of a file that is not read to its end yet

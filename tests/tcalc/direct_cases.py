@@ -9,7 +9,7 @@ class Case:
     label: str
     question: str
     facts: str = ""
-    refused: str = ""
+    negative: str = ""
     negative_only: bool = False
     citations: tuple[str, ...] = ()
     witness: str = ""
@@ -17,6 +17,8 @@ class Case:
     extent: str = ""
     # Another conclusion for a derivation, or another goal, that the evidence does not prove.
     changed: str = ""
+    # Where literal and convertible premises differ, ask both observers.
+    equational: tuple["Case", ...] = ()
 
 
 class Entry(NamedTuple):
@@ -39,7 +41,7 @@ def composed_numeral():
     reading = f'("lm.ctx" {names} ("nat.z") ("nat.z") ("lxs.nil"))'
     source = f'("m2mg.expr" ("l2le.nil") {reading} ("m2le.nil") ("ma.nat" ("nat.z")))'
     return Case("M2MG-EXPR", f'(prove "Tm" {source} ~> ("Tm.app" {numeral} {zero}))',
-                refused=f'(prove "Tm" {source} ~> ("Tm.app" {zero} {numeral}))',
+                negative=f'(prove "Tm" {source} ~> ("Tm.app" {zero} {numeral}))',
                 citations=("M2L-E-NAT", "L2LE-NAT", "READ", "READ-NAT", "LITERAL-Z"))
 
 
@@ -47,7 +49,7 @@ def vector_lookup():
     first = '("InputRelation" ("Relation" ("QualifiedName" ((Vec "DlIdentifier")))))'
     second = first.replace("InputRelation", "OutputRelation")
     return Case("Later", f'(prove "DlStatement" ("LookupFact" {first} {second}) ~> {second})',
-                refused=f'(prove "DlStatement" ("LookupFact" {first}) ~> {second})')
+                negative=f'(prove "DlStatement" ("LookupFact" {first}) ~> {second})')
 
 
 def execute():
@@ -69,7 +71,7 @@ def fresh(sort):
     x = f'((Free "{sort}") "x")'
     y = f'((Free "{sort}") "y")'
     return Case("Apart", f'(prove "{sort}" ("Pair" {x} {y}) ~> ("Ok"))',
-                refused=f'(prove "{sort}" ("Pair" {x} {x}) ~> ("Ok"))')
+                negative=f'(prove "{sort}" ("Pair" {x} {x}) ~> ("Ok"))')
 
 
 def ground_rule():
@@ -81,18 +83,18 @@ def ground_rule():
     known = f'("FactStore" ((HashSet "DlGroundAtomData") {a}))'
     result = f'("GroundApplied" ("GroundKey" {ident} {body}) ("FactStore" ((HashSet "DlGroundAtomData") {a} {b})))'
     claim = f'(prove "DlInference" ("ApplyGround" {rule} {known}) ~> {result})'
-    return Case("ApplyInstance", claim, refused=claim.replace(known, '("FactStore" ((HashSet "DlGroundAtomData")))'))
+    return Case("ApplyInstance", claim, negative=claim.replace(known, '("FactStore" ((HashSet "DlGroundAtomData")))'))
 
 
 def variable():
     bindings = '(binding @0 "Expr") (binding @1 "Expr")'
     assumption = '(given (lookup @1 @0))'
-    context = f'(context {assumption} (binding @1 "Expr") (binding @0 "Expr"))'
-    proof = (f'(derivation (assumption (sequent 1 (arguments @1 @0) arguments {context}) 1) '
+    context = f'(context {bindings} {assumption})'
+    proof = (f'(derivation (assumption (sequent 1 (arguments @1 @0) arguments {context}) 3) '
              f'(inference (sequent 0 (arguments @1 @1 @0) arguments {context}) 0 '
              '(fresh 2 0) (parents 1) (reads) (members)))')
     return Case("Var", f'(read-sequent (context {bindings} {assumption}) {proof})',
-                refused=f'(read-sequent (context {bindings}) {proof})')
+                negative=f'(read-sequent (context {bindings}) {proof})')
 
 
 def conversion(label, sort, left, right, *, explicit=False, facts=""):
@@ -177,8 +179,8 @@ def megalodon_definition():
         return f'("Lam" ("Prop") ("Prop") (x. ("Imp" {p} {q})))'
 
     false = '("c_False")'
-    facts = (f'(result-sort "c_False" "Prop") (result-sort "c_not" {type_})\n'
-             f'(infer Stands_not --- (stands {type_} ("c_not") {value("x", false)}))')
+    facts = (f'(constructor "c_False" "Prop") (constructor "c_not" {type_})\n'
+             f'(given Stands_not (stands {type_} ("c_not") {value("x", false)}))')
     claim = f'(prove {type_} ("c_not") = '
     return Case("MeansStands", f"{claim}{value('x', false)})", facts, changed=f"{claim}{value(false, 'x')})")
 
@@ -353,9 +355,9 @@ def lean_statements():
 def dedukti_installation():
     """Only a checked, definable head can install the directed equation."""
     a, b = ('((Free "Expr") "' + n + '")' for n in ("a", "b"))
-    facts = (f'(infer A --- (declared {a} ("Sort" ("Type"))))\n'
-             f'(infer B --- (declared {b} ("Sort" ("Type"))))\n'
-             f'(infer Def --- (definable {a}))')
+    facts = (f'(given A (declared {a} ("Sort" ("Type"))))\n'
+             f'(given B (declared {b} ("Sort" ("Type"))))\n'
+             f'(given Def (definable {a}))')
 
     goal = f'(prove "Declaration" ("Submit" ("Arrow" {a} {b})) ~> ("~>" {a} {b}))'
     return Case("Install", goal, facts=facts,
@@ -429,15 +431,15 @@ TYPED_ENTRIES = {
     "fixtures/modules/gslt/AllOk.module": Entry("Scoped", (
         Case("AllUnder", '(prove "Term" ("All" (a. ("Items" a ("Zero")))) ~> ("Ok"))',
              premise='(scope (sorts "Term") (x. (step "Term" x ("Ok"))))',
-             refused='(prove "Term" ("All" (a. ("Items" a ("Succ" ("Zero"))))) ~> ("Ok"))'),
+             negative='(prove "Term" ("All" (a. ("Items" a ("Succ" ("Zero"))))) ~> ("Ok"))'),
         Case("AllOk", '(prove "Term" ("Check" ("Items" ("Zero") ("Zero"))) ~> ("Ok"))',
-             refused='(prove "Term" ("Check" ("Items" ("Zero") ("Succ" ("Zero")))) ~> ("Ok"))'),
+             negative='(prove "Term" ("Check" ("Items" ("Zero") ("Succ" ("Zero")))) ~> ("Ok"))'),
         Case("AllOk", '(prove "Term" ("Check" ("Items")) ~> ("Ok"))'))),
     "fixtures/modules/gslt/Chains.module": Entry("Application", (
         Case("Beta2", '(prove "Term" ("App2" ("Lam2" (x. (y. ("Pair" x y)))) ("A") ("B")) ~> ("Pair" ("A") ("B")))',
-             refused='(prove "Term" ("App2" ("Lam2" (x. (y. ("Pair" x y)))) ("A") ("B")) ~> ("Pair" ("B") ("A")))'),
+             negative='(prove "Term" ("App2" ("Lam2" (x. (y. ("Pair" x y)))) ("A") ("B")) ~> ("Pair" ("B") ("A")))'),
         Case("ObjectApp", '(prove "Term" ("Invoke" ("A") ("B")) ~> ("App" ("A") ("B")))',
-             refused='(prove "Term" ("Invoke" ("A") ("B")) ~> ("App" ("B") ("A")))'))),
+             negative='(prove "Term" ("Invoke" ("A") ("B")) ~> ("App" ("B") ("A")))'))),
 }
 
 
@@ -449,7 +451,10 @@ CASES = {
         '(prove "T" ("B") ~> ((Free "T") "other"))', citations=("Use",),
         witness='(witness (rewrite "Parent" (at) ("A") (premises (step "T" ("A") ("B") '
                 '(witness (rewrite "Use" (at) ("B") (premises (fact "known" (sorts "T") '
-                '(tuple ("A"))))))))))'),
+                '(tuple ("A"))))))))))',
+        equational=(Case("Use", '(prove "T" ("B") ~> ("A"))',
+                         '(relation-table "known" (sorts "T") (tuple ("A")))',
+                         citations=("Alias", "Use", "Alias")),)),
     "fixtures/modules/ordered/ConversionInterface": Case(
         "Use", '(prove "T" ("A") ~> ("B"))',
         '(relation-table "known" (sorts "T") (tuple ("A")))',
@@ -468,7 +473,7 @@ CASES = {
         '(prove "Nat" ("Succ" ("Zero")) ~> ("Zero"))'),
     "fixtures/modules/ordered/IndexedScopes": Case(
         "Tag", '(canonical (Pi "Nat" (n. ("TagValue" n))) (i. ("Tag" i)))',
-        refused='(canonical (Pi "Nat" (n. ("TagValue" n))) (i. ("Tag" ("Zero"))))'),
+        negative='(canonical (Pi "Nat" (n. ("TagValue" n))) (i. ("Tag" ("Zero"))))'),
     "fixtures/modules/ordered/LocalLaws": Case(
         "Under", '(prove "T" ("Start") ~> ("Pending"))',
         '(relation-table "mark" (sorts "T") (tuple ("Box" (x. ("Tie" x ("Resume"))))))\n'
@@ -492,7 +497,7 @@ CASES = {
         "Peel",
         '(prove ("Pair" ("Expr") ("Exprs")) ("Spine" ("Apply" ("Universe") ("Variable")) ("Empty"))'
         ' ~> ("PairOf" ("Expr") ("Exprs") ("Universe") ("Cons" ("Variable") ("Empty"))))',
-        refused='(prove ("Pair" ("Expr") ("Exprs")) ("Spine" ("Universe") ("Empty"))'
+        negative='(prove ("Pair" ("Expr") ("Exprs")) ("Spine" ("Universe") ("Empty"))'
                 ' ~> ("PairOf" ("Exprs") ("Expr") ("Empty") ("Universe")))',
         citations=("AtUniverse",)),
     # Give a citation even when computation alone would prove the equation.
@@ -526,7 +531,7 @@ CASES = {
     "module/tcalc": execute(),
     "module/controls/ScopedPremises": Case(
         "ReadBody", '(prove "Term" ("Box" (x. ("Touch" x))) ~> ("Keep" (x. ("Ok"))))',
-        refused='(prove "Term" ("Box" (x. ("Touch" x))) ~> ("Keep" (x. ("Touch" x))))'),
+        negative='(prove "Term" ("Box" (x. ("Touch" x))) ~> ("Keep" (x. ("Touch" x))))'),
     "module/gold/SouffleDatalog/Core": ground_rule(),
     "module/gold/SouffleDatalog/GroundKernel": ground_rule(),
     "module/gold/SouffleDatalog/ScalarRealization": ground_rule(),
@@ -535,7 +540,7 @@ CASES = {
         '~> ("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet"))))'),
     "fixtures/freshness_premises": Case(
         "Apart", '(prove "Term" ("Pair" ((Free "Name") "x") ("Var" ((Free "Name") "y"))) ~> ("Ok"))',
-        refused='(prove "Term" ("Pair" ((Free "Name") "x") ("Var" ((Free "Name") "x"))) ~> ("Ok"))'),
+        negative='(prove "Term" ("Pair" ((Free "Name") "x") ("Var" ((Free "Name") "x"))) ~> ("Ok"))'),
     "fixtures/modules/gslt/Fresh": fresh("T"),
     "fixtures/modules/gslt/GuardedPermutingRule": Case(
         "Exchange", '(prove "Proc" ("Start" ("Key") ("Nu" (x. ("Nu" (y. ("Out" y x)))))) '
@@ -550,7 +555,7 @@ CASES = {
     "fixtures/modules/cek/RestrictedVector": Case(
         "Vector", '(prove "Proc" ("Start" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))) '
         '~> ("Result" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))))',
-        refused='(prove "Proc" ("Start" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))) '
+        negative='(prove "Proc" ("Start" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))) '
         '~> ("Result" ("Nu" (x. ("Nu" (y. ("Packed" x y)))))))'),
     # The agenda strategy requires premises of the form Proves(p) ~> Yes.
     # The unrestricted rule can also ask for a step between propositions.
@@ -562,17 +567,17 @@ CASES = {
         citations=("ChooseArgument", "Beta")),
     "fixtures/sort_scope": Case(
         "Apply", '(prove "Item" ("Map" ("Item") ("Red") (a. ("Id" ("Item") a))) ~> ("Red"))',
-        refused='(prove "Item" ("Map" ("Item") ("Red") (a. ("Id" ("Item") ("Red")))) ~> ("Red"))'),
+        negative='(prove "Item" ("Map" ("Item") ("Red") (a. ("Id" ("Item") ("Red")))) ~> ("Red"))'),
     "fixtures/scoped_equations": Case(
         "Agree", '(prove "T" ("Same" ("Bind" (x. x)) ("Bind" (y. y))) ~> ("Bind" (w. w)))',
-        refused='(prove "T" ("Same" ("Bind" (x. x)) ("Bind" (y. ("A")))) ~> ("Bind" (w. w)))'),
+        negative='(prove "T" ("Same" ("Bind" (x. x)) ("Bind" (y. ("A")))) ~> ("Bind" (w. w)))'),
     "fixtures/scoped_guards": Case(
         "Mixed", '(prove "T" ("Mix" (x. (y. ("Pair" x y)))) ~> ("Send" (u. (v. ("Pair" v u)))))',
         '(relation-table "both" (sorts "T") (tuple ("Pair" ("Nu" (u. ("Pair" u u))) ("Send" (v. (w. ("Pair" v w)))))))',
         '(prove "T" ("Mix" (x. (y. ("Pair" x ("A"))))) ~> ("Send" (u. (v. ("Pair" v u)))))'),
     "fixtures/spine_calls": Case(
         "Later", '(prove "T" ("Keep" (x. (y. y))) ~> ("A"))',
-        refused='(prove "T" ("Keep" (x. (y. x))) ~> ("A"))', citations=("Later", "Return", "Agree")),
+        negative='(prove "T" ("Keep" (x. (y. x))) ~> ("A"))', citations=("Later", "Return", "Agree")),
     "fixtures/scoped_premises": Case(
         "Request", '(prove "State" ("InName" (a. ("InValue" (b. ("Want" a b))))) '
         '~> ("InName" (a. ("InValue" (b. ("Done" a b))))))', '(relation-table "Enabled" (sorts) (tuple))'),
@@ -600,27 +605,27 @@ CASES = {
     "fixtures/freshness_scopes": Case(
         "DropFree", '(prove "Term" ("Free" ((Free "Name") "a") ("Var" ((Free "Name") "b"))) '
         '~> ("Lam" (x. ("Var" ((Free "Name") "b")))))',
-        refused='(prove "Term" ("Free" ((Free "Name") "a") ("Var" ((Free "Name") "a"))) '
+        negative='(prove "Term" ("Free" ((Free "Name") "a") ("Var" ((Free "Name") "a"))) '
         '~> ("Lam" (x. ("Var" ((Free "Name") "a")))))'),
     "fixtures/application_roles": Case(
         "Explicit", '(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("B")))',
-        refused='(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("A")))'),
+        negative='(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("A")))'),
     "fixtures/modules/gslt/ScopedCollectionJudgments": Case(
         "First", '(derive (early ("Par" ("A"))))'),
     "fixtures/modules/gslt/TypedCollectionArguments": Case(
         "Ask", '(derive (prove (sorts "D" "P") ("DoneD") ~> ("DoneP")))'),
     "fixtures/modules/gslt/ScopedCollections": Case(
         "Comm", '(prove "P" ("Par" ("A") ("B")) ~> ("Par" ("C")))',
-        refused='(prove "P" ("Save" ("A") ("B")) ~> ("Save" ("C")))'),
+        negative='(prove "P" ("Save" ("A") ("B")) ~> ("Save" ("C")))'),
     "fixtures/calculator/fixtures/cond_built_bag_judgment": Case(
         "RBagRev", '(derive (prove "Ans" ("ChkBagRev" ("A")) ~> ("Done")))',
-        refused='(prove "Ans" ("ChkBagRev" ("B")) ~> ("Done"))'),
+        negative='(prove "Ans" ("ChkBagRev" ("B")) ~> ("Done"))'),
     "fixtures/collection_conditions": Case(
         "Reversed", '(derive (prove "T" ("Flip" ("A")) ~> ("Done")))'),
     "fixtures/conditional_conversion": Case(
         "Finish", '(derive (prove "T" ("Cold") ~> ("Done")))'),
     "fixtures/guarded_transport": Case("Nested", "(derive nested)"),
-    "fixtures/judgment_search": Case("First", '(derive (path ("Start") ("Right")))'),
+    "fixtures/judgment_search": Case("First", '(derive (path ("Start") ("Right")) (shared))'),
     "fixtures/judgment_collections": Case("Use", '(derive (ready) (suggest ("Members") ("Bag")))'),
     "fixtures/judgment_assumptions": Case("Together", '(derive (together) (suggest ("Left") ("Right")))'),
     "fixtures/theory_maps": Case("EvenTwice", '(derive even ("Twice" ("Zero")))'),
@@ -638,13 +643,15 @@ CASES = {
         "Again", '(prove "Term" ("Wrap" ("Ok")) ~> ("Ok"))', negative_only=True),
     "fixtures/modules/refused_unbound": Case(
         "next-any", '(prove "Node" ("n:next" ("n:a")) ~> ("n:next" ((Free "Node") "z")))',
-        refused='(prove "Node" ("n:a") ~> ((Free "Node") "w"))'),
+        negative='(prove "Node" ("n:a") ~> ((Free "Node") "w"))'),
     "fixtures/internal_conversion": Case(
         "Plain", '(prove "Term" ("Literal") ~> ("Done"))',
-        refused='(prove "Term" ("Ask") ~> ("Done"))', citations=("Plain", "Fire")),
+        negative='(prove "Term" ("Ask") ~> ("Done"))', citations=("Plain", "Fire"),
+        equational=(Case("Plain", '(prove "Term" ("Literal") ~> ("Done"))', citations=("Plain", "Fire")),
+                    Case("Input", '(prove "Term" ("Ask") ~> ("Done"))', citations=("Input", "Alias", "Fire")))),
     "fixtures/reply_matching": Case(
         "Select", '(prove "Term" ("Eligible") ~> ("B"))',
-        refused='(prove "Term" ("Eligible") ~> ("A"))', citations=("Select", "Offer", "Pass")),
+        negative='(prove "Term" ("Eligible") ~> ("A"))', citations=("Select", "Offer", "Pass")),
     "fixtures/modules/control/refused_agenda_unbound": Case(
         "Cut", '(prove "Judgment" ("Proves" ((Free "Ctx") "g") ("P")) ~> ("Yes"))', negative_only=True),
     # A free bag can now be supplied by a child. This theory has no rule
@@ -654,7 +661,7 @@ CASES = {
     # The intermediate node is supplied by the first premise.
     "fixtures/modules/logic/RelationalLogic": Case(
         "PathStep", '(prove "Prop" ("Path" ("A") ("C")) ~> ("Yes"))',
-        refused='(prove "Prop" ("Path" ("A") ("X")) ~> ("Yes"))',
+        negative='(prove "Prop" ("Path" ("A") ("X")) ~> ("Yes"))',
         citations=("PathStep", "EdgeAB", "PathBase", "EdgeBC")),
     "fixtures/modules/control/refused_eval_has_step": Case(
         "App", '(prove "Term" ("App" ("Ok") ("Ok")) ~> ("Ok"))', negative_only=True),
@@ -698,16 +705,16 @@ for source in ("module/IndexedNatVec", "fixtures/modules/gslt/IndexedNatVec"):
 
 CASES["fixtures/modules/gslt/IndexedArrow"] = Case(
     "Inspect", '(canonical ("Vec" ("Nat") ("Zero")) ("Inspect" ("Nat") (x. ("Zero"))))',
-    refused='(canonical ("Vec" ("Nat") ("Zero")) ("Inspect" ("Nat") ("Zero")))')
+    negative='(canonical ("Vec" ("Nat") ("Zero")) ("Inspect" ("Nat") ("Zero")))')
 
 
 # Each negative names the failed judgment and the offending declaration.
-# A timeout, parser exception or a refusal of an earlier rule is a regression.
+# A timeout, parser exception or a diagnosis at an earlier rule is a regression.
 FORMATION = "the sorts in this rewrite do not fit, or a name in it has none"
 EQUATION = "the sorts in this equation do not fit, or a name in it has none"
 CAPTURE = "a rewrite needs a declared capture at every occurrence"
 SCOPE = "undeclared binder dependency"
-REFUSALS = {
+INVALID_CASES = {
     "control/refused_sort_mismatch": ("lowering", FORMATION, '"Bad"'),
     "gslt/AllOk": ("lowering", "a rule index is outside its binder", '("BoundOk" (0 0))'),
     "gslt/Chains": ("lowering", "application needs a function type", '("Opaque" ("g" "Term"))'),
@@ -737,7 +744,3 @@ REFUSALS = {
                                    '(collision (lbl sort "Name") 1 "Name" (lbl sort "Name") 3 "Name")'),
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
-
-# Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
-# missing.
-GAPS = {}

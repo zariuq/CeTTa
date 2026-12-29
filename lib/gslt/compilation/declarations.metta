@@ -214,7 +214,7 @@
 
 ; A nontrivial declaration is checked at each sort its left side can
 ; inhabit before a clause may rely on its index map. In particular swapping
-; two differently sorted binders in an incompatible order is refused.
+; two differently sorted binders in an incompatible order is invalid.
 (= (gslt:declared-rule-sorts $lang $rule LNil) True)
 (= (gslt:declared-rule-sorts $lang $rule (LCons $type $ts))
    (let $scope (gslt:occurrences (gslt:language-terms $lang) LNil $type (gslt:side-pattern $rule left))

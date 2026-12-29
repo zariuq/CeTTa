@@ -200,7 +200,7 @@ static void print_holes(const Ctx *c, const MgLedgerEntry *x) {
     }
 }
 
-static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
+static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose, bool pending_tactic) {
     printf("theorem %s line %llu: ", x->name, (unsigned long long)x->line);
     switch (x->verdict) {
     case MG_VERDICT_CHECKED:
@@ -232,7 +232,9 @@ static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
         else
             printf("left to automation (aby)");
         break;
-    case MG_VERDICT_PENDING: printf("unfinished at the end of the document"); break;
+    case MG_VERDICT_PENDING:
+        fputs(pending_tactic ? "unfinished proof" : "unfinished at the end of the document", stdout);
+        break;
     case MG_VERDICT_EXHAUSTED:
         printf("not decided: checking it used up its work budget of %llu units", (unsigned long long)c->work);
         break;
@@ -388,7 +390,7 @@ static int check_document(Request *r) {
         if (selected && !v)
             all_ok = false;
         if (r->verbose || (selected && (!v || r->wanted->len)))
-            print_theorem(&c, &x, r->verbose);
+            print_theorem(&c, &x, r->verbose, run == MG_RUN_PENDING);
     }
     for (int k = 0; k < r->wanted->len; ++k) {
         bool found = false;
@@ -397,7 +399,8 @@ static int check_document(Request *r) {
             mg_ledger_get(ledger, i, &x);
             found = x.theorem && strcmp(x.name, r->wanted->v[k]) == 0;
         }
-        if (!found) {
+        /* A pending tactic leaves the unread suffix unknown. */
+        if (!found && run != MG_RUN_PENDING) {
             printf("theorem %s: not found\n", r->wanted->v[k]);
             all_ok = false;
         }
@@ -435,6 +438,9 @@ static int check_document(Request *r) {
     } else if (run == MG_RUN_UNREADABLE) {
         fputs("(mg:error \"cannot read document\")\n", stderr);
         status = 3;
+    } else if (run == MG_RUN_PENDING && fin == MG_UNFINISHED) {
+        puts("verdict: not verified");
+        status = 1;
     } else if (run != MG_RUN_OK) {
         const char *nl = strchr(message, '\n');
         printf("verdict: failed: %.*s\n", nl ? (int)(nl - message) : (int)strlen(message), message);

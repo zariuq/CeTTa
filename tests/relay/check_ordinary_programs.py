@@ -2240,7 +2240,9 @@ def verify_general_patterns_and_overlap(binary: Path) -> None:
 
 ; 7. RequestReplay exact compilation preservation & changed-destination refusal!
 !(let* (((Compiled $rn $rf $rcode) (guest:compile (document:text &source) "RequestReplay"))
-        ($exact (== $rcode (theory:text RequestReplay)))
+        ((Declarations $_n $_f $decls) (guest:declarations (document:text &source) "RequestReplay"))
+        ($exact (and (== $rcode (theory:program RequestReplay plain))
+                     (== $decls (theory:text RequestReplay))))
         ($old (quote (Bind zero zero EmptyTable)))
         ($use (quote (BindFrame (fn x (AskFor zero (fn b (Guard b (succ zero) (Return (succ x)))))) Here)))
         ($new (quote (Bind zero (succ zero) EmptyTable)))

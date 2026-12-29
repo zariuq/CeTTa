@@ -65,18 +65,6 @@
            (TransportPending collection-provider-ports $name)))
       ($bad $bad))))
 
-; A native endpoint reads one position directly or packs a sequence
-; of positions with a constructor. Its partner must use the complement.
-(= (provider:end $side $expression)
-   (if (gslt:map-section $side $expression)
-       (case (gslt:receipt-fields $side $expression)
-         (((LCons $sort (LCons $head $ports))
-           (if (== (get-type $head) Number)
-               (if (== $ports LNil) (End $sort none (LCons $head LNil)) none)
-               (End $sort (some $head) $ports)))
-          ($_ none)))
-       none))
-
 (= (provider:term $map none (LCons $arg LNil)) $arg)
 (= (provider:term $map (some $head) $args) (gslt:stage-application $map $head $args))
 
@@ -149,7 +137,7 @@
 (= (provider:step $name (Ports $label $types $args $fields) $channels (some $available) $profile)
    (case (provider:receiving $label $types $available)
      (((some $entry) (provider:check $name $channels $fields $entry $profile))
-      (none (gslt:refused "the receiving stage drops a relation declaration or fact"
+      (none (gslt:invalid "the receiving stage drops a relation declaration or fact"
               (relation-step $label $types))))))
 (= (provider:step $name (Ports $label $types $args $fields) $channels none $profile)
    (let* (((Channels $from $x $to $y) $channels)

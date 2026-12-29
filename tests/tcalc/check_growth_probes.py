@@ -4,9 +4,21 @@
 import argparse
 import json
 from pathlib import Path
-import re
 
 from check_contextual_gslt import refuses_calls, run
+from recorded_actions import moves, words
+
+
+def one_path(packet):
+    [path] = words(packet)
+    return path
+
+
+def below_box(packet):
+    path = one_path(packet)
+    assert list(moves(packet)) == ["Beneath"] * path.count("stage.move"), path
+    assert path.count("reading.supply") == 1, path
+    return [path[i+1] for i, site in enumerate(path) if site == "Beneath"]
 
 
 def main():
@@ -57,14 +69,15 @@ def main():
     assert sequence.startswith("(found (probe-at 1 4000)"), sequence
     assert sequence.count('(grow "AddFlag")') == 1 and sequence.count('(grow "Grow"') == 2, sequence
     assert '("Grow" ("AddFlag" "Early"))' in sequence, sequence
-    assert re.findall(r'\(rewrite "([^"]+)"', sequence) == ["Open", "Arrive", "Finish", "Mark"], sequence
-    assert nested == "(compiled 5 1)", nested
+    assert below_box(sequence) == ["Open", "Arrive", "Finish", "Mark"], sequence
+    # Five root rewrites, the open Enabled provider and one frame.
+    assert nested == "(compiled 6 1)", nested
     assert multi == "(same-program True 5 1)" or multi == "(same-program true 5 1)", multi
     assert diagram.startswith("(found (probe-at 59 1800)"), diagram
-    assert re.findall(r'\(rewrite "([^"]+)"', diagram) == ["Open", "Arrive", "Finish"], diagram
+    assert below_box(diagram) == ["Open", "Arrive", "Finish"], diagram
     assert '(extend "Grow")' in diagram and diagram.count("(interpret ") == 2, diagram
     assert earlier == "none", earlier
-    assert invalid.startswith('(gslt:refused "an argument that is not an instance of'), invalid[:350]
+    assert invalid.startswith('(gslt:invalid "an argument that is not an instance of'), invalid[:350]
 
     receipt_checker = work / "receipts.metta"
     receipt_checker.write_text(prefix + f'''
@@ -81,14 +94,14 @@ def main():
     seq, diag, bound_seq, bound_diag, frozen, missing, earlier = run(binary, receipt_checker).splitlines()[1:]
     assert seq.startswith('(Ok (prove "Value"') and seq == bound_seq, (seq, bound_seq)
     assert diag.startswith('(Ok (prove "Value"') and diag == bound_diag, (diag, bound_diag)
-    assert frozen.startswith('(gslt:refused "the receipt belongs to different endpoints"'), frozen
-    assert all(x.startswith('(gslt:refused "the probe is absent from the supplied listing"')
+    assert frozen.startswith('(gslt:invalid "the receipt belongs to different endpoints"'), frozen
+    assert all(x.startswith('(gslt:invalid "the probe is absent from the supplied listing"')
                for x in (missing, earlier)), (missing, earlier)
     for name, question, record in (
             ("sequence", "gslt:check-transform-sequence advance (early) (first) (second)", sequence),
             ("diagram", "gslt:check-transform-diagram arrows (from-left) (from-right)", diagram)):
         refuses_calls(binary, work / f"{name}-call.metta", prefix, f"({question} $record LNil 4000)",
-                      record, '("Middle" ^0)')
+                      record, '(0 "Open")')
     check_observation(binary, work, prefix)
     check_providers(binary, work, library, location)
     check_authored_families(binary, work)
@@ -180,15 +193,15 @@ def check_authored_families(binary, work):
         covering("BaseRigid", "RigidPlusUnitAlg", extra)])
     for answer, name, size in zip(answers[:3], ("DropB", "DropS", "DropV"), (1, 2, 1), strict=True):
         assert answer.startswith("(Ok (modal yes ") and '"Idle"' in answer, answer
-        assert answer.count("(at-edge ") == size and answer.count(f'(rewrite "{name}"') == size, answer
+        assert answer.count("(at-edge ") == size and sum(path.count(name) for path in words(answer)) == size, answer
     shared_drop, ok_shared, ok_shared_idle, ok_shared_bare, ok_bound_also, *refused = answers[3:]
     assert shared_drop.startswith("(Ok (modal yes ") and '"Shared"' in shared_drop, shared_drop
-    assert shared_drop.count("(at-edge ") == 1 and shared_drop.count('(rewrite "DropB"') == 1, shared_drop
+    assert shared_drop.count("(at-edge ") == 1 and sum(path.count("DropB") for path in words(shared_drop)) == 1, shared_drop
     assert ok_shared == f'(Ok (stage {flat} "Shared"))', ok_shared
     assert ok_shared_idle == f'(Ok (stage {extra} "SharedIdle"))', ok_shared_idle
     assert ok_shared_bare == f'(Ok (stage {extra} "SharedBare"))', ok_shared_bare
     assert ok_bound_also == f'(Ok (stage {extra} "SharedRuleBoundIdle"))', ok_bound_also
-    assert len(refused) == 8 and all(v.startswith("(gslt:refused ") for v in refused), refused
+    assert len(refused) == 8 and all(v.startswith("(gslt:invalid ") for v in refused), refused
 
     def ask(name, first, last):
         return (f'(gslt:run-family {vault} "GrowingVault" "{name}" LNil '
@@ -209,8 +222,8 @@ def check_authored_families(binary, work):
     assert prefix == "(not-yet 3)", prefix
     assert direct == moved and direct.startswith('(Ok (prove "State" '), (direct, moved)
     assert direct == presented == supported == alternative, (direct, presented, supported, alternative)
-    assert re.findall(r'\(rewrite "([^"]+)"', direct) == ["Step", "Step", "Arrive", "Unlock"], direct
-    assert f'(fact "Allowed" (sorts "Nat") {rows[1]})' in direct, direct
+    assert list(moves(direct)) == ["Step", "Step", "Arrive", "Unlock"], direct
+    assert one_path(direct).count("reading.supply") == 1, direct
     # A branch that is ill-formed only when reached must be diagnosed
     # when evaluated, even though the initial index was well formed.
     malformed = work / "LaterBranch.module"
@@ -218,18 +231,18 @@ def check_authored_families(binary, work):
     text = text.replace("    ask early =", "    delayed = each[i] select(i,arrow(v0,to(v1,id)),bogus(i));\n    ask early =", 1)
     malformed.write_text(text.replace("ask later = generated(edges)", "ask later = generated(delayed)", 1))
     [bad] = batch("later-branch", [ask("later", 3, 3).replace(vault, json.dumps(str(malformed)))])
-    assert bad == '(gslt:refused "unknown family constructor" bogus)', bad
+    assert bad == '(gslt:invalid "unknown family constructor" bogus)', bad
     print("Flat collection covers and the growing provider table agree at the receiving stage.")
 
 
 def check_observation(binary, work, prefix):
-    """Find a witness inside a binder after the sort and a constructor change."""
+    """Observe the binding, regardless of the native display name recorded for it."""
     setup = prefix + '''
 (= (point) (at (early) "Term" ("Box" (lam ("Begin" ^0)))))
 (= (sequence) (gslt:sequence-visits advance (point) LNil))
 (= (routes) (gslt:diagram-visits arrows (from-left) LNil))
 (= (arrived $stage $sort $term $n)
-   (and (== $sort "Value") (== $term ("Box" (lam ("Goal" ^0))))))
+   (and (== $sort "Value") (gslt:alpha-eq $term ("Box" (lam ("Goal" ^0))))))
 '''
     script = work / "observations.metta"
     script.write_text(setup + '''
@@ -239,8 +252,8 @@ def check_observation(binary, work, prefix):
     seq, diag = run(binary, script).splitlines()[1:]
     assert seq.startswith("(found (probe-at 2 ") and diag.startswith("(found (probe-at 6 "), (seq, diag)
     for result in (seq, diag):
-        assert re.findall(r'\(rewrite "([^"]+)"', result) == ["Open", "Arrive", "Finish"], result
-        assert result.count("(at 0 0)") == 3 and '(fact "Enabled"' in result, result
+        assert below_box(result) == ["Open", "Arrive", "Finish"], result
+        assert one_path(result).count("Beneath") == 3 and "reading.supply" in one_path(result), result
     script.write_text(setup + f'''
 !(gslt:check-transform-observation (sequence) (point) arrived {seq} LNil 5000)
 !(gslt:check-transform-observation (routes) (from-left) arrived {diag} LNil 5000)
@@ -279,10 +292,10 @@ def check_providers(binary, work, library, location):
 !(attempt {replaced})
 ''')
     carried, added, *lost = run(binary, script).splitlines()[1:]
-    assert carried.startswith("(found ") and mapped in carried and '"Finish" (at' in carried, carried
-    assert added.startswith('(Ok (prove "Value"') and '"Finish" (at' in added, added
+    assert carried.startswith("(found ") and mapped in carried and "Finish" in one_path(carried), carried
+    assert added.startswith('(Ok (prove "Value"') and "Finish" in one_path(added), added
     assert len(lost) == 3 and all(
-        x.startswith('(gslt:refused "the receiving stage drops a relation declaration or fact"') for x in lost
+        x.startswith('(gslt:invalid "the receiving stage drops a relation declaration or fact"') for x in lost
     ), lost
     script.write_text(setup + f'!(gslt:check-transform-stage-path {carried} LNil 2000)\n')
     assert run(binary, script).splitlines()[-1].startswith('(Ok (prove "Value"')

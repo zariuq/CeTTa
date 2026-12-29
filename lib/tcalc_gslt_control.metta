@@ -5,16 +5,16 @@
 ;
 ;   !(import! &self "lib/tcalc_gslt_control.metta")
 ;   !(tcalc:control-generate PATH THEORY LIBRARY DECLARATION)
-;       ; (tcalc:control-generated LANGUAGE CONTROL RULES CLAUSES), or a refusal
+;       ; (tcalc:control-generated LANGUAGE CONTROL RULES CLAUSES), or a diagnostic
 ;   !(tcalc:control-observe OBSERVATION PATH THEORY LIBRARY DECLARATION SORT START)
-;       ; (observed VERDICT ...), or a refusal
+;       ; (observed VERDICT ...), or a diagnostic
 ;   !(tcalc:control-observe-write OBSERVATION PATH THEORY LIBRARY DECLARATION SORT START OUT)
-;       ; (tcalc:gslt-written OUT), or a refusal
+;       ; (tcalc:gslt-written OUT), or a diagnostic
 ;
 ; LANGUAGE is the generated language, CONTROL how its runs start and halt, RULES the names of its
-; rules and CLAUSES the number of clauses the compiler installs for it.  A refusal is
-; (tcalc:control-refused REASON DETAIL) for the declaration, or the reader's or compiler's own
-; refusal, unchanged.
+; rules and CLAUSES the number of clauses the compiler installs for it.  A diagnostic is
+; (tcalc:control-invalid REASON DETAIL) for the declaration, or the reader's or compiler's own
+; diagnostic, unchanged.
 ;
 ; ---- (agenda (judgment J) (holds Y)) ----
 ; The rules whose left side applies J are inference clauses: each rewrites J(c) to the nullary Y,
@@ -27,7 +27,7 @@
 ;     JFinish:   JRun(JEnd) ~> JDone
 ; The agenda-tail variable is chosen fresh against all names (free variables, rests, context and
 ; binder names) in each clause.  A run starts at JRun(JAgenda(GOAL, JEnd)) and halts at JDone,
-; which no rule reads.  Refused: unknown or repeated declaration keys; undeclared J or Y; J equal
+; which no rule reads.  Declaration checks cover unknown or repeated declaration keys; undeclared J or Y; J equal
 ; to Y; non-nullary or differently sorted Y; no inference clauses for J; a clause whose right side
 ; is not Y; a premise that is not J(p) ~> Y; a premise mentioning a variable the conclusion does
 ; not bind; a clause with a binding declaration; or any colliding generated sort, constructor or
@@ -44,7 +44,7 @@
 ; If a demanded operand's sort has no declared values, the root rule cannot fire. Check its
 ; original clause before discarding it. The contextual rules can still evaluate the operand.
 ; On a potentially returning head, a concrete strict pattern must be headed by a value.
-; Refused: unknown or repeated declaration keys; undeclared
+; Declaration checks cover unknown or repeated declaration keys; undeclared
 ; or duplicated value/strict constructors; a constructor declared both value and strict;
 ; repeated, out-of-range or binder-holding strict positions; a strict operand whose pattern head is
 ; not a declared value on a possibly returning head; a bare-variable rule bypassing strict

@@ -21,14 +21,8 @@
            (((Ok $tail) (Ok (gslt:append $found $tail))) ($other $other))))
         ($other $other)))))
 
-(= (gslt:guarded-declaration-text $target $name (drewrite (rewrite $label $types $premises $lhs $rhs $binding)))
-   (let $rule (rewrite $name $types $premises $lhs $rhs $binding)
-     (case (gslt:focus-declaration (Services none none LNil "reading." "focus") $target $rule (gslt:rewrite-readings $target $rule))
-       (((gslt:bad $reason $detail) (gslt:refused $reason $detail))
-        ($text (Ok $text))))))
-(= (gslt:guarded-declaration-text $target $name (dequation (equation $label $types $premises $lhs $rhs $binding)))
-   (case (gslt:transform-equation-schemas $target LNil (LCons (equation $name $types $premises $lhs $rhs $binding) LNil) "")
-     (((Equations $text) (Ok $text)) ($other $other))))
+(= (gslt:guarded-declaration-text $target $candidate $declaration)
+   (classes:line "" (gslt:interp-empty) (SourceReading $target LNil) $candidate $declaration))
 
 (= (gslt:premise-grade $premise)
    (case $premise
@@ -136,6 +130,10 @@
      (((inhabited $sort) (inhabited (gslt:stage-sort $map $sort)))
       ((inhabited $domain $value)
        (inhabited (gslt:stage-sort $map $domain) (gslt:stage-written-term $map $value)))
+      ((form-input $sort $value)
+       (form-input (gslt:stage-sort $map $sort) (gslt:stage-written-term $map $value)))
+      ((instance-of $left $right)
+       (instance-of (gslt:stage-written-term $map $left) (gslt:stage-written-term $map $right)))
       ((scope $sorts $body)
        (scope (gslt:stage-sort $map $sorts) (classes:condition $map $body)))
       ((each $sort $collection $body)
@@ -154,7 +152,7 @@
                          ((($sort $x $y)
                            (gslt:prepend-field $head ((gslt:stage-sort $map $sort)
                              (gslt:stage-written-term $map $x) (gslt:stage-written-term $map $y))))
-                          ($_3 (gslt:bad "unsupported rule premise" $goal)))))))))))))
+                          ($_3 (gslt:bad "malformed operand list in a rule premise" $goal)))))))))))))
 
 ; The same locals occur in the premises and on both sides. Abstract
 ; them together while reducing a mapped rule, then put each local
@@ -172,25 +170,6 @@
                            (gslt:get-or (gslt:nth $names (- $i $depth)) $term)))
               (none $term))))))))
 
-; A collection pattern with a remainder is not a closed collection
-; value. Normalize the individual applications in their lexical scope,
-; retaining the surrounding pattern and its member positions.
-(= (classes:applications $term $profile)
-   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
-       (if (== (car-atom $term) @apply)
-           (gslt:normalize-equation-term $term (gslt:free-index-depth $term 0) $profile)
-           (case (classes:parts (gslt:tuple-list $term) $profile)
-             (((Ok $parts) (Ok (gslt:list-to-tuple $parts))) ($bad $bad))))
-       (Ok $term)))
-
-(= (classes:parts LNil $profile) (Ok LNil))
-(= (classes:parts (LCons $head $tail) $profile)
-   (case (classes:applications $head $profile)
-     (((Ok $first)
-       (case (classes:parts $tail $profile)
-         (((Ok $rest) (Ok (LCons $first $rest))) ($bad $bad))))
-      ($bad $bad))))
-
 (= (classes:reduce $names $row $profile)
    (let $body (gslt:alpha-canon LNil (gslt:abstract-scope $names 0 $row))
      (case (classes:applications $body $profile)
@@ -206,16 +185,35 @@
                   (gslt:stage-written-term $map $rhs) $guards)))
      (classes:reduce $locals $args $profile)))
 
-(= (classes:write-row $op (Operands $type $a $b $conditions))
-   (let $when (if (== $conditions LNil) ""
-                  (let $guard (gslt:tagged when $conditions)
-                    (str:concat " " (repr $guard))))
-     (gslt:format " (at {} {} {} {}{})" (repr $type) (repr $a) $op (repr $b) $when)))
+; A comparison is a family of inert patterns in a separate program.
+; Give each typed reading a distinct rule name and compare all operands
+; with the same scope in one take. These probes are never installed in
+; the object language. Equalities contribute both orientations.
+(= (classes:probe $name $slot $tag $s $x $y $guards)
+   (let* (($id (gslt:format "{}.{}" $slot $name))
+          ($row (gslt:tagged $tag (LCons $s (LCons $x (LCons $y $guards))))))
+     (gslt:format "(transform {} (take {}) (make))\n" (repr $id) (repr $row))))
+(= (classes:write-row $key $slot $kind (Operands $s $x $y $guards))
+   (let $one (classes:probe $key $slot $kind $s $x $y $guards)
+     (if (== $kind drewrite) $one
+         (str:concat $one (classes:probe $key (+ $slot 1) $kind $s $y $x $guards)))))
+(= (classes:rows $key $map $tag LNil $profile) "")
+(= (classes:rows $key $map $tag (LCons $row $rest) $profile)
+   (str:concat (classes:write-row $key (* 2 (gslt:length $rest)) $tag (classes:operands-in $map $row $profile))
+               (classes:rows $key $map $tag $rest $profile)))
 
-(= (classes:rows $map $op LNil $profile) "")
-(= (classes:rows $map $op (LCons $row $rest) $profile)
-   (str:concat (classes:write-row $op (classes:operands-in $map $row $profile))
-               (classes:rows $map $op $rest $profile)))
+(= (classes:site-labels LNil) LNil)
+(= (classes:site-labels (LCons ($name $id) $more))
+   (let $label (str:byte-slice $name (+ 1 (str:find-index "." $name)) (str:byte-length $name))
+     (LCons ($label $id) (classes:site-labels $more))))
+(= (classes:typed-index $prefix $text)
+   (let $program (str:concat "(native-binder lam)\n" $text)
+   (case (tcalc:rule-classes $program)
+     (((RuleClasses $rows)
+       (let $pairs (classes:site-labels (gslt:tuple-list $rows))
+         (ClassIndex (gslt:str-map-build $pairs)
+                     (gslt:str-map-build (classes:receivers $prefix $pairs)))))
+      ($other none)))))
 
 (= (classes:source-rows (SourceReading $source $formations) (drewrite $rule))
    (let (Readings $_ $rows) (gslt:rewrite-readings $source $rule) $rows))
@@ -223,30 +221,32 @@
    (let (Alternatives $rows $_) (gslt:law-readings $source $formations $rule) $rows))
 
 (= (classes:line $profile $map $source $candidate ($tag $rule))
-   (let $rows (classes:source-rows $source ($tag $rule))
-     (if (== $rows LNil) none
-         (Ok (gslt:format "({} {}{})\n"
-               (if (== $tag drewrite) "rewrite" "equation")
-                  (repr $candidate) (classes:rows $map (if (== $tag drewrite) "~>" "=") $rows $profile))))))
-
+   (case (classes:source-rows $source ($tag $rule))
+     (((LCons $row $rest)
+       (Ok (classes:rows $candidate $map $tag (LCons $row $rest) $profile)))
+      ($empty none))))
 (= (classes:lines $profile $prefix $tag $map $source LNil) LNil)
 (= (classes:lines $profile $prefix $tag $map $source (LCons $rule $rest))
    (let* ((($_ $name $_2 $_3 $_4 $_5 $_6) $rule)
-          ($candidate (classes:key $prefix $tag $name))
+          ($candidate (if (== $prefix none) $name (classes:key $prefix $tag $name)))
           ($line (classes:line $profile $map $source $candidate ($tag $rule)))
           ($tail (classes:lines $profile $prefix $tag $map $source $rest)))
      (case $line
        (((Ok $text) (LCons $text $tail))
         ($other $tail)))))
 
-(= (classes:prepare $profile $prefix $map $source-program (language $n $ts $ops $equations $rules) $formations $text)
-   (let* (($source (SourceReading (language $n $ts $ops $equations $rules) $formations))
-          ($same (and (== $map (gslt:interp-empty)) (== $source-program $text)))
-          ($program (if $same $text
-                     (str:concat $text (str:join "" (gslt:list-to-tuple
-                       (gslt:append (classes:lines $profile $prefix dequation $map $source $equations)
-                                    (classes:lines $profile $prefix drewrite $map $source $rules))))))))
-     (Comparison $prefix $same (classes:index $prefix $program) $profile none)))
+(= (classes:all-lines $profile $prefix $map (language $n $ts $ops $equations $rules) $formations)
+   (let $source (SourceReading (language $n $ts $ops $equations $rules) $formations)
+     (str:join "" (gslt:list-to-tuple
+       (gslt:append (classes:lines $profile $prefix dequation $map $source $equations)
+                    (classes:lines $profile $prefix drewrite $map $source $rules))))))
+
+(= (classes:prepare $profile $prefix $map $source-program $source $formations $text $target $marked)
+   (let* (($same (and (== $map (gslt:interp-empty)) (== $source-program $text)))
+          ($received (classes:all-lines $profile none (gslt:interp-empty) $target $marked))
+          ($probes (if $same $received (str:concat $received
+                   (classes:all-lines $profile $prefix $map $source $formations)))))
+     (Comparison $prefix $same (Catalogue $received (classes:typed-index $prefix $probes)) $profile none)))
 
 ; A named image must cover every class of the mapped source rule.
 ; In particular equality of the endpoints of one example cannot
@@ -264,7 +264,7 @@
 ; Failed batch comparisons and widened premises both go through the
 ; same source instances. Reinterpreting an unqualified literal in the
 ; receiver could silently remove one of the obligations.
-(= (classes:find (Comparison $prefix $same $index $profile $_receivers) $mode $map $source $program
+(= (classes:find (Comparison $prefix $same (Catalogue $received $index) $profile $_receivers) $mode $map $source $program
       ($tag ($kind $label $types $premises $lhs $rhs $scope)))
    (let* (($guards (if (== $mode paths) (gslt:as-path-premises $premises) $premises))
           ($grades (gslt:grades (gslt:rule-calls $kind $types $guards $lhs $rhs)))
@@ -272,7 +272,7 @@
           ($candidate (if (and $cached $same) $label (classes:key $prefix $tag $label)))
           ($actual (if $cached $index
             (case (classes:line $profile $map $source $candidate ($tag ($kind $label $types $guards $lhs $rhs $scope)))
-              (((Ok $text) (classes:index $prefix (str:concat $program $text)))
+              (((Ok $text) (classes:typed-index $prefix (str:concat $received $text)))
                ($_ none))))))
      (case $actual
        ((none none)
@@ -286,7 +286,7 @@
 (= (classes:isolated $target $program $candidate $label $declaration)
    (case (gslt:guarded-declaration-text $target $candidate $declaration)
      (((Ok $text)
-       (case (classes:index $candidate (str:concat $program $text))
+       (case (classes:typed-index $candidate (str:concat (classes:all-lines "" none (gslt:interp-empty) $target LNil) $text))
          ((none none)
           ($index (classes:select $index $label $candidate)))))
       ($other none))))
@@ -307,9 +307,48 @@
 ; A contextual operator image can introduce a beta redex. When the
 ; class comparison is inconclusive, check the selected contraction on
 ; each rigid open instance, citing the premises in their original order.
-(= (classes:hypotheses LNil $n) ())
-(= (classes:hypotheses (LCons $_ $rest) $n)
-   (gslt:prepend-field (hypothesis $n) (classes:hypotheses $rest (+ $n 1))))
+; A named interpretation has an additional obligation. An existential
+; proof of the same endpoint by a different contraction will not do.
+; Read the admitted extensions of the actual walk until the indicated
+; occurrence has answered or every branch has finished. The queue is
+; in breadth order. End of allowance preserves all undecided cases.
+(= (classes:phase $prefix $chosen start $name)
+   (if (== $name (str:concat $prefix "enter")) dispatch none))
+(= (classes:phase $prefix $chosen dispatch $name)
+   (if (or (== $name (str:concat $prefix "once"))
+           (== $name (str:concat $prefix "once.across"))) contract none))
+(= (classes:result (Selected $_) $past reached) yes)
+(= (classes:phase $prefix (Selected $chosen) contract $name)
+   (if (== $name $chosen) nested none))
+(= (classes:phase $prefix $chosen nested $name)
+   (if (== $name (str:concat $prefix "enter")) end nested))
+(= (classes:phase $prefix $chosen end $name)
+   (if (== $name (str:concat $prefix "accept")) final none))
+(= (classes:phase $prefix $chosen final $name) none)
+(= (classes:push $prefix $chosen $state $past LNil $more) $more)
+(= (classes:push $prefix $chosen $state $past (LCons (Choice $name $row) $others) $more)
+   (let* (($phase (classes:phase $prefix $chosen $state $name))
+          ($tail (if (== $phase none) $more (LCons ($phase (LCons $row $past)) $more))))
+     (classes:push $prefix $chosen $state $past $others $tail)))
+(= (classes:visit $text $id $site LNil LNil $fuel $closed)
+   (if $closed no pending))
+(= (classes:visit $text $id $site LNil (LCons $x $xs) $fuel $closed)
+   (classes:visit $text $id $site (gslt:reverse (LCons $x $xs)) LNil $fuel $closed))
+(= (classes:visit $text $id $site (LCons ($phase $past) $queue) $more $fuel $closed)
+   (if (<= $fuel 0) pending
+       (case (walk:extend $text $past $fuel)
+         (((Next $left $done $options)
+           (let $tail (classes:push $id $site $phase $past $options $more)
+             (classes:visit $text $id $site $queue $tail $left (and $done $closed))))
+          ((Reached $_ $answer)
+           (if (== $phase final) (classes:result $site $past $answer) pending))
+          ($other pending)))))
+(= (classes:site-proof $program $chosen $open $goal $profile)
+   (let* (((UnderProgram $code $given) (suppose:program $program $open))
+          ($text (stage:program (UnderProgram $code $given) "" $goal))
+          ($prefix (image:unused $code "stage.")))
+     (classes:visit $text $prefix (Selected $chosen) (LCons (start LNil) LNil) LNil
+                    (gslt:image-rank-limit $profile) True)))
 
 (= (classes:verify $map $program $chosen $profile LNil) (Ok))
 (= (classes:verify $map $program $chosen $profile (LCons $row $rest))
@@ -318,15 +357,11 @@
      (case (classes:boundary $map $rule ~> $profile)
        (((Ok (obligation $given (prove $sort $a ~> $b)))
          (let* (($params (gslt:tagged parameters (gslt:inference-names $context)))
-                ($ps (gslt:receipt-fields premises $given))
-                ($edge (if (== $ps LNil) (rewrite $chosen (at) $b)
-                           (rewrite $chosen (at) $b (gslt:prepend-field premises (classes:hypotheses $ps 1)))))
-                ($proof (prove $sort $a ~> $b (witness $edge))))
-           (case (gslt:replay-under $program $label
-                   (schematic $params (gslt:tagged premises $ps)) $proof $profile)
-             (((Ok $_9) (classes:verify $map $program $chosen $profile $rest))
-              ((gslt:bad $_10 $_11) (gslt:bad "the selected rewrite does not cover the source rule" ($label $chosen)))
-              ($bad $bad)))))
+                ($open (schematic $params $given)))
+           (case (classes:site-proof $program $chosen $open (prove $sort $a ~> $b) $profile)
+             ((yes (classes:verify $map $program $chosen $profile $rest))
+              (no (gslt:bad "the selected rewrite does not cover the source rule" ($label $chosen)))
+              (pending (TransportPending selected-path ($label $chosen)))))))
         ($bad $bad)))))
 
 (= (classes:explicit $mode $map $program $chosen $profile $source
@@ -423,7 +458,7 @@
        (classes:all-direct (Comparison $prefix $same $index $profile $receivers) $map $tag $rest)
        False))
 ; A declaration of a context alone is not in the index.
-(= (classes:has-direct $index $map $tag $label $key)
+(= (classes:has-direct (Catalogue $_ $index) $map $tag $label $key)
    (case $index
      (((ClassIndex $labels $receiving)
        (or (== (gslt:str-map-get $labels $key) LNil)
@@ -447,11 +482,8 @@
 (= (classes:select-row $job $base (LCons $slots $rest))
    (let* (((gslt:premise-search $map $tag $label $grades $key $program $_ $_2) $job)
           ((Operands $sort $a $b $given) $base)
-          ($op (if (== $tag drewrite) "~>" "="))
-          ($text (gslt:format "({} {}{})\n"
-                   (if (== $tag drewrite) "rewrite" "equation")
-                 (repr $key) (classes:write-row $op (Operands $sort $a $b (gslt:select-ports $slots $given))))))
-     (case (case (classes:index $key (str:concat $program $text))
+          ($text (classes:write-row $key 0 $tag (Operands $sort $a $b (gslt:select-ports $slots $given)))))
+     (case (case (classes:typed-index $key (str:concat $program $text))
              ((none none)
               ($index (classes:matching (classes:requested $map $tag $label) $index $label $key $tag))))
        (((some $chosen)
@@ -496,8 +528,8 @@
 
 (= (classes:direct-image $comparison $mode $map $source $program $key $profile $declaration)
    (case (classes:find $comparison $mode $map $source $program $declaration)
-     ((none (let (Comparison $_ $_2 $_3 $_4 $receivers) $comparison
-              (classes:project $receivers $mode $map $source $program $key $profile $declaration)))
+     ((none (let (Comparison $_ $_2 (Catalogue $received $_3) $_4 $receivers) $comparison
+              (classes:project $receivers $mode $map $source $received $key $profile $declaration)))
       ($found $found))))
 
 (= (gslt:guarded-declaration-image $mode $map $source $target $program $comparison $phase $profile $label $declaration)
@@ -616,8 +648,8 @@
           ($from (gslt:object-in $target $type $given $env (gslt:edit-pattern $map 0 $lhs)))
           ($to (gslt:object-in $target $result $given $env (gslt:edit-pattern $map 0 $rhs))))
      (case (Pair $from $to)
-       (((Pair (gslt:refused $why $detail) $other) (gslt:bad $why ($label $detail)))
-        ((Pair $first (gslt:refused $why $detail)) (gslt:bad $why ($label $detail)))
+       (((Pair (gslt:invalid $why $detail) $other) (gslt:bad $why ($label $detail)))
+        ((Pair $first (gslt:invalid $why $detail)) (gslt:bad $why ($label $detail)))
         ((Pair (gslt:bad $why $detail) $_) (gslt:bad $why ($label $detail)))
         ((Pair $_2 (gslt:bad $why $detail)) (gslt:bad $why ($label $detail)))
         ((Pair $a $b)
@@ -646,27 +678,36 @@
    (let $open (schematic (gslt:tagged parameters $names) $premises)
      (gslt:derive-under $program $label $open $claim $profile)))
 
-(= (gslt:replay-under $program $label $open $claim $profile)
-   (case (gslt:run-stage-goal $program (under $open (read-proof $claim)) $profile)
-     ((((conditional-proof-reading $expanded) (conditional-proof checked (work $_)))
-       (case (gslt:rule-conclusion $expanded)
-         (((some $proof) (Ok $proof))
-          (none (TransportPending rule-image-dependencies $label)))))
-      (((conditional-proof invalid-witness (work $_2)))
-       (gslt:bad "the target does not replay the image of the rule" ($label invalid-witness)))
-      ($other (TransportPending rule-image $label)))))
+; A schematic derivation uses the usual path program, with temporary
+; rules for just the supplied premises. Replay in that same scope is
+; required before a derivation can stand for a rule image.
+(= (gslt:replay-under $program $label $open (prove $s $x $op $y $witness) $profile)
+   (let $claim (prove $s $x $op $y)
+     (if (gslt:map-section witness $witness)
+         (case (cited:resolve $program $open $claim $witness $profile)
+           (((Matched $word) (gslt:check-under $program $label $open $claim $word $profile))
+            (pending (TransportPending rule-image $label))
+            ((TransportPending $phase $issue) (TransportPending $phase $issue))
+            ($_ (gslt:bad "the target does not replay the image of the rule" ($label invalid-witness)))))
+         (gslt:check-under $program $label $open $claim $witness $profile))))
+(= (gslt:check-under $program $label $open (prove $s $x $op $y) $witness $profile)
+   (let* (($text (suppose:program $program $open))
+          ($claim (prove $s $x $op $y)))
+     (case (stage:check $text "" $claim $witness $profile)
+       (((Found reached $_ $_2) (Ok (prove $s $x $op $y $witness)))
+        ((Exhausted $_3) (gslt:bad "the target does not replay the image of the rule" ($label invalid-witness)))
+        ($rest (TransportPending rule-image $label))))))
 
 (= (gslt:derive-under $program $label $open (prove $type $a $direction $b) $profile)
-   (case (gslt:run-stage-goal $program (under $open (prove $type $a $direction $b)) $profile)
-     ((($witness (conditional-proof proved (work $work)))
-       (gslt:replay-under $program $label $open (prove $type $a $direction $b $witness) $profile))
-      (((conditional-proof refused (work $work)))
-       (gslt:bad (case $direction
+   (let $text (suppose:program $program $open)
+     (case (stage:search $text "" (prove $type $a $direction $b) $profile)
+       (((Found reached $proof $_1)
+         (gslt:replay-under $program $label $open (prove $type $a $direction $b $proof) $profile))
+        ((Exhausted $_2) (gslt:bad (case $direction
            ((= "the target cannot derive the image of the equation")
             (~> "the target cannot derive one step for the rewrite")
             (~>* "the target cannot derive a path for the rewrite"))) $label))
-      ((Error $op $why) (TransportPending rule-image ($label $why)))
-      ($other (TransportPending rule-image $label)))))
+        ($other (TransportPending rule-image $label))))))
 
 (= (gslt:equation-indices $count $depth)
    (if (== $count 0) LNil
@@ -728,20 +769,6 @@
            (gslt:rebind $head (gslt:equation-substitution $bindings $ambient (+ $depth 1) $body)))
           (none (if (== (get-metatype $term) Expression)
                     (map-atom $term $part (gslt:equation-substitution $bindings $ambient $depth $part)) $term))))))))
-
-(= (gslt:strip-equation-lambdas $term $count)
-   (gslt:strip-equation-lambdas-in $term $count LNil))
-(= (gslt:strip-equation-lambdas-in $term $count $env)
-   (if (== $count 0) (Ok (gslt:close-walked-names $env 0 $term))
-       (case (gslt:binder-form $term)
-         (((some (Binder $head $label $body))
-           (gslt:strip-equation-lambdas-in $body (- $count 1) (LCons $label $env)))
-          (none (gslt:bad "the equation image lost a binder" $term))))))
-
-(= (gslt:normalize-equation-term $term $ambient $profile)
-   (let $body (gslt:proof-lambdas $term $ambient)
-     (case (gslt:evaluate-proof-application $term (lam ^0) (cons-atom $body ()) $profile)
-       (((Ok $value) (gslt:strip-equation-lambdas $value $ambient)) ($other $other)))))
 
 ; A newly derived premise sees both the enclosing premise telescope
 ; and any further binders crossed while locating this occurrence.
@@ -822,15 +849,14 @@
           ($patterns (gslt:equation-pattern (gslt:scope-zip $formals $variables) $ambient 0 (pair $a $b)))
           ($pattern (gslt:equation-pattern-lambdas $patterns $ambient))
           ($actual (gslt:proof-lambdas (pair $actual-left $actual-right) $ambient))
-          ($ports (form (LCons (token "out") $variables)))
-          ($conclusion (form (LCons (token "operands") (LCons $pattern $variables))))
+          ($ports (form (LCons (token "arguments") $variables)))
           ($collections (gslt:get-or (gslt:lookup-type (gslt:interp-collections $map) receiving-collections) ""))
-          ($matcher (gslt:format "(native-binder lam)\n{}(mode operands (in $pair) {})\n(infer Boundary --- {})\n"
-                      $collections (gslt:transform-text $ports) (gslt:transform-text $conclusion))))
-     (case (gslt:tuple-list (gslt:run-stage-goal $matcher (query operands $actual) $profile))
-       (((LCons (answer operands $tuple $evidence) $rest)
+          ($matcher (gslt:format "(step one)\n(native-binder lam)\n{}\n(operands {})\n(transform Boundary (take (operands {})) (make (answer {})))\n"
+                      $collections (repr $actual) (gslt:transform-text $pattern) (gslt:transform-text $ports))))
+     (case (stage:answer $matcher $profile)
+       (((Found $tuple $_ $work)
          (Ok (Operands $formals (gslt:receipt-fields arguments $tuple))))
-        ((LCons (queried operands refused) $rest) (gslt:bad "the receiving operands do not instantiate the rule image" $label))
+        ((Exhausted $_1) (gslt:bad "the receiving operands do not instantiate the rule image" $label))
         ($other (TransportPending rule-image-operands $label))))))
 
 (= (gslt:instantiate-rule-witness $map $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
@@ -1227,10 +1253,6 @@
 (= (gslt:query-ends LNil) LNil)
 (= (gslt:query-ends (LCons (prove $_ $_2 = $end $_3) $more))
    (LCons $end (gslt:query-ends $more)))
-
-(= (gslt:table-shape $telescope $values $profile)
-   (let $types (gslt:query-sorts $telescope $values)
-     (classes:applications (gslt:tagged sorts $types) $profile)))
 
 ; Native field equalities have a single fixed sort. If changing an
 ; earlier field moves a later field into a different fiber, a proof

@@ -160,7 +160,7 @@ def main():
 ''')
     good, composed, bad = run(binary, driver).splitlines()[1:]
     assert good.startswith("(Transported (with-lemmas "), good
-    assert '"Deep"' in bad and bad.startswith(("(TransportPending image ", "(gslt:refused ")), bad
+    assert '"Deep"' in bad and bad.startswith(("(TransportPending image ", "(gslt:invalid ")), bad
     transported = receipt_file.read_text()
     later = good.removeprefix("(Transported ")[:-1]
     assert '"Value"' in later and '"Front"' in later and '"Expr"' not in later, later

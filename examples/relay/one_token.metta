@@ -93,7 +93,7 @@
 ; and everything is still there; given again, the race goes on. What has
 ; been taken out of the soup does not come back with the permission.
 !(bind! &hall (let $soup (race) (world:new ($soup))))
-(= (allow) (let $rules (soup:rules) (world:grant &hall (quote (Transform $rules)))))
+(= (allow) (let $rules (soup:exposed) (world:grant &hall (quote (Transform $rules)))))
 !(bind! &first (allow))
 !(world:revoke &hall &first)
 !(propose &first)
@@ -102,7 +102,9 @@
 !(size-atom (cdr-atom (propose &second)))
 ; Bo leaves for good. The permission is the same, and one way is left.
 !(bind! &door (world:grant &hall (quote (Transform ((step one) (native-binder lam) (collection Par bag flatten)
-   (rewrite leave (Par (Recv token (x. (Got bo x))) (@rest $r)) ~> (Par (@rest $r))))))))
+   (transform leave (take $process)
+     (tell (= $process (Par (Recv token (x. (Got bo x))) (@rest $r))))
+     (make (Par (@rest $r)))))))))
 !(let (Offers $p) (propose &door) (commit &door $p))
 !(world:facts &hall)
 !(size-atom (cdr-atom (propose &second)))

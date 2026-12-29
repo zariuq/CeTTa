@@ -150,7 +150,7 @@ def check_path_lifting(binary, work, opening):
         assert proof.count('(rewrite "Member"') == 2, proof
         [replay] = execute(binary, programs["Two"].read_text(), f"(check-proof {proof})", 60000)
         assert replay.startswith("(proof checked "), replay
-    assert selected[2].startswith('(gslt:refused "the source computation does not replay"'), selected[2]
+    assert selected[2].startswith('(gslt:invalid "the source computation does not replay"'), selected[2]
 
     # The intermediate sort must fit. An extra test of x and a fixed
     # right endpoint each prevent the induction over arbitrary segments.

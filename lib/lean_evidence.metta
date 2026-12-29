@@ -70,7 +70,7 @@
 ; depends on.
 (= (lean:proof-tables)
    (&lean:readings &lean:forms &lean:replaced &lean:addresses
-    &lean:steps &lean:answers &lean:refused &lean:examples &lean:instances
+    &lean:steps &lean:answers &lean:tried &lean:examples &lean:instances
     &lean:signatures &lean:values &lean:uses &lean:enumerations &lean:readbacks
     &lean:sequences &lean:has-slots &lean:samples &lean:operators &lean:short-steps &lean:numerals))
 
@@ -403,22 +403,21 @@
                 ($_why (change-state! &lean:phase "work-limit")))
            (empty)))))
 
-; Ask a question that may have no answer. A refusal is remembered as well,
-; but only until the next allowance. While an attempt goes on it counts as
-; refused, so that it cannot rest on itself. If the work runs out there is no
-; result, not even None, and nothing to remember.
+; Record an attempt for this allowance. A recursive call cannot
+; rely on the same pending question. Exhausting the work budget
+; clears the attempt so that more work can continue the search.
 (= (lean:try $question)
    (case (collapse (lean:get &lean:answers $question))
      ((($known) (Some $known))
-      (() (case (collapse (lean:get &lean:refused $question))
-            ((() (let $_ (lean:add &lean:refused $question ())
+      (() (case (collapse (lean:get &lean:tried $question))
+            ((() (let $_ (lean:add &lean:tried $question ())
                    (case (collapse (lean:ask $question))
                      ((($answer) (Some $answer))
                       (() (if (> (get-state &lean:left) 0) None (lean:forget $question)))))))
              ($_ None)))))))
 
 (= (lean:forget $question)
-   (let $_ (lean:drop &lean:refused $question ())
+   (let $_ (lean:drop &lean:tried $question ())
      (empty)))
 
 ; The same with a share of the allowance. If that runs out, the question is
@@ -1445,7 +1444,7 @@
 ; Only functions and records admitting eta can have a second comparison
 ; by expansion. For other types the enclosing comparison already records
 ; the result. Run congruence directly, without opening a second search
-; and retaining every pending argument in the refusal table.
+; and retaining every pending argument in the table of attempted questions.
 (= (lean:neutral-equality $a $b)
    (let (Typed $t $_p) (lean:exposed (lean:infer $a))
      (case (lean:force $t)

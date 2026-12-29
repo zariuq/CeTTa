@@ -1,19 +1,12 @@
-; sort wff;  term im (p q: wff): wff;  def both (p: wff): wff = $ im p p $;  term a: wff;  term b: wff;
-; axiom refl (p: wff): $ im p p $;
-; A theorem is read up to its definitions, so  both a  is one, and  im a b  is none.
-(budget 20000)
-(result-sort "Wff" "Sort")
-(result-sort "im" "Wff")
-(congruence "im" 0 "Wff")
-(congruence "im" 1 "Wff")
-(result-sort "both" "Wff")
-(congruence "both" 0 "Wff")
-(result-sort "a" "Wff")
-(result-sort "b" "Wff")
-(equation "both" (at "Wff" ("both" $p) = ("im" $p $p)))
-(infer refl (($p "Wff")) --- (theorem ("Wff") ("im" $p $p)))
-(mode question (in $which) (out))
-(infer Right ("theorem" ("Wff") ("both" ("a"))) --- (question "right"))
-(infer Wrong ("theorem" ("Wff") ("im" ("a") ("b"))) --- (question "wrong"))
-(query question "right")
-(query question "wrong")
+; Given the instance im a a of the reflexivity axiom, use the definition
+; both p = im p p. The same witness cannot justify im a b.
+(grant fixture refl (theorem ("Wff") ("im" ("a") ("a"))))
+(transform "unfold.both"
+  (take (equality-edge "both" nil (e. ("both" (@apply $v e))) $to $k))
+  (tell (= (e. ("im" (@apply $v e) (@apply $v e))) $to)) (make (* $k)))
+(transform "test.right" (take (test right)) (make (check-result ("both" ("a")))))
+(transform "test.wrong" (take (test wrong)) (make (check-result ("im" ("a") ("b")))))
+(transform "test.replay" (take (check-result $target))
+  (make (goal (theorem ("proof:Conversion" ("seen" fixture refl)
+    ("equality" ("Wff") ("im" ("a") ("a")) $target (edges (reverse "both" nil $target) nil)))
+    ("Wff") $target) (@ (answer yes)))))

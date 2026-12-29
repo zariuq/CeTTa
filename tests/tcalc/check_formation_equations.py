@@ -91,7 +91,7 @@ def check_indexed_carriers(binary, work, opening):
         opening, f'(= (route) (gslt:compile-transform-route {json.dumps(str(source))} "Syntax" "Add" LNil))',
         *(f'!(gslt:transport-transform-proof (route) {proof} "")' for proof in (*original, wrong)), ""]))
     _, *images, rejected = run(binary, driver).splitlines()
-    assert rejected.startswith('(gslt:refused "the source derivation does not replay"'), rejected
+    assert rejected.startswith('(gslt:invalid "the source derivation does not replay"'), rejected
     for image, destination in zip(images, expected, strict=True):
         assert image.startswith("(Transported (derivation "), image
         assert sites(image) == sites(destination), (image, destination)
@@ -170,7 +170,7 @@ def main():
 ''')
     moved, refused = run(binary, driver).splitlines()[-2:]
     assert moved.startswith("(Transported (derivation "), (moved, refused)
-    assert refused.startswith('(gslt:refused "the source derivation does not replay" '), refused
+    assert refused.startswith('(gslt:invalid "the source derivation does not replay" '), refused
     [rechecked] = run(binary, "--lang", "tcalc", write_goal(
         work, "joined-replay", together, f'(read-judgment {original})')).strip().splitlines()
     assert rechecked.startswith("(judgment-proof checked "), rechecked

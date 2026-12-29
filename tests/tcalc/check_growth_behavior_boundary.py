@@ -4,6 +4,7 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 
 from check_contextual_gslt import run
 
@@ -73,11 +74,43 @@ COVERS = (
     ('Loose', 'LooseIdle', 'a source rewrite rule has an unbound variable'),
     ('BaseRigid', 'SneakyBarePremise', 'an added rewrite rule premise start is not determined by old names and matched variables'),
     ('BaseRigid', 'SneakyEmptyCollPremise', 'an added rewrite rule premise start is not determined by old names and matched variables'),
-    ('BaseFresh', 'BadPremFreshBeforeNew', 'an added rewrite rule has an unsupported premise before requiring an added name'),
-    ('BaseFresh', 'BadPremFreshAfterNew', 'an added rewrite rule has an unsupported premise'),
+    # A passive guard on either side cannot make x step to the new head.
+    ('BaseFresh', 'BadPremFreshBeforeNew', None),
+    ('BaseFresh', 'BadPremFreshAfterNew', None),
     ('BaseRigid', 'RenameTarget', 'a conservative cover requires an inclusion arrow that keeps every name'),
     ('BaseNullary', 'BadNullaryPlusAlg', 'an added constructor must not declare a collection law or scheme'),
 )
+
+
+def check_modal_successors(binary, work):
+    """Check declared and compatible coverage, including a cut in enumeration."""
+    here = Path(__file__).resolve().parent
+    library = json.dumps(str(here.parents[1] / "lib/tcalc_gslt_family.metta"))
+    module = json.dumps(str(here / "SuccessorCoverage.module"))
+    script = work / "modal-successors.metta"
+    lines = [f'!(import! &self {library})', f'(= (mod) {module})',
+             '''!(let* (((Ok (StageProgram $_origin $_source $actions))
+                          (gslt:compile-probe-stage (stage (mod) "SharedWithAlsoRule") LNil))
+                        ($point (point "T" ("Bag" ((Free "T") "p")))))
+                   ((bs:moves $actions "budget=60000" $point)
+                    (bs:moves (AllPlaces $actions) "budget=60000" $point)
+                    (bs:moves $actions "budget=1" $point)
+                    (bs:moves (AllPlaces $actions) "budget=1" $point)))''']
+    for query in ("bag", "bag_comp"):
+        lines.append(f'!(gslt:run-family (mod) "DropAlsoFam" "{query}" LNil (rounds 0 1 30000))')
+    script.write_text("\n".join(lines) + "\n")
+    for lang in ("petta", "he"):
+        call = subprocess.run([binary, "--lang", lang, script], text=True, capture_output=True)
+        assert call.returncode == 0 and not call.stderr, (lang, call.returncode, call.stderr[-400:])
+        answers = call.stdout.splitlines()
+        assert len(answers) == 4, (lang, answers)
+        moves, *rows = [s[1:-1] if lang == "he" else s for s in answers[1:]]
+        complete = '(Ok (LCons (point "T" ("Bag")) LNil))'
+        assert moves == f"({complete} {complete} pending pending)", (lang, moves)
+        for reading, result in zip(("declared", "compatible"), rows, strict=True):
+            assert result.startswith(f"(Ok (modal yes (question {reading} "), (lang, result)
+            assert "SharedWithAlsoRule" in result and "(coverage " in result, result
+        print(f"{lang} verified both modal questions and two incomplete successor reads.")
 
 
 def check_successors(binary, work):
@@ -97,23 +130,24 @@ def check_successors(binary, work):
         lines.append(f'!(cover "{a}" "{b}" {image} (relations))')
     lines.append('!(cover "BaseRigid" "RigidNewCtorRule" (operators) '
                  '(relations (relation-table "Enabled" (sorts "T") (tuple ("A")))))')
-    for query in ("bag", "bag_comp"):
-        lines.append(f'!(gslt:run-family (mod) "DropAlsoFam" "{query}" LNil (rounds 0 1 30000))')
+    # A guard alone cannot exclude a new step on an old subject.
+    lines.append('!(bs:follow-added "OnlyFresh" LNil LNil LNil LNil LNil LNil '
+                 '(LCons (fresh "a" (fvar "x")) LNil))')
     script.write_text("\n".join(lines) + "\n")
     for lang in ("petta", "he"):
         answers = run(binary, "--lang", lang, script).splitlines()
-        assert len(answers) == len(COVERS) + 4, (lang, answers)
+        assert len(answers) == len(COVERS) + 3, (lang, answers)
         rows = [s[1:-1] if lang == "he" else s for s in answers[1:]]
-        for (a, b, why), result in zip(COVERS, rows[:-3], strict=True):
+        for (a, b, why), result in zip(COVERS, rows[:-2], strict=True):
             if why:
-                assert result.startswith(f'(gslt:refused "{why}" '), (lang, a, b, result)
+                assert result.startswith(f'(gslt:invalid "{why}" '), (lang, a, b, result)
             else:
                 assert result.startswith(f'(Ok (stage {module} "{b}"'), (lang, a, b, result)
-        assert rows[-3].startswith('(gslt:refused "conservative growth with added rules does not support relation providers" '), rows[-3]
-        for reading, result in zip(("declared", "compatible"), rows[-2:], strict=True):
-            assert result.startswith(f"(Ok (modal yes (question {reading} "), (lang, result)
-            assert "SharedWithAlsoRule" in result and "(coverage " in result, result
-        print(f"{lang} verified 14 conservative extensions, 21 refusals and two modal questions.")
+        assert rows[-2].startswith(f'(Ok (stage {module} "RigidNewCtorRule" '), rows[-2]
+        assert rows[-1].startswith('(gslt:invalid "an added rewrite rule does not require an added name'), rows[-1]
+        proved = 1 + sum(reason is None for _, _, reason in COVERS)
+        print(f"{lang} verified {proved} conservative extensions and {len(COVERS)+2-proved} counterexamples.")
+    check_modal_successors(binary, work)
 
 
 def main():
@@ -235,23 +269,23 @@ def main():
     assert opaque_behavior == opaque_cover == "(not-yet 4)", (opaque_behavior, opaque_cover)
     assert offer_beh == "(not-yet 1)", offer_beh
     assert offer_cov == "(not-yet 1)", offer_cov
-    assert offer_check_forged.startswith('(gslt:refused "a non-monotone observation requires a fixed map or a certified preserving family"'), offer_check_forged
+    assert offer_check_forged.startswith('(gslt:invalid "a non-monotone observation requires a fixed map or a certified preserving family"'), offer_check_forged
     assert offer_reach.startswith("(found ") and '(rewrite "Break" ' in offer_reach, offer_reach
-    assert seq_adv.startswith('(gslt:refused "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv
-    assert seq_adv_check_forged.startswith('(gslt:refused "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv_check_forged
-    assert seq_split_on.startswith('(gslt:refused "the map splits a behavior class"'), seq_split_on
-    assert seq_split_img.startswith('(gslt:refused "the map splits a behavior class"'), seq_split_img
+    assert seq_adv.startswith('(gslt:invalid "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv
+    assert seq_adv_check_forged.startswith('(gslt:invalid "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv_check_forged
+    assert seq_split_on.startswith('(gslt:invalid "the map splits a behavior class"'), seq_split_on
+    assert seq_split_img.startswith('(gslt:invalid "the map splits a behavior class"'), seq_split_img
     assert seq_quiet.startswith("(found ") and "(by-head " in seq_quiet, seq_quiet
     assert seq_quiet_check == "(Ok)", seq_quiet_check
     assert fam_split == "(not-yet 4)", fam_split
     assert "(found " in fam_quiet_bundle and "(Ok (observed declared behavior " in fam_quiet_bundle, fam_quiet_bundle
-    assert '(gslt:refused "the map splits a behavior class"' in fam_quiet_bundle, fam_quiet_bundle
+    assert '(gslt:invalid "the map splits a behavior class"' in fam_quiet_bundle, fam_quiet_bundle
     assert fam_split_cov == "(not-yet 4)", fam_split_cov
     assert "(found " in fam_quiet_cov_bundle and "(Ok (closed-region declared presentation " in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     # The receipt is for the other diagram. Separately, even a correctly
     # named Split arrow cannot lift A's new successor W.
-    assert '(gslt:refused "the probe is absent from the supplied listing"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
-    assert '(gslt:refused "a target successor at this image has no source lift"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
+    assert '(gslt:invalid "the probe is absent from the supplied listing"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
+    assert '(gslt:invalid "a target successor at this image has no source lift"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     assert local_bundle.count("(found ") == 2 and "(Ok (observed declared behavior " in local_bundle, local_bundle
     check_successors(cetta, work)
     print("Growing GSLTs distinguish monotone reachability from non-monotone behavior and step-covering observations.")

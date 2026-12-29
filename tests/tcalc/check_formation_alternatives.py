@@ -88,7 +88,7 @@ def nested_arguments(binary, compiler, examples, work):
     assert ok == "true" and len(results) == len(valid) + len(invalid), results
     assert results[:len(valid)] == [("ok", "5", "0")] * len(valid), results
     for refused in results[len(valid):]:
-        assert refused[0] == "gslt:refused" and '"Compose"' in display(refused), refused
+        assert refused[0] == "gslt:invalid" and '"Compose"' in display(refused), refused
     return len(invalid)
 
 
@@ -230,6 +230,6 @@ def alternatives(binary, compiler, examples, work):
     ]
     driver = "\n".join([prefix, *(f'!{call} "{theory}" LNil {query})' for theory, query in failures)])
     ok, *bad = forms(run(binary, "-e", driver))
-    assert ok == "true" and len(bad) == len(failures) and all(t[0] == "gslt:refused" for t in bad), bad
+    assert ok == "true" and len(bad) == len(failures) and all(t[0] == "gslt:invalid" for t in bad), bad
     parameters(binary, compiler, examples)
     return len(failures) + nested_arguments(binary, compiler, examples, work)

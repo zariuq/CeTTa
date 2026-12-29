@@ -15,7 +15,7 @@
 
 (= (index:shape $equations $bare)
    (case (ind:shape $bare)
-     (((Ok (presented $_ $_2) $_3 $_4 $_5 $_6 $_7) (gslt:refused "a shape has one family of path equations" $bare))
+     (((Ok (presented $_ $_2) $_3 $_4 $_5 $_6 $_7) (gslt:invalid "a shape has one family of path equations" $bare))
       ((Ok $scope $stages $listing $edges $tip $words)
        (Ok (presented $scope $equations) $stages $listing $edges $tip $words))
       ($bad $bad))))
@@ -38,11 +38,11 @@
                (case (square:check $use $start $u $v $pg $left $right $library $profile $law)
                  (((Ok) (Ok (Parallel $start $end (gslt:receipt-fields word $first) (gslt:receipt-fields word $second))))
                   ((TransportPending $why $where) (TransportPending $why $where))
-                  ($_ (gslt:refused "the actions disagree on a declared path equation" $law))))
-               (gslt:refused "both sides must reach the declared endpoint" $law)))
+                  ($_ (gslt:invalid "the actions disagree on a declared path equation" $law))))
+               (gslt:invalid "both sides must reach the declared endpoint" $law)))
           ((Pair (Ok $_4 $_5 $_6 $_7) $bad) $bad)
           ((Pair $bad $_3) $bad))))
-      ($other (gslt:refused "expected a pair of parallel paths" $law)))))
+      ($other (gslt:invalid "expected a pair of parallel paths" $law)))))
 
 (= (index:declarations $use $listing LNil $library $profile) (Ok LNil))
 (= (index:declarations $use $listing (LCons $law $rest) $library $profile)
@@ -72,7 +72,7 @@
      (((Ok $pairs)
        (if (index:within $scope $objects $pairs)
            (Ok $pairs)
-           (gslt:refused "a path equation mentions a stage outside the finite diagram" $decls)))
+           (gslt:invalid "a path equation mentions a stage outside the finite diagram" $decls)))
       ($bad $bad))))
 
 (= (index:read $use $scope $objects $listing $equations $library $profile)
@@ -88,11 +88,11 @@
      (((Offered $supply $profile $use)
        (case (collapse (gslt:stage-probes-at $supply $n))
          ((((some $law)) (index:interpret $use $listing $law $library $profile))
-          ($other (gslt:refused "an equation number must identify a single declared pair" $n)))))
+          ($other (gslt:invalid "an equation number must identify a single declared pair" $n)))))
       ($fixed
        (case (gslt:nth $fixed $n)
          (((some $pair) (Ok $pair))
-          (none (gslt:refused "the indicated path equation is undeclared" $n))))))))
+          (none (gslt:invalid "the indicated path equation is undeclared" $n))))))))
 
 ; A textual subword match alone is insufficient for insertions. An
 ; identity word at one object may also be empty at every other object.
@@ -105,9 +105,9 @@
                   ($right (gslt:append $pre (gslt:append $r $post))))
              (if (gslt:same $word $left) (Ok $right)
                  (if (gslt:same $word $right) (Ok $left)
-                     (gslt:refused "the given path has no such occurrence" $word))))
-           (gslt:refused "the selected occurrence starts at a different stage" $middle)))
-      ($other (gslt:refused "the context of the path equation does not compose" ($pre $post))))))
+                     (gslt:invalid "the given path has no such occurrence" $word))))
+           (gslt:invalid "the selected occurrence starts at a different stage" $middle)))
+      ($other (gslt:invalid "the context of the path equation does not compose" ($pre $post))))))
 
 (= (index:change $listing $laws $origin $word $use $library)
    (case $use
@@ -118,13 +118,13 @@
                (case (index:relation $listing $laws $n $library)
                  (((Ok $pair) (index:replace $listing $origin $word $pre $post $pair $library))
                   ($bad $bad)))
-               (gslt:refused "path proofs use natural indices" $use)))
-          ($other (gslt:refused "expected a prefix and suffix" $use)))))
-      ($other (gslt:refused "expected a path equation and its occurrence" $use)))))
+               (gslt:invalid "path proofs use natural indices" $use)))
+          ($other (gslt:invalid "expected a prefix and suffix" $use)))))
+      ($other (gslt:invalid "expected a path equation and its occurrence" $use)))))
 
 (= (index:edits $listing $laws $origin $word LNil $end $library)
    (if (gslt:same $word $end) (Ok)
-       (gslt:refused "the equations do not establish the required route" ($word $end))))
+       (gslt:invalid "the equations do not establish the required route" ($word $end))))
 (= (index:edits $listing $laws $origin $word (LCons $use $tail) $end $library)
    (case (index:change $listing $laws $origin $word $use $library)
      (((Ok $next) (index:edits $listing $laws $origin $next $tail $end $library))
@@ -169,9 +169,9 @@
                             ($bad $bad)))))
                       ($bad $bad))))
                   ($bad $bad)))
-               (gslt:refused "the cone needs one route equality per generator" $witnesses)))
+               (gslt:invalid "the cone needs one route equality per generator" $witnesses)))
           ($bad $bad))))
-      ($other (gslt:refused "the cone needs explicit equations for its routes" $certificate)))))
+      ($other (gslt:invalid "the cone needs explicit equations for its routes" $certificate)))))
 
 ; Enumerate all finite lists of edits, independently for each generator.
 ; The diagonal stage search increases both candidate size and replay work.

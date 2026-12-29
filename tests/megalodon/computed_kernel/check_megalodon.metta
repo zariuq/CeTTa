@@ -3,7 +3,7 @@
 !(import! &self "../../proof_checkers/commands.metta")
 !(test (command "check_megalodon.metta" (PROGRAM "small.sexpr" "check_megalodon.metta"))
        (1 ("(\"small.sexpr\" (Checked (Accepted 18) (asked 5) (theorems 4) (axioms (\"Subq_ref\")) (admitted ())))"
-           "(\"check_megalodon.metta\" (Checked (Refused 1 (NoToken 1 1)) (asked 0) (theorems 0) (axioms ()) (admitted ())))" "")))
+           "(\"check_megalodon.metta\" (Checked (Invalid 1 (NoToken 1 1)) (asked 0) (theorems 0) (axioms ()) (admitted ())))" "")))
 ; 0 is a right document, 1 a wrong one, 2 one of which nothing is known, and 3 is no verdict. The worst one
 ; counts.
 !(test (statuses "check_megalodon.metta" (

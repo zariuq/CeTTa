@@ -1,13 +1,17 @@
 ; The runner supplies the two compiled guest images &sampling and &sharing.
 ; Replay a derivation under an edit, then derive the old claim afresh.
 !(import! &self theory)
+(= (guest:replay $name $views $goal $proof)
+   (case (theory:review-in (GuestRules $name) $views $goal $proof 5000000 Check)
+     (((Checked (GuestRules $who)) (Checked $who)) ($bad $bad))))
+
 (= (guest:review $claim)
    (let* (($goal (theory:goal $claim))
-          ($proof (theory:article (theory:result Sampling $goal
-               (theory:run-command &sampling (quote (derive $goal)) 5000000)))))
-      (Review (theory:inspect Sampling &sampling $goal $proof 5000000 Check)
-              (theory:inspect Sharing &sharing $goal $proof 5000000 Check)
-              (theory:dispatch Sharing $goal 5000000 Check &sharing $goal))))
+          ((Evidence $from $q $proof $fields)
+             (theory:inquire (GuestRules Sampling) &sampling $goal Explain 5000000)))
+      (Review (guest:replay Sampling &sampling $goal $proof)
+              (guest:replay Sharing &sharing $goal $proof)
+              (theory:inquire Sharing &sharing $goal Check 5000000))))
 
 (= (coin) (quote (Choose (Return zero) (Return (succ zero)))))
 (= (twice) (quote (Demand (fn x (Demand (fn y (Give (Pair x y))))))))
@@ -42,7 +46,7 @@
 (= (guest:wake $result)
    (let $g (theory:goal (revisit EmptyTable (paused) (waiting)
                                  (Bind zero zero EmptyTable) $result))
-      (Wake (theory:dispatch Sampling $g 5000000 Check &sampling $g)
-            (theory:dispatch Sharing $g 5000000 Check &sharing $g))))
+      (Wake (theory:inquire Sampling &sampling $g Check 5000000)
+            (theory:inquire Sharing &sharing $g Check 5000000))))
 !(guest:wake (fresh (Read zero zero Start)))
 !(guest:wake (correlated (Read zero zero Start)))

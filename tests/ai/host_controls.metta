@@ -40,8 +40,9 @@
    (let* (($p1 (ah:profile $binary "petta" "extended" "ai"))
           ($p2 (ah:profile $binary "petta" "ai" "extended"))
           ($h1 (ah:check $binary he-on
-            ("--lang" "he" "--profile" "ai" "-e" "!(ai:experiment failure-values) !(+ 2 3)")
-            "[()]\n[5]\n"))
+            ("--lang" "he" "--profile" "ai" "-e"
+             "!(ai:experiment unknown) !(ai:experiment he-composed-execution) !(ai:experiment failure-values) !(+ 2 3)")
+            "[(ai:experiment unknown)]\n[()]\n[()]\n[5]\n"))
           ($hp1 (ah:profile $binary "he" "extended" "ai"))
           ($hp2 (ah:profile $binary "he" "ai" "extended"))
           ($h2 (ah:check $binary he-off
@@ -54,14 +55,15 @@
             ("--lang" "ai" "-e" "!(ai:experiment failure-values) !(Box (Error first (Fault detail))) !(+ 2 3)")
             "()\n(Error first (Fault detail))\n5\n"))
           ($twice (ah:check $binary idempotent
-            ("--lang" "ai" "-e" "!(ai:experiment failure-values) !(ai:experiment failure-values) !(Box (Error first (Fault detail)))")
-            "()\n()\n(Error first (Fault detail))\n"))
+            ("--lang" "ai" "-e" "!(ai:experiment failure-values) !(ai:experiment failure-values) !(ai:experiment outcome-kernel) !(Box (Error first (Fault detail)))")
+            "()\n()\n(Error (ai:experiment outcome-kernel) (Unsolvable ExperimentsConflict))\n(Error first (Fault detail))\n"))
           ($unknown (ah:check $binary unknown
-            ("--lang" "ai" "-e" "!(ai:experiment unknown)")
-            "(Error (ai:experiment unknown) (Unsolvable UnknownExperimentOrMalformedDeclaration))\n"))
+            ("--lang" "ai" "-e"
+             "!(ai:experiment unknown) !(ai:experiment he-composed-execution) !(Box (Error first (Fault detail))) !(ai:experiment failure-values) !(ai:experiment unknown) !(Box (Error first (Fault detail)))")
+            "(ai:experiment unknown)\n(ai:experiment he-composed-execution)\n(Box (Error first (Fault detail)))\n()\n(ai:experiment unknown)\n(Error first (Fault detail))\n"))
           ($malformed (ah:check $binary malformed
-            ("--lang" "ai" "-e" "!(ai:experiment)")
-            "(Error (ai:experiment) (Unsolvable UnknownExperimentOrMalformedDeclaration))\n"))
+            ("--lang" "ai" "-e" "!(ai:experiment) !(ai:experiment (foo 1))")
+            "(Error (ai:experiment) (Unsolvable UnknownExperimentOrMalformedDeclaration))\n(Error (ai:experiment (foo 1)) (Unsolvable UnknownExperimentOrMalformedDeclaration))\n"))
           ($quoted (ah:check $binary held-declaration
             ("--lang" "ai" "-e" "!(quote (ai:experiment failure-values)) !(Box (Error first (Fault detail)))")
             "(ai:experiment failure-values)\n(Box (Error first (Fault detail)))\n"))
@@ -76,8 +78,9 @@
              "!(ai:experiment failure-values) (= (spin $x) (spin $x)) !(collapse (superpose (1 (spin 0))))")
             "()\n(1 (Error (superpose (1 (spin 0))) (Incomplete fuel-exhausted)))\n"))
           ($preset-off (ah:check $binary preset-off
-            ("--lang" "petta" "--profile" "ai" "-e" "!(Box (Error first (Fault detail)))")
-            "(Box (Error first (Fault detail)))\n"))
+            ("--lang" "petta" "--profile" "ai" "-e"
+             "!(ai:experiment he-composed-execution) !(ai:experiment unknown) !(Box (Error first (Fault detail)))")
+            "(ai:experiment he-composed-execution)\n(ai:experiment unknown)\n(Box (Error first (Fault detail)))\n"))
           ($empty-data (ah:check $binary no-space-injection
             ("--lang" "ai" "-e" "!(ai:experiment failure-values) !(collapse (match &self (: Empty $type) $type)) !(Empty scope)")
             "()\n()\n(Empty scope)\n"))

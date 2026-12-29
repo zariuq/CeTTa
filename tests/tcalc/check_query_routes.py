@@ -92,7 +92,7 @@ def main():
             # even though the last action keeps only positions 3 and 0.
             stale = typed_values("got", ["Tag", "T", "T", "T"], [projection(WRAPPED)])
             [bad] = evaluate("stale", transport.replace(mid, stale))
-            assert bad[:2] == ("gslt:refused", '"the receiving stage drops a relation declaration or fact"')
+            assert bad[:2] == ("gslt:invalid", '"the receiving stage drops a relation declaration or fact"')
     print("Both routes replayed after composition. A missing intermediate reply was refused.")
 
 

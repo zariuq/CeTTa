@@ -47,6 +47,9 @@
 #include "tcalc_cetta_module.h"
 #include "native/regular_token_compiler_v1.h"
 #include "tcalc_binder.h"
+#include "tcalc_qdag.h"
+#include "reference/tcalc_binder_name.h"
+#include "crypto_primitives.h"
 #include "tcalc_stable_form.h"
 #include "tcalc_cli.h"
 #include "tcalc_collection.h"
@@ -277,8 +280,9 @@ Atom *cetta_tcalc_frontier_page(Arena *a, TcalcProofStream *reader,
     return items;
 }
 
-/* (Error (tcalc:OPERATION ARG ...) MESSAGE), naming the operation as lib/tcalc.metta does. */
-static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const char *message) {
+/* Reconstruct the public application both for suspended operations and for
+ * diagnostics about ill-formed requests. Never expose the private entry point. */
+static Atom *tcalc_application(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     Atom **items = arena_alloc(a, sizeof(Atom *) * (nargs + 1u));
     char public_name[64];
     snprintf(public_name, sizeof public_name, "tcalc:%s", atom_name_cstr(head) + strlen(TCALC_HEAD));
@@ -287,11 +291,15 @@ static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const ch
     }
     items[0] = atom_symbol(a, public_name);
     for (uint32_t i = 0; i < nargs; i++) items[i + 1] = args[i];
+    return atom_expr(a, items, nargs + 1u);
+}
+
+static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const char *message) {
     size_t n = strlen(message);
     char *trimmed = arena_alloc(a, n + 1);
     memcpy(trimmed, message, n + 1);
     while (n > 0 && trimmed[n - 1] == '\n') trimmed[--n] = 0;
-    return atom_error(a, atom_expr(a, items, nargs + 1u), atom_string(a, trimmed));
+    return atom_error(a, tcalc_application(a, head, args, nargs), atom_string(a, trimmed));
 }
 
 /* Compare normalized declarations while preserving their firing identities. */
@@ -818,7 +826,6 @@ typedef struct {
     bool has_prims;
     bool terms_need_reset;
     SpaceTheoryToken declined_token;
-    char declined_reason[128];
     SymbolId *rule_dep_heads;
     uint32_t rule_dep_len;
     SpaceHeadSetStamp rule_stamp;
@@ -1636,17 +1643,10 @@ static bool tcalc_lower_pattern(TcalcEqLower *L, const Atom *atom,
         if (!is_lhs_root && head->kind == ATOM_SYMBOL) {
             if (tcalc_sym_set_contains(L->defined_heads, L->defined_len, atom_symbol_current_id(head)) ||
                 space_equations_may_match_known_head(L->space, atom_symbol_current_id(head))) {
-                snprintf(L->err, L->err_cap,
-                         "defined function head '%s' inside pattern is not supported",
-                         symbol_bytes(g_symbols, atom_symbol_current_id(head)));
                 return false;
             }
-            if (tcalc_space_head_is_reserved_op(atom_symbol_current_id(head), L->language_id)) {
-                snprintf(L->err, L->err_cap,
-                         "builtin head '%s' inside pattern is not supported",
-                         symbol_bytes(g_symbols, atom_symbol_current_id(head)));
+            if (tcalc_space_head_is_reserved_op(atom_symbol_current_id(head), L->language_id))
                 return false;
-            }
             if (!tcalc_sym_set_add(L->rule_deps, L->rule_dep_len, L->rule_dep_cap,
                                    atom_symbol_current_id(head))) {
                 snprintf(L->err, L->err_cap, "too many dependency head symbols");
@@ -3276,7 +3276,6 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     entry->rule_forms = rule_forms;
     entry->presence_only = presence_only;
     entry->compile_declined = false;
-    entry->declined_reason[0] = '\0';
 
     SpaceView view = space_view(space);
     SymbolId *defined = NULL;
@@ -3835,7 +3834,7 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         }
         if (slot->compile_declined &&
             space_theory_token_is_current(slot->declined_token)) {
-            snprintf(err, err_cap, "%s", slot->declined_reason);
+            if (err_cap) err[0] = 0;
             return NULL;
         }
     }
@@ -3870,8 +3869,6 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         slot->presence_only = presence_only;
         slot->compile_declined = strcmp(err, "out of memory") != 0; /* the next time there can be some */
         slot->declined_token = space_theory_token(space);
-        snprintf(slot->declined_reason, sizeof slot->declined_reason, "%s",
-                 err[0] ? err : "outside the compiled fragment");
         return NULL;
     }
     if (was_reset) {
@@ -4855,6 +4852,8 @@ static void tcalc_eval_interpreter_fallback(Space *target, Arena *a, Atom *call,
 typedef enum {
     OP_LOAD,
     OP_OUTCOMES,
+    OP_PACK,
+    OP_UNPACK,
     OP_STEP,
     OP_QUERY,
     OP_COLLECTION_ORDER,
@@ -5011,22 +5010,180 @@ static Atom *output_atom(Arena *a, const char *text, size_t length) {
     return atoms && atoms->expr.len == 1 ? atoms->expr.elems[0] : NULL;
 }
 
+/* The Relay port carries one value in a string that can pass through
+ * text documents. Its limits apply to the surface form, not to the
+ * native binary API. Count shared input subtrees at every occurrence
+ * before printing. Variables and process-local handles cannot travel. */
+enum { QDAG_TEXT_BYTES = 4 * 1024 * 1024, QDAG_TEXT_DEPTH = 512 };
+
+static uint64_t qdag_weight(const Atom *x) {
+    if (x->kind == ATOM_EXPR) return 2u + (uint64_t)x->expr.len;
+    if (x->kind == ATOM_SYMBOL) {
+        size_t n = atom_symbol_length(x);
+        return memchr(atom_symbol_bytes(x), 0, n) ? UINT64_MAX : 1u + n;
+    }
+    if (x->kind != ATOM_GROUNDED || (x->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID))
+        return UINT64_MAX;
+    switch (x->ground.gkind) {
+    case GV_INT: return 20;
+    case GV_BIGINT: return strlen(atom_bigint_cstr(x));
+    case GV_STRING: return 2u + 2u * (uint64_t)x->ground.slen;
+    case GV_BOOL: return 5;
+    default: return UINT64_MAX;
+    }
+}
+
+static TcTerm qdag_form(TcTerms *terms, Atom *form, TcSpelling *spelling) {
+    if (atom_occurrence_weight(form, qdag_weight) > QDAG_TEXT_BYTES) return 0;
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = tc_text_open(&text, &length);
+    if (!out) return 0;
+    fputs("(native-binder lam)\n(put ", out);
+    const char *fault = print_form(form, out);
+    fputs(")\n", out);
+    if (!tc_text_close(out) || fault) { free(text); return 0; }
+    TcDeclarations d;
+    TcSyntaxError error;
+    TcProgram *program = tc_read_program(terms, text, length, &d, &error);
+    free(text);
+    if (!program) return 0;
+    size_t count = 0;
+    const TcTerm *atoms = tc_program_atoms(program, &count);
+    TcTerm root = count == 1 ? atoms[0] : 0;
+    if (root && spelling) *spelling = tc_spelling(terms, root);
+    free(d.region);
+    tc_judgments_free(d.judgments);
+    tc_program_free(program);
+    return root;
+}
+
+/* The printer follows occurrences and looks below each enclosing
+ * abstraction for name clashes. Bound both walks before entering it.
+ * The byte charge is a lower bound. The stream enforces the exact limit,
+ * including escaping and any renaming required to avoid capture. */
+static bool qdag_displayable(const TcTerms *terms, TcTerm root, TcSpelling labels, size_t limit) {
+    typedef struct { TcTerm id; TcSpelling names; uint32_t next, binders; } Place;
+    Place open[QDAG_TEXT_DEPTH] = {{root, labels, 0, 0}};
+    size_t depth = 1;
+    uint64_t work = TCALC_SPACE_BUDGET;
+    while (depth) {
+        Place *p = open + depth - 1;
+        TcTerm id = p->id;
+        uint32_t n = tc_length(terms, id);
+        if (!p->next) {
+            TcKind kind = tc_kind(terms, id);
+            TcBinderTag tag = tc_binder_tag(terms, id);
+            size_t bytes = 1;
+            if (tc_kind_has_bytes(kind)) {
+                const char *text = tc_bytes(terms, id, &bytes);
+                if (kind == TC_SYMBOL) {
+                    if (!bytes || *text == '$') return false;
+                    for (size_t i = 0; i < bytes; ++i)
+                        if ((unsigned char)text[i] <= 32 || strchr("();\"", text[i])) return false;
+                } else if (kind == TC_STRING) bytes += 2;
+            }
+            if (tag == TC_BINDER_LAMBDA) {
+                ++p->binders;
+                uint32_t label = p->names ? terms->labels[p->names + 1] : 0;
+                if (label) {
+                    const char *name = (const char *)(terms->labels + label);
+                    size_t length = strlen(name);
+                    if (length > work || (!tr_binder_head(name, length) && strcmp(name, "lam"))) return false;
+                    work -= length;
+                }
+            }
+            if (bytes > limit || p->binders + 1u > work) return false;
+            limit -= bytes;
+            work -= p->binders + 1u;
+            if (tag == TC_BINDER_INDEX) p->next = n;
+            else if (tag != TC_SYNTAX) p->next = 1;
+        }
+        if (p->next == n) { --depth; continue; }
+        if (depth == QDAG_TEXT_DEPTH || p->next > n) return false;
+        uint32_t i = p->next++;
+        open[depth++] = (Place){tc_item(terms, id, i), tc_spell_child(terms, p->names, i), 0, p->binders};
+    }
+    return true;
+}
+
+static Atom *qdag_pack(Arena *a, TcTerms *terms, Atom *form) {
+    TcSpelling spelling = 0;
+    TcTerm root = qdag_form(terms, form, &spelling);
+    if (!root || !qdag_displayable(terms, root, spelling, QDAG_TEXT_BYTES)) return NULL;
+    size_t length = 0;
+    char *bytes = NULL;
+    FILE *out = tc_text_open(&bytes, &length);
+    if (!out) return NULL;
+    bool ok = tc_qdag_write(terms, root, spelling, out);
+    ok = tc_text_close(out) && ok && length <= QDAG_TEXT_BYTES;
+    char *text = ok ? malloc(4 * ((length + 2) / 3) + 1) : NULL;
+    Atom *answer = NULL;
+    if (text) {
+        size_t n = cetta_crypto_base64_encode((const uint8_t *)bytes, length, text);
+        answer = atom_string_n(a, text, n);
+    }
+    free(text);
+    free(bytes);
+    return answer;
+}
+
+static Atom *qdag_unpack(Arena *a, TcTerms *terms, Atom *text, Atom *bound) {
+    if (!is_string(text) || bound->kind != ATOM_GROUNDED || bound->ground.gkind != GV_INT ||
+        bound->ground.ival < 1 || bound->ground.ival > QDAG_TEXT_BYTES) return NULL;
+    size_t limit = (size_t)bound->ground.ival, n = text->ground.slen;
+    if (!n || n % 4 || n > 4 * ((QDAG_TEXT_BYTES + 2) / 3)) return NULL;
+    uint8_t *bytes = malloc(n / 4 * 3);
+    size_t length = 0;
+    FILE *in = bytes && cetta_crypto_base64_decode((const uint8_t *)text->ground.sval, n, bytes, &length)
+               && length <= QDAG_TEXT_BYTES ? fmemopen(bytes, length, "rb") : NULL;
+    TcSpelling spelling = 0;
+    TcTerm root = in ? tc_qdag_read(terms, in, &spelling) : 0;
+    if (in) fclose(in);
+    free(bytes);
+    if (!root || !qdag_displayable(terms, root, spelling, limit)) return NULL;
+    char *buffer = malloc(limit + 2);
+    FILE *out = buffer ? fmemopen(buffer, limit + 2, "w") : NULL;
+    if (!out) { free(buffer); return NULL; }
+    tc_print_spelling(terms, root, spelling, out);
+    long end = fflush(out) || ferror(out) ? -1 : ftell(out);
+    Atom *form = !fclose(out) && end > 0 && (size_t)end <= limit ? output_atom(a, buffer, (size_t)end) : NULL;
+    free(buffer);
+    /* A binary symbol need not have a spelling in the host notation.
+     * Refuse a form that the ordinary reader would interpret differently. */
+    return form && qdag_form(terms, form, NULL) == root ? form : NULL;
+}
+
 static Atom *session_open(Arena *a, Atom **args, char *error, size_t capacity) {
-    bool as_text = is_string(args[0]);
-    if ((!as_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1])) {
+    bool typed = args[0]->kind == ATOM_EXPR && args[0]->expr.len == 3 &&
+                 atom_is_symbol(args[0]->expr.elems[0], "typed");
+    Atom *source = typed ? args[0]->expr.elems[1] : args[0];
+    Atom *signature = typed ? args[0]->expr.elems[2] : NULL;
+    bool as_text = is_string(source);
+    if ((!as_text && source->kind != ATOM_EXPR) || !is_string(args[1]) ||
+        (signature && !is_string(signature) && signature->kind != ATOM_EXPR)) {
         snprintf(error, capacity, "tcalc:open takes a program as forms or text and a profile string");
         return NULL;
     }
-    size_t length = 0;
-    char *printed = as_text ? NULL : lines_of(args[0], false, &length, error, capacity);
+    size_t length = 0, size = 0;
+    char *printed = as_text ? NULL : lines_of(source, false, &length, error, capacity);
     if (!as_text && !printed) return NULL;
-    const char *program = as_text ? args[0]->ground.sval : printed;
-    if (as_text) length = args[0]->ground.slen;
-    /* What the declarations answer is the reason of a refusal by them. */
+    const char *program = as_text ? source->ground.sval : printed;
+    if (as_text) length = source->ground.slen;
+    char *layout = NULL;
+    if (typed && !is_string(signature)) {
+        layout = lines_of(signature, false, &size, error, capacity);
+        if (!layout) { free(printed); return NULL; }
+    }
     FILE *said = fmemopen(error, capacity, "w");
     int status = 1;
-    TcalcSession *session = said ? tcalc_session_open(program, length, args[1]->ground.sval, said, said, &status) : NULL;
+    TcalcSession *session = NULL;
+    if (said && typed)
+        session = tcalc_session_open_typed(program, length, layout ? layout : signature->ground.sval,
+                                           layout ? size : signature->ground.slen, args[1]->ground.sval, said, &status);
+    else if (said) session = tcalc_session_open(program, length, args[1]->ground.sval, said, said, &status);
     if (said) fclose(said);
+    free(layout);
     free(printed);
     Atom *handle = session ? session_atom(a, session) : NULL;
     if (session) error[0] = 0;
@@ -5035,8 +5192,11 @@ static Atom *session_open(Arena *a, Atom **args, char *error, size_t capacity) {
 
 /* One operation of an open session. NULL with the reason of a refusal, which
  * has the place in the text that a writer submitted. */
-static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *session, Atom **args, const TcText *text,
+static Atom *session_answer(Arena *a, SessionOperation op, TcalcSession *image, Atom **args, const TcText *text,
                             char *error, size_t capacity) {
+    TcJudgmentSession *tables = tcalc_session_tables(image);
+    TcJudgmentSession *session = tables ? tables : tcalc_session_judgments(image);
+    if (!session && op != SESSION_COMMAND) return NULL;
     TcSyntaxError fault = {0};
     const char *where = "";
     TcVerdict verdict = TC_UNDECIDED;
@@ -5106,7 +5266,8 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         err = tc_text_open(&refused, &refused_length);
         if (out && err)
             ok = (op == SESSION_FACTS ? tc_session_facts(session, out, err) :
-                  op == SESSION_COMMAND ? tc_session_command(session, text[1], out, err, &fault) :
+                  op == SESSION_COMMAND ? tcalc_session_command(image, text[1].bytes, text[1].length, out, err) :
+                  tables ? tc_transform_ask(tables, text[1], text[2], out, &fault) :
                   tc_session_ask(session, text[1], text[2], op == SESSION_ASK ? TC_ASK_ANSWERS :
                                  op == SESSION_REFUSALS ? TC_ASK_REFUSED : TC_ASK_ATOMS, out, err, &fault)) == 0;
         if (out && tc_text_close(out) && ok)
@@ -5151,7 +5312,7 @@ static Atom *session_call(Arena *a, SessionOperation op, Atom **args, char *erro
     Atom *answer = NULL;
     if (ok) {
         pthread_mutex_lock(&handle->lock);
-        answer = session_answer(a, op, tcalc_session_judgments(handle->program), args, text, error, capacity);
+        answer = session_answer(a, op, handle->program, args, text, error, capacity);
         pthread_mutex_unlock(&handle->lock);
     }
     for (uint32_t i = 1; i < count; ++i) free(printed[i]);
@@ -5263,13 +5424,32 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (strncmp(name, TCALC_HEAD, strlen(TCALC_HEAD)) != 0) return false;
     name += strlen(TCALC_HEAD);
     if (!strncmp(name, "guest_", 6)) {
-        *out = cetta_call_completed_value(tcalc_guest_call(a,name+6,args,nargs));
+        Atom *reply = tcalc_guest_call(a, name + 6, args, nargs);
+        if (!reply) return false;
+        /* Relay's external guest protocol has its own status tags. */
+        if (ctx && ctx->session.language_id == CETTA_LANGUAGE_RELAY &&
+            reply->kind == ATOM_EXPR && reply->expr.len == 2 &&
+            reply->expr.elems[0]->kind == ATOM_SYMBOL) {
+            const char *tag = atom_name_cstr(reply->expr.elems[0]);
+            const char *wire = !strcmp(tag, "tcalc:invalid") ? "tcalc:refused" :
+                               !strcmp(tag, "tcalc:interrupted") ? "tcalc:unavailable" : NULL;
+            if (wire) reply = atom_expr2(a, atom_symbol(a, wire), reply->expr.elems[1]);
+        }
+        *out = cetta_call_completed_value(reply);
         return true;
     }
     char message[512] = {0};
     SessionOperation session = session_operation(name);
     if (session != SESSION_OPERATIONS) {
         Atom *answer = NULL;
+        if (session != SESSION_OPEN && session != SESSION_COMMAND && nargs) {
+            SessionHandle *handle = session_of(args[0]);
+            if (handle && !tcalc_session_judgments(handle->program) &&
+                (!tcalc_session_tables(handle->program) ||
+                 (session != SESSION_TERMS && session != SESSION_RELEASE && session != SESSION_ASK &&
+                  session != SESSION_GIVEN && session != SESSION_EXTEND && session != SESSION_LINE &&
+                  session != SESSION_SUBMIT && session != SESSION_LEMMA && session != SESSION_PROVE))) return false;
+        }
         if (nargs == session_operations[session].arity)
             answer = session_call(a, session, args, message, sizeof message);
         else snprintf(message, sizeof message, "tcalc:%s takes %u arguments", name, session_operations[session].arity);
@@ -5280,6 +5460,8 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     uint32_t arity;
     if (strcmp(name, "load") == 0) op = OP_LOAD, arity = 1;
     else if (strcmp(name, "outcomes") == 0) op = OP_OUTCOMES, arity = 2;
+    else if (strcmp(name, "pack") == 0) op = OP_PACK, arity = 1;
+    else if (strcmp(name, "unpack") == 0) op = OP_UNPACK, arity = 2;
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
     else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
@@ -5296,6 +5478,16 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (nargs != arity) {
         snprintf(message, sizeof message, "tcalc:%s takes %u arguments", name, arity);
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_PACK || op == OP_UNPACK) {
+        TcTerms *terms = tc_terms_new();
+        Atom *answer = !terms ? NULL : op == OP_PACK ? qdag_pack(a, terms, args[0]) :
+                                                      qdag_unpack(a, terms, args[0], args[1]);
+        if (terms) tc_terms_free(terms);
+        const char *why = op == OP_PACK ? "expected one closed Transform value within the display limit" :
+                                         "invalid Q-DAG or Transform display limit exceeded";
+        *out = cetta_call_completed_value(answer ? answer : refusal(a, head, args, nargs, why));
         return true;
     }
     if (op == OP_TOKEN_AUTOMATON || op == OP_TOKEN_INCLUSION) {
@@ -5413,17 +5605,16 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
                 cache, target, atom_symbol_current_id(args[1]), language_id, rule_forms, false, false,
                 message, sizeof message);
             Atom *prog_atom = entry ? tcalc_space_build_program_atom(entry, language_id, a) : NULL;
+            bool failed = !prog_atom && (entry || !strcmp(message, "out of memory"));
             pthread_mutex_unlock(&cache->lock);
-            if (prog_atom) {
-                *out = cetta_call_completed_value(prog_atom);
-            } else {
-                Atom *nc[3] = {
-                    atom_symbol(a, "tcalc-not-compiled"),
-                    args[1],
-                    atom_string(a, message[0] ? message : "outside the compiled fragment"),
-                };
-                *out = cetta_call_completed_value(atom_expr(a, nc, 3u));
+            /* Inspection is partial. A later edit to the space can make this
+             * same request reducible. A failed allocation is still an error. */
+            if (!prog_atom) {
+                prog_atom = failed
+                    ? refusal(a, head, args, nargs, "out of memory")
+                    : tcalc_application(a, head, args, nargs);
             }
+            *out = cetta_call_completed_value(prog_atom);
             return true;
         }
         /* OP_SPACE_EVAL: exact multiset compiled route with seamless fallback

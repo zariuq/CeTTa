@@ -36,9 +36,11 @@
     (local-file) "" LNil (strategy "ByName") "Term" (ignored-argument))
 !(tcalc:eval-linear-observe (observe (target (term "\"Ok\"")) (fuel 4000))
     (local-file) "" LNil (evaluation-linear (strategy "ByValue")) "Term" (ignored-argument))
-!(case (tcalc:profile-observe (tcalc:theory-def (local-file) "" LNil)
-      (query-obs (want-ok) "Term" (ignored-argument)))
-   (((tcalc:profile-unadmitted $reason $detail) inert) ($other $other)))
+!(let* (($theory (tcalc:theory-def (local-file) "" LNil))
+         ($query (query-obs (want-ok) "Term" (ignored-argument)))
+         ($reply (tcalc:profile-observe $theory $query))
+         ($expected (cons-atom tcalc:profile-observe ($theory $query))))
+   (if (gslt:same $reply $expected) inert $reply))
 
 ; Syntactically invalid declarations are rejected during reading. A bad
 ; field name is a resolution error and is retained for inspection.

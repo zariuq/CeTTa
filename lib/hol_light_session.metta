@@ -26,7 +26,7 @@
 ; where T theorems have a name, and NAMES are the axioms, and the types and the constants that nothing defines.
 ; The verdict is
 ;   (Accepted N)           all N lines are right, and the last one says that this is all
-;   (Refused LINE WHY)     the line is wrong. WHY is (NotAdmitted (ProofOf ID)), where this is no proof, or
+;   (Invalid LINE WHY)     the line is wrong. WHY is (NotAdmitted (ProofOf ID)), where this is no proof, or
 ;                          (NotFormed TEXT) or (NotInOrder TEXT), where something is no term, no step or no
 ;                          declaration. TEXT is the calculus' reason. Or it is one of these reasons of this file
 ;                          and of the reader:
@@ -98,13 +98,16 @@
      true))
 ; A session, if the program has the judgments and the inferences that the reader mentions, in the same order.
 (= (hol-session:open $definition)
-   (case (checker:open $definition ())
-     ((true (let* (($program (parse (str:join "" ("(" $definition "\n)"))))
-                   ($judgments (hol-session:names-of mode $program))
-                   ($inferences (hol-session:names-of infer $program)))
-              (if (== ($judgments $inferences) (hol-record:inferences)) true
-                  (NoProgram "this is not the logic of HOL Light"))))
-      ($why $why))))
+   (case $definition
+     (((typed $body $table)
+       (let* (($signature (parse (str:join "" ("(" $table "\n)"))))
+              ($judgments (hol-session:names-of ports $signature))
+              ($inferences (hol-session:names-of clause $signature)))
+         (if (== ($judgments $inferences) (hol-record:inferences))
+             (checker:open $definition ())
+             (NoProgram "this is not the logic of HOL Light"))))
+      ((NoProgram $why) $definition)
+      ($other (NoProgram "the logic needs a typed signature")))))
 (= (hol-session:names-of $word $forms)
    (collapse (let $form (superpose $forms) (case $form (((cons $word (cons $name $_parts)) $name) ($_ (empty)))))))
 (= (hol-session:is-said $what) (not (== (collapse (match &hol-session:said $what true)) ())))

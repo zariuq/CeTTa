@@ -22,7 +22,7 @@ def run(evaluate):
           for receipt in (proof, altered)))
     assert moved.startswith("(found ") and "(then-map " in moved, moved
     assert moved.split("(together (at-probe ", 1)[1] == proof.split("(together (at-probe ", 1)[1], moved
-    assert bad.startswith('(gslt:refused "the coverage evidence has different successors"'), bad
+    assert bad.startswith('(gslt:invalid "the coverage evidence has different successors"'), bad
 
     # This producer offers the very same map at every rank. An individual
     # receipt gives no evidence that the whole supply preserves the observations.
@@ -34,7 +34,7 @@ def run(evaluate):
         f"(gslt:search-transform-family {open_post} {questions} LNil (rounds 0 0 12000))")
     assert checked.startswith("(Ok (together (observed declared behavior "), checked
     assert "(closed-region declared presentation " in checked and checked.count(successor) == 2, checked
-    assert unproved.startswith('(gslt:refused "a non-monotone observation requires a fixed map'), unproved
+    assert unproved.startswith('(gslt:invalid "a non-monotone observation requires a fixed map'), unproved
     assert missed == "(not-yet 1)", missed
     print("Fixed postcomposition replays behavior and coverage with the original successors.")
     modal_questions(evaluate)
@@ -78,7 +78,7 @@ def modal_questions(evaluate):
     errors = evaluate("modal-ill-formed", *(search(maps, q) for q in invalid))
     for answer, name in zip(errors, ["NoSuch", "NoSuch", "UnknownSort", "maybe", "dia",
                                      "NoSuch", "NoSuch", "NoSuch"], strict=True):
-        assert answer.startswith("(gslt:refused ") and name in answer, answer
+        assert answer.startswith("(gslt:invalid ") and name in answer, answer
     evaluate.submit("formula", search(maps, f"(modal-at declared {here} yes $record)"), f"(dia {ready})", '("Seed")')
     unreachable, starved = evaluate("modal-open-valid", search(maps, f'(between {here} {unseen})'),
         f'(gslt:search-transform-family {maps} {witness} LNil (rounds 0 0 1))')
@@ -94,7 +94,7 @@ def modal_questions(evaluate):
     assert all(r.startswith("(Ok (modal ") for r in direct), direct
     assert "(from-left (coverage " in fixed[-1], fixed[-1]
     stale = evaluate("modal-stale", *(check(supplier, q, r) for q, r in zip(questions, fixed, strict=True)))
-    assert all(r.startswith('(gslt:refused "the family cannot certify') for r in stale), stale
+    assert all(r.startswith('(gslt:invalid "the family cannot certify') for r in stale), stale
     current = evaluate("modal-open", *(search(supplier, q) for q in questions))
     assert current[:5] == ["(not-yet 1)"] * 5, current
     # The same receipts remain valid as observations of one stage.
@@ -117,7 +117,7 @@ def modal_questions(evaluate):
                  full[:full.index('(coverage ')] + '(coverage LNil))))']
     assert all(r != full for r in mutations)
     bad = evaluate("modal-tampered", *(check(maps, all_ready, r) for r in mutations))
-    assert all(r.startswith("(gslt:refused ") for r in bad), bad
+    assert all(r.startswith("(gslt:invalid ") for r in bad), bad
 
     # Both sides of an equality travel, including below the binder.
     eq = '(modal-at compatible (ind-test:first) yes (is (point "Term" ("Box" (lam ("Ready" ^0))))))'

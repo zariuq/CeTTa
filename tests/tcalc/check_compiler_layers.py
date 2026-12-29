@@ -189,7 +189,7 @@ FAMILY = (
      '(check True True True True)'),
     ('(case (gslt:check-transform-cone (diagram (stages $x) (arrows) '
      '(cone $x (routes (word)))) LNil 1500) '
-     '(((gslt:refused "expected a ground diagram" $d) True) ($_ False)))', 'True'),
+     '(((gslt:invalid "expected a ground diagram" $d) True) ($_ False)))', 'True'),
 )
 
 DEMAND = (

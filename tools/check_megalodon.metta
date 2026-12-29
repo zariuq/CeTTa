@@ -6,7 +6,7 @@
 ; Transform. A FILE is what `megalodon -sexprinfo` prints about a document. For each FILE there is one line
 ; with the verdict (lib/mg_session.metta says what its parts mean). The exit status is that of the worst line:
 ;   0   all that the documents state is right
-;   1   a record is wrong: it is refused, by the reader or by the program
+;   1   a record is wrong: it is invalid, by the reader or by the program
 ;   2   nothing is known: a question was left undecided or met a limit, or a record is not read here
 ;   3   there is no verdict: PROGRAM is no such program, a FILE cannot be read, or the arguments are wrong
 ; The options are

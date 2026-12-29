@@ -50,7 +50,7 @@ def nested_steps(binary, source, library, work):
     read, accepted, crossed, combined = run(binary, path).splitlines()
     assert (read, accepted) == ("true", '(compiled "Universe" 12 0)'), (read, accepted)
     for result in (crossed, combined):
-        assert result.startswith("(gslt:refused ") and '"ThroughMixed"' in result, result
+        assert result.startswith("(gslt:invalid ") and '"ThroughMixed"' in result, result
     text = (work / "through-valid.tcalc").read_text()
     goal = '(prove "Answer" ("Done") ~> ("Done"))'
     _, (proof, verdict) = query(binary, work, "through", text, goal)
@@ -92,8 +92,8 @@ def main():
     assert lines[0] == "true", lines
     assert lines[1] == '(compiled "Universe" 11 0)', lines
     assert lines[2] == '(compiled "WithAssumedEach" 12 0)', lines
-    assert lines[3].startswith('(gslt:refused "a judgment argument has the wrong sort"'), lines
-    assert lines[4].startswith('(gslt:refused "a judgment argument has the wrong sort"'), lines
+    assert lines[3].startswith('(gslt:invalid "a judgment argument has the wrong sort"'), lines
+    assert lines[4].startswith('(gslt:invalid "a judgment argument has the wrong sort"'), lines
 
     program = universe.read_text()
     assumed_program = assumed_each.read_text()

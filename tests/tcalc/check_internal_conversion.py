@@ -338,7 +338,7 @@ def check_growth(binary, work, compiler, src):
 !(gslt:check-transform-stages visit (before) (after) {damaged} LNil 10000)
 ''')
     good, bad = run(binary, script).splitlines()[1:]
-    assert good.startswith('(Ok (prove "T"') and bad.startswith("(gslt:refused "), (good, bad)
+    assert good.startswith('(Ok (prove "T"') and bad.startswith("(gslt:invalid "), (good, bad)
 
 
 if __name__ == "__main__":

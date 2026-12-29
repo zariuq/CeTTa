@@ -3,7 +3,7 @@
 !(import! &self "../../proof_checkers/commands.metta")
 !(test (command "check_hol_light.metta" (PROGRAM "small.txt" "check_hol_light.metta"))
        (1 ("(\"small.txt\" (Checked (Accepted 115) (asked 24) (theorems 17) (axioms (\"ETA_AX\")) (definitions 4) (type-definitions 4) (declared ())))"
-           "(\"check_hol_light.metta\" (Checked (Refused 1 (NoToken 1 20)) (asked 0) (theorems 0) (axioms ()) (definitions 0) (type-definitions 0) (declared ())))" "")))
+           "(\"check_hol_light.metta\" (Checked (Invalid 1 (NoToken 1 20)) (asked 0) (theorems 0) (axioms ()) (definitions 0) (type-definitions 0) (declared ())))" "")))
 ; 0 is a right record, 1 a wrong one, 2 one of which nothing is known, and 3 is no verdict. The worst one counts.
 !(test (statuses "check_hol_light.metta" (
           ("a right record" 0 (PROGRAM "small.txt"))

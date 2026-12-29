@@ -1,60 +1,8 @@
-; Reading texts by inferences.
-;
-; A page of syntax says which texts belong to a category and which tree each of them has. `(gslt:compile-texts SYNTAX)`
-; writes a program of the calculus for it. The program derives the tree of a text from its characters, and nothing else
-; reads the text. A production becomes an inference:
-;
-;   Sum . Exp ::= Exp "+" Num ;
-;
-;   (infer Sum (reads "Exp" $p $p1 $t0) (word-at "+" $p1 $p2) (reads "Num" $p2 $e $t2) ---
-;     (reads "Exp" $p $e (Sum $t0 $t2)))
-;
-; 1. A place in a text is what comes there. Among the characters this is `(end)` or `(letter C P)`, the character C and
-;    the place P behind it. Among the words it is `(end)`, `(word W B P)` or `(token K B X P)`. B is the place among the
-;    characters where this word begins, P is the place behind it, and X has the characters of the token.
-; 2. `(reads C P E T)` says that the words between the places P and E belong to the category C and have the tree T.
-; 3. In the inference of a production each symbol is a premise that leads from the place in front of it to the one behind
-;    it: `(reads C P E T)` for a category, `(word-at W P E)` for a word that the page writes in quotes, and
-;    `(token-at K P B X E)` for a token. The conclusion leads from the first place to the last. An empty production ends
-;    where it begins.
-; 4. A choice between productions is a choice between inferences. Their order says nothing. If a text has two trees, both
-;    are derived.
-; 5. A tree is `(LABEL TREE ...)`. That of a token is `(token-text K X)`, and that of a coercion is the tree in it. A
-;    repetition is a category like the others, with productions for the empty list, the list of one member and the list
-;    with one member more. Its trees are `(list-nil)` and `(list-cons T TREES)`.
-; 6. `(words P W E)` says that the characters at P have the words W up to E. The longest word is taken, and the rest is cut
-;    in the same way. E is the end of the text, or the place where no word begins.
-; 7. A text P has the tree T, `(tree P T)`, if it has the words W up to its end and `(reads ROOT W (end) T)` holds.
-; 8. The kinds of words are what is left out, which is comments and white space, the words in quotes, and the tokens. The
-;    expressions of all kinds together become one automaton. A state is what each kind still needs after the characters
-;    that were read, by the derivatives of its expression. `(cut S P D F)` says for the state S that F is the longest word
-;    that ends at P or behind it, or D if there is none. A word of several kinds has the first of them in the order that
-;    this sentence names, and the tokens have the order of the page.
-; 9. An inference is written once for each word that can come first in its production. If the production can be empty,
-;    these are also the words that can follow its category. So the next word chooses among the inferences. Where the last
-;    category of a production can be followed by more than the category of the production, `(follows C E)` asks whether
-;    the word at the end can follow this one. In the tree of a whole text both hold for every production that was used,
-;    so no tree is lost.
-; 10. `(open)` is a place of which nothing is known. No word chooses there, and each production has an inference for it.
-;
-; That such a program derives exactly the trees of the page is a theorem of MeTTapedia (ReadingTexts, `tree_iff`) with two
-; conditions. The automaton has to recognize the kinds of words: `gslt:automaton` has the derivatives of their expressions
-; as its states. And the inferences for a choice have to be there for every word that can come next: `gslt:first-words` and
-; `gslt:next-words` go through all categories that can stand there. Both are computed, and nothing checks them again when a
-; page is compiled.
-;
-; A page can say more about its texts than which words they have: that the columns of a text matter (layout), or that a
-; string has expressions in it (interpolation). Such a page is refused with the name of this declaration, and so is one
-; that asks for another rule than the longest word. If a text does not belong to the page, the session refuses the
-; question for its tree. The questions that are refused on the way tell where the text goes wrong and which words could
-; stand there (tcalc:read-text in lib/tcalc_texts.metta).
-
-; A text as the calculus reads it: a backslash stands before a quotation mark and before a backslash, and every other
-; character stands for itself.
-(= (gslt:quoted $text)
-   (let* (($parts (str:split "\\" $text)) ($doubled (str:join "\\\\" $parts))
-          ($pieces (str:split "\"" $doubled)) ($escaped (str:join "\\\"" $pieces)))
-     (str:join "" ("\"" $escaped "\""))))
+; A syntax page determines a longest-match lexer and a chart of
+; justified parses. Each production becomes a demand clause. At a
+; shared start, left-recursive calls wait on the same set of answers.
+; The scanner records half-open character spans. Only the readback
+; turns those spans into the spelling of a token.
 
 ; ---- sets of characters ----
 
@@ -241,29 +189,14 @@
 (= (gslt:classes-of-characters $kinds)
    (gslt:classes-by (gslt:dedup (gslt:sets-of-kinds $kinds)) (LCons (gslt:all-characters) LNil)))
 
-; `(infer "class 97" --- (listed "a" "3"))` for each character but those of the class that has the most of them. A
-; character that is not listed is in this one.
-(= (gslt:size-of-set LNil) 0)
-(= (gslt:size-of-set (LCons ($a $b) $rest)) (+ (- $b $a) (+ 1 (gslt:size-of-set $rest))))
-(= (gslt:largest-class LNil $i) (Largest 0 0))
-(= (gslt:largest-class (LCons $class $rest) $i)
-   (let* (((Largest $size $n) (gslt:largest-class $rest (+ $i 1))) ($own (gslt:size-of-set $class)))
-     (if (< $own $size) (Largest $size $n) (Largest $own $i))))
-(= (gslt:listed-lines $i LNil) LNil)
-(= (gslt:listed-lines $i (LCons ($a $b) $rest))
-   (let* (($text (str:from-codepoints ($a))) ($character (gslt:quoted $text)) ($next (+ $a 1))
-          ($line (format-args "(infer \"class {}\" --- (listed {} \"{}\"))\n" ($a $character $i)))
-          ($more (gslt:listed-lines $i (if (< $b $next) $rest (LCons ($next $b) $rest)))))
-     (LCons $line $more)))
-(= (gslt:class-lines LNil $largest $i) LNil)
-(= (gslt:class-lines (LCons $class $rest) $largest $i)
-   (let $more (gslt:class-lines $rest $largest (+ $i 1))
-     (if (== $i $largest) $more (gslt:append (gslt:listed-lines $i $class) $more))))
-(= (gslt:alphabet-lines $classes)
-   (let* (((Largest $_ $n) (gslt:largest-class $classes 0))
-          ($line (format-args "(infer \"no class\" (absent (listed $c)) --- (class $c \"{}\"))\n" ($n)))
-          ($lines (gslt:class-lines $classes $n 0)))
-     (LCons $line $lines)))
+; Use disjoint integer intervals even for large Unicode classes.
+(= (gslt:range-lines $i LNil) LNil)
+(= (gslt:range-lines $i (LCons ($a $b) $rest))
+   (let $line (format-args "(transform class.{} (read (letter $p $c $q)) (check (<= {} $c)) (check (<= $c {})) (make (class $p {} $q)))" ($a $a $b $i))
+     (LCons $line (gslt:range-lines $i $rest))))
+(= (gslt:class-lines LNil $i) LNil)
+(= (gslt:class-lines (LCons $class $rest) $i)
+   (gslt:append (gslt:range-lines $i $class) (gslt:class-lines $rest (+ $i 1))))
 
 ; ---- the automaton ----
 
@@ -382,194 +315,131 @@
          (gslt:next-words (Grammar $productions $empty $root) (gslt:append (gslt:ended-by $empty $behind) $rest)
                           (LCons $category $seen) $all))))
 
-; ---- the inferences ----
-
-; The place of a word that stands there, with a variable for each of its parts.
-(= (gslt:place-of $word $behind)
-   (case $word
-     (((end) "(end)")
-      ((open) "(open)")
-      ((word $w) (let $name (gslt:quoted $w) (format-args "(word {} $b {})" ($name $behind))))
-      ((token $k) (let $name (gslt:quoted $k) (format-args "(token {} $b $x {})" ($name $behind)))))))
-; The premises for the symbols of a production from the place FIRST on. The symbols have numbers, and so do the variables
-; for them: the tree of the Ith one is `$tI`, and it begins at the place `$pI`.
-(= (gslt:place-behind $symbols $next) (case $symbols ((LNil "$e") ($_ (format-args "$p{}" ($next))))))
-(= (gslt:premises-of $first LNil $i) "")
-(= (gslt:premises-of $first (LCons $symbol $symbols) $i)
-   (let* (($next (+ $i 1)) ($to (gslt:place-behind $symbols $next)) ($from (format-args "$p{}" ($next))) ($more (gslt:premises-of $from $symbols $next)))
+; One chart entry per category, start, end and tree. The ordinary
+; demand compiler shares calls at each start, including left recursion.
+; A terminal replies with its actual span after any intervening trivia.
+(= (chart:tree $label $children)
+   (case ($label $children)
+     ((("_" ($one)) $one)
+      (("[]" ()) (empty-list))
+      (("(:[])" ($one)) (list-item $one (empty-list)))
+      (("(:)" ($one $rest)) (list-item $one $rest))
+      ($_ (gslt:prepend-field tree-node (gslt:prepend-field $label $children))))))
+(= (chart:sequence $cat LNil $start)
+   (let $last (var $start)
+     (RightSide () $last (LCons (ask permitted (site $cat $last) yes) LNil))))
+(= (chart:sequence $cat (LCons $symbol $rest) $start)
+   (let* (($next (+ $start 2)) ($p (var $start)) ($x (var (+ $start 1))) ($q (var $next))
+          ((RightSide $children $last $body) (chart:sequence $cat $rest $next)))
      (case $symbol
-       (((category $c) (let $name (gslt:quoted $c) (format-args "(reads {} {} {} $t{}) {}" ($name $first $to $i $more))))
-        ((word $w) (let $name (gslt:quoted $w) (format-args "(word-at {} {} {}) {}" ($name $first $to $more))))
-        ((token $k) (let $name (gslt:quoted $k) (format-args "(token-at {} {} $b{} $x{} {}) {}" ($name $first $i $i $to $more))))))))
-(= (gslt:trees-of LNil $i) ())
-(= (gslt:trees-of (LCons $symbol $symbols) $i)
-   (let* (($next (+ $i 1)) ($more (gslt:trees-of $symbols $next)))
-     (case $symbol
-       (((category $_) (let $tree (format-args "$t{}" ($i)) (cons-atom $tree $more)))
-        ((token $k) (let* (($name (gslt:quoted $k)) ($tree (format-args "(token-text {} $x{})" ($name $i)))) (cons-atom $tree $more)))
-        ($_2 $more)))))
-(= (gslt:tree-of $label $trees)
-   (case $label
-     (("_" (car-atom $trees))
-      ("[]" "(list-nil)")
-      ("(:[])" (format-args "(list-cons {} (list-nil))" $trees))
-      ("(:)" (format-args "(list-cons {} {})" $trees))
-      ($_ (let* (($all (cons-atom $label $trees)) ($text (str:join " " $all))) (format-args "({})" ($text)))))))
+       (((category $name)
+         (RightSide (gslt:prepend-field $x $children) $last
+           (LCons (ask parsed (site $name $p) (span $q $x)) $body)))
+        ((word $word) (RightSide $children $last (LCons (ask terminal (site $symbol $p) (piece $x $q)) $body)))
+        ((token $kind)
+         (RightSide (gslt:prepend-field (token-span $kind $x $q) $children) $last
+           (LCons (ask terminal (site $symbol $p) (piece $x $q)) $body)))))))
+(= (chart:clauses LNil) LNil)
+(= (chart:clauses (LCons (production $label $cat $symbols) $rest))
+   (let* (((RightSide $children $last $goals) (chart:sequence $cat $symbols 0))
+          ($tree (chart:tree $label $children)))
+     (LCons (clause parsed (site $cat (var 0)) (span $last $tree) $goals)
+            (chart:clauses $rest))))
 
-; `(infer NAME PREMISES --- (reads CATEGORY PLACE END TREE))`. An empty production ends at its own place.
-(= (gslt:inference-text $name $premises $category $place $symbols $tree)
-   (let* (($label (gslt:quoted $name)) ($c (gslt:quoted $category)) ($end (case $symbols ((LNil $place) ($_ "$e")))))
-     (format-args "(infer {} {}--- (reads {} {} {} {}))\n" ($label $premises $c $place $end $tree))))
-; Where a word has not been read yet nothing chooses among the productions of a category. So each of them has an inference
-; for the place `(open)`, too.
-(= (gslt:inference-from $name $category $symbols $behind $tree $place)
-   (let* (($own (gslt:premises-of $place $symbols 0)) ($premises (str:concat $own $behind)))
-     (gslt:inference-text $name $premises $category $place $symbols $tree)))
-(= (gslt:inferences-from $name $category $symbols $behind $tree LNil $i) LNil)
-(= (gslt:inferences-from $name $category $symbols $behind $tree (LCons $word $words) $i)
-   (let* (($next (+ $i 1)) ($own (format-args "{}.{}" ($name $i))) ($place (gslt:place-of $word "$r"))
-          ($text (gslt:inference-from $own $category $symbols $behind $tree $place))
-          ($more (gslt:inferences-from $name $category $symbols $behind $tree $words $next)))
-     (LCons $text $more)))
-(= (gslt:begins-with-word LNil) False)
-(= (gslt:begins-with-word (LCons $symbol $symbols)) (case $symbol (((category $_) False) ($_2 True))))
-; A production that begins with a word has this word in the place of its conclusion.
-(= (gslt:inferences-of $grammar $name (production $label $category $symbols) $behind)
-   (let* (($tree (gslt:tree-of $label (gslt:trees-of $symbols 0))) ($open (str:concat $name ".open"))
-          ($last (gslt:inference-from $open $category $symbols $behind $tree "(open)")))
-     (if (gslt:begins-with-word $symbols)
-         (let* (((LCons $word $others) $symbols) ($to (gslt:place-behind $others 1)) ($place (gslt:first-place $word $to))
-                ($more (gslt:premises-of "$p1" $others 1)) ($premises (str:concat $more $behind))
-                ($text (gslt:inference-text $name $premises $category $place $symbols $tree)))
-           (LCons $text (LCons $last LNil)))
-         (let* (($words (gslt:beginnings $grammar $category $symbols))
-                ($texts (gslt:inferences-from $name $category $symbols $behind $tree $words 0)))
-           (gslt:append $texts (LCons $last LNil))))))
-(= (gslt:first-place $word $behind)
-   (case $word
-     (((word $w) (let $name (gslt:quoted $w) (format-args "(word {} $b0 {})" ($name $behind))))
-      ((token $k) (let $name (gslt:quoted $k) (format-args "(token {} $b0 $x0 {})" ($name $behind)))))))
+; Only places followed by a legal word can end an occurrence in a
+; whole parse. This keeps a list from accumulating all of its prefixes.
+; For an error report we also advance partial parses to the first
+; unexpected word, where a missing completion would hide a diagnostic.
+(= (chart:categories LNil) LNil)
+(= (chart:categories (LCons (production $_ $cat $_2) $rest))
+   (gslt:with-word $cat (chart:categories $rest)))
+(= (chart:follows $cat LNil) LNil)
+(= (chart:follows $cat (LCons $word $words))
+   (let $fact (follows $cat $word)
+     (LCons (repr $fact) (chart:follows $cat $words))))
+(= (chart:followers $grammar LNil) LNil)
+(= (chart:followers $grammar (LCons $cat $rest))
+   (let $words (gslt:next-words $grammar (LCons $cat LNil) LNil LNil)
+     (gslt:append (chart:follows $cat $words) (chart:followers $grammar $rest))))
 
-; The end of a production is checked where its last category can be followed by more than its own category. So a text of
-; the category does not end in front of a word that cannot come there.
-(= (gslt:last-category LNil) none)
-(= (gslt:last-category (LCons $symbol LNil)) (case $symbol (((category $c) (some $c)) ($_ none))))
-(= (gslt:last-category (LCons $symbol (LCons $next $symbols))) (gslt:last-category (LCons $next $symbols)))
-(= (gslt:same-words $xs $ys) (if (gslt:all-member $xs $ys) (gslt:all-member $ys $xs) False))
-(= (gslt:what-follows $grammar $category) (gslt:next-words $grammar (LCons $category LNil) LNil LNil))
-(= (gslt:checked-end $grammar $category $symbols)
-   (case (gslt:last-category $symbols)
-     (((some $last) (not (gslt:same-words (gslt:what-follows $grammar $category) (gslt:what-follows $grammar $last))))
-      (none False))))
-(= (gslt:inferences-for $grammar LNil $i) (Inferences LNil LNil))
-(= (gslt:inferences-for $grammar (LCons (production $label $category $symbols) $rest) $i)
-   (let* (($next (+ $i 1)) ((Inferences $texts $checked) (gslt:inferences-for $grammar $rest $next))
-          ($name (format-args "{} {}" ($label $i))) ($ends (gslt:checked-end $grammar $category $symbols))
-          ($behind (if $ends (let $c (gslt:quoted $category) (format-args "(follows {} $e) " ($c))) ""))
-          ($own (gslt:inferences-of $grammar $name (production $label $category $symbols) $behind))
-          ($all (gslt:append $own $texts)))
-     (Inferences $all (if $ends (gslt:with-word $category $checked) $checked))))
-(= (gslt:beginnings (Grammar $productions $empty $root) $category $symbols)
-   (let* (($first (gslt:first-words (Grammar $productions $empty $root) (LCons $symbols LNil) LNil LNil)))
-     (if (gslt:all-empty $empty $symbols)
-         (gslt:next-words (Grammar $productions $empty $root) (LCons $category LNil) LNil $first)
-         $first)))
-(= (gslt:follower-lines $category LNil $i) LNil)
-(= (gslt:follower-lines $category (LCons $word $words) $i)
-   (let* (($next (+ $i 1)) ($place (gslt:place-of $word "$r")) ($c (gslt:quoted $category))
-          ($numbered (format-args "{} {}" ($category $i))) ($name (gslt:quoted $numbered))
-          ($text (format-args "(infer {} --- (follows {} {}))\n" ($name $c $place))) ($more (gslt:follower-lines $category $words $next)))
-     (LCons $text $more)))
-(= (gslt:followers $grammar LNil) LNil)
-(= (gslt:followers $grammar (LCons $category $rest))
-   (gslt:append (gslt:follower-lines $category (LCons (open) (gslt:what-follows $grammar $category)) 0) (gslt:followers $grammar $rest)))
-
-; ---- the inferences of the automaton ----
-
-(= (gslt:found-text $found)
-   (case $found
-     ((none "$d")
-      ((some (space)) "(found (space) $p)")
-      ((some (word $w)) (let $text (gslt:quoted $w) (format-args "(found (word {}) $p)" ($text))))
-      ((some (token $k)) (let $text (gslt:quoted $k) (format-args "(found (token {}) $p)" ($text)))))))
-(= (gslt:step-line $n $i $step)
-   (case $step
-     ((none (format-args "(infer \"{}.{}\" --- (step \"{}\" \"{}\" $p $d $d))\n" ($n $i $n $i)))
-      ((some ($m $found))
-       (let $best (gslt:found-text $found)
-         (format-args "(infer \"{}.{}\" (cut \"{}\" $p {} $f) --- (step \"{}\" \"{}\" $p $d $f))\n"
-                      ($n $i $m $best $n $i)))))))
-(= (gslt:step-lines $n $i $count $steps)
-   (if (== $i $count)
-       LNil
-       (let $next (+ $i 1)
-         (case $steps
-           (((LCons ($k $m $found) $rest)
-             (if (== $k $i)
-                 (let* (($line (gslt:step-line $n $i (some ($m $found)))) ($more (gslt:step-lines $n $next $count $rest))) (LCons $line $more))
-                 (let* (($line (gslt:step-line $n $i none)) ($more (gslt:step-lines $n $next $count $steps))) (LCons $line $more))))
-            ($_ (let* (($line (gslt:step-line $n $i none)) ($more (gslt:step-lines $n $next $count LNil))) (LCons $line $more))))))))
+; The lexer advances through characters while a derivative is live.
+; A failed transition returns the last accepting endpoint. Start the
+; next search there, even when the previous scan has looked past it.
+(= (chart:arc $n $i none) (arc $n $i stop))
+(= (chart:arc $n $i (some ($m none))) (arc $n $i (shift $m)))
+(= (chart:arc $n $i (some ($m (some $kind)))) (arc $n $i (accept $m $kind)))
+(= (chart:arcs $n $i $count $steps)
+   (if (== $i $count) LNil
+       (let* ((($entry $tail) (case $steps
+                 (((LCons ($k $m $found) $rest)
+                   (if (== $k $i) ((some ($m $found)) $rest) (none $steps)))
+                  ($_ (none LNil)))))
+              ($arc (chart:arc $n $i $entry)))
+         (LCons (repr $arc) (chart:arcs $n (+ $i 1) $count $tail)))))
 (= (gslt:automaton-lines $count LNil) LNil)
 (= (gslt:automaton-lines $count (LCons (State $n $steps) $rest))
-   (gslt:append (gslt:step-lines $n 0 $count $steps) (gslt:automaton-lines $count $rest)))
+   (gslt:append (chart:arcs $n 0 $count $steps) (gslt:automaton-lines $count $rest)))
 
-; ---- the program ----
-
-(= (gslt:text-judgments)
-   "(mode cut (in $s $p $d) (out $f))
-(mode words (in $p) (out $w $e))
-(mode taken (in $f $p) (out $w $e))
-(mode step (in $s $k $p $d) (out $f))
-(mode class (in $c) (out $k))
-(mode listed (in $c) (out $k))
-(mode between (in $p $q) (out $x))
-(mode reads (in $c $p) (out $e $t))
-(mode word-at (in $w $p) (out $e))
-(mode token-at (in $k $p) (out $b $x $e))
-(mode follows (in $c $p) (out))
-(mode whole (in $p) (out))
-(mode end-at (in $p) (out))
-(mode tree (in $p) (out $t))
-(infer \"words end\" --- (words (end) (end) (end)))
-(infer \"words open\" --- (words (open) (open) (open)))
-(infer words (cut \"0\" (letter $c $p) (nothing) $f) (taken $f (letter $c $p) $w $e) --- (words (letter $c $p) $w $e))
-(infer \"taken nothing\" --- (taken (nothing) $p (end) $p))
-(infer \"taken space\" (words $q $w $e) --- (taken (found (space) $q) $p $w $e))
-(infer \"taken word\" (words $q $w $e) --- (taken (found (word $k) $q) $p (word $k $p $w) $e))
-(infer \"taken token\" (between $p $q $x) (words $q $w $e) --- (taken (found (token $k) $q) $p (token $k $p $x $w) $e))
-(infer \"nothing between\" --- (between $q $q (end)))
-(infer between (check (apart (letter $c $p) $q)) (between $p $q $x) --- (between (letter $c $p) $q (letter $c $x)))
-(infer cut (class $c $k) (step $s $k $p $d $f) --- (cut $s (letter $c $p) $d $f))
-(infer \"cut end\" --- (cut $s (end) $d $d))
-(infer \"cut open\" --- (cut $s (open) $d $d))
-(infer class (listed $c $k) --- (class $c $k))
-(infer word-at --- (word-at $w (word $w $b $r) $r))
-(infer token-at --- (token-at $k (token $k $b $x $r) $b $x $r))
-(infer end-at --- (end-at (end)))
-(infer \"whole end\" --- (whole (end)))
-(infer \"whole open\" --- (whole (open)))
+(= (chart:reader)
+   "(space set)
+(step every)
+(scan 0 0 0 0 none)
+(transform advance (read (scan $from $start $s $p $d) (class $p $k $q) (arc $s $k (shift $m)))
+  (make (scan $from $start $m $q $d)))
+(transform found (read (scan $from $start $s $p $d) (class $p $k $q) (arc $s $k (accept $m $what)))
+  (make (scan $from $start $m $q (best $what $q))))
+(transform stopped (read (scan $from $start $s $p $d) (class $p $k $q) (arc $s $k stop))
+  (make (longest $from $start $d)))
+(transform finished (read (scan $from $start $s $p $d) (finish $p))
+  (make (longest $from $start $d)))
+(transform bad (read (longest $from $start none) (letter $start $v $q))
+  (make (visible (read-bad $start))))
+(transform end (read (longest $from $start none) (finish $start))
+  (make (edge $from $start (end) $start)))
+(transform skip (read (longest $from $start (best (space) $q)))
+  (make (scan $from $q 0 $q none)))
+(transform word (read (longest $from $start (best (word $w) $q)))
+  (make (edge $from $start (word $w) $q) (scan $q $q 0 $q none)))
+(transform token (read (longest $from $start (best (token $w) $q)))
+  (make (edge $from $start (token $w) $q) (scan $q $q 0 $q none)))
+(transform begin (read (root $c)) (make (demand parsed (site $c 0))))
+(transform follows (read (demand permitted (site $c $p)) (edge $p $b $k $q) (follows $c $k))
+  (make (answer permitted (site $c $p) yes)))
+(transform partial (read (diagnose) (demand permitted (site $c $p))) (make (answer permitted (site $c $p) yes)))
+(transform terminal (read (demand terminal (site $k $p)) (edge $p $b $k $q))
+  (make (answer terminal (site $k $p) (piece $b $q))))
+(transform expected (read (diagnose) (demand terminal (site $k $p)) (edge $p $b $other $q))
+  (make (visible (read-at $b $k))))
+(transform tree (read (root $c) (answer parsed (site $c 0) (span $p $t)) (edge $p $b (end) $q))
+  (make (visible (read-tree $t))))
+(transform complete (read (diagnose) (root $c) (answer parsed (site $c 0) (span $p $t)) (edge $p $b $k $q))
+  (make (visible (read-at $b (end)))))
 ")
-; What a page can say about its texts and an inference here does not have is refused by its name.
+
 (= (gslt:compile-texts $syntax)
+   (gslt:reply-or-hold (gslt:text-plan $syntax) gslt:compile-texts ($syntax)))
+(= (gslt:text-plan $syntax)
    (case (langdef:inspect-syntax-gslt $syntax)
      (((SyntaxGSLTInspectionV1 (GSLTLanguageDefWireV1 $name $types $rules $_ $_2)
          (GSLTParserProfileLayerV2 $_3 $root $_4 $_5 (ParserTokenLayerV1 $policy $words $comments $metadata $_6)) $_7 $_8)
        (case ($policy (gslt:beyond-comments $comments))
          ((((SyntaxLexicalPolicyV1 bnfc-documented) none) (gslt:compile-page $root $rules $words $comments $metadata))
-          (($_9 (some $declaration)) (gslt:refused "the words of these texts are not enough for their trees" $declaration))
-          ($_10 (gslt:refused "these texts are cut into words by another rule than the longest word" $policy)))))
-      ($other (gslt:refused "expected a page of syntax with its kinds of words" $other)))))
+          (($_9 (some $declaration)) (gslt:no-reading $declaration))
+          ($_10 (gslt:no-reading $policy)))))
+      ($other (gslt:invalid "expected a page of syntax with its kinds of words" $other)))))
 (= (gslt:compile-page $root $rules $words $comments $metadata)
    (let* (($productions (gslt:productions-of (gslt:token-names $words) $rules $metadata))
           ($empty (gslt:empty-categories $productions LNil)) ($grammar (Grammar $productions $empty $root))
           ($kinds (gslt:kinds-of-words (gslt:dedup (gslt:fixed-words $productions)) $words $comments))
           ($classes (gslt:classes-of-characters $kinds))
-          ((Inferences $inferences $checked) (gslt:inferences-for $grammar $productions 0))
-          ($followers (gslt:followers $grammar $checked))
+          ($followers (chart:followers $grammar (chart:categories $productions)))
           ($automaton (gslt:automaton-lines (gslt:length $classes) (gslt:automaton $kinds $classes)))
-          ($start (let $c (gslt:quoted $root)
-                    (format-args "(infer tree (words $p $w $z) (whole $z) (reads {} $w $e $t) (end-at $e) --- (tree $p $t))\n" ($c))))
-          ($judgments (gslt:text-judgments)) ($alphabet (gslt:alphabet-lines $classes))
-          ($lines (gslt:append $inferences (gslt:append $followers (gslt:append $alphabet $automaton))))
-          ($body (str:join "" (gslt:list-to-tuple $lines))))
-     (str:join "" ($judgments $start $body))))
+          ($alphabet (gslt:class-lines $classes 0))
+          ($head (root $root)) ($scanner (chart:reader))
+          ($entries (gslt:append $followers (gslt:append $alphabet $automaton)))
+          ($body (gslt:join-lines $entries)))
+     (case (gslt:demand-rules 0 (chart:clauses $productions) LNil)
+       (((Rules $rs)
+         (let* (($lines (gslt:rules-text-onto $rs LNil)) ($program (gslt:join-lines $lines)) ($start (repr $head)))
+           (str:join "\n" ($scanner $start $program $body))))
+        ($bad (gslt:invalid "ill-moded grammar production" $bad))))))

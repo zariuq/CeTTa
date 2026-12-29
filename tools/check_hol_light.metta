@@ -8,7 +8,7 @@
 ; line with the verdict (lib/hol_light_session.metta says what its parts mean). The exit status is that of the worst
 ; line:
 ;   0   all that the records state is right
-;   1   a line is wrong: it is refused, by the reader or by the program
+;   1   a line is wrong: it is invalid, by the reader or by the program
 ;   2   nothing is known: a question met a limit or was left undecided
 ;   3   there is no verdict: PROGRAM is no such program, a FILE cannot be read, or the arguments are wrong
 ; The options are

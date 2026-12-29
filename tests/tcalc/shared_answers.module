@@ -1,0 +1,64 @@
+Module SharedAnswers {
+  Theory Calls() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Pair . u:T, v:T |- "pair" u v : T;
+      Lam . ^p:[T -> T] |- "lam" p : T;
+    }
+    Judgments {
+      choose(T) -> (T); inspect(T) -> (T);
+      echo(T) -> (T); chain(T) -> (T); twice(T) -> (T, T); also(T) -> (T, T);
+      used(T) -> (T); check(T) -> (T);
+      allowed(T); absentChoice(T); observed(T);
+      supplied(T); noSupply(T); different(T) -> (T); noDifferent(T); separate(T);
+      candidate(T) -> (T); selected(T); missing(T);
+      impossible(T); excludes(T); lateChoice(T);
+      duplicate(T); noDuplicate(T); viaDuplicates(T); conflict(T); noConflict(T);
+      spin(T); delayed(T); noDelay(T);
+    }
+    Inferences {
+      TakeA . x:T |- choose(x, "A");
+      TakeB . x:T |- choose(x, "B");
+      Left . x:T | choose(x, "A") |- inspect(x, "Pair"("A", x));
+      Right . x:T | choose(x, "B") |- inspect(x, "Pair"(x, "B"));
+      Neither . x:T | choose(x, "Pair"(x,x)) |- inspect(x, x);
+      Identity . x:T |- echo(x, x);
+      Last . x:T, y:T | echo(x, y) |- chain(x, y);
+      Both . x:T |- twice(x, "A", "B");
+      Same . x:T, y:T | twice(x, y, y) |- also(x, y, y);
+      Earlier . x:T, y:T | echo("A", y), echo(x, y) |- used(x, y);
+      Select . x:T | echo(x, x) |- check(x, x);
+      Only . |- allowed("A");
+      No . x:T | not allowed(x) |- absentChoice(x);
+      Probe . x:T | not absentChoice(x) |- observed(x);
+      Supply . |- supplied("B");
+      NoSupply . x:T | not supplied(x) |- noSupply(x);
+      Separate . x:T | [T] x /= "A" |- separate(x);
+      Compare . x:T | [T] x /= "A", supplied(x) |- different(x, x);
+      CompareAbsent . x:T | not different(x) |- noDifferent(x);
+      CandidateA . |- candidate("A", "A");
+      CandidateAny . x:T | supplied(x) |- candidate(x, "B");
+      CandidateTwice . x:T |- candidate("Pair"(x, x), "B");
+      CandidateId . |- candidate("Lam"(^x.x), "B");
+      Selected . x:T | candidate(x, "B") |- selected(x);
+      Missing . x:T | not selected(x) |- missing(x);
+      Impossible . x:T | supplied(x), choose(x, "Pair"(x, x)) |- impossible(x);
+      Excludes . x:T | not impossible(x) |- excludes(x);
+      LateChoice . x:T | supplied(x), choose(x, "B") |- lateChoice(x);
+      DistinctOne . |- duplicate("B");
+      DistinctTwo . |- duplicate("B");
+      Unwrap . x:T | duplicate(x) |- duplicate("Pair"("A", x));
+      NoDuplicate . x:T | not duplicate(x) |- noDuplicate(x);
+      ViaDuplicates . x:T | duplicate(x) |- viaDuplicates(x);
+      Conflict . x:T, y:T | viaDuplicates(x), choose(x, y), supplied(y), supplied("A") |- conflict(x);
+      NoConflict . x:T | not conflict(x) |- noConflict(x);
+      Spin . x:T | spin("Pair"("A", x)) |- spin(x);
+      Unbounded . x:T | spin(x) |- delayed(x);
+      Finite . x:T | duplicate(x) |- delayed(x);
+      NoDelay . x:T | not delayed(x) |- noDelay(x);
+    }
+  }
+  theory Calls()
+}

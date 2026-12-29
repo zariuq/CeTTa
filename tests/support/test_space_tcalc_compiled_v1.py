@@ -244,9 +244,8 @@ def test_exact_multiplicities_and_answers(
 
 
 def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
-    """Undefined heads stay data and uncovered definitions run seamlessly on
-    CeTTa's interpreter with zero Error refusals, while `tcalc:space-program`
-    reports `(tcalc-not-compiled HEAD REASON)` as data."""
+    """Uncovered calls retain their language semantics. A partial lookup
+    of a compiled program leaves its entire public application intact."""
     code = """
 !(import! &self tcalc)
 (= (box (Mk $x)) (Wrap $x))
@@ -271,8 +270,8 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
 !(tcalc:space-eval &self (quote (uses-ho box (Mk a))))
 !(tcalc:space-eval &self (quote (uses-effect 7)))
 
-; Inspection reports compiled heads as `(space multiset)` and uncovered heads as data (not Error)
-!(let $p (tcalc:space-program &self nope) (car-atom $p))
+; Inspect an undefined name, a program and a name requiring an effect.
+!(tcalc:space-program &self nope)
 !(let $p (tcalc:space-program &self uses-arith) (car-atom $p))
 !(let $p (tcalc:space-program &self uses-ho) (car-atom $p))
 !(let $p (tcalc:space-program &self uses-effect) (car-atom $p))
@@ -294,12 +293,13 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
         "42",
         "(Wrap a)",
         "7",
-        "tcalc-not-compiled",
+        "(tcalc:space-program &self nope)" if lang == "petta" else
+        "(tcalc:space-program ModuleSpace(GroundingSpace-top) nope)",
         "(space multiset)",
         "(space multiset)",
-        "tcalc-not-compiled",
+        "tcalc:space-program",
         "(Wrap a)",
-        "tcalc-not-compiled",
+        "tcalc:space-program",
     ], f"{lang} fallback mismatch: {out}"
 
     # Adding =e equation invalidates cached program and falls back seamlessly
@@ -314,7 +314,7 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
     out = run_cetta(cetta, lang, eq_code)
     if lang == "petta" and out and out[0] == "true":
         out = out[1:]
-    assert out == ["B", "B", "tcalc-not-compiled"], f"{lang} =e fallback mismatch: {out}"
+    assert out == ["B", "B", "tcalc:space-program"], f"{lang} =e fallback mismatch: {out}"
 
     # Adding wildcard function definition invalidates cached program and falls back seamlessly
     wild_code = """
@@ -333,7 +333,7 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
     assert collections.Counter(parse_sexp_items(out[1])) == collections.Counter(parse_sexp_items(out[2])), (
         f"{lang} post-wildcard fallback mismatch vs interpreter: {out}"
     )
-    assert out[3] == "tcalc-not-compiled", f"{lang} post-wildcard program inspection mismatch: {out}"
+    assert out[3] == "tcalc:space-program", f"{lang} post-wildcard program inspection mismatch: {out}"
 
 
 def test_conditional_rule_edits(cetta: str) -> None:
@@ -351,7 +351,7 @@ def test_conditional_rule_edits(cetta: str) -> None:
 """
     for profile in (None, "extended"):
         expected = "(yes extra)" if profile else "(yes)"
-        status = "tcalc-not-compiled" if profile else "(space multiset)"
+        status = "tcalc:space-program" if profile else "(space multiset)"
         got = run_cetta(cetta, "petta", code, profile=profile)
         assert got == [
             "true", "(yes)", "true", expected, expected, status, "true",
@@ -373,7 +373,7 @@ def test_conditional_rule_edits(cetta: str) -> None:
         got = run_cetta(cetta, "petta", code, profile="extended")
         assert got == [
             "true", "(yes)", "true", "(yes imported)", "(yes imported)",
-            "tcalc-not-compiled",
+            "tcalc:space-program",
         ], got
 
 

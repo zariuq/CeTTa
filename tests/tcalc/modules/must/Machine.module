@@ -1,0 +1,20 @@
+Module Machine {
+  Theory WithEquations() {
+    Types { Atom; CekState; CekKont_Atom; }
+    Terms {
+      A . |- "a" : Atom;
+      B . |- "b" : Atom;
+      Other . |- "other" : Atom;
+      Ready . |- "ready" : Atom;
+      CekEval_Atom . a:Atom, k:CekKont_Atom |- "evaluate" a k : CekState;
+      CekDone_Atom . a:Atom |- "done" a : CekState;
+      CekHalt_Atom . |- "halt" : CekKont_Atom;
+    }
+    Equations { Alias : "B" = "A"; }
+    Rewrites {
+      Finish : "CekEval_Atom"("A","CekHalt_Atom") ~> "CekDone_Atom"("A");
+      Return : "CekEval_Atom"("Ready","CekHalt_Atom") ~> "CekDone_Atom"("Ready");
+    }
+  }
+  theory WithEquations()
+}

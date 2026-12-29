@@ -23,7 +23,7 @@ def refuses_calls(binary, script, setup, request, record, part, call=None):
         record = json.dumps(record, ensure_ascii=False)
     script.write_text(f"""{setup}
 (: submit (-> Atom %Undefined%))
-(= (submit $record) (case {request} (((gslt:refused $why $where) refused) ($answer $answer))))
+(= (submit $record) (case {request} (((gslt:invalid $why $where) refused) ($answer $answer))))
 !(submit {record})
 !(collapse (match &self (called) yes))
 """)
@@ -224,7 +224,7 @@ def main():
     observed = run(binary, driver).splitlines()
     compiled = [line for line in observed if line.startswith("(compiled ")]
     assert compiled == [f"(compiled {case.rules} {case.frames})" for case in cases], observed
-    assert observed[-1] == '(gslt:refused "the object needs a formation at the requested sort" (tbase "Proc"))'
+    assert observed[-1] == '(gslt:invalid "the object needs a formation at the requested sort" (tbase "Proc"))'
     for i, case in enumerate(cases):
         program = work / f"case-{i}.tcalc"
         declarations = program.read_text().splitlines()

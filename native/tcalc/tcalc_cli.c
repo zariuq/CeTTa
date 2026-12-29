@@ -35,6 +35,9 @@ typedef struct {
     TcObserve observe;
     RunSchedule schedule;
     uint64_t budget, again;
+    const char *first; size_t first_length;
+    const char *outcomes; size_t outcomes_length;
+    bool shortest, record_steps, replay_steps, extend_steps;
     const char *region; size_t region_length;   /* NAME+NAME..., resolved later */
 } Profile;
 
@@ -90,6 +93,31 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
                 p->region = v;
                 p->region_length = vlen;
                 p->has_region = ok = vlen > 0;
+            } else if (klen == 6 && (!memcmp(at, "record", 6) || !memcmp(at, "replay", 6) || !memcmp(at, "extend", 6))) {
+                twice = p->record_steps || p->replay_steps;
+                ok = vlen == 5 && !memcmp(v, "steps", 5);
+                p->record_steps = at[2] == 'c';
+                p->replay_steps = !p->record_steps;
+                p->extend_steps = at[0] == 'e';
+            } else if ((klen == 5 && memcmp(at, "first", 5) == 0) ||
+                       (klen == 8 && memcmp(at, "shortest", 8) == 0) ||
+                       (klen == 8 && memcmp(at, "outcomes", 8) == 0)) {
+                if (at[0] != 'o') {
+                    p->shortest = at[0] == 's';
+                    twice = p->first != NULL;
+                    p->first = v;
+                    p->first_length = vlen;
+                } else {
+                    twice = p->outcomes != NULL;
+                    p->outcomes = v;
+                    p->outcomes_length = vlen;
+                }
+                ok = vlen > 0;
+                for (size_t i = 0; ok && i < vlen; i++) {
+                    char c = v[i];
+                    ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+                         (i && (c == '-' || (c >= '0' && c <= '9')));
+                }
             } else if (klen == 7 && memcmp(at, "observe", 7) == 0) {
                 twice = p->has_observe;
                 ok = p->has_observe = tc_observe_from_name(v, vlen, &p->observe);
@@ -386,7 +414,7 @@ done:
 /* The interpretation line: every choice the run made, including the ones
  * nobody named.  The region is a choice of every and unique, the schedule of
  * a run, and are printed where they are made. */
-static void print_interpretation(TcProgram *program, const TcInterpretation *how, FILE *out) {
+static void print_interpretation(TcProgram *program, const TcInterpretation *how, const char *head, FILE *out) {
     fprintf(out, "(interpretation (step %s) (ask %s) (space %s)",
             tc_step_name(how->step), tc_ask_name(how->ask), tc_store_name(how->store));
     if (how->step == TC_STEP_EVERY || how->step == TC_STEP_UNIQUE) {
@@ -403,6 +431,12 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
         fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
     if (how->internal != TC_INTERNAL_PRESENTATION)
         fprintf(out, " (internal %s)", tc_internal_name(how->internal));
+    if (how->first && !how->keep_outcomes) {
+        fputs(how->shortest ? " (shortest " : " (first ", out);
+        tc_print(tc_program_terms(program), how->first, out);
+        fputc(')', out);
+    }
+    if (head) fprintf(out, " (outcomes %s)", head);
     fprintf(out, " (budget %" PRIu64, how->budget);
     if (how->again) fprintf(out, " (again %" PRIu64 ")", how->again);
     fprintf(out, ") (backend %s))\n", tc_backend_name(how->backend));
@@ -456,10 +490,28 @@ static bool no_memory(FILE *err) {
     return false;
 }
 
-/* Runs one interpretation and prints it.  Returns false when memory ran out. */
+/* Project the printed report only. The search still computes every
+ * outcome. Retain the whole store for any matching occurrence, including
+ * open or ill-shaped answers and any atoms beside them. A label nested
+ * in a continuation is not a top-level answer. */
+static bool visible_outcome(const TcTerms *terms, const TcTerm *atoms, size_t count, const char *head) {
+    if (!head) return true;
+    size_t width = strlen(head);
+    for (size_t i = 0; i < count; ++i) {
+        TcTerm atom = atoms[i];
+        TcTerm tag = tc_length(terms, atom) ? tc_item(terms, atom, 0) : atom;
+        if (tc_kind(terms, tag) != TC_SYMBOL) continue;
+        size_t length;
+        const char *text = tc_bytes(terms, tag, &length);
+        if (length == width && memcmp(text, head, width) == 0) return true;
+    }
+    return false;
+}
+
+/* Runs one interpretation and prints it. Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation notation,
-                    FILE *out, FILE *err) {
-    print_interpretation(program, how, out);
+                    const char *head, FILE *out, FILE *err) {
+    print_interpretation(program, how, head, out);
     TcOutcomes *o = tc_explore(program, how);
     if (!o) return no_memory(err);
     if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
@@ -470,19 +522,25 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     bool printed = false;
     bool ranked = ok && how->observe == TC_OBSERVE_RUN &&
         how->shortcuts == TC_SHORTCUTS_TAKEN && rank_run_words(terms, o, notation, n, text, out, &printed);
+    size_t visible = ranked ? n : 0;
     for (size_t i = 0; ok && !ranked && i < n; i++) {
         size_t atoms;
         const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
-        ok = (text[i] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
+        if (visible_outcome(terms, atom, atoms, head))
+            ok = (text[visible++] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
     }
     if (ok) {
         if (how->observe == TC_OBSERVE_RUN || how->observe == TC_OBSERVE_FINAL) {   /* the run's states, in their order */
             if (!printed)
                 for (size_t i = 0; i < n; i++) fprintf(out, "(state%s)\n", text[i]);
         } else {
-            qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
-            for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
+            qsort(text, visible, sizeof *text, text_order);   /* an order of printing only */
+            for (size_t i = 0; i < visible; i++) fprintf(out, "(%s%s)\n", how->first && !how->keep_outcomes ? "selected" : "outcome", text[i]);
         }
+        if (tc_outcomes_steps(o)) {
+            if (how->replay_steps && tc_outcomes_steps(o) == how->replay_steps) fputs("(checked steps)\n", out);
+            else { tc_print(terms, tc_outcomes_steps(o), out); fputc('\n', out); }
+        } else if (tc_outcomes_invalid_steps(o)) fputs("(invalid steps)\n", out);
         for (size_t i = 0; i < tc_outcomes_ambiguous(o); i++) {
             size_t atoms, matches;
             const TcTerm *atom = tc_ambiguous_atoms(o, i, &atoms, &matches);
@@ -491,13 +549,15 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
             fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
             free(t);
         }
-        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s%s%s)\n",
+        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s%s%s",
                 tc_outcomes_states(o), tc_outcomes_work(o),
                 tc_outcomes_finished(o) ? "true" : "false",
                 tc_outcomes_cyclic(o) ? "true" : "false",
                 tc_outcomes_complete_memory(o) ? "" : " (memory exhausted)",
                 tc_outcomes_decider_failed(o) ? " (decider gave no verdict)" : "",
                 tc_outcomes_shortcuts_disagreed(o) ? " (shortcuts disagreed)" : "");
+        if (head) fprintf(out, " (other-outcomes %zu)", n - visible);
+        fputs(")\n", out);
     }
     for (size_t i = 0; text && i < n; i++) free(text[i]);
     free(text);
@@ -512,27 +572,31 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
  * nothing there, and run_one explores the interpretation on tcalc's own
  * store.  Returns false when memory ran out. */
 static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
-                         const TcInterpretation *how, TcNotation notation, FILE *out, FILE *err) {
+                         const TcInterpretation *how, TcNotation notation, const char *head, FILE *out, FILE *err) {
     TcalcReport r = {0};
     bool declined = false;
     if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
         if (explorer->report_free) explorer->report_free(explorer->env, &r);
-        return declined ? run_one(program, how, notation, out, err) : no_memory(err);
+        return declined ? run_one(program, how, notation, head, out, err) : no_memory(err);
     }
-    print_interpretation(program, how, out);
+    print_interpretation(program, how, head, out);
     const TcTerms *terms = r.terms ? r.terms : tc_program_terms(program);
     size_t n = r.outcomes;
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
+    size_t visible = 0;
     for (size_t i = 0; ok && i < n; i++)
-        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation,
-            tc_spell_get(terms, r.spellings, (uint32_t)i, 0, 0))) != NULL;
+        if (visible_outcome(terms, r.outcome[i], r.atom_count[i], head))
+            ok = (text[visible++] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation,
+                tc_spell_get(terms, r.spellings, (uint32_t)i, 0, 0))) != NULL;
     if (ok) {
-        qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
-        for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
-        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s)\n",
+        qsort(text, visible, sizeof *text, text_order);
+        for (size_t i = 0; i < visible; i++) fprintf(out, "(outcome%s)\n", text[i]);
+        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s",
                 r.states, r.work, r.finished ? "true" : "false", r.cyclic ? "true" : "false",
                 r.memory_ok ? "" : " (memory exhausted)");
+        if (head) fprintf(out, " (other-outcomes %zu)", n - visible);
+        fputs(")\n", out);
     }
     for (size_t i = 0; text && i < n; i++) free(text[i]);
     free(text);
@@ -582,13 +646,16 @@ typedef struct {
     TcProgram *program;
     TcDeclarations d;
     uint32_t *profile_region;
+    char *outcome_head;
     TcInterpretation how;
     TcConditions conditions;
     bool commands;
+    bool replay_commands;
     bool every_step;   /* no step named: every step, each in turn */
 } Run;
 
 static void run_close(Run *run) {
+    free(run->outcome_head);
     free(run->profile_region);
     free(run->d.region);
     tc_judgments_free(run->d.judgments);
@@ -599,7 +666,19 @@ static void run_close(Run *run) {
 /* Reads the program and settles its interpretation.  0, or the exit status of
  * a refusal (2) or of memory running out (1) with the reason written to err,
  * the run then closed already. */
-static int run_open(Run *run, const char *text, size_t length, const char *syntax,
+static int take_witness(Run *run, TcProgram *program, FILE *err) {
+    TcTerm path = program->atoms ? program->atom[program->atoms - 1] : 0;
+    if (!path || !tc_length(run->terms, path) || !tc_ground(run->terms, path) ||
+        tc_item(run->terms, path, 0) != tc_symbol(run->terms, "steps", 5)) {
+        fputs("error: expected a final (steps (index \"name\") ...) witness\n", err);
+        return 2;
+    }
+    run->how.replay_steps = path;
+    program->atoms--;
+    return 0;
+}
+
+static int read_run(bool outcomes, bool session, Run *run, const char *text, size_t length, const char *syntax,
                     const char *profile_text, FILE *err) {
     memset(run, 0, sizeof *run);
     if (syntax && !tc_notation_from_name(syntax, &run->notation)) {
@@ -649,6 +728,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
                   : d->has_schedule ? d->schedule : RUN_SCHEDULE_CANONICAL,
         .budget = profile.has_budget ? profile.budget : d->has_budget ? d->budget : TCALC_DEFAULT_BUDGET,
         .again = profile.has_again ? profile.again : d->again,
+        .shortest = profile.shortest,
         .region = region, .regions = regions,
         .internal = profile.internal,
         .presentations = d->presentations,
@@ -698,8 +778,69 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         }
         run->how.flat = tcalc_x86_decide;
     }
+    if (!status && profile.outcomes) {
+        if (!outcomes || d->goal.sort || d->proof_claim || run->commands || profile.first ||
+            run->how.observe != TC_OBSERVE_OUTCOMES) {
+            fputs("error: outcomes selects what to print in an outcomes search without first\n", err);
+            status = 2;
+        } else {
+            run->outcome_head = malloc(profile.outcomes_length + 1);
+            if (!run->outcome_head) {
+                fputs("error: out of memory\n", err);
+                status = 1;
+            } else {
+                memcpy(run->outcome_head, profile.outcomes, profile.outcomes_length);
+                run->outcome_head[profile.outcomes_length] = '\0';
+            }
+        }
+    }
+    if (!status && profile.first) {
+        if (!outcomes || d->goal.sort || d->proof_claim || run->commands ||
+            run->how.observe != TC_OBSERVE_OUTCOMES || profile.has_schedule || d->has_schedule) {
+            fputs("error: first or shortest selects a terminal state in an outcomes search\n", err);
+            status = 2;
+        } else if (!(run->how.first = tc_symbol(run->terms, profile.first, profile.first_length))) {
+            fputs("error: out of memory\n", err);
+            status = 1;
+        }
+    }
+    if (!status && profile.record_steps && profile.outcomes) {
+        run->how.first = tc_symbol(run->terms, profile.outcomes, profile.outcomes_length);
+        if (!run->how.first) {
+            fputs("error: out of memory\n", err);
+            status = 1;
+        }
+        run->how.keep_outcomes = run->how.shortest = true;
+    }
+    if (!status && (profile.record_steps || profile.replay_steps)) {
+        run->how.extend_steps = profile.extend_steps;
+        if (!run->how.first || run->every_step || run->how.step != TC_STEP_ONE ||
+            tc_program_has_contextual_actions(run->program)) {
+            fputs("error: a step witness needs a first observation of a step-one Transform program\n", err);
+            status = 2;
+        } else if (profile.record_steps) run->how.record_steps = true;
+        else {
+            /* A citation distinguishes declarations even when their
+             * bodies agree up to alpha. Keep them separate before
+             * planning. Their common successor still has one index. */
+            for (size_t i = 0; i < run->program->rules; ++i)
+                run->program->rule[i].same = (uint32_t)i;
+            if (session) run->replay_commands = true;
+            else status = take_witness(run, run->program, err);
+        }
+    }
     if (status) run_close(run);
     return status;
+}
+
+static int run_open_for(bool outcomes, Run *run, const char *text, size_t length, const char *syntax,
+                        const char *profile_text, FILE *err) {
+    return read_run(outcomes, false, run, text, length, syntax, profile_text, err);
+}
+
+static int run_open(Run *run, const char *text, size_t length, const char *syntax,
+                    const char *profile_text, FILE *err) {
+    return run_open_for(false, run, text, length, syntax, profile_text, err);
 }
 
 /* Does `action` under the step named, or under every step in turn.  1 when an
@@ -715,7 +856,7 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
 }
 
 static bool outcomes_action(Run *run, void *err, FILE *out) {
-    return run_one(run->program, &run->how, run->notation, out, err);
+    return run_one(run->program, &run->how, run->notation, run->outcome_head, out, err);
 }
 
 static ProgramView proof_program(Run *run) {
@@ -737,10 +878,6 @@ static ProgramView proof_program(Run *run) {
 }
 
 static int prove_goal(Run *run, FILE *out, FILE *err) {
-    if (tc_program_has_normals(run->program)) {
-        fputs("error: proof goals are not supported when normalization laws are active\n", err);
-        return 2;
-    }
     uint64_t remaining = run->how.budget;
     TcGoal goal = run->d.goal;
     bool listing = tc_goal_listing(goal);
@@ -750,7 +887,10 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     size_t count;
     const TcTerm *atoms = tc_program_atoms(run->program, &count);
     TcReflection reflection = {0};
-    TcDecision status = tc_reflection_question(&reflection, run->terms, &program, atoms, count, &run->how, &remaining);
+    /* Construction can erase a conversion step. A proof request remains
+     * undecided unless the derivation can account for that step too. */
+    TcDecision status = tc_program_has_normals(run->program) ? TC_DECIDED_INTERRUPTED :
+        tc_reflection_question(&reflection, run->terms, &program, atoms, count, &run->how, &remaining);
     if (status == TC_DECIDED_ADMITTED && run->d.proof_claim) {
         TcTerm reading;
         status = tc_check_proof_claim(run->terms, &program, &run->how, run->d.proof_claim,
@@ -795,6 +935,7 @@ typedef struct {
     Run run;
     atomic_size_t readers;
     TcProofCursor *cursor;
+    TcSelection *selection;
 } ProofSource;
 
 struct TcalcProofStream {
@@ -816,6 +957,10 @@ void tcalc_stream_close(TcalcProofStream *reader) {
     release_point(reader->point);
     free(reader);
     if (atomic_fetch_sub(&source->readers, 1) == 1) {
+        if (source->selection) {
+            tc_selection_release(source->selection);
+            free(source->selection);
+        }
         tc_proof_cursor_free(source->cursor);
         run_close(&source->run);
         free(source);
@@ -853,10 +998,26 @@ TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t bu
     atomic_init(&point->refs, 1);
     atomic_init(&source->readers, 1);
     TcGoal goal = run->d.goal;
+    if (!goal.sort && !run->d.proof_claim && !run->commands && !run->every_step &&
+        run->how.step == TC_STEP_ONE && run->how.observe == TC_OBSERVE_OUTCOMES &&
+        !tc_program_has_contextual_actions(run->program)) {
+        run->how.first = tc_symbol(run->terms, "answer", 6);
+        run->how.shortest = true;
+        run->how.record_steps = true;
+        run->how.budget = budget;
+        source->selection = tc_selection_open(run->program, &run->how);
+        if (!source->selection) {
+            tcalc_stream_close(reader);
+            *status = 1;
+            return NULL;
+        }
+        point->view = (TcalcStreamView){.state = TC_STREAM_ACTIVE, .remaining = budget};
+        return reader;
+    }
     if (!goal.sort || goal.witness || goal.readback || run->d.proof_claim ||
         run->d.proof_assumptions || (!goal.target && !tc_goal_listing(goal)) ||
         !tc_ground(run->terms, goal.source) || (goal.target && !tc_ground(run->terms, goal.target))) {
-        fputs("expected closed contextual proof discovery", err);
+        fputs("expected a step-one program or a closed proof question", err);
         tcalc_stream_close(reader);
         *status = 2;
         return NULL;
@@ -901,7 +1062,13 @@ bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim) {
         if (!next) return false;
         atomic_init(&next->refs, 1);
         next->view = here->view;
-        TcProofAnswer answer = tc_proof_cursor_next(source->cursor, TC_PROOF_WHEN_NEEDED, &next->view.remaining);
+        TcProofAnswer answer = {0};
+        if (source->selection) {
+            answer.status = tc_selection_next(source->selection, &next->view.remaining, &answer.claim);
+            answer.more = !answer.claim;
+        } else {
+            answer = tc_proof_cursor_next(source->cursor, TC_PROOF_WHEN_NEEDED, &next->view.remaining);
+        }
         ++next->view.advances;
         next->view.spent += here->view.remaining - next->view.remaining;
         next->view.state = stream_state(answer.status);
@@ -933,7 +1100,7 @@ bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out)
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile_text,
                    FILE *out, FILE *err) {
     Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, err);
+    int status = run_open_for(true, &run, text, length, syntax, profile_text, err);
     if (status) return status;
     status = (run.d.goal.sort || run.d.proof_claim) ? prove_goal(&run, out, err) :
              run.commands ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
@@ -1179,7 +1346,7 @@ int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, 
     if (threads < 2u) return tcalc_run_text(text, length, syntax, profile_text, out, err);
     if (threads > 64u) threads = 64u;
     Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, err);
+    int status = run_open_for(true, &run, text, length, syntax, profile_text, err);
     if (status) return status;
     if (run.d.goal.sort || run.d.proof_claim) {
         status = prove_goal(&run, out, err);
@@ -1261,6 +1428,7 @@ int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, 
 struct TcalcSession {
     Run run;
     TcJudgmentSession *judgments;
+    TcJudgmentSession *tables;
 };
 
 /* So many bytes of terms are worth it that a session drops those that it does not need any more. Tests set another number:
@@ -1278,12 +1446,17 @@ TcalcSession *tcalc_session_open(const char *text, size_t length, const char *pr
         return NULL;
     }
     Run *run = &session->run;
-    if ((*status = run_open(run, text, length, "tcalc", profile, err))) {
+    if ((*status = read_run(true, true, run, text, length, "tcalc", profile, err))) {
         free(session);
         return NULL;
     }
-    if (!run->d.judgments || run->commands || run->d.goal.sort || run->d.proof_claim) {
-        fputs("error: a session is opened on a program with judgments and without questions\n", err);
+    if (!run->d.judgments && !run->d.goal.sort && !run->d.proof_claim &&
+        !tc_program_has_contextual_actions(run->program)) {
+        size_t words;
+        if (tc_program_plans(run->program, &words)) return session;
+        *status = 1;
+    } else if (!run->d.judgments || run->commands || run->d.goal.sort || run->d.proof_claim) {
+        fputs("error: open a session on a program without embedded questions\n", err);
         *status = 2;
     } else session->judgments = tc_judgment_session_open(run->d.judgments, run->program, &run->how, NULL, out, err, status);
     if (session->judgments && !run->terms->failed) {
@@ -1299,8 +1472,43 @@ TcalcSession *tcalc_session_open(const char *text, size_t length, const char *pr
 }
 
 TcJudgmentSession *tcalc_session_judgments(TcalcSession *session) { return session->judgments; }
+TcJudgmentSession *tcalc_session_tables(TcalcSession *session) { return session->tables; }
+
+TcalcSession *tcalc_session_open_typed(const char *text, size_t length, const char *signature, size_t size,
+                                       const char *profile, FILE *err, int *status) {
+    *status = 1;
+    TcalcSession *session = calloc(1, sizeof *session);
+    if (!session) return NULL;
+    Run *run = &session->run;
+    if ((*status = read_run(true, true, run, text, length, "tcalc", profile, err))) {
+        free(session);
+        return NULL;
+    }
+    TcSyntaxError error = {0};
+    *status = 2;
+    if (run->d.judgments || run->d.goal.sort || run->d.proof_claim || tc_program_has_contextual_actions(run->program) ||
+        run->program->atoms || run->program->halts || run->how.step != TC_STEP_ONE || run->every_step ||
+        run->how.observe != TC_OBSERVE_OUTCOMES || run->outcome_head || run->how.first ||
+        run->how.record_steps || run->replay_commands) {
+        fputs("error: a typed session needs a one-step Transform program with no initial atoms\n", err);
+    } else {
+        session->tables = tc_transform_tables(run->program, &run->how, signature, size, &error);
+        if (session->tables) {
+            tc_session_drops_terms(session->tables, session_room());
+            *status = 0;
+            return session;
+        }
+        if (error.line) fprintf(err, "error: signature %zu:%zu: %s\n", error.line, error.column, error.message);
+        else { *status = 1; fputs("error: out of memory\n", err); }
+    }
+    tcalc_session_close(session);
+    return NULL;
+}
+
+static int explore_command(Run *run, const char *text, size_t length, FILE *out, FILE *err);
 
 int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err) {
+    if (!session->judgments) return explore_command(&session->run, text, length, out, err);
     TcSyntaxError e;
     int status = tc_session_command(session->judgments, (TcText){text, length}, out, err, &e);
     if (e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
@@ -1312,8 +1520,8 @@ void tcalc_session_close(TcalcSession *session) {
     if (!session) return;
     const TcTerms *terms = session->run.terms;
     if (getenv("CETTA_TCALC_POOL_STATS")) {
-        TcRegionStats rs;
-        tc_session_region_stats(session->judgments, &rs);
+        TcRegionStats rs = {0};
+        if (session->judgments) tc_session_region_stats(session->judgments, &rs);
         if (rs.calls)
             fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64
                     " region_calls=%zu region_resets=%zu region_nodes_dropped=%" PRIu64
@@ -1325,6 +1533,7 @@ void tcalc_session_close(TcalcSession *session) {
                     tc_terms_size(terms), tc_terms_collections(terms));
     }
     tc_judgment_session_close(session->judgments);
+    tc_transform_tables_free(session->tables);
     run_close(&session->run);
     free(session);
 }
@@ -1349,7 +1558,7 @@ int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
                         const TcalcExplorer *explorer, FILE *out, FILE *err) {
     if (!explorer) return tcalc_run_text(text, length, syntax, profile_text, out, err);
     Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, err);
+    int status = run_open_for(true, &run, text, length, syntax, profile_text, err);
     if (status) return status;
     if (run.d.goal.sort || run.d.proof_claim) {
         status = prove_goal(&run, out, err);
@@ -1363,7 +1572,7 @@ int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
         run_close(&run);
         return status;
     }
-    if (tc_dynamic_program(run.program, run.program->atom, run.program->atoms) ||
+    if (run.how.first || tc_dynamic_program(run.program, run.program->atom, run.program->atoms) ||
         (explorer->single_policy && run.every_step) ||
         (explorer->automatic && (!tc_program_has_binding(run.program) || run.every_step ||
                                  !explorer->runs(explorer->env, run.program, &run.how)))) {
@@ -1376,8 +1585,8 @@ int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
     for (int s = first; s <= last && !status; s++) {
         run.how.step = (TcStep)s;
         bool done = explorer->runs(explorer->env, run.program, &run.how)
-            ? run_one_with(explorer, run.program, &run.how, run.notation, out, err)
-            : run_one(run.program, &run.how, run.notation, out, err);
+            ? run_one_with(explorer, run.program, &run.how, run.notation, run.outcome_head, out, err)
+            : run_one(run.program, &run.how, run.notation, run.outcome_head, out, err);
         status = done ? 0 : 1;
     }
     run_close(&run);
@@ -1387,10 +1596,11 @@ int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
 /* ---- One step, and a query, from MeTTa (native/tcalc/tcalc_cetta_module.c) -- */
 
 /* Atoms read as a state: a text of atoms alone, into the run's terms. */
-static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *err, int *status) {
+static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *err, int *status, TcTerm *project) {
     TcDeclarations d;
     TcSyntaxError e;
-    TcProgram *state = tc_read_program(run->terms, text, length, &d, &e);
+    TcProgram *state = project ? tc_read_session_state(run->terms, text, length, &d, &e, project)
+                               : tc_read_program(run->terms, text, length, &d, &e);
     if (!state) {
         if (e.line) fprintf(err, "error: the state, %zu:%zu: %s\n", e.line, e.column, e.message);
         else fprintf(err, "error: out of memory\n");
@@ -1414,7 +1624,7 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
 
 static bool step_action(Run *run, void *env, FILE *out) {
     const TcProgram *state = env;
-    print_interpretation(run->program, &run->how, out);
+    print_interpretation(run->program, &run->how, NULL, out);
     TcOutcomes *o = tc_successors_of(run->program, &run->how, state);
     if (!o) return false;
     bool ok = true;
@@ -1450,7 +1660,7 @@ static int step_state(Run *run, const char *state, size_t length, FILE *out, FIL
         return 2;
     }
     int status;
-    TcProgram *atoms = read_state(run, state, length, err, &status);
+    TcProgram *atoms = read_state(run, state, length, err, &status, NULL);
     if (atoms) {
         status = each_step(run, step_action, atoms, out);
         tc_program_free(atoms);
@@ -1487,6 +1697,85 @@ static bool no_step_roots(TcRetainer *r, const void *context) {
     (void)r;
     (void)context;
     return true;
+}
+
+/* A projection retains the boundary between outcomes, including an
+ * empty row. It does not stop evaluation at the first matching atom. */
+static bool project_action(Run *run, void *env, FILE *out) {
+    TcTerm head = *(const TcTerm *)env;
+    const TcTerms *terms = run->terms;
+    print_interpretation(run->program, &run->how, NULL, out);
+    TcOutcomes *o = tc_explore(run->program, &run->how);
+    if (!o) return false;
+    bool ok = tc_outcomes_complete_memory(o);
+    bool finished = tc_outcomes_finished(o) && !tc_outcomes_ambiguous(o) &&
+                    !tc_outcomes_decider_failed(o) && !tc_outcomes_shortcuts_disagreed(o);
+    for (size_t i = 0; ok && i < tc_outcomes_count(o); ++i) {
+        size_t count = 0, selected = 0;
+        const TcTerm *atoms = tc_outcome_atoms(o, i, &count);
+        TcTerm *row = calloc(count ? count : 1, sizeof *row);
+        if (!row) { ok = false; break; }
+        for (size_t k = 0; k < count; ++k) {
+            TcTerm tag = tc_length(terms, atoms[k]) ? tc_item(terms, atoms[k], 0) : atoms[k];
+            if (tag == head) row[selected++] = atoms[k];
+        }
+        char *text = atoms_text(terms, row, selected, run->notation, tc_listed_spellings(terms, o, i, false));
+        free(row);
+        if (!text) { ok = false; break; }
+        fprintf(out, "(projection%s)\n", text);
+        free(text);
+    }
+    if (ok) fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s))\n",
+                    tc_outcomes_states(o), tc_outcomes_work(o), finished ? "true" : "false",
+                    tc_outcomes_cyclic(o) ? "true" : "false");
+    shortcuts_counted(o);
+    tc_outcomes_free(o);
+    return ok;
+}
+
+/* Add a command to the initial space for this exploration alone. The
+ * program owns the clauses and compiled plans across calls. No result or
+ * local binding survives serialization, including the labels of binders. */
+static int explore_command(Run *run, const char *text, size_t length, FILE *out, FILE *err) {
+    TcProgram *base = run->program;
+    TcTerms *terms = run->terms;
+    size_t initial = base->atoms, labels = terms->labels_len;
+    TcSpelling spellings = base->spellings;
+    bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
+    TcTermsMark mark = tc_terms_mark(terms);
+    int status;
+    TcTerm project = 0;
+    TcProgram *state = read_state(run, text, length, err, &status, &project);
+    if (state) {
+        if (project && (run->how.observe != TC_OBSERVE_OUTCOMES || run->outcome_head ||
+                        run->how.first || run->replay_commands || run->how.record_steps)) {
+            fputs("error: a projection needs an unfiltered outcomes session\n", err);
+            status = 2;
+        }
+        if (!status && run->replay_commands) status = take_witness(run, state, err);
+        for (size_t i = 0; !status && i < state->atoms; ++i) {
+            TcTerm atom = state->atom[i];
+            TcSpelling spelling = tc_spell_get(terms, state->spellings, atom, 0, tc_spelling(terms, atom));
+            if (!tc_add_occurrence(base, atom, spelling)) { status = 1; break; }
+        }
+        if (!status) status = project ? each_step(run, project_action, &project, out)
+                                      : each_step(run, outcomes_action, err, out);
+        run->how.replay_steps = 0;
+        base->atoms = initial;
+        base->spellings = spellings;
+        tc_program_free(state);
+    }
+    if (!terms->failed && !terms->digits && !mark.recycled &&
+        tc_terms_collect_new(terms, &mark, no_step_roots, NULL)) {
+        for (size_t i = 1; i < mark.nodes && i < terms->spelling_cap; ++i)
+            if (terms->spelling[i] >= labels) terms->spelling[i] = 0;
+        tc_formation_clear(terms);
+        terms->labels_len = labels;
+        terms->has_binding = binding;
+        terms->inverse_patterns = inverse;
+        terms->clause_patterns = clauses;
+    }
+    return status;
 }
 
 int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
@@ -1547,7 +1836,7 @@ int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length
  * the outcomes are and each atom's step was decided. */
 static bool query_action(Run *run, void *env, FILE *out) {
     TcProgram *reader = env;
-    print_interpretation(run->program, &run->how, out);
+    print_interpretation(run->program, &run->how, NULL, out);
     TcOutcomes *o = tc_explore(run->program, &run->how);
     if (!o) return false;
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,

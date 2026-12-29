@@ -238,22 +238,30 @@ Module PeTTa {
         |- undecided(W, b to as gives c. p);
       PendingHere . | not built(k) |- pendingView(k :: ks);
       PendingLater . | pendingView(ks) |- pendingView(k :: ks);
+      -- A rewrite or type already in the world helps decide a written
+      -- call. Delaying it as a new declaration would turn a known partial
+      -- application into a call through a value, changing its error scope.
+      -- Look in the code for later writes, including removal by pattern.
       WritesSelf . | holdsSelf(m, b) |- writes((W, m in &self), b);
       WritesQuery . | holdsCode(m, b) |- writes((W, m in &query), b);
       WritesBefore . | writes(W, b) |- writes((W, m in s), b);
       HoldsSelfAny . | fresh x:Atom in { holdsSelf(?E[x], b) } |- holdsSelf(all x. ?E[x], b);
-      HoldsSelfRewrite . |- holdsSelf(<= :: (b :: as) :: rhs :: ()>, b);
       HoldsSelfBody . | writesCode(rhs, b) |- holdsSelf(<= :: lhs :: rhs :: ()>, b);
-      HoldsSelfType . |- holdsSelf(<: :: b :: ts>, b);
       HoldsSelfData . | [Atom] a /= =, [Atom] a /= :, names(a :: as, b) |- holdsSelf(<a :: as>, b);
       HoldsCodeAny . | fresh x:Atom in { holdsCode(?E[x], b) } |- holdsCode(all x. ?E[x], b);
       HoldsCodeOne . | writesCode(a, b) |- holdsCode(<a>, b);
       WritesAdd . | names(e, b) |- writesCode(add-atom :: s :: e :: (), b);
+      WritesRemove . | names(e, b) |- writesCode(remove-atom :: s :: e :: (), b);
+      AddsOpen . | open(e) |- writesCode(add-atom :: s :: e :: (), b);
+      RemovesOpen . | open(e) |- writesCode(remove-atom :: s :: e :: (), b);
       WritesQuote . | names(e, b) |- writesCode(quote :: e :: (), b);
       WritesCodeFirst . | writesCode(a, b) |- writesCode(a :: as, b);
       WritesCodeRest . | writesCode(as, b) |- writesCode(a :: as, b);
       NamesRewrite . |- names(= :: (b :: as) :: bs, b);
+      NamesOpenRewrite . | open(a) |- names(= :: a :: bs, b);
+      NamesOpenHead . | open(a) |- names(= :: (a :: as) :: bs, b);
       NamesType . |- names(: :: b :: bs, b);
+      NamesOpenType . | open(a) |- names(: :: a :: bs, b);
       NamesFirst . | names(a, b) |- names(a :: as, b);
       NamesRest . | names(as, b) |- names(a :: as, b);
 

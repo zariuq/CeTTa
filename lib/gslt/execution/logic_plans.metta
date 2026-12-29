@@ -3,12 +3,16 @@
 ; Arms: (guarded NAME (obs-logic PATH THEORY LIB DECL GOALS) PLAN ANSWER)
 ;       (otherwise NAME PLAN ANSWER)  ; optional final arm
 (: tcalc:logic-resolve (-> Symbol Atom %Undefined%))
+(: execution:logic-resolve (-> Symbol Atom %Undefined%))
 (= (tcalc:logic-resolve $policy $arms)
+   (gslt:reply-or-hold (execution:logic-resolve $policy $arms)
+     tcalc:logic-resolve ($policy $arms)))
+(= (execution:logic-resolve $policy $arms)
    (if (or (== $policy speculative-commit) (== $policy immediate-once))
        (if (logic:valid-arms $arms)
            (logic:walk-arms $policy $arms)
-           (logic:refused "malformed logic-resolve arms" $arms))
-       (logic:refused "logic-resolve policy must be speculative-commit or immediate-once" $policy)))
+           (tcalc:logic-invalid "malformed logic-resolve arms" $arms))
+       (tcalc:logic-invalid "logic-resolve policy must be speculative-commit or immediate-once" $policy)))
 
 (= (logic:valid-arms $arms)
    (if (== (get-metatype $arms) Expression)
@@ -27,8 +31,8 @@
 (= (logic:eval-guard $g)
    (case $g
      (((obs-logic $path $theory $lib $decl $goals)
-       (tcalc:logic-query $path $theory $lib $decl $goals))
-      ($other (logic:refused "unknown logic guard form" $g)))))
+       (execution:logic-query $path $theory $lib $decl $goals))
+      ($other (tcalc:logic-invalid "unknown logic guard form" $g)))))
 
 (= (logic:walk-arms $policy $arms)
    (if (== $arms ()) (dispatch-exhausted none)
@@ -40,7 +44,7 @@
                 ((logic-no) (logic:walk-arms $policy $rest))
                 ((logic-floundered $rem) (dispatch-pending $name floundered))
                 ((logic-unknown $r) (dispatch-pending $name unknown))
-                ($refused $refused))))
+                ($otherResult $otherResult))))
             ((otherwise $name $plan $answer)
              (logic:try-plan $policy $name $plan $answer () ())))))))
 

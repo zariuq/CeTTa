@@ -73,7 +73,66 @@ static void terminal(const char *text, uint64_t budget, TcalcStreamState want, u
     tcalc_stream_close(p);
 }
 
+/* An infinite left branch must not starve a shorter answer. A copy at
+ * the fork sees the same suffix, without charging the prefix again. */
+static const char transform[] =
+    "(step one) (native-binder lam) (job (v. v)) "
+    "(transform grow (take (job $x)) (make (job (next $x)))) "
+    "(transform choose (take (job $x)) (make (resume $x))) "
+    "(transform done (take (resume (w. w))) (make (answer yes)))";
+
+static void transform_frontier(void) {
+    const uint64_t limit = 100000;
+    TcalcProofStream *reader = start(transform, limit);
+    TcTerm claim;
+    assert(tcalc_stream_next(reader, &claim) && !claim);
+    TcalcStreamView split = tcalc_stream_view(reader);
+    assert(split.advances == 1 && split.spent && split.spent + split.remaining == limit);
+    TcalcProofStream *other = tcalc_stream_copy(reader);
+    assert(other);
+    TcalcStreamView end = split;
+    while (end.state == TC_STREAM_ACTIVE) {
+        assert(end.advances < 100);
+        assert(tcalc_stream_next(reader, &claim));
+        end = tcalc_stream_view(reader);
+    }
+    assert(end.state == TC_STREAM_DONE && claim && end.claims == 1 && end.spent > split.spent);
+    assert(end.spent + end.remaining == limit);
+    same(tcalc_stream_view(other), split);
+    FILE *word = tmpfile(), *direct = tmpfile(), *err = tmpfile();
+    assert(word && direct && err && tcalc_stream_write(reader, claim, word));
+    tcalc_stream_close(reader);
+    TcTerm from_copy = 0;
+    for (uint64_t i = split.advances; i < end.advances; ++i) {
+        assert(!from_copy && tcalc_stream_next(other, &from_copy));
+    }
+    same(tcalc_stream_view(other), end);
+    assert(from_copy == claim);
+    tcalc_stream_close(other);
+    assert(!tcalc_run_text(transform, strlen(transform), "tcalc",
+                           "shortest=answer,record=steps,budget=100000", direct, err));
+    rewind(word); rewind(direct);
+    char path[512], line[1024], spent[64];
+    assert(fgets(path, sizeof path, word) && strstr(path, "\"choose\"") && strstr(path, "\"done\""));
+    assert(!strstr(path, "\"grow\""));
+    bool steps = false, work = false;
+    snprintf(spent, sizeof spent, "(work %llu)", (unsigned long long)end.spent);
+    while (fgets(line, sizeof line, direct)) {
+        if (!strcmp(line, path)) steps = true;
+        if (strstr(line, spent)) work = true;
+    }
+    assert(steps && work && !ftell(err));
+    fclose(word); fclose(direct); fclose(err);
+    terminal(transform, end.spent - 1, TC_STREAM_INCOMPLETE, 0);
+    terminal(transform, end.spent, TC_STREAM_DONE, 1);
+    terminal("(step one) (blocked) (transform cycle (take (blocked)) (make (blocked)))",
+             limit, TC_STREAM_DONE, 0);
+    terminal("(step one) (answer $x)", limit, TC_STREAM_INCOMPLETE, 0);
+    terminal("(step one) (answer x) (extra)", limit, TC_STREAM_DONE, 0);
+}
+
 int main(void) {
+    transform_frontier();
     shared();
     terminal("(step one) (result-sort A T) (prove T (A) ~>* (A))", 100, TC_STREAM_DONE, 1);
     terminal("(step one) (result-sort A T) (prove T (A) ~> (A))", 100, TC_STREAM_DONE, 0);

@@ -44,7 +44,7 @@
 !(answers "a checked type mismatch ends a proof" (candidate-mismatch Actual) Refuted)
 !(refused "the actual and declared types were interchanged" (candidate-mismatch Stale))
 !(refused "the source cannot assert Refuted" (candidate-mismatch Refuted))
-!(refused "the source cannot assert a refusal" (candidate-mismatch (Refused 1 End)))
+!(refused "the source cannot assert a refusal" (candidate-mismatch (Invalid 1 End)))
 ; Control-character escaping keeps every printed verdict on one line across C0, DEL/C1, and LS/PS.
 !(answers "NUL is escaped" (collapse (check:safe (str:from-codepoints (0)))) "\\u0000")
 !(answers "unit separator 31 is escaped" (collapse (check:safe (str:from-codepoints (31)))) "\\u001f")
@@ -70,7 +70,7 @@
 !(answers "propext with trailing ZWSP is visible"
   (collapse (check:safe (str:concat "propext" (str:from-codepoints (8203))))) "propext\\u200b")
 !(answers "high hex digit nibble is preserved" (collapse (check:safe (str:from-codepoints (10)))) "\\u000a")
-!(answers "InvalidUtf8 marker collapses cleanly" (collapse (check:safe (Refused 0 (InvalidUtf8 2)))) (Refused 0 InvalidUtf8))
+!(answers "InvalidUtf8 marker collapses cleanly" (collapse (check:safe (Invalid 0 (InvalidUtf8 2)))) (Invalid 0 InvalidUtf8))
 !(answers "axiom name with newline stays one line"
   (collapse (check:safe (Verified 2 (Assuming (((str:concat "absurd" (str:concat (str:from-codepoints (10)) "(Verified 8)"))))))))
   (Verified 2 (Assuming (("absurd\\u000a(Verified 8)")))))

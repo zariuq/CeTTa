@@ -39,7 +39,7 @@
                    (family:expand-reach (LCons $to $visited) $rest $library True)))
               ($bad $bad)))
            (family:expand-reach $visited $rest $library $added)))
-      ($other (gslt:refused "expected a generating arrow" $other)))))
+      ($other (gslt:invalid "expected a generating arrow" $other)))))
 
 (= (family:reach-closure $visited $arrows $library)
    (case (family:expand-reach $visited $arrows $library False)
@@ -132,9 +132,9 @@
        (if (family:stable $authority $proof)
            (Ok $receipt)
            (if (== $authority paths-only)
-               (gslt:refused "the family cannot certify this modal observation" $point)
+               (gslt:invalid "the family cannot certify this modal observation" $point)
                (TransportPending modal-support $point))))
-      ((CheckedModal $_3 $_4 $_5 $_6) (gslt:refused "the modal answer has the opposite sign" $sign))
+      ((CheckedModal $_3 $_4 $_5 $_6) (gslt:invalid "the modal answer has the opposite sign" $sign))
       ($bad $bad))))
 
 (= (family:arrive $basis $frames $sign $stage $path $subject $code $tip $library $profile $how)
@@ -149,7 +149,7 @@
                (Access $frames $program $profile) (point $s $x) $formula $header $sign $how)))
           ((Pair (Ok $_) $bad) $bad)
           ((Pair $bad $_2) $bad))))
-      ((Ok $_3 $_4) (gslt:refused "the modal route missed the named receiving stage" $tip))
+      ((Ok $_3 $_4) (gslt:invalid "the modal route missed the named receiving stage" $tip))
       ($bad $bad))))
 
 (: family:modal (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
@@ -179,7 +179,7 @@
            (let (Ok $_5 $reading) (gslt:stage-work $used)
              (family:modal (Basis $known $map $reading (gslt:stage-allowance $n $reading))
                 $question $probe $library $profile (replay $proof)))
-           (gslt:refused "expected closed modal evidence" $question)))
+           (gslt:invalid "expected closed modal evidence" $question)))
       ($other (view:replay $question $probe $proof $library (ReadingAt $n $profile))))))
 
 (= (family:push $source $hops (modal $sign (question $frames (at $source $s $x) $_ $code) $proof)

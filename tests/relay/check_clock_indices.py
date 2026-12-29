@@ -1,9 +1,7 @@
 """Function-valued and proof-dependent indices of a generated operation."""
 import argparse
 import collections
-import json
 from pathlib import Path
-import re
 
 from check_principles import exact
 from transport_support import ROOT, S, check, measure_cmd, parse_row, run
@@ -102,21 +100,38 @@ def wide(width):
 
 
 PROFILE = """
+!(import! &self article)
 !(let* (($path (interface:layer &m &call (Using ()) 4000000)))
    (case $path
      (((Layer $sig $t $T $out (Using $names $rows $proof))
-       (Profile $T $out (- (size-atom $proof) 2) (- (size-atom (index-atom $proof 1)) 1)
+       (Profile $T $out (article:size $proof) (str:byte-length (index-atom $proof 1))
           (== $path (interface:replay-layer &m &call $path 4000000))))
       ($bad $bad))))
 """
 
 
 def profile(binary, bench):
-    image, = run(binary, "!(import! &self theory)\n!(theory:text ScopedEquations)")
-    program, = json.loads(image)
-    names = re.findall(r"(?m)^\(infer\s+([A-Za-z0-9_:-]+)", program)
+    raw, = run(binary, "!(import! &self theory)\n!(theory:proof-layout ScopedEquations)")
+    _, _, layout = parse_row(raw)
+    sites = {op: (len(data), len(children)) for op, data, children in layout}
+
+    def walk(term):
+        if isinstance(term, S):
+            yield "assumption"
+            return
+        op, *fields = term
+        if isinstance(op, S):
+            check(len(fields) == 1 and op.text.endswith("."), op)
+            yield from walk(fields[0])
+            return
+        skip, count = sites[op]
+        check(skip + count == len(fields), op)
+        for child in fields[skip:]:
+            yield from walk(child)
+        yield op.text.removeprefix("proof:")
+
     if bench:
-        print("indices inferences+assumptions terms instructions peak_KiB seconds")
+        print("indices inferences+assumptions wire_bytes instructions peak_KiB seconds")
     for n in ((1, 6, 12, 24) if bench else (1, 3, 8)):
         setup = wide(n)
         row, = run(binary, setup + PROFILE)
@@ -124,11 +139,14 @@ def profile(binary, bench):
         check(tag == S("Profile") and ty == S("Nat") and step == parse_row(f"[{EXPECTED}]")
               and ok == S("True"), row)
         raw, = run(binary, setup + """
-!(let (Layer $k $call $T $out (Using $names $rows $proof)) (interface:layer &m &call (Using ()) 4000000) $proof)
+!(import! &self theory)
+!(let (Layer $k $call $T $out (Using $names $rows $proof)) (interface:layer &m &call (Using ()) 4000000)
+    (Inspect (index-atom $proof 1) (theory:open-proof $proof)))
 """)
-        _, dictionary, *steps = parse_row(raw)
-        check(count == len(steps) and cells == len(dictionary)-1, (n, count, cells))
-        uses = collections.Counter(names[s[2]] for s in steps if s[0] == S("inference"))
+        _, wire, (_, owner, (_, proof), _) = parse_row(raw)
+        uses = collections.Counter(walk(proof))
+        check(count == sum(uses.values()) and cells == len(wire.text)
+              and owner == S("ScopedEquationsProofs"), (n, count, cells, uses))
         check(uses["IndexHead"] == 1 and uses["IndexNext"] == n and uses["TypedIndex"] == 1,
               (n, uses))
         check(uses["TargetSpine"] and not uses["ComputeOperator"], (n, uses))

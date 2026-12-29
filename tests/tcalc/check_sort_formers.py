@@ -101,7 +101,7 @@ def check_formers(binary, work, driver, replay):
     a, b, bad = evaluate("former-actions", *(
         f'(am:status steps "Source" "Target" {action})' for action in (implicit, explicit, conflict)))
     assert a == b == "(checked steps)", (a, b)
-    assert bad == '(gslt:refused "a sort constructor image must agree with the sort map" "Nat")', bad
+    assert bad == '(gslt:invalid "a sort constructor image must agree with the sort map" "Nat")', bad
     claim = '(any ("Nat") ("Put" ("Nat") ("Zero")))'
     expected = '(Ok (any (arguments ("Num") ("Put" ("Num") ("O"))) arguments))'
     for i, action in enumerate((implicit, explicit)):

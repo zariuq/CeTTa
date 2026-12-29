@@ -168,8 +168,8 @@
 ; A plan carries only node constructors and commands. The receiving guest owns
 ; every typing decision, signature extension, and new proof occurrence.
 (= (dk:run $s (dk:val $v)) $v)
-(= (dk:run $s (dk:invalid $why)) (tcalc:refused $why))
-(= (dk:run $s (dk:unsupported $why)) (tcalc:incomplete $why))
+(= (dk:run $s (dk:invalid $why)) (tcalc:invalid $why))
+(= (dk:run $s (dk:pending $why)) (tcalc:incomplete $why))
 (= (dk:run $s (dk:op $action $code $plans))
    (case (dk:operands $s $plans)
      (((dk:ready $args) (dk:issue $s $action $code $args))
@@ -178,7 +178,7 @@
    (if (== $plans ()) (dk:ready ())
      (let* ((($h $t) (decons-atom $plans)) ($v (dk:run $s $h)))
        (case $v
-         (((tcalc:refused $why) $v) ((tcalc:incomplete $why) $v) ((tcalc:unavailable $why) $v)
+         (((tcalc:invalid $why) $v) ((tcalc:incomplete $why) $v) ((tcalc:interrupted $why) $v)
           ($arg (case (dk:operands $s $t)
                   (((dk:ready $rest) (dk:ready (cons-atom $arg $rest))) ($stop $stop)))))))))
 (= (dk:issue $s build $op $args) (tcalc:node $s $op $args))
@@ -221,7 +221,7 @@
       ((DkArrow $dom $body) (dk:binder "PI" dk:anonymous $dom $body $scope))
       ((DkLet $name $dom $rhs $body)
        (dk:op build AP ((dk:binder LAM (dk:id $name) $dom $body $scope) (dk:term $rhs $scope))))
-      ($other (dk:unsupported "Dedukti term form")))))
+      ($other (dk:pending "Dedukti term form")))))
 (= (dk:application $f $args $scope)
    (if (== $args ()) $f
      (let ($x $xs) (decons-atom $args)
@@ -247,7 +247,7 @@
         ((DkNoType)
          (let $proof (dk:run $s (dk:infer-plan $tm))
            (case $proof
-             (((tcalc:refused $why) $proof) ((tcalc:incomplete $why) $proof) ((tcalc:unavailable $why) $proof)
+             (((tcalc:invalid $why) $proof) ((tcalc:incomplete $why) $proof) ((tcalc:interrupted $why) $proof)
               ($p (dk:run $s (dk:op declare $op ((dk:val $name)
                      (dk:infer-plan (dk:op inspect TYPEOF ((dk:val $p)))) (dk:val $p)))))))))))))
 
@@ -255,9 +255,9 @@
    (if (== $lines ()) (dk:checked $previous)
      (let* ((($line $rest) (decons-atom $lines)) ($v (dk:line $s $line)))
        (case $v
-         (((tcalc:refused $why) (dk:stopped $index $v))
+         (((tcalc:invalid $why) (dk:stopped $index $v))
           ((tcalc:incomplete $why) (dk:stopped $index $v))
-          ((tcalc:unavailable $why) (dk:stopped $index $v))
+          ((tcalc:interrupted $why) (dk:stopped $index $v))
           ($ok (dk:lines $s $rest (+ $index 1) $ok)))))))
 (= (dk:line $s $tree)
    (case $tree
@@ -282,16 +282,16 @@
 
 (= (dk:test-result $mode $result)
    (case $result
-     (((tcalc:incomplete $why) $result) ((tcalc:unavailable $why) $result)
-      ($answer (let $no (case $result (((tcalc:refused $why) True) ($yes False)))
+     (((tcalc:incomplete $why) $result) ((tcalc:interrupted $why) $result)
+      ($answer (let $no (case $result (((tcalc:invalid $why) True) ($yes False)))
                 (case $mode
-                  (((DkAssertNot) (if $no True (tcalc:refused "negated assertion holds")))
+                  (((DkAssertNot) (if $no True (tcalc:invalid "negated assertion holds")))
                    ((DkCheck) (if $no False True)) ((DkCheckNot) $no)
                    ($assert $result))))))))
 
 (= (dk:converted $mode $value)
    (case $value
-     ((0 (dk:test-result $mode (tcalc:refused "terms differ")))
+     ((0 (dk:test-result $mode (tcalc:invalid "terms differ")))
       (1 (dk:test-result $mode True))
       ($failure $failure))))
 
@@ -311,9 +311,9 @@
               ($n (size-atom $scope)) ($lhs (dk:pat-plan $pat $scope)) ($right (dk:term $rhs $scope))
               ($rhs-hints (cons-atom $right $hints)) ($terms (cons-atom $lhs $rhs-hints))
               ($ports (cons-atom (dk:val $n) $terms)))
-         (if (dk:fresh-collision $pat $decls) (dk:unsupported "collision between declared and synthesized variable")
+         (if (dk:fresh-collision $pat $decls) (dk:pending "collision between declared and synthesized variable")
              (dk:op declare STAGE $ports))))
-      ($other (dk:unsupported "named rewrite rule")))))
+      ($other (dk:pending "named rewrite rule")))))
 
 ; What the context of a rule declares.
 (= (dk:context $context) (case $context (((DkContextNone) ()) ((DkContextSome $decls) $decls))))
@@ -329,11 +329,11 @@
       ((DkPatParens $p) (dk:pattern $p))
       ((DkPatApp $first $rest) (dk:pat-apps (dk:pattern $first) $rest))
       ((DkPatLambda $name $p) (dk:lambda (dk:id $name) (dk:pattern $p)))
-      ($form (dk:unsupported "guarded rewrite pattern")))))
+      ($form (dk:pending "guarded rewrite pattern")))))
 (= (dk:pat-apps $head $args)
    (if (== $args ()) $head
      (case $head
-       ((dk:joker (dk:unsupported "applied anonymous rewrite variable"))
+       ((dk:joker (dk:pending "applied anonymous rewrite variable"))
         ((dk:lambda $x $p) (dk:invalid "beta-redex in rewrite pattern"))
         ($fn (let ($a $rest) (decons-atom $args)
                  (dk:pat-apps (dk:ap $fn (dk:pattern $a)) $rest)))))))
@@ -402,9 +402,9 @@
      (if (and (> $n 3) (str:ends-with $base ".dk"))
        (let* (($name (str:byte-slice $base 0 (- $n 3))) ($s (dk:tcalc)))
          (case $s
-          (((tcalc:refused $why) $s) ((tcalc:unavailable $why) $s) ((tcalc:incomplete $why) $s)
+          (((tcalc:invalid $why) $s) ((tcalc:interrupted $why) $s) ((tcalc:incomplete $why) $s)
            ($live (case (tcalc:declare $live MODULE_NAME ($name))
            ((True (case (dk:read-file $s $parser $path)
                     (((dk:checked $last) (dk:module $s $last)) ($stop $stop))))
             ($stop $stop)))))))
-       (tcalc:refused "Dedukti module file name"))))
+       (tcalc:invalid "Dedukti module file name"))))

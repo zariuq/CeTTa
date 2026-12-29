@@ -1,7 +1,6 @@
 """Measure distinct local contradictions with a reusable universal derivation."""
 from argparse import ArgumentParser
 from pathlib import Path
-import json
 import os
 import subprocess
 import tempfile
@@ -125,18 +124,24 @@ def challenge(binary, i):
     return text[1:-1]
 
 
-def native(binary, program, goal, shared):
-    mode = " (shared)" if shared else ""
-    source = program + f"\n(derive {goal}{mode})"
-    trace, cost, rss = run(binary, "tcalc", source)
-    proof, = [line for line in trace.splitlines() if line.startswith("(derivation ")]
-    if proof.startswith("(derivation (terms ") != shared:
-        raise AssertionError(proof[:80])
-    reread = program + f"\n(read-judgment {proof} (conclusion {goal}))"
-    ans, r_cost, r_rss = run(binary, "tcalc", reread)
-    if not ans.startswith("(judgment-proof checked "):
+def native(binary, goal, shared):
+    imports = """!(import! &self theory)
+!(import! &self refute)
+"""
+    mode = "Shared" if shared else "Plain"
+    source = imports + f"""!(let (Evidence Superposition $q $proof $fields)
+   (theory:inquire Superposition (refute:program) (quote {goal}) Explain 30000000)
+   (theory:store-proof {mode} $proof))"""
+    trace, cost, rss = run(binary, "relay", source)
+    if not trace.startswith("[(QDag " if shared else "[(ByProof ") or not trace.endswith(")]"):
+        raise AssertionError(trace[:150])
+    proof = trace[1:-1]
+    reread = imports + f"""!(theory:review-in Superposition (refute:program)
+    (quote {goal}) (quote {proof}) 30000000 Check)"""
+    ans, r_cost, r_rss = run(binary, "relay", reread)
+    if ans != "[(Checked Superposition)]":
         raise AssertionError(ans[:100])
-    return len(proof), cost, rss, r_cost, r_rss
+    return len(proof.encode()), cost, rss, r_cost, r_rss
 
 
 def main():
@@ -151,8 +156,6 @@ def main():
     if DEPTH < 1 or min(opts.sizes) < 1:
         parser.error("depth and sizes must be positive")
     binary = opts.binary.resolve(strict=True)
-    text = (Path(__file__).resolve().parents[2] / "lib/relay_superposition.metta").read_text()
-    program = json.loads(text.split("(= (refute:program) ", 1)[1].strip()[:-1])
     totals = [[], []]
     print("depth", DEPTH)
     print("uses format operation nodes reads distinct bytes instructions peak_KiB")
@@ -167,8 +170,8 @@ def main():
             for i in range(len(totals[0]), n):
                 goal = challenge(binary, i)
                 for fmt in (0, 1):
-                    totals[fmt].append(native(binary, program, goal, fmt == 1))
-            for fmt, name in enumerate(("tree", "terms")):
+                    totals[fmt].append(native(binary, goal, fmt == 1))
+            for fmt, name in enumerate(("tree", "qdag")):
                 sizes, costs, memories, checks, peaks = zip(*totals[fmt])
                 nodes = (DEPTH + 1) * n
                 for op, work, mem in [("construct", costs, memories), ("replay", checks, peaks)]:

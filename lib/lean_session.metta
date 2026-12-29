@@ -14,8 +14,8 @@
 ; The answer is (Checked VERDICT (asked N) (computed K) (axioms (NAME ...)) (aside (NAME ...))): the
 ; verdict of the reader, how many statements were asked, how many types were computed for the
 ; reader, the axioms of the file, and what it marks as unsafe or partial, which is not checked.
-; In (Refused N LINE WHY) the reason WHY is one of the reader, or one of these:
-;   (NotAdmitted SENTENCE)       the question about this sentence is refused: there is no proof
+; In (Invalid N LINE WHY) the reason WHY is one of the reader, or one of these:
+;   (NotAdmitted SENTENCE)       no proof was found for this sentence
 ;   (NotClosed SENTENCE)         it has a variable or a level that nothing binds
 ;   (TypeMismatch SENTENCE)      a typed observation of the submitted witness disagrees
 ;                                with the required result. Another proof may work.
@@ -85,10 +85,10 @@
    (let* (($parser (lean-session:source-parser)) ($line (get-state &statement:line)))
      (case (json:read $parser $text $line)
        (((Value $value) $value)
-        ((NoParse $n $column $expected) (statement:refuse (NoParse $n $column $expected)))
-        ((NoToken $n $column) (statement:refuse (NoToken $n $column)))
-        ((NoValue $n) (statement:refuse (NoValue $n)))
-        ((NotRead (NoText $n $column)) (statement:refuse (NoText $n $column)))
+        ((NoParse $n $column $expected) (statement:stop (NoParse $n $column $expected)))
+        ((NoToken $n $column) (statement:stop (NoToken $n $column)))
+        ((NoValue $n) (statement:stop (NoValue $n)))
+        ((NotRead (NoText $n $column)) (statement:stop (NoText $n $column)))
         ((Limited $name) (lean-session:stop (Limit (text $line) $name)))
         ($why (lean-session:stop (NoAnswer (text $line) $why)))))))
 (= (lean-session:check $receiver $program $file)
@@ -103,29 +103,29 @@
           ($axioms (reverse (get-state &lean-session:axioms)))
           ($aside (reverse (get-state &lean-session:aside))))
      (Checked $verdict (asked $n) (computed $k) (axioms $axioms) (aside $aside))))
-; The reader ends at a declaration when its question is not decided, as it does when it refuses one.
+; Both an undecided declaration and an invalid one end this file.
 (= (lean-session:unless $stopped $verdict)
    (case ($stopped $verdict)
-     (((none (Refused $n $line ExportVersion)) (Undecided $n $line ExportVersion))
-      (((AxiomPolicy $name) (Refused $n $line $_why)) (Declined $n $line (AxiomPolicy $name)))
-      ((none $_verdict) $verdict) (($_reason (Refused $n $line $_why)) (Undecided $n $line $stopped))
+     (((none (Invalid $n $line ExportVersion)) (Undecided $n $line ExportVersion))
+      (((AxiomPolicy $name) (Invalid $n $line $_why)) (Declined $n $line (AxiomPolicy $name)))
+      ((none $_verdict) $verdict) (($_reason (Invalid $n $line $_why)) (Undecided $n $line $stopped))
       ($_ $verdict))))
 (= (lean-session:stop $reason)
-   (let $_stopped (change-state! &lean-session:stopped $reason) (statement:refuse $reason)))
+   (let $_stopped (change-state! &lean-session:stopped $reason) (statement:stop $reason)))
 ; What was told or asked is done, or it ended for a reason of checker_session. The reader writes no
 ; term that is not formed, but a file can have one with a variable that nothing binds.
 (= (lean-session:ends $sentence $end)
    (case $end
      ((true true)
-      ((NotAdmitted $_what) (statement:refuse (NotAdmitted $sentence)))
+      ((NotAdmitted $_what) (statement:stop (NotAdmitted $sentence)))
       ((Limited $name) (lean-session:stop (Limit $sentence $name)))
       ((NoProof $_what $how)
-       (if (lean-session:mismatch underBinder $sentence) (statement:refuse (TypeMismatch $sentence))
-           (if (lean-session:disproved $sentence) (statement:refuse (Disproved $sentence))
-               (if (lean-session:mismatch incompatible $sentence) (statement:refuse (TypeMismatch $sentence))
+       (if (lean-session:mismatch underBinder $sentence) (statement:stop (TypeMismatch $sentence))
+           (if (lean-session:disproved $sentence) (statement:stop (Disproved $sentence))
+               (if (lean-session:mismatch incompatible $sentence) (statement:stop (TypeMismatch $sentence))
                    (lean-session:stop (NoProof $sentence $how))))))
       (($_kind $why)
-       (if (lean-session:not-closed $why) (statement:refuse (NotClosed $sentence))
+       (if (lean-session:not-closed $why) (statement:stop (NotClosed $sentence))
            (lean-session:stop (NoAnswer $sentence $why)))))))
 ; A theorem can be true even when its submitted proof has an incompatible
 ; type. Only a positive answer to the separate question warrants this reason.
@@ -161,9 +161,9 @@
       ((terms $table $first $entries)
        (let $end (checker:enter $table $first $entries) (lean-session:ends (terms $table $first) $end)))
       ((compare-body $m)
-       (if (lean-session:conflict underBinder $m) (statement:refuse (TypeMismatch $sentence)) true))
+       (if (lean-session:conflict underBinder $m) (statement:stop (TypeMismatch $sentence)) true))
       ((challenge $m)
-       (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence)) true))
+       (if (lean-session:refuted $m) (statement:stop (Disproved $sentence)) true))
       ; What is asked and admitted is published, and nothing else.
       ((publish $c $m) (lean-session:publish $sentence ("Sealed") $c $m))
       ((header $depth $m)
@@ -181,14 +181,13 @@
       ((assumes $c $m $ps (of ie $t)) (lean-session:assumed $sentence $c $m $ps $t))
       ((aside $c) (lean-session:note &lean-session:aside $c))
       ((hint $line) (lean-session:hint $sentence $line)))))
-; The program of a session is the definition and how a session works with it (what is published, and
-; what is kept of it). A file that is read twice begins twice.
+; The declaration interface belongs to the compiled session image.
+; Opening a file creates new term tables and an empty collection of lines.
 (= (lean-session:begin)
    (let* (($_next (change-state! &lean-session:next 0)) ($definition (get-state &lean-session:program))
           ($_axioms (change-state! &lean-session:axioms ()))
-          ($_aside (change-state! &lean-session:aside ()))
-          ($rules (checker:own-text "lib/lean_session.tcalc")))
-     (case (case $rules (((NoFile $_file $_why) $rules) ($_ (checker:open $definition ($rules)))))
+          ($_aside (change-state! &lean-session:aside ())))
+     (case (checker:open $definition ())
        ((true true) ($why (lean-session:stop $why))))))
 (= (lean-session:number)
    (let* (($n (get-state &checker:asked)) ($line (get-state &statement:line))
@@ -200,12 +199,21 @@
    (case $answer
      (((Error $_call $why) (let $end (checker:stopped $why) (lean-session:ends $sentence $end)))
       ((cons $_operation (cons $end $_terms))
-       (if (or (== $end published) (== $end answered)) true
+       (if (== $end answered) true
            (let $why (checker:ended $sentence $end) (lean-session:ends $sentence $why)))))))
+; Publication is the sole state change. The proof and projection must
+; have produced exactly one statement. No open, failed, or ambiguous
+; request may put its candidate in the context of later declarations.
 (= (lean-session:publish $sentence $policy $c $m)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-          ($answer (tcalc:fire $s said (publish $policy $c $m))))
-     (lean-session:asked $sentence $answer)))
+          ($answer (tcalc:ask $s said (publish $policy $c $m))))
+     (case $answer
+       (((asked answered (cons terms (cons said $_entries)) ($statement))
+         (let* (($ref (lean-session:reference said $statement))
+                ($issued (checker:given (publication $c) (issued $c $ref))))
+           (lean-session:ends $sentence $issued)))
+        ((cons asked (cons answered $_other)) (lean-session:stop (NoAnswer $sentence ambiguous)))
+        ($other (lean-session:asked $sentence $other))))))
 ; Ask the definition without extending the theory. Even an excluded axiom has to be a type
 ; before the result may be a policy decline.
 (= (lean-session:require $sentence $policy $m)
@@ -282,7 +290,7 @@
      (lean-session:ends $sentence $end)))
 
 ; What the reader asks before it states a declaration. Whether another one would be admitted is a
-; question like those of the declarations, but nothing is wrong with the file if it is refused. Every
+; question like those of the declarations, but nothing is wrong with the file if it has no answer. Every
 ; other end is that of the file, as for a declaration.
 (= (statement:computed Session $question $levels $variables)
    (case $question
@@ -296,7 +304,7 @@
               ($answer (tcalc:ask $s said (admitted ("Sealed") $m))))
          (case $answer
            (((cons $_operation (cons answered $_terms)) (Admitted))
-            ((cons $_operation (cons refused $_terms)) (NotAdmitted))
+            ((cons $_operation (cons empty $_terms)) (NotAdmitted))
             ($_ (lean-session:asked $question $answer))))))
       ($_ (lean-session:type $question $levels $variables)))))
 ; What a type is when it is computed. The question is asked under the level parameters and the
@@ -330,7 +338,7 @@
        (let* (($after (lean-session:variables $rest)) ($name (lean-session:name $v)))
          (cons (binding $name "Expr") (cons (given (declared $name $type)) $after)))))))
 (= (lean-session:name $v) (let $n (lean-session:enter ((name $v))) (of asked $n)))
-; The parts of the only answer to a question. There is no result if it is refused. With several
+; The parts of the only answer to a question. There is no result if it has no answer. With several
 ; answers it is not decided, because none of them is better than the others.
 (= (lean-session:answer $context $judgment)
    (let* (($s (get-state &checker:session)) ($question (sequent $context $judgment)))
@@ -338,18 +346,17 @@
        (((cons asked (cons answered (cons (cons terms (cons asked (cons $first $entries)))
            (cons $parts ()))))
          (let $_kept (lean-session:keep $entries $first) (lean-session:parts $parts)))
-        ((cons asked (cons refused $_more)) (empty))
+        ((cons asked (cons empty $_more)) (empty))
         ((cons asked (cons $end $_more))
          (let $why (checker:ended $judgment $end) (lean-session:ends $judgment $why)))
         ((Error $_call $why)
          (if (lean-session:not-closed $why) (empty)
              (let $end (checker:stopped $why) (lean-session:ends $judgment $end))))
         ($other (lean-session:stop (NoAnswer $judgment $other)))))))
+(= (lean-session:reference $table $part)
+   (case $part (((of $_source $_n) $part) ($index (of $table $index)))))
 (= (lean-session:parts $parts)
-   (case $parts
-     ((() ())
-      ((cons (of $table $n) $more) (cons (of $table $n) (lean-session:parts $more)))
-      ((cons $n $more) (cons (of asked $n) (lean-session:parts $more))))))
+   (map-atom $parts $entry (lean-session:reference asked $entry)))
 ; New entries of the table asked: the number of the first one.
 (= (lean-session:enter $entries)
    (let* (($first (get-state &lean-session:next)) ($end (checker:enter asked $first $entries)))

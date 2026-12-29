@@ -203,14 +203,15 @@
        (if (== $label invoke)
            (gslt:application-formation $lang $context $bound $path $type $args)
            (let* (($terms (gslt:language-term-index $lang))
-                  ($matches (gslt:rules-of-label $label $terms)))
+                  ($matches (gslt:rules-at-rank $terms $label $args)))
              (case $matches
-               (((LCons $rule $_)
-                 (if (gslt:member $type (gslt:categories-at $label $args $matches))
+               (((LCons $one $rest)
+                 (let $rule (if (== $rest LNil) $one (let $options (gslt:list-to-tuple $matches) (superpose $options)))
+                  (if (gslt:member $type (gslt:categories-at $label $args (LCons $rule LNil)))
                      (let $fields (gslt:formation-arguments $lang $context $bound $path 0 $args
                                     (gslt:argument-types (gslt:occurrence-params $rule $args)))
                        (gslt:constructor-view $rule $path $fields))
-                     (empty)))
+                     (empty))))
                 (LNil (empty)))))))
       ((bvar $index) (if (gslt:bound-has-type $bound $index $type) LNil (empty)))
       ((lit-symbol (place:level $level $_))
@@ -257,8 +258,8 @@
 (= (gslt:unique-object $objects $type)
    (case $objects
      (((LCons $object LNil) $object)
-      (LNil (gslt:refused "the object needs a formation at the requested sort" $type))
-      ($other (gslt:refused "the object has several carrier readings at its sort" $type)))))
+      (LNil (gslt:invalid "the object needs a formation at the requested sort" $type))
+      ($other (gslt:invalid "the object has several carrier readings at its sort" $type)))))
 
 ; Equal result sorts need not have equal parameter sorts. Test the
 ; elements before deciding whether a choice really remains. An open

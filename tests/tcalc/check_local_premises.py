@@ -47,7 +47,7 @@ def main():
     driver.write_text("\n".join(imports + commands) + "\n")
     output = run(binary, driver).splitlines()
     assert [line for line in output if line.startswith("(lowered ")] == [f'(lowered "{goal.name}")' for goal in GOALS], output
-    assert output[-2].startswith("(gslt:refused ") and '"Invalid"' in output[-2], output
+    assert output[-2].startswith("(gslt:invalid ") and '"Invalid"' in output[-2], output
     assert output[-1] == '(compiled "EscapeResult" 2 0)', output
 
     def observe(path):

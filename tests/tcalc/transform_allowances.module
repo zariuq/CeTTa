@@ -1,0 +1,111 @@
+Module Allowances {
+  Theory Computing() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      S . x:T |- "s" x : T;
+    }
+    Judgments {
+      up(T); down(T); inhabited(T); existsVia(T);
+      pick(T) -> (T); via(T) -> (T); asks(T); missing(T);
+      race(T) -> (T); wait(T) -> (T); none(T); empty(T);
+      nested(T); together(T); left(T); right(T);
+      helper(T) -> (T); comparison(T) -> (T); need(T, T);
+      selected(T) -> (T); fixed(T) -> (T);
+    }
+    Inferences {
+      Forever . x:T | up((S x)) |- up(x);
+      Named . |- inhabited((B));
+      UsesNamed . x:T | inhabited(x) |- existsVia(x);
+      Done . |- down((A));
+      Count . x:T | down(x) |- down((S x));
+      Loop . x:T | up(x) |- pick(x, (B));
+      Miss . x:T | down((B)) |- pick(x, (B));
+      Good . x:T | down(x) |- pick(x, (C));
+      Via . x:T, y:T | pick(x,y) |- via(x,y);
+      Asks . x:T | pick(x,(B)) |- asks(x);
+      Missing . x:T | not pick(x) |- missing(x);
+      Early . x:T | down(x) |- race(x, (B));
+      Late . x:T |- race(x, (C));
+      Slow . x:T | down(x) |- wait(x, (B));
+      Other . x:T | down((B)) |- wait(x, (C));
+      FailFirst . x:T | down(x), down((B)) |- none(x);
+      FailLast . x:T | down((C)) |- none(x);
+      Empty . x:T | not none(x) |- empty(x);
+      BaseCase . |- nested((A));
+      Above . x:T | up(x) |- nested((S x));
+      Below . x:T | nested(x) |- nested((S x));
+      Bottom . |- together((A));
+      High . x:T | together(x), up(x) |- together((S x));
+      Low . x:T | together(x) |- together((S x));
+      LeftLoop . x:T | right(x) |- left(x);
+      LeftAnswer . |- left((A));
+      RightLoop . x:T | left(x) |- right(x);
+      RightMiss . x:T | up(x) |- right(x);
+      HelpOne . x:T |- helper(x, (A));
+      HelpTwo . x:T |- helper(x, (B));
+      CompareOne . x:T |- comparison(x, (A));
+      CompareTwo . x:T |- comparison(x, (B));
+      Need . |- need((B), (B));
+      Select . x:T, y:T, z:T | helper(x,y), comparison(x,z), need(y,z) |- selected(x,z);
+      Plain . x:T | down(x) |- fixed(x, (B));
+      Alternative . x:T |- fixed(x, (C));
+    }
+  }
+  Theory Main() {
+    Computing()
+    Judgments { answer(T, T); }
+    Inferences { Means . x:T, y:T | pick(x,y) |- answer(x,y); }
+  }
+  Theory Values() {
+    Types { T; Empty; }
+    Terms { A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; }
+    Judgments {
+      has(T,T); same(T,T); imaginary(Empty,T);
+      copy(T) -> (T); kind(T) -> (T); phantom(Empty) -> (T);
+      witness(T); impossible(T); expressive(); captured();
+    }
+    Inferences {
+      Id . x:T |- copy(x,x);
+      KindA . |- kind((A),(A));
+      KindB . |- kind((B),(B));
+      Ghost . x:Empty |- phantom(x,(A));
+      Witness . t:T, k:T | has(t,k) |- witness(k);
+      Impossible . x:Empty, k:T | imaginary(x,k) |- impossible(k);
+      Function . f:T -> T | fresh x:T in { same(?f[x],x) } |- expressive();
+      Constant . a:T | fresh x:T in { same(a,x) } |- captured();
+    }
+  }
+  Theory Domains() {
+    Values()
+    Inferences {
+      MeansKind . x:T, t:T | kind(x,t) |- has(x,t);
+      MeansCopy . x:T, y:T | copy(x,y) |- same(x,y);
+      MeansPhantom . x:Empty, t:T | phantom(x,t) |- imaginary(x,t);
+    }
+  }
+  Strategy Timed for Main {
+    Given { pick(x,_); }
+    Loop: 2; Early: 1; Slow: 1; Above: 1; High: 2;
+    LeftLoop: 1; RightLoop: 2; FailFirst: 1;
+    helper: all; comparison: all; *: first;
+  }
+  Strategy Longer for Main {
+    Given { pick(x,_); }
+    Loop: 10; Early: 10; Slow: 10;
+    helper: all; comparison: all; *: first;
+  }
+  Strategy Ordered for Main {
+    Given { pick(x,_); }
+    helper: all; comparison: all; *: first;
+  }
+  Strategy Unknown for Main { Given { pick(x,_); } NoClause: 10; *: first; }
+
+  Strategy Checked for Domains {
+    Given { witness(k); impossible(k); }
+    computed: has, same, imaginary; *: first;
+  }
+  theory Main()
+}

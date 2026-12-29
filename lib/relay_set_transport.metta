@@ -2,6 +2,7 @@
 ; their common fragment, keeping origin, support, and chosen membership
 ; visible without assuming a single ambient maximum.
 !(import-as! &self evidence ev)
+!(import! &self relay (reverse))
 !(import! &self set)
 !(import-as! &self theory th)
 !(import-as! &self article art)
@@ -61,34 +62,37 @@
                      (and $ok (transport:extends? $p $q))))))
      (if (== (size-atom $tops) 1) (Some (car-atom $tops)) None)))
 
-; Resolve every inference ordinal in a derivation to its rule name in
-; the chosen profile. Local assumptions do not name inference rules.
+; Preserve multiplicity and premise order. The proof family separates
+; the data arguments from genuinely recursive proof positions.
+(= (transport:labels $label $children)
+   (let $more (foldl-atom (reverse $children) () $acc $child (union-atom $acc $child))
+     (case $label (((Assumption $v) $more) ($rule (cons-atom $rule $more))))))
+
 (= (transport:step-labels $profile $article)
    (if (not (set:closed (quote ($profile $article))))
      (Unresolved open article)
      (if (not (transport:profile? $profile))
        (Outside profile $profile)
-       (if (and (== (get-metatype $article) Expression) (not (== $article ())))
-         (if (and (== (car-atom $article) derivation) (> (size-atom $article) 1))
-           (let $rules (art:rules $profile)
-             (foldl-atom (art:rows $article) (Labels ()) $acc $row
-               (case $acc
-                 (((Labels $xs)
-                   (if (and (== (get-metatype $row) Expression) (not (== $row ())))
-                     (case (car-atom $row)
-                       ((assumption $acc)
-                        (inference
-                          (if (> (size-atom $row) 2)
-                            (let $ord (index-atom $row 2)
-                              (if (set:index $ord (size-atom $rules))
-                                  (Labels (cons-atom (index-atom $rules $ord) $xs))
-                                  (Outside rule-ordinal)))
-                            (Outside article-format)))
-                        ($other (Outside article-format))))
-                     (Outside article-format)))
-                  ($bad $bad)))))
-           (Outside article))
-         (Outside article)))))
+       (case (th:open-proof $article)
+         (((ByProof $page ($head $term) $values)
+           (case (th:proof-family $page)
+             (((For $from $labels)
+               (let* (($modes (th:records (th:modes $page)))
+                      ($port (th:question-mode $modes (quote ($head witness)) True)))
+                 (if (== $port False) (Outside article)
+                   (let $type (index-atom (index-atom $port 4) 1)
+                     (case (th:field-at $page () $type $term)
+                       ((Invalid (Outside article))
+                        ($ok (Labels (art:input-fold $page $term transport:labels)))))))))
+              ($bad (Outside article)))))
+          ($bad (Outside article)))))))
+
+; A successful replay has already checked the complete telescope.
+; Resolve its occurrences in this receiver's declaration order.
+(= (transport:replayed-labels $profile $article)
+   (let* (((ProofLayout $target $layout) (th:proof-layout $profile))
+          ((ByProof $owner ($head $term) $values) (th:open-proof $article)))
+     (Labels (art:input-fold $target $term transport:labels))))
 
 (= (transport:support $profile $labels)
    (filter-atom (art:rules $profile) $r (ev:has $labels $r)))
@@ -99,8 +103,8 @@
 (= (transport:finish $origin $via $target $claim $article $origin-steps $used $missing $via-check $target-check)
    (let* (($via-ok (== $via-check (Checked $via)))
           ($target-ok (== $target-check (Checked $target)))
-          ($via-steps (if $via-ok (transport:step-labels $via $article) (Outside replay)))
-          ($target-steps (if $target-ok (transport:step-labels $target $article) (Outside replay)))
+          ($via-steps (if $via-ok (transport:replayed-labels $via $article) (Outside replay)))
+          ($target-steps (if $target-ok (transport:replayed-labels $target $article) (Outside replay)))
           ($same-steps (and (== $via-steps (Labels $origin-steps))
                             (== $target-steps (Labels $origin-steps)))))
      (if (and (and $via-ok $target-ok) (and (== $missing ()) $same-steps))
@@ -129,14 +133,21 @@
            (FragmentCheck $via-check)
            (TargetCheck $target-check)))))))
 
+; The sender and its proof are already checked at this point.
+; Each remaining page checks those exact fields and proof once.
+(= (transport:receive $profile $claim $article $budget)
+   (let* (((ByProof $source $call $fields) (th:open-proof $article))
+          ((ProofLayout $receiver $layout) (th:proof-layout $profile)))
+     (th:replay $profile $claim (quote (ByProof $receiver $call $fields)) $budget)))
+
 (= (transport:via $origin $via $target $claim $article $budget $origin-check $origin-steps)
    (let* (($used (transport:support $origin $origin-steps))
           ($via-rules (art:rules $via))
           ($missing (filter-atom $used $r (not (ev:has $via-rules $r))))
           ($via-check (if (== $via $origin) $origin-check
-                          (th:replay $via $claim $article $budget)))
+                          (transport:receive $via $claim $article $budget)))
           ($target-check (if (== $target $via) $via-check
-                             (th:replay $target $claim $article $budget))))
+                             (transport:receive $target $claim $article $budget))))
      (case $via-check
        (((Pending $why) (PendingTransport Fragment $via $why))
         ($v-done
@@ -155,7 +166,7 @@
            (let $origin-check (th:replay $origin $claim $article $budget)
              (case $origin-check
                (((Checked $ok-origin)
-                 (case (transport:step-labels $origin $article)
+                 (case (transport:replayed-labels $origin $article)
                    (((Labels $origin-steps)
                      (case (transport:common-fragment $origin $target)
                        (((NoCommonFragment $a $b) (NoCommonFragment $a $b))

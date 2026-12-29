@@ -52,8 +52,10 @@ def observed(kernel, text, counts):
     if kernel == "mm0":
         if re.fullmatch(r"\(mm0:verified \d+ \d+ \d+\)", text):
             return "accept", 0
-        if text.startswith('(mm0:refused "UNSUPPORTED"'):
-            return "decline", 0
+        held = re.fullmatch(r'\(mm0:check-mmb \(NativeHandle "relay-document" (\d+)\) '
+                            r'\(NativeHandle "relay-document" (\d+)\)\)', text)
+        if held and held[1] != held[2]:
+            return "pending", 0
         if text.startswith('(mm0:error "MALFORMED"'):
             return "malformed", 0
         if text.startswith('(mm0:refused "REFUSED"'):
@@ -101,6 +103,33 @@ def megalodon_counts(args, cases):
     return counts
 
 
+def check_suspended_load(args, work, env):
+    """An unanswered document leaves its theory reusable and its grants intact."""
+    bits, spec = suite.test_mmb.case_spec_input_output()
+    original, accepted = suite.test_mmb.thm_file()
+    assert bits == original
+    grants = []
+    for key, data in [("bits", bits), ("spec", spec.encode()), ("ok", accepted.encode())]:
+        path = work / key
+        path.write_bytes(data)
+        grants.extend(["--relay-input", key, str(path)])
+    program = """!(import-as! &self mm0kernel mm0)
+!(let $t (mm0:theory)
+  (let $open (mm0:load-mmb $t &bits &spec)
+    (let $before (mm0:stats $t)
+      (let $got (mm0:load-mmb $t &bits &ok)
+        ($open $before $got (mm0:stats $t))))))"""
+    p = subprocess.run([args.binary, "--lang", "relay", *grants, "-e", program],
+                       env=env, text=True, capture_output=True, timeout=args.timeout)
+    expected = (r'\[\(\(mm0:load-mmb \(Sealed mm0\) \(NativeHandle "relay-document" (\d+)\) '
+                r'\(NativeHandle "relay-document" (\d+)\)\) \(Mm0Stats 0 0 0 \d+\) '
+                r'\(mm0:loaded (\d+ \d+ \d+)\) \(Mm0Stats \3 \d+\)\)\]')
+    lines = p.stdout.splitlines()
+    result = re.fullmatch(expected, lines[-1]) if len(lines) == 2 and lines[0] == "[()]" else None
+    if p.returncode or p.stderr or not result or result[1] == result[2] or result[3] == "0 0 0":
+        raise AssertionError((p.returncode, p.stdout[:300], p.stderr[:240]))
+
+
 def run(args, work, kernel):
     source = {"hol": lambda: suite.hol_cases(work, args.gen_streams),
               "mm0": lambda: suite.mm0_cases(work), "mg": lambda: suite.mg_cases(args.examples),
@@ -112,6 +141,8 @@ def run(args, work, kernel):
     env = dict(os.environ, PATH="")
     for key in ("CETTA_CHECK", "CETTA_CHECK_REPORT"):
         env.pop(key, None)
+    if kernel == "mm0":
+        check_suspended_load(args, work, env)
     counts, theorems = Counter(), 0
     for name, tail, positive, _ in cases:
         grants, call = invocation(kernel, tail)
@@ -135,7 +166,8 @@ def run(args, work, kernel):
         theorems += proofs
     if len(cases) != suite.SIZES[kernel][0] or kernel == "mg" and theorems != suite.MG_THEOREMS:
         raise AssertionError((kernel, counts, theorems))
-    print("PASS", kernel, len(cases), dict(counts), "mg_checked", theorems, flush=True)
+    label = "MATCHED EXPECTATIONS" if counts["pending"] else "PASS"
+    print(label, kernel, len(cases), dict(counts), "mg_checked", theorems, flush=True)
 
 
 def main():

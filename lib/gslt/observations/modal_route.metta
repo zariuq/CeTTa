@@ -119,7 +119,7 @@
              (((Ok $evidence)
                (case (modal:verify (Access $frames $program $profile) (point $s $x) $q $sign $evidence)
                  (((Ok) (modal $sign (question $frames (at $tip $s $x) $reading $q) $evidence))
-                  ((gslt:refused $_2 $_3) (TransportPending modal-image (at $tip $s $x)))
+                  ((gslt:invalid $_2 $_3) (TransportPending modal-image (at $tip $s $x)))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))

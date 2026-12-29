@@ -8,7 +8,7 @@
 ; or the same forms as text.
 ; A profile is a string of axis settings, as --profile takes it; "" for none.
 ; A variable in an atom is an unknown of the state; an unknown in an answer is
-; the variable $uN.  A refusal is an Error with the runner's message.
+; the variable $uN. A malformed program returns the reader diagnostic.
 ; See docs/tcalc.md, section 9.
 
 ; The program of a file, in tcalc's own, f1r3lang or CHR notation (by suffix).
@@ -23,6 +23,18 @@
 (: __cetta_lib_tcalc_outcomes (-> Atom Atom Atom))
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
+
+; Q-DAG transports closed, scoped values between readers. Unpacking a
+; term checks the wire structure and the requested display bound only.
+; The receiving program still has to check the claim.
+(: tcalc:pack (-> Atom Atom))
+(: __cetta_lib_tcalc_pack (-> Atom Atom))
+(= (tcalc:pack $value)
+   (function (chain (eval (__cetta_lib_tcalc_pack $value)) $result (return $result))))
+(: tcalc:unpack (-> %Undefined% %Undefined% Atom))
+(: __cetta_lib_tcalc_unpack (-> Atom Atom Atom))
+(= (tcalc:unpack $data $limit)
+   (function (chain (eval (__cetta_lib_tcalc_unpack $data $limit)) $result (return $result))))
 
 ; Compile a regular token expression read by the language-definition
 ; library, or compare the complete words of two such expressions.
@@ -78,8 +90,8 @@
 (= (tcalc:space-eval $space $call)
    (function (chain (eval (__cetta_lib_tcalc_space_eval $space $call)) $result (return $result))))
 
-; Return the compiled tcalc program for a space's definitions rooted at HEAD,
-; or (tcalc-not-compiled HEAD REASON) when HEAD is outside the compiled fragment.
+; Inspect the compiled program rooted at HEAD. If there is no image the
+; application remains intact and can be evaluated after the space changes.
 (: tcalc:space-program (-> %Undefined% Atom Atom))
 (: __cetta_lib_tcalc_space_program (-> Atom Atom Atom))
 (= (tcalc:space-program $space $head)
@@ -190,6 +202,11 @@
    (function (chain (eval (__cetta_lib_tcalc_fire $session $table $command)) $result (return $result))))
 
 ; The answers to one question or command of the program.
+; In an unfiltered Transform session, (observe HEAD (INPUT ...)) runs
+; on these extra inputs for this call alone. Each (projection ATOM ...)
+; row contains all occurrences headed by HEAD in one terminal state.
+; An empty row is still a row. Check the explored result for completion
+; and cycles before drawing conclusions from missing results.
 (: tcalc:command (-> %Undefined% Atom Atom))
 (: __cetta_lib_tcalc_command (-> Atom Atom Atom))
 (= (tcalc:command $session $form)

@@ -1562,7 +1562,10 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     const char *lang_name = endpoint->version_name
         ? endpoint->lang_base : endpoint->lang_name;
     endpoint->lang = cetta_language_lookup(lang_name);
-    if (!endpoint->lang) {
+    /* A catalog name without a built-in driver can still be resolved
+     * by a language definition. Try both before diagnosing the CLI. */
+    if (!endpoint->lang || !endpoint->lang->implemented) {
+        endpoint->lang = NULL;
         if (!endpoint->version_name &&
             cetta_langdef_resolve_named_manifest_v1(
                 exec_path, endpoint->lang_name,
@@ -1580,13 +1583,6 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         fprintf(stderr, "error: unknown %s language '%s'\n",
                 role, endpoint->lang_name);
         cetta_language_print_inventory(stderr);
-        return false;
-    }
-    if (!endpoint->lang->implemented) {
-        fprintf(stderr,
-                "error: %s language '%s' is recognized but not implemented in cetta yet\n",
-                role, endpoint->lang_name);
-        fprintf(stderr, "note: %s\n", endpoint->lang->note);
         return false;
     }
     /* tcalc reads its own profile, a tuple of axis settings (see
@@ -1948,13 +1944,8 @@ static int run_rhocalc_translation(const char *filename,
         rc = 1;
         goto done;
     }
-    if (output_profile != RHOCALC_SEMANTIC_PROFILE_STRICT_CORE) {
-        fprintf(stderr,
-                "error: rhocalc profile '%s' translation is not implemented yet\n",
-                rhocalc_semantic_profile_name(output_profile));
-        rc = 1;
-        goto done;
-    }
+    /* The syntax printer already handles both core and cost terms.
+     * Check both endpoint languages before writing any of the file. */
     for (int i = 0; i < n; i++) {
         if (!rhocalc_process_well_formed(atoms[i], input_profile)) {
             const char *detail = rhocalc_last_validation_error();
@@ -1969,6 +1960,19 @@ static int run_rhocalc_translation(const char *filename,
             rc = 1;
             goto done;
         }
+        RhocalcSemanticProfileId target = output_profile;
+        if (target == RHOCALC_SEMANTIC_PROFILE_RHOMETTA && output_syntax == CETTA_SYNTAX_RHO)
+            target = RHOCALC_SEMANTIC_PROFILE_STRICT_CORE;
+        if (target != input_profile && !rhocalc_process_well_formed(atoms[i], target)) {
+            const char *why = rhocalc_last_validation_error();
+            fprintf(stderr, "error: term %d is outside rhocalc/%s in %s syntax\n", i + 1,
+                    rhocalc_semantic_profile_name(output_profile), cetta_syntax_name(output_syntax));
+            if (why) fprintf(stderr, "note: %s\n", why);
+            rc = 1;
+            goto done;
+        }
+    }
+    for (int i = 0; i < n; i++) {
         rhocalc_print_atom_syntax(atoms[i], output_syntax, stdout);
         fputc('\n', stdout);
     }
@@ -5008,7 +5012,7 @@ static int cetta_main(int argc, char **argv) {
         if (reason) {
             fprintf(stderr, "error: %s\n", reason);
         } else {
-            fprintf(stderr, "error: space engine '%s' is recognized but not implemented yet\n",
+            fprintf(stderr, "error: cannot initialize the execution space with engine '%s'\n",
                     space_match_backend_kind_name(space_engine));
         }
         rc = 2;
@@ -5682,6 +5686,7 @@ petta_next_slice:
                         &runtime.libraries.session)) {
                     rc = cetta_eval_session_process_exit_code(
                         &runtime.libraries.session);
+                    run_cli_process_exit(run_cli, rc);
                     result_set_free(&rs);
                     if (runtime.libraries.session.process_control.answer_policy ==
                             CETTA_EXIT_PUBLISH_PRIOR_ANSWERS)
@@ -5874,6 +5879,7 @@ petta_next_slice:
                     &runtime.libraries.session)) {
                 rc = cetta_eval_session_process_exit_code(
                     &runtime.libraries.session);
+                run_cli_process_exit(run_cli, rc);
                 if (detailed_initialized)
                     eval_outcome_free(&detailed);
                 else

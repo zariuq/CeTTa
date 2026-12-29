@@ -37,8 +37,8 @@ def check_sort_annotations(batch, work):
     requests = [f'!(== (gslt:map-theory {same} "Source" LNil) (gslt:map-theory {suffix} "Source" LNil))']
     requests += [check(file, name) for file in (same, suffix) for name in ("X", "X_")]
     rows = batch("sort-annotations", requests)
-    assert rows == ["true", "(map-ok)", '(gslt:refused "unknown sort in a scheme" "X_")',
-                    '(gslt:refused "unknown sort in a scheme" "X")', "(map-ok)"], rows
+    assert rows == ["true", "(map-ok)", '(gslt:invalid "unknown sort in a scheme" "X_")',
+                    '(gslt:invalid "unknown sort in a scheme" "X")', "(map-ok)"], rows
     def behavior(file, sort):
         template = json.dumps(f'"Build"[{sort},Y](X,y)')
         return f'''!(case (bs:validate-hop (stage {file} "Source")
@@ -113,7 +113,7 @@ def check_binder_images(batch, work):
     rows = batch("wrong-spines", [
         f'!(case {image(*t)} (((TheoryMapWitnesses $_ $_ $_ $_) (map-ok)) ($err $err)))' for t in trials])
     for trial, row in zip(trials, rows, strict=True):
-        assert row.startswith('(gslt:refused "the target cannot derive ') and row.endswith('"Flip")'), (trial, row)
+        assert row.startswith('(gslt:invalid "the target cannot derive ') and row.endswith('"Flip")'), (trial, row)
 
     before = '("Many" (@bind 2 (lam (lam ("Pair" ^1 ^0)))))'
     after = '("Block" (@bind 2 (lam (lam ("Pair" ^0 ^1)))))'
@@ -277,7 +277,7 @@ def check_sort_images(batch, products, work):
     assert equal == "true" and extra == "(map-ok)", (equal, extra)
     assert move == '(same-step true (witness (rewrite "Select" (at) ("Atom"))))', move
     for result, reason in zip(answers, expected, strict=True):
-        assert result.startswith(f'(gslt:refused "{reason}" '), (result, reason)
+        assert result.startswith(f'(gslt:invalid "{reason}" '), (result, reason)
     print(f"Checked induced sort actions, an overloaded signature, exact concrete transport and {len(failed)} refusals.")
 
 
@@ -320,7 +320,7 @@ def check_schemas(binary, library, work):
             assert result == "(map-ok)", (kind, target, result)
         else:
             why = "one step for the rewrite" if kind == "steps" else "a path for the rewrite"
-            assert result == f'(gslt:refused "the target cannot derive {why}" "First")', (kind, target, result)
+            assert result == f'(gslt:invalid "the target cannot derive {why}" "First")', (kind, target, result)
 
     # Distinct stage indices force transport to issue and replay the proof.
     # The source contains both a sort and an operand spelled A.

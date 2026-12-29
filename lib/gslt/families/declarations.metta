@@ -434,7 +434,7 @@
 
 (= (gslt:read-family $file $name $query)
    (case (fam:read $file $name $query)
-     (((gslt:bad $why $where) (gslt:refused $why $where)) ($other $other))))
+     (((gslt:bad $why $where) (gslt:invalid $why $where)) ($other $other))))
 
 (= (gslt:search-family $file $name $query $library $rounds)
    (case (gslt:read-family $file $name $query)
@@ -477,4 +477,4 @@
 (= (gslt:family-sample $file $name $query $i)
    (if (gslt:stage-search-natural $i)
        (fam:sample (gslt:read-family $file $name $query) $i)
-       (gslt:refused "expected a natural family index" $i)))
+       (gslt:invalid "expected a natural family index" $i)))

@@ -4,7 +4,7 @@
 The theories of short_forms.metta have the answers of short_forms.expected. After them come random inferences without
 declarations. What such an inference means is worked out here: which binders each name mentions, below which of them a
 condition is asked, and which world is handed on. Written out, with every name declared and every condition below its
-binders, it has to make the same program. Those that leave out a world which nothing gives them have to be refused."""
+binders, it has to make the same program. Leaving out a required world is invalid."""
 
 import argparse
 from collections import Counter
@@ -14,6 +14,10 @@ from pathlib import Path
 import random
 import re
 import subprocess
+
+from direct_observations import labels, one
+from guest_transform import NO_RUN, run
+from transform_program import trees
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -118,10 +122,10 @@ def random_clause(draw):
 # ---- what a clause means ----
 
 class Unclear(Exception):
-    """The clause has to be refused: a name is bound and free, or its place does not have the binders that it mentions."""
+    """A name is bound and free, or its place lacks one of the binders it mentions."""
 
 
-class Refused(Exception):
+class InvalidClause(Exception):
     """A world is left out that nothing hands on."""
 
 
@@ -208,9 +212,9 @@ class Reading:
             later = later or here and world == "V"
             out.append((world if here else None, "V" if changes else None))
             if changes: world = "V"
-        if not asked and any(before for before, _ in out): raise Refused("a condition leaves out what the conclusion does not hand on to it")
-        if later: raise Refused("a condition changes what a later one leaves out")
-        if world == "V" and not changed: raise Refused("a condition changes what the conclusion does not hand on")
+        if not asked and any(before for before, _ in out): raise InvalidClause("a condition leaves out what the conclusion does not hand on to it")
+        if later: raise InvalidClause("a condition changes what a later one leaves out")
+        if world == "V" and not changed: raise InvalidClause("a condition changes what the conclusion does not hand on")
         return out, ("W" if asked else None, world if changed else None)
 
     def call(self, judgment, terms, worlds, scope=()):
@@ -246,32 +250,40 @@ def in_short(clause):
 
 def compiled(binary, module, theories, work):
     script = work / "random_forms.metta"
-    asked = "".join(f"!(println! (theory {json.dumps(name)} (gslt:compile-transform {json.dumps(str(module))} {json.dumps(name)} LNil)))\n"
-                    for name in theories)
-    script.write_text(f'!(import! &self "{ROOT}/lib/tcalc_gslt_transform.metta")\n{asked}')
+    calls = [f'!(import! &self "{ROOT}/lib/tcalc_gslt_transform.metta")',
+             f'!(import! &self "{HERE}/short_forms_projection.metta")']
+    for name in theories:
+        dest = work / f"{name}.tcalc"
+        calls.append(f'''!(println! (case (short:review {json.dumps(str(module))} "{name}")
+  (((Reviewed (Compiled $rules $n $text) $count $_ $clauses $_2)
+    (let () (fs:write {json.dumps(str(dest))} $text)
+      (program "{name}" $rules $n $count (gslt:list-to-tuple $clauses))))
+   ($bad (diagnostic "{name}" $bad)))))''')
+    script.write_text("\n".join(calls))
     result = subprocess.run([binary, "--no-results", script], cwd=ROOT, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr[-600:]
-    parts = re.split(r'(?m)^\(theory "(\w+)" ', result.stdout)
-    return dict(zip(parts[1::2], parts[2::2]))
-
-
-def inferences(answer):
-    """The inferences of a program by their names, each with its declarations in alphabetical order"""
-    text = re.search(r'\(Compiled \d+ \d+ "((?:[^"\\]|\\.)*)"', answer, re.S)
-    assert text, answer[:900]
-    out = {}
-    for line in text[1].replace('\\"', '"').replace("\\n", "\n").splitlines():
-        if not line.startswith("(infer "): continue
-        name, rest = re.match(r"\(infer (\w+) (.*)", line).groups()
-        declared = []
-        if rest.startswith("(("):
-            depth = 0
-            for end, character in enumerate(rest):
-                depth += {"(": 1, ")": -1}.get(character, 0)
-                if depth == 0: break
-            declared, rest = sorted(re.findall(r'\(\$\w+ (?:"\w+"|\([^$]*?\)+)(?=\)| )', rest[:end + 1])), rest[end + 1:]
-        out[name] = declared, rest.strip()
-    return out
+    (work / "random_forms.out").write_text(result.stdout)
+    assert result.returncode == 0 and not result.stderr, result.stderr[-600:]
+    answers = {}
+    for name, line in zip(theories, result.stdout.splitlines(), strict=True):
+        tag, title, *fields = one(line)
+        assert json.loads(title) == name and name not in answers, (name, title)
+        if tag == "diagnostic":
+            assert len(fields) == 1 and fields[0][0] == "gslt:invalid", line[:400]
+            answers[name] = line
+            continue
+        assert tag == "program", line[:400]
+        rules, frames, count, clauses = fields
+        page = (work / f"{name}.tcalc").read_text()
+        issued = labels(page, int(rules) + int(frames))
+        assert run(binary, page, "", 10000, limit=60).fault == NO_RUN, name
+        entries = {}
+        for kind, label, context, calls_, conclusion in clauses:
+            label = json.loads(label)
+            assert kind == "clause" and label not in entries and label in issued, (label, issued)
+            entries[label] = sorted(map(tuple, context)), calls_, conclusion
+        assert len(entries) == int(count), (name, count, len(entries))
+        answers[name] = entries, trees(page)
+    return answers
 
 
 def main():
@@ -281,20 +293,22 @@ def main():
     parser.add_argument("--clauses", type=int, default=100)
     parser.add_argument("--seed", type=int, default=20261226)
     options = parser.parse_args()
+    if options.clauses < 1:
+        parser.error("--clauses must be positive")
     binary, work = options.cetta.resolve(), options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
 
     result = subprocess.run([binary, "--no-results", HERE / "short_forms.metta"], cwd=ROOT, capture_output=True, text=True)
     (work / "short_forms.out").write_text(result.stdout)
     said, wanted = result.stdout.splitlines(), (HERE / "short_forms.expected").read_text().splitlines()
-    assert result.returncode == 0 and said == wanted, (
+    assert result.returncode == 0 and not result.stderr and said == wanted, (
         [pair for pair in zip(said, wanted) if pair[0] != pair[1]][:3], len(said), len(wanted), result.stderr[-400:])
 
     draw, right, wrong = random.Random(options.seed), [], []
     while len(right) < options.clauses or len(wrong) < options.clauses // 5:
         clause = random_clause(draw)
         try: right.append((in_short(clause), Reading(clause).in_full()))
-        except Refused as why: wrong.append((in_short(clause), str(why)))
+        except InvalidClause as why: wrong.append((in_short(clause), str(why)))
         except Unclear: pass
     right, wrong = right[:options.clauses], wrong[:options.clauses // 5]
     size, theories = 25, []
@@ -305,26 +319,31 @@ def main():
     numbered = list(enumerate(right))
     names = [(theory(f"Short{k}", [(i, short) for i, (short, _) in numbered[k:k + size]]),
               theory(f"Full{k}", [(i, full) for i, (_, full) in numbered[k:k + size]])) for k in range(0, len(right), size)]
-    refused = theory("Refused", [(i, short) for i, (short, _) in enumerate(wrong)])
+    invalid = theory("InvalidClause", [(i, short) for i, (short, _) in enumerate(wrong)])
     module = work / "random_forms.module"
     module.write_text(f"Module RandomForms {{\n{LANGUAGE}{''.join(theories)}}}\n")
-    answers = compiled(binary, module, [*(name for pair in names for name in pair), refused], work)
+    answers = compiled(binary, module, [*(name for pair in names for name in pair), invalid], work)
 
     seen = Counter()
-    for short, full in names:
-        ours, theirs = inferences(answers[short]), inferences(answers[full])
-        assert ours.keys() == theirs.keys(), (short, ours.keys() ^ theirs.keys())
+    for start, (short, full) in zip(range(0, len(right), size), names, strict=True):
+        assert not isinstance(answers[short], str), answers[short]
+        assert not isinstance(answers[full], str), answers[full]
+        (ours, program), (theirs, expanded) = answers[short], answers[full]
+        expected = {f"R{i}" for i in range(start, min(start + size, len(right)))}
+        assert ours.keys() == theirs.keys() == expected, (short, ours.keys(), theirs.keys(), expected)
+        assert program == expanded, f"executable alternatives differ for {short} and {full}"
         for name in ours:
             i = int(name[1:])
             assert ours[name] == theirs[name], f"{module}\nR{i}{right[i][0]}\nR{i}{right[i][1]}\n{ours[name]}\n{theirs[name]}"
             seen.update({"below binders": "fresh " in right[i][1], "in a world": "W:World" in right[i][1],
                          "in one that changes": "V:World" in right[i][1], "with a function": "->" in right[i][1]})
     for i, (short, why) in enumerate(wrong):
-        assert re.search(rf'\("[^"]*{re.escape(why)}[^"]*" \("R{i}" ', answers[refused]), f"R{i}{short}\n{why}\n{answers[refused][:1500]}"
+        assert isinstance(answers[invalid], str), answers[invalid]
+        assert re.search(rf'(?:\(|gslt:invalid )"[^"]*{re.escape(why)}[^"]*" \("R{i}" ', answers[invalid]), f"R{i}{short}\n{why}\n{answers[invalid][:1500]}"
     print(f"short_forms.metta: {len(wanted)} lines as expected. {len(right)} random inferences are the same written out, "
           f"{seen['with a function']} with names that mention binders, {seen['below binders']} with conditions below binders, "
           f"{seen['in a world']} in a world, {seen['in one that changes']} of them in one that changes; "
-          f"{len(wrong)} are refused.")
+          f"{len(wrong)} are invalid.")
 
 
 if __name__ == "__main__":

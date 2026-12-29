@@ -32,8 +32,8 @@
            (case (placement:opening $rest $map $ambient (LCons $name $used))
              (((Ok $images) (Ok (LCons ((Free (gslt:stage-sort $map $s)) $name) $images)))
               ($bad $bad)))
-           (gslt:refused "the opening needs distinct fresh names" $name)))
-      ($_ (gslt:refused "each opening needs one typed free name" $term)))))
+           (gslt:invalid "the opening needs distinct fresh names" $name)))
+      ($_ (gslt:invalid "each opening needs one typed free name" $term)))))
 
 (= (placement:domains LNil) LNil)
 (= (placement:domains (LCons ((Free $s) $_) $rest))
@@ -108,9 +108,9 @@
                  (if (gslt:alpha-eq $subject $x)
                      (Ok (gslt:fill-equation-place $frames $y)
                        (placement:place $names $frames $path $outer (prove $s $x $op $y $w)))
-                     (gslt:refused "the call starts at another occupant" ($port $subject $x))))
-                ($_ (gslt:refused "expected a local proof" $claim))))
-             (gslt:refused "the opening has a different number of binders" ($depth $names))))
+                     (gslt:invalid "the call starts at another occupant" ($port $subject $x))))
+                ($_ (gslt:invalid "expected a local proof" $claim))))
+             (gslt:invalid "the opening has a different number of binders" ($depth $names))))
         ($bad $bad)))))
 
 ; Resolve the selected site before inspecting or changing the occupant.
@@ -123,9 +123,9 @@
            (let $types (placement:ports (gslt:receipt-fields contexts $route))
              (if (gslt:alpha-eq $types (placement:domains $names))
                  (Ok (place $at $route))
-                 (gslt:refused "the opening does not match the selected ports" ($types $names)))))
+                 (gslt:invalid "the opening does not match the selected ports" ($types $names)))))
           ($bad $bad)))
-       (gslt:refused "expected an address beginning with at" $port)))
+       (gslt:invalid "expected an address beginning with at" $port)))
 
 ; The same local path starts at every image of the hole. Pop one
 ; commitment from the requested address. A second use cannot pop
@@ -135,7 +135,7 @@
    (LCons (AtCopy (gslt:image-call-address $port) 0 $path) (placement:begin $rest $path)))
 
 (= (placement:pop $port LNil)
-   (gslt:refused "the selected address has no unspent call" $port))
+   (gslt:invalid "the selected address has no unspent call" $port))
 (= (placement:pop $port (LCons (AtCopy $at $phase (LCons $step $steps)) $rest))
    (if (== $port $at)
        (let $next (if (== $steps LNil) $rest
@@ -150,8 +150,8 @@
       $here $i LNil $left)
    (if (== $left LNil)
        (if (gslt:alpha-eq $here $end) (Ok LNil LNil)
-           (gslt:refused "the complete placement missed the mapped finish" ($here $end)))
-       (gslt:refused "the order leaves unvisited copies" $left)))
+           (gslt:invalid "the complete placement missed the mapped finish" ($here $end)))
+       (gslt:invalid "the order leaves unvisited copies" $left)))
 
 (= (placement:run (Board $frames $permissions $names $outer $end)
       $here $i (LCons $at $order) $left)
@@ -177,7 +177,7 @@
    (case $record
      (((Scheduled (placed $_ $_2 $_3 (Scheduled $origin $steps) $_4 $_5) $_6)
        (Ok (verify (Scheduled $origin $steps))))
-      ($_7 (gslt:refused "the placement needs its original local receipt" $record)))))
+      ($_7 (gslt:invalid "the placement needs its original local receipt" $record)))))
 
 (= (placement:local $env $before $view $inner $plan $request)
    (if (gslt:map-section schedule $plan)
@@ -194,8 +194,8 @@
                         ($bad $bad))))
                     ($bad $bad))))
                 ($bad $bad)))))
-          ($_5 (gslt:refused "a local schedule needs a boundary and a call" $plan))))
-       (gslt:refused "expected a local schedule" $plan)))
+          ($_5 (gslt:invalid "a local schedule needs a boundary and a call" $plan))))
+       (gslt:invalid "expected a local schedule" $plan)))
 
 ; The receiver sees the whole path and checks it against its own
 ; environment. Keep the two citation graphs, the input permissions,
@@ -217,7 +217,7 @@
    (let* (((Outside $frames $names $s $x $y) $point)
           ($board (Board $frames $permissions $names $s $y)))
      (if (or (== $images LNil) (== $steps LNil))
-         (gslt:refused "a placement needs a live position and a local path" $images)
+         (gslt:invalid "a placement needs a live position and a local path" $images)
          (case (placement:run $board $x 0 $order (placement:begin $images $steps))
            (((Ok $path $visits)
              (placement:publish $request $output (prove $s $x ~>* $y (schedule:tuple witness $path))
@@ -244,7 +244,7 @@
                        $stamp $inner $permissions $order $images (gslt:receipt-fields witness $w)))
                     ($bad $bad))))
                 ($bad $bad)))
-             (gslt:refused "the local and enclosing interpretations disagree" ($a $b $left $right))))
+             (gslt:invalid "the local and enclosing interpretations disagree" ($a $b $left $right))))
         ($bad $bad)))))
 
 ; Compare the proof reconstructed from the open call with the submitted
@@ -263,7 +263,7 @@
                    (((Ok $inner)
                      (placement:copies $job (Origin $site $opening $source) $inner $local $targetNames))
                     ($bad $bad)))
-                 (gslt:refused "the local call closes to a different source proof" $reconstructed)))
+                 (gslt:invalid "the local call closes to a different source proof" $reconstructed)))
             ($bad $bad))))
         ($bad $bad)))))
 
@@ -299,5 +299,5 @@
                  (placement:inputs (Placement $request $env $before $boundary $view $claim $at $opening
                                      $order $permissions) $input $plan))
                 ($bad $bad))))
-           (gslt:refused "expected an opening and a visit order" $control)))
-      ($_ (gslt:refused "expected one source step and an under-call schedule" $control)))))
+           (gslt:invalid "expected an opening and a visit order" $control)))
+      ($_ (gslt:invalid "expected one source step and an under-call schedule" $control)))))

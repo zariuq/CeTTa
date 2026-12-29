@@ -65,7 +65,7 @@ def replay(binary):
 !(let* (($r (interface:course &m &head &args-br2 2000000))
         ((Reviewed $id $call (Using $names $rows $proof)) $r)
         ($bad (quote (Reviewed $id $call (Using $names () $proof))))
-        ($altered (quote (Reviewed $id $call (Using $names $rows (derivation bogus)))))
+        ($altered (quote (Reviewed $id $call (Using $names $rows (ByProof bogus)))))
         ($stale (quote (Reviewed other $call (Using $names $rows $proof)))))
     (Replay (== $r (interface:replay-course &m &head &args-br2 $r 2000000))
             (interface:replay-course &m &head &args-br0 $r 2000000)
@@ -75,7 +75,7 @@ def replay(binary):
             (interface:replay-course &m &head &args-br2 $proof 2000000)
             (interface:course &m &head &args-br2 (Using ()) 2000000)
             (interface:course &m &head &args-br2 0)))
-""", "(Replay True (Rejected question) (Rejected interface) (Outside response) ChangedSignature "
+""", "(Replay True (Rejected question) (Rejected interface) (Rejected article) ChangedSignature "
           "(Outside packet) (Pending selection) (Pending budget))")
     # These two heads elaborate alike but are different written questions.
     exact(binary, """

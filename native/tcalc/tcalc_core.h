@@ -224,6 +224,8 @@ const char *tc_program_rule_name(const TcProgram *program, uint32_t rule);
 TcTerms *tc_program_terms(TcProgram *program);
 bool tc_program_set_cancellation(TcProgram *program, TcCancellation equation);
 bool tc_program_has_contexts(const TcProgram *program);
+/* Collection carriers affect matching but do not add contextual steps. */
+bool tc_program_has_contextual_actions(const TcProgram *program);
 bool tc_program_has_binding(const TcProgram *program);
 
 /* ---- Join plans ------------------------------------------------------------
@@ -427,6 +429,14 @@ typedef struct {
     TcInternalPolicy internal; /* conversions at recursive premise boundaries */
     TcTerm presentations; /* ordered choices in this interpretation's term arena */
     const struct TcConditions *conditions; /* borrowed for this exploration */
+    TcTerm first;          /* outcomes only: stop at a terminal singleton
+                               with this symbol as head. Zero lists all.
+                               A hit never asserts exhaustive search. */
+    bool shortest;         /* select by breadth first, finite witnesses before longer branches */
+    bool record_steps;     /* keep choices to the selected singleton */
+    bool keep_outcomes;    /* continue breadth-first enumeration after recording a selection */
+    bool extend_steps;     /* enumerate the admitted members following the given prefix */
+    TcTerm replay_steps;   /* (steps (index "label" [member]) ...) from the initial state */
 } TcInterpretation;
 
 /* ---- Outcomes ------------------------------------------------------------
@@ -467,6 +477,12 @@ TcTerm *tc_canonical_key(TcTerms *terms, const TcTerm *atoms, size_t n, TcStore 
 void tc_outcomes_free(TcOutcomes *outcomes);
 
 size_t tc_outcomes_count(const TcOutcomes *outcomes);
+/* Nonzero only after a selected ground outcome was reached and its
+ * choices recorded, or all the supplied choices checked exactly. */
+TcTerm tc_outcomes_steps(const TcOutcomes *outcomes);
+/* A selected edge or a terminal condition contradicts the supplied
+ * choices. Running out of work is never evidence of a mismatch. */
+bool tc_outcomes_invalid_steps(const TcOutcomes *outcomes);
 const TcTerm *tc_outcome_atoms(const TcOutcomes *outcomes, size_t i, size_t *atoms);
 /* Optional edits in chronological order for a ground run. All edits for
  * outcome i take effect together on outcome i-1. Amount is a signed
@@ -625,6 +641,16 @@ typedef enum {
                                  retry, no fallback, the host's payload stands */
     TC_DECIDED_NO_MEMORY      /* before any effect */
 } TcDecision;
+
+/* A resumable shortest=HEAD,record=steps selection. The caller retains
+ * the program and lends its term table exclusively until release. An
+ * admitted advance with no word has more states to expand. */
+typedef struct TcSelection TcSelection;
+TcSelection *tc_selection_open(TcProgram *program, const TcInterpretation *how);
+TcDecision tc_selection_next(TcSelection *reader, uint64_t *remaining, TcTerm *steps);
+/* Release the exploration and return the borrowed term arena. The
+ * caller owns the allocation returned by open and frees it last. */
+void tc_selection_release(TcSelection *reader);
 
 typedef enum {
     TC_PROOF_ENDPOINTS,    /* one proof per value at the requested sort */

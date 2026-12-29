@@ -4,11 +4,11 @@
 ;   !(tcalc:gslt-write "Rho.module" "" LNil run "rho.tcalc")       ; (tcalc:gslt-written "rho.tcalc")
 ;   !(tcalc:gslt-reach-write "Rho.module" "" LNil "Proc" START 2 TARGETS LNil "reach.tcalc")
 ; THEORY "" reads the module's entry theory; SUPPLY lists the labels the data relation draws on;
-; terms are written in the module's notation; a refusal is (tcalc:gslt-refused REASON DETAIL).
+; Terms use the module's notation. A malformed declaration gives (tcalc:gslt-invalid REASON DETAIL).
 ; Each writer has a -with form taking a list of policies first, (typing T) and (search S): typing
 ; check-open (the default on a language of simple sorts), check-when-scoped (the default with an
 ; indexed family), unify or check; search raw (default), canonical, skip-internal, raw-classes or
-; coverage, a search by representatives refused where the module's checks fail
+; coverage. Searching by representatives requires the module's checks to pass
 ; (tcalc:gslt-checks; lib/tcalc_gslt_clauses.metta; docs/tcalc.md). RELATIONS supplies facts.
 ; Modules issuing rigid names run via lib/tcalc_gslt_transform.metta.
 ;
@@ -28,13 +28,11 @@
 ; (reach N x) holds for every term within N moves of the start, or under a representative search
 ; for the representatives of their classes.
 ;
-; Refused with the reason, by class: what the reader refuses (lib/tcalc_gslt_read.metta), and
-; what the compiler refuses by name: premises of a shape it does not read (premises), a right
-; side with binder names (binderNames), a rest of a right side that cannot be spliced
-; (restOfResult), a binding declaration the clauses do not read (declaredBinding), an equation no
-; side of which determines its sort (equationSort), typed at no sort its sides determine
-; (equationUntyped), or each of whose typed orientations leaves a variable unbound
-; (equationUnbound).
+; A malformed reading carries its class and source location. If the
+; requested projection has no interpretation for a well-formed page,
+; the call stays open. This includes premises requiring a different
+; observation, contextual matching across binders and equations whose
+; generation would leave an unresolved variable.
 ; Demand clauses, seed terms and the execution policy share one rule vocabulary.
 !(import! &self "tcalc_gslt_declared.metta")
 !(import! &self "gslt/compilation/clause_families.metta")

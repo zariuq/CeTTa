@@ -73,7 +73,7 @@ def result(code, stdout, stderr):
             and isinstance(axioms[1], tuple) and isinstance(aside[1], tuple), record)
     label, n, *details = verdict
     declined = label == "Declined"
-    require(label in (("Stated",), ("Refused",), ("Undecided", "Declined"))[code] and
+    require(label in (("Stated",), ("Invalid",), ("Undecided", "Declined"))[code] and
             len(details) == (2 if code else 0), verdict)
     line, reason = None, ""
     if details:

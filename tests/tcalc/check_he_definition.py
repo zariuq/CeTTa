@@ -255,11 +255,15 @@ def by_engine(cetta, path, log):
         raise RuntimeError(f"HE reference exited {ran.returncode}: {ran.stderr[-300:]}")
     raw = ran.stdout.splitlines()
     if expected_queries == 0:
+        if raw:
+            raise RuntimeError(f"unexpected HE output in a document without queries {raw[-1][:200]!r}")
         return []
     parsed_last = parse_he_result_line(raw[-1]) if raw else None
     if parsed_last is None:
         raise RuntimeError(f"could not parse HE reference output: {ran.stdout[-300:]!r} {ran.stderr[-200:]!r}")
-    if not _has_top_error(parsed_last) and len(raw) >= expected_queries:
+    if not _has_top_error(parsed_last):
+        if len(raw) < expected_queries:
+            raise RuntimeError("HE result stream ended before all declared queries")
         res_lines = raw[-expected_queries:]
         out_lines = raw[:-expected_queries]
         results = [parse_he_result_line(line) for line in res_lines]
@@ -356,18 +360,21 @@ def module_sources(writer, cetta, path):
                     forms = writer.forms(imported)
                 except (check.NoSuchAtom, RuntimeError, OSError, UnicodeError):
                     continue
-                yield f'(infer ModuleBody{len(files)} --- (moduleForms {ident} {forms}))\n'
+                yield check.Fact(f"ModuleBody{len(files)}", "moduleForms", (ident,), (forms,))
                 pending.append((target, imported))
-            yield (f'(infer ModuleName{len(seen)} --- (source {files[source]} '
-                   f'{writer.atom(operand, {})} {files[target]}))\n')
+            yield check.Fact(f"ModuleName{len(seen)}", "source",
+                             (files[source], writer.atom(operand, {})), (files[target],))
 
 
 def source_facts(writer, cetta, path):
-    # Keep one scope per row, retaining even identical occurrences.
-    rows = (f'(infer PublicRow{i} --- (libraryRow {writer.number(i)} '
-            f'{writer.entry(row)} {writer.number(i+1)}))\n' for i, row in enumerate(LIBRARY))
-    return ("".join(rows) + f'(infer PublicEnd --- (libraryEnd {writer.number(len(LIBRARY))}))\n'
-            + "".join(module_sources(writer, cetta, path)) + writer.spelling_facts())
+    # The index distinguishes repeated occurrences and every row has
+    # its own scope, even when two of the underlying terms are equal.
+    for i, row in enumerate(LIBRARY):
+        yield check.Fact(f"PublicRow{i}", "libraryRow", (writer.number(i),),
+                         (writer.entry(row), writer.number(i + 1)))
+    yield check.Fact("PublicEnd", "libraryEnd", (writer.number(len(LIBRARY)),), ())
+    yield from module_sources(writer, cetta, path)
+    yield from writer.spelling_facts()
 
 
 def import_controls(cetta, work, program, prelude, budget):
@@ -394,14 +401,11 @@ def import_controls(cetta, work, program, prelude, budget):
 !(collapse (match &self (value $x) $x))
 !(get-atoms &self)""")
     simple = write("direct", '!(import! &m leaf)\n! &m\n!(match &m (value $x) $x)')
-    text, asked = check.question(cetta, program, prelude, simple)
     for premise in ("ModuleBody", "ModuleName"):
-        reduced = "".join(line for line in text.splitlines(keepends=True)
-                          if not line.startswith(f"(infer {premise}"))
-        if text == reduced or check.by_definition(cetta, reduced, asked, budget) != (None, check.NO_RUN):
+        if not check.missing_observation(cetta, program, prelude, simple, budget, premise):
             sys.exit(f"FAIL: imported code ran without {premise}")
     illegal = write("invalid", '!(import! &self "leaf.metta")')
-    if not check.refuses(cetta, program, prelude, illegal, budget):
+    if not check.has_no_answer(cetta, program, prelude, illegal, budget):
         sys.exit("FAIL: a path was given the meaning of an HE module name")
     return [simple, links]
 

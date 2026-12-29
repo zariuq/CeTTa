@@ -1058,7 +1058,7 @@ def main():
         f'(lowered "{goal.name}")' for goal in (*GOALS, extended)
     ], observed
     assert observed[-1] == (
-        '(gslt:refused "an equation binder argument has the wrong sort" ("Wrong" ("P" right (LCons 0 (LCons 0 LNil)))))'
+        '(gslt:invalid "an equation binder argument has the wrong sort" ("Wrong" ("P" right (LCons 0 (LCons 0 LNil)))))'
     ), observed[-1]
     witnesses = {}
     for goal in GOALS:

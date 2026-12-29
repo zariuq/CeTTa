@@ -64,7 +64,7 @@ def arities(binary, work, lib):
         if good:
             assert answer.startswith("(compiled ") and '("Link" $r $x)' in result.read_text(), (result.name, answer)
         else:
-            assert answer.startswith('(gslt:refused "a replaced constructor has the wrong number of operands"'), answer
+            assert answer.startswith('(gslt:invalid "a replaced constructor has the wrong number of operands"'), answer
     ordered, extra, packed, missing, malformed, many, empty = answers[-7:]
     assert (ordered, packed, many, empty) == ('("Y" a)', '("Y" a b)', '("Y" a b c)', '("Y")'), answers[-7:]
     assert extra.startswith('(gslt:bad "a transported constructor occurrence has the wrong arity"'), extra
@@ -144,7 +144,7 @@ def algebras(binary, work, lib):
     loaded, good, *bad, carried = run(binary, script).splitlines()
     assert loaded == "true" and good.startswith('(compiled "Good" '), (loaded, good, bad)
     assert len(bad) == len(names) - 1 and all(
-        s.startswith('(gslt:refused "a replacement changes the declared collection algebra"') for s in bad
+        s.startswith('(gslt:invalid "a replacement changes the declared collection algebra"') for s in bad
     ), bad
     expected_term = '("Rows" ("Zero") ("Seed"))'
     assert carried.startswith(f"(carried {expected_term} {expected_term} "), carried
@@ -1323,7 +1323,7 @@ def binder_in_bag(binary, work, lib):
          ($term (gslt:read-term $reader $lang {json.dumps(subject)}))
          ($bad (gslt:read-term $reader $lang {json.dumps(wrong)})))
    (case (gslt:transform-object-at $lang (tbase "Proc") LNil $bad)
-     (((gslt:refused $_ $_) (gslt:transform-object-at $lang (tbase "Proc") LNil $term)))))
+     (((gslt:invalid $_ $_) (gslt:transform-object-at $lang (tbase "Proc") LNil $term)))))
 ''')
     lines = run(binary, driver).splitlines()
     assert len(lines) == 2, lines

@@ -5,7 +5,7 @@
 ; PROGRAM is the compiled definition. The verdict stands on one line (lean_session.metta says what
 ; its parts mean), and it is the exit status too:
 ;   0   all that the file declares is admitted
-;   1   a declaration is refused, by the reader of the file or by the program
+;   1   a declaration is invalid, by the reader of the file or by the program
 ;   2   the policy declines an axiom, or a question is not decided: it met a limit, or its search ended without a proof and does not
 ;       show that there is none. Nothing is known about the file
 ;   3   there is no verdict: the file cannot be read to its end, or PROGRAM is no such program
@@ -60,7 +60,7 @@
 (= (check-lean:status $verdict)
    (case $verdict
      (((Stated $_n) 0)
-      ((Refused $_n $_line $_why) 1)
+      ((Invalid $_n $_line $_why) 1)
       ((Undecided $_n $_line (NoAnswer $_sentence $_why)) 3)
       ((Undecided $_n $_line (NoProgram $_why)) 3)
       ((Undecided $_n $_line (NoFile $_file $_why)) 3)

@@ -780,7 +780,7 @@
              (let* (($phase (get-state &lean:phase)) ($_said (println! (Stopped $phase))))
                $verdict))
             ($_ $verdict)))))
-      ($unread (Refused 0 $unread)))))
+      ($unread (Failed $unread)))))
 
 (= (search:source $lines)
    (let* (($_tables (lean:source)) ($_names (lean:renew (&lean:kernel-names &lean:name-ids)))

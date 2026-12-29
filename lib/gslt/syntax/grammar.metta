@@ -161,8 +161,23 @@
 (= (gslt:priority-groups (LCons $group $groups)) (LCons (gslt:priority-group $group) (gslt:priority-groups $groups)))
 (= (gslt:priorities $atom)
    (let $word (gslt:token (gslt:child $atom 0))
-     (if (== $word "priorities") (Priorities (gslt:priority-groups (gslt:items (gslt:child $atom 1))))
-         (Priorities (gslt:bad "a declaration of Terms that is no constructor and no priorities" $word)))))
+     (case $word
+       (("priorities" (Priorities (gslt:priority-groups (gslt:items (gslt:child $atom 1)))))
+        ("soft" (gslt:soft-word (gslt:items (gslt:child $atom 1))))
+        ($_ (Priorities (gslt:bad "a declaration of Terms that is no constructor and no priorities" $word)))))))
+; A single quoted word is already a group in the module grammar. Reading
+; its context here avoids introducing a second parse for every soft word.
+(= (gslt:soft-word $groups)
+   (let $bad (Declared (gslt:bad "a soft keyword needs one quoted word" $groups) False none LNil)
+     (case $groups
+       (((LCons $group LNil)
+         (if (== (gslt:label $group) "PGroup")
+             (case (gslt:items (gslt:child $group 0))
+               (((LCons $name LNil)
+                 (if (== (gslt:label $name) "PCore") (Grammar (lexSoft (gslt:priority-name $name))) $bad))
+                ($_ $bad)))
+             $bad))
+        ($_ $bad)))))
 
 ; a declaration of a Terms block: a constructor (Declared RULE BARE NOTATION CONTEXTS), its parts that go on by themselves
 ; (line:congruences), some constants whose names are their words (Constants SORT WORDS), the order of its
@@ -182,6 +197,38 @@
 (= (gslt:strings LNil) LNil)
 (= (gslt:strings (LCons $a $as)) (LCons (gslt:token $a) (gslt:strings $as)))
 (= (gslt:minimum $atom) (case (gslt:label $atom) (("MNonempty" nonempty) ($other empty))))
+
+; Keep lexical policies in the grammar. Their words are not reserved in
+; ordinary constructor names, variable positions or unrelated grammars.
+(= (gslt:lexical-word $atom $i) (gslt:token (gslt:child $atom $i)))
+(= (gslt:directive $atom $word $body)
+   (if (== (gslt:lexical-word $atom 0) $word) (Grammar $body)
+       (Declared (gslt:bad "unknown lexical directive" (gslt:lexical-word $atom 0)) False none LNil)))
+(= (gslt:soft-directive $atom $kind $body)
+   (if (== (gslt:lexical-word $atom 2) $kind) (gslt:directive $atom "soft" $body)
+       (Declared (gslt:bad "unknown soft keyword condition" (gslt:lexical-word $atom 2)) False none LNil)))
+
+; A bare underscore in labelled BNF projects the only child. Its spelling
+; and precedence levels belong to the grammar, so separate projections do
+; not introduce competing constructors. A quoted "_" is still a name.
+(= (gslt:category-end $bytes $at $end)
+   (if (== (size-atom $bytes) 0) $end
+       (let* (($code (car-atom $bytes)) ($next (+ $at 1)))
+         (gslt:category-end (cdr-atom $bytes) $next
+           (if (and (>= $code 48) (<= $code 57)) $end $next)))))
+(= (gslt:category-stem $name)
+   (str:byte-slice $name 0 (gslt:category-end (str:byte-values $name) 0 0)))
+(= (gslt:grammar-coercion $declaration)
+   (case $declaration
+     (((Declared (grule "_" $outer (LCons (psimple $field (tbase $inner)) LNil) none bare)
+                 False (some $notation) LNil)
+       (let $base (gslt:category-stem $outer)
+         (if (== $base (gslt:category-stem $inner))
+             (Grammar (categoryCoercion $outer $inner $base $notation))
+             (Declared (gslt:bad "a grammar coercion must preserve its category" ($outer $inner)) False none LNil))))
+      ((Declared (gslt:bad $why $where) $_ $_1 $_2) $declaration)
+      ($_ (Declared (gslt:bad "a grammar coercion needs exactly one category argument" $declaration) False none LNil)))))
+
 (= (gslt:term-decl $atom)
    (let $l (gslt:label $atom)
      (case $l
@@ -194,10 +241,26 @@
         ("TLayout" (Grammar (lexLayout (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutStop" (Grammar (lexLayoutStop (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutTop" (Grammar lexLayoutToplevel))
+        ("TLayoutIndent" (gslt:directive $atom "indent"
+          (lexLayoutIndent (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 2) (gslt:lexical-word $atom 3))))
+        ("TLayoutBracket" (gslt:directive $atom "bracket"
+          (lexLayoutBracket (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 2))))
+        ("TLayoutContinue" (gslt:directive $atom "continue" (lexLayoutContinue (gslt:lexical-word $atom 1))))
+        ("TInterpolation" (gslt:directive $atom "interpolation"
+          (lexInterpolation (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 2) (gslt:lexical-word $atom 3)
+                            (gslt:lexical-word $atom 4) (gslt:lexical-word $atom 5) (gslt:lexical-word $atom 6))))
+        ("TInterpolationOption" (gslt:directive $atom "interpolation"
+          (lexInterpolationOption (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 2))))
+        ("TSoftEnds" (gslt:soft-directive $atom "ends"
+          (lexSoftEnds (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 3))))
+        ("TSoftBefore" (gslt:soft-directive $atom "before"
+          (lexSoftBefore (gslt:lexical-word $atom 1) (gslt:lexical-word $atom 3))))
         ("TPriorities" (gslt:priorities $atom))
         ("TLists" (gslt:list-notation $atom none 4))
         ("TListsSep" (gslt:list-notation $atom (some (gslt:token (gslt:child $atom 4))) 5))
-        ("TRule" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
+        ("TRule" (let* (($label (gslt:token (gslt:child $atom 0)))
+                        ($declaration (line:declared $label LNil LNil (gslt:child $atom 1))))
+                   (if (== $label "_") (gslt:grammar-coercion $declaration) $declaration)))
         ("TRuleCore" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
         ("TRuleQuoted" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
         ("TRulePoly" (line:declared (gslt:token (gslt:child $atom 0)) (gslt:sort-parameters $atom) LNil (gslt:child $atom 2)))

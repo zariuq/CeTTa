@@ -13,4 +13,4 @@
                (modal:result (modal:send $path (CheckedModal $stage $sign $question $proof) $library $work)))
               ($bad (modal:result $bad)))))
           ($bad $bad)))
-       (gslt:refused "expected a ground route for a modal answer" route)))
+       (gslt:invalid "expected a ground route for a modal answer" route)))

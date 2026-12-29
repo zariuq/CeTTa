@@ -2,6 +2,7 @@
 """Find a checked path after transporting both endpoints to a common stage."""
 
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -27,7 +28,11 @@ def main():
     program = work / "joined.tcalc"
     compile_driver = work / "compile.metta"
     compile_driver.write_text("\n".join((opening, compile_theory(module, "Joined", program), "")))
-    assert run(binary, compile_driver).splitlines()[1:] == ['(compiled "Joined" 4 1)']
+    reply = run(binary, compile_driver).splitlines()[1:]
+    image = program.read_text()
+    assert reply == [f'(compiled "Joined" {image.count("(transform ")-1} 1)'], reply
+    assert all(f'(transform "{name}"' in image for name in ("Beneath", "Open", "Arrive", "Finish"))
+    assert not re.search(r"^\((infer|rewrite|equation|context|mode) ", image, re.M)
     driver = work / "search.metta"
     driver.write_text(f'''{opening}
 (= (left) (at (stage {location} "Left") "Term" ("Box" (lam ("Start" ^0)))))
@@ -71,27 +76,41 @@ def main():
     assert found.count('(extend "Grow")') == 2, found
     assert absent == "(stage-path absent)", absent
     assert open_prefix == "(not-yet 1)", open_prefix
-    assert mismatched.startswith('(gslt:refused "the routes must reach the same named stage'), mismatched
-    assert wrong_extension.startswith('(gslt:refused "the compiled map has different stage presentations"'), wrong_extension
-    assert bad_point.startswith('(gslt:refused "the endpoint is not formed at its stage"'), bad_point
-    assert same_program.startswith('(gslt:refused "the routes must reach the same named stage'), same_program
+    assert mismatched.startswith('(gslt:invalid "the routes must reach the same named stage'), mismatched
+    assert wrong_extension.startswith('(gslt:invalid "the compiled map has different stage presentations"'), wrong_extension
+    assert bad_point.startswith('(gslt:invalid "the endpoint is not formed at its stage"'), bad_point
+    assert same_program.startswith('(gslt:invalid "the routes must reach the same named stage'), same_program
     # Value is a sort of Joined alone. A route checks its source terms
     # before the destination's listing can be interpreted.
-    assert at_join.startswith('(Ok (prove "Value"') and '(listed (positions 0) (fact "Enabled"' in at_join, at_join
+    assert at_join.startswith('(Ok (prove "Value"') and '"reading.show.0.0"' in at_join, at_join
 
     proof = found[found.index('(prove "Value"'):-1]
-    assert re.findall(r'\(rewrite "([^"]+)"', proof) == ["Open", "Arrive", "Finish"], proof
-    assert proof.count("(at 0 0)") == 3 and '(fact "Enabled"' in proof, proof
-    check = work / "read-witness.tcalc"
+    assert re.findall(r'"\b(Open|Arrive|Finish)\b"', proof) == ["Open", "Arrive", "Finish"], proof
+    assert proof.count('"Beneath"') == 3 and '"reading.supply"' in proof, proof
+    check = work / "read-witness.metta"
+    request = driver.read_text().split("!(gslt:probe-transform-stage", 1)[0]
 
     def replay(claim, environment):
-        check.write_text(program.read_text() + f"\n{environment}\n(check-proof {claim})\n")
-        return run(binary, "--lang", "tcalc", check).splitlines()[-1]
+        stage = f'(stage {location} "Joined" (relations {environment}))'
+        check.write_text(request + f"""
+!(case (gslt:compile-probe-stage {stage} LNil)
+   (((Ok (StageProgram $stage $_ $image))
+     (gslt:run-stage-goal $image (check-proof {claim}) "budget=4000"))))
+""")
+        return run(binary, check).splitlines()[-1]
 
-    assert replay(proof, fact).startswith("(proof checked ")
-    assert replay(proof, '(relation-table "Enabled" (sorts "Value"))').startswith("(proof invalid-witness ")
-    assert replay(proof.replace('(rewrite "Finish"', '(rewrite "Wander"', 1), fact).startswith("(proof invalid-witness ")
-    request = driver.read_text().split("!(gslt:probe-transform-stage", 1)[0]
+    assert replay(proof, fact).startswith("((proof checked ")
+    def invalid(changed, environment=fact):
+        result = replay(changed, environment)
+        assert result.startswith("((proof invalid-witness "), result
+    invalid(proof, '(relation-table "Enabled" (sorts "Value"))')
+    invalid(proof, fact.replace('"Seed"', '"Goal" ("Seed")'))
+    invalid(proof.replace('"Finish"', '"Wander"', 1))
+    assert '(0 "stage.move")' in proof
+    invalid(proof.replace('(0 "stage.move")', '(1 "stage.move")', 1))
+    invalid(proof.replace('(0 "stage.accept")', '', 1))
+    invalid(proof.replace('(0 "stage.accept")', '(0 "stage.accept") (0 "stage.accept")', 1))
+    invalid(proof.replace('(0 "stage.accept")', '(-1 "stage.accept")', 1))
     check_stage_choice(binary, work, request)
     for name, question, record, part in (
             ("path-receipt", "gslt:check-transform-stage-path $record", found, '("Start" ^0)'),
@@ -108,16 +127,16 @@ def main():
 !(gslt:check-transform-stage-path (left) (right) (joined-probe) {wrong_target} LNil 3000)
 (= (seed) (at (stage {location} "Right") "Term" ("Seed")))
 !(gslt:search-transform-stages first-only (seed) (seed) LNil (rounds 0 0 1))
-!(gslt:search-transform-stages first-only (seed) (seed) LNil (rounds 1 8 1))
+!(gslt:search-transform-stages first-only (seed) (seed) LNil (rounds 1 12 50))
 ''')
     checked, pinned, swapped, negative, wrong, low_work, retry = run(binary, driver).splitlines()[1:]
     assert checked == f"(Ok {proof})", checked
     assert pinned == checked, pinned
-    assert swapped.startswith('(gslt:refused "the receipt belongs to different endpoints"'), swapped
-    assert negative.startswith('(gslt:refused "expected a natural probe index"'), negative
-    assert wrong.startswith('(gslt:refused "the path has different endpoints from the probe"'), wrong
+    assert swapped.startswith('(gslt:invalid "the receipt belongs to different endpoints"'), swapped
+    assert negative.startswith('(gslt:invalid "expected a natural probe index"'), negative
+    assert wrong.startswith('(gslt:invalid "the path has different endpoints from the probe"'), wrong
     assert low_work == "(not-yet 1)", low_work
-    assert retry.startswith("(found (probe-at 0 ") and '(prove "Term" ("Seed") ~>* ("Seed") (witness))' in retry, retry
+    assert retry.startswith("(found (probe-at 0 ") and '(prove "Term" ("Seed") ~>* ("Seed") (recorded ' in retry, retry
     check_readings(binary, work, opening, json.dumps(str(here / "internal_conversion.module")))
     check_input_values(binary, work, opening, location)
     print("The diagonal search reaches a common authored stage with two checked routes and a replayable path.")
@@ -143,16 +162,18 @@ def check_input_values(binary, work, opening, location):
 !(gslt:observe-transform-stages visits (start) observed LNil (rounds 36 36 1000))
 ''')
     direct, early, path, observed = run(binary, script).splitlines()[1:]
-    assert direct.startswith('(Ok (prove "Result"') and '("Look" ("Wrap" ("Key")))' in direct, direct
+    assert direct.startswith('(Ok (prove "Result"') and '("Pick" ("Wrap" ("Key")))' in direct, direct
     assert early == "(not-yet 1)", early
     for answer in (path, observed):
         assert answer.startswith("(found (probe-at 0 37000)"), answer
-        assert '("Look" ("Wrap" ("Key")))' in answer and "(suggest" not in answer, answer
-        assert re.findall(r'\(rewrite "([^"]+)"', answer) == ["Select", "Echo"], answer
+        assert '("Pick" ("Wrap" ("Key")))' in answer and "(suggest" not in answer, answer
+        assert re.findall(r'"(Select|Echo)"', answer) == ["Select", "Echo"], answer
+        assert answer.count('"reading.operand.constructor.') == 2, answer
     refuses_calls(binary, work / "observation-call.metta", setup,
                   "(gslt:check-transform-observation visits (start) observed $record LNil 4000)",
                   observed, '("Ask")')
-    changed = path.replace('("Look" ("Wrap" ("Key")))', '("Look" ("Key"))', 1)
+    changed = re.sub(r'\(\d+ "reading.operand.constructor.\d+"\)', '', path, count=1)
+    assert changed != path
     script.write_text(setup + f'''
 !(gslt:check-transform-stages sites (start) (finish) {path} LNil 4000)
 !(gslt:check-transform-observation visits (start) observed {observed} LNil 4000)
@@ -160,7 +181,7 @@ def check_input_values(binary, work, opening, location):
 ''')
     first, second, refused = run(binary, script).splitlines()[1:]
     assert first.startswith('(Ok (prove "Result"') and first == second, (first, second)
-    assert refused.startswith('(gslt:refused "the path does not replay'), refused
+    assert refused.startswith('(gslt:invalid "the path does not replay'), refused
 
 
 def check_stage_choice(binary, work, request):
@@ -180,7 +201,7 @@ def check_stage_choice(binary, work, request):
 ''')
     early, ambiguous, found = run(binary, script).splitlines()[1:]
     assert early == "(Ok 3500 presentation)", early
-    assert ambiguous.startswith('(gslt:refused "a stage needs exactly one internal reading"'), ambiguous
+    assert ambiguous.startswith('(gslt:invalid "a stage needs exactly one internal reading"'), ambiguous
     selected = '(work 3500 (internal (presented (presentations same (show "Value" ("Seed") ("Seed"))))))'
     assert found.startswith(f"(found (probe-at 2 {selected})") and "by-stage" not in found, found
     receiver = '(work 5000 (internal (by-stage receive)))'
@@ -191,8 +212,8 @@ def check_stage_choice(binary, work, request):
 ''')
     read, different, indirect = run(binary, script).splitlines()[1:]
     assert read.startswith('(Ok (prove "Value"'), read
-    assert different.startswith('(gslt:refused "the probe and receiver use different internal readings"'), different
-    assert indirect.startswith('(gslt:refused "expected a concrete internal reading"'), indirect
+    assert different.startswith('(gslt:invalid "the probe and receiver use different internal readings"'), different
+    assert indirect.startswith('(gslt:invalid "expected a concrete internal reading"'), indirect
 
 
 def check_readings(binary, work, opening, location):
@@ -215,9 +236,9 @@ def check_readings(binary, work, opening, location):
     default, literal, found, fact, bad = run(binary, script).splitlines()[1:]
     assert default == literal == "(not-yet 1)", (default, literal)
     assert found.startswith("(found (probe-at 0 (work 2000 (internal equational)))"), found
-    assert '(forward "Alias"' in found and '(rewrite "Fire"' in found, found
-    assert '(presented-fact ' in fact, fact
-    assert bad.startswith("(gslt:refused "), bad
+    assert '.forward.0.Alias"' in found and '"Fire"' in found, found
+    assert all(name in fact for name in ('"reading.supply"', '.reverse.0.Alias"', '.forward.0.Result"')), fact
+    assert bad.startswith("(gslt:invalid "), bad
     script.write_text(setup + f'''
 !(gslt:check-transform-stage-path {found} LNil (work 4000 (internal equational)))
 !(gslt:check-transform-stages at-zero (at (single) "Term" ("Listed")) (at (single) "Term" ("Done"))
@@ -227,8 +248,8 @@ def check_readings(binary, work, opening, location):
 ''')
     replay, listed, mismatch, changed = run(binary, script).splitlines()[1:]
     assert all(x.startswith('(Ok (prove "Term"') for x in (replay, listed)), (replay, listed)
-    assert mismatch.startswith('(gslt:refused "the probe and receiver use different internal readings"'), mismatch
-    assert changed.startswith('(gslt:refused "the path does not replay at the common stage"'), changed
+    assert mismatch.startswith('(gslt:invalid "the probe and receiver use different internal readings"'), mismatch
+    assert changed.startswith('(gslt:invalid "the path does not replay at the common stage"'), changed
     check_choices(binary, script, setup)
     conditional = setup.replace('"Calls"', '"Conditions"')
     script.write_text(conditional + '''
@@ -237,10 +258,25 @@ def check_readings(binary, work, opening, location):
 !(find-at "UsesBad" (work 35000 (internal equational)))
 ''')
     literal, guarded, nested = run(binary, script).splitlines()[1:]
-    assert literal == "(not-yet 1)" and '(forward "Granted"' in guarded, (literal, guarded)
-    # One shared proof of Ask serves the rewrite and the condition.
-    assert '(forward "Denied"' in nested and nested.count('(forward "Alias"') == 1, nested
-    assert nested.count('(premises ^0') == 2, nested
+    assert literal == "(not-yet 1)" and '.forward.0.Granted"' in guarded, (literal, guarded)
+    # Two distinct uses of Ask. The DAG shares their identical choices.
+    assert '.forward.0.Denied"' in nested and nested.count('.forward.0.Alias"') == 2, nested
+    assert nested.count('"Input"') == 2, nested
+    script.write_text(conditional + f'!(gslt:pack-stage-path {nested})\n')
+    shared = run(binary, script).splitlines()[-1]
+    packet = re.search(r'\(qdag "([^"]+)"\)', shared)
+    assert packet, shared
+    dag = base64.b64decode(packet[1], validate=True)
+    assert dag.startswith(b"QDAG0001TCTERM01") and dag.count(b".forward.0.Alias") == 1, dag
+    corrupt = shared.replace(packet[1], packet[1][:-4])
+    script.write_text(conditional + f"""
+!(gslt:check-transform-stage-path {shared} LNil (work 35000 (internal equational)))
+!(gslt:check-transform-stage-path {corrupt} LNil (work 35000 (internal equational)))
+!(gslt:check-transform-stage-path {shared.replace('"UsesBad"', '"UsesGood"')} LNil (work 35000 (internal equational)))
+""")
+    received, damaged, wrong = run(binary, script).splitlines()[1:]
+    assert received.startswith('(Ok (prove "Term"'), received
+    assert all(x.startswith('(gslt:invalid ') for x in (damaged, wrong)), (damaged, wrong)
     script.write_text(conditional + f'''
 !(gslt:check-transform-stages at-zero (at (single) "Term" ("UsesGood")) (at (single) "Term" ("Done"))
   {guarded} LNil (work 35000 (internal equational)))
@@ -262,8 +298,10 @@ def check_choices(binary, script, setup):
 !(find-at "Ask" {work})
 ''')
     proof, fact, miss = run(binary, script).splitlines()[1:]
-    assert proof.startswith(f"(found (probe-at 0 {work})") and "(listed (positions 1 0)" in proof, proof
-    assert '(listed (positions 0 0) (fact "allowed"' in fact, fact
+    assert proof.startswith(f"(found (probe-at 0 {work})"), proof
+    assert re.findall(r'"reading.show.(\d+.\d+)"', proof) == ["0.1", "2.0"], proof
+    assert re.findall(r'"reading.show.(\d+.\d+)"', fact) == ["1.0", "2.0"], fact
+    assert '"reading.supply"' in fact, fact
     assert miss == "(not-yet 1)", miss
     more = work.replace("4000", "8000")
     changed = more.replace('("E") ("B")', '("B") ("E")')
@@ -272,12 +310,12 @@ def check_choices(binary, script, setup):
 !(gslt:check-transform-stages at-zero (at (single) "Term" ("Listed")) (at (single) "Term" ("Done"))
   {fact} LNil {more})
 !(gslt:check-transform-stage-path {proof} LNil {changed})
-!(gslt:check-transform-stage-path {proof.replace("positions 1 0", "positions 0 0")} LNil {more})
+!(gslt:check-transform-stage-path {proof.replace("reading.show.0.1", "reading.show.0.0")} LNil {more})
 ''')
     replay, listed, mismatch, changed = run(binary, script).splitlines()[1:]
     assert all(x.startswith('(Ok (prove "Term"') for x in (replay, listed)), (replay, listed)
-    assert mismatch.startswith('(gslt:refused "the probe and receiver use different internal readings"'), mismatch
-    assert changed.startswith('(gslt:refused "the path does not replay at the common stage"'), changed
+    assert mismatch.startswith('(gslt:invalid "the probe and receiver use different internal readings"'), mismatch
+    assert changed.startswith('(gslt:invalid "the path does not replay at the common stage"'), changed
 
 
 def check_observations(binary, work, setup):
@@ -287,33 +325,33 @@ def check_observations(binary, work, setup):
 (= (visits 0) (some (visit (single) (via))))
 (= (input) (at (single) "Term" ("A")))
 (= (question) (at (single) "Term" ("Ask")))
-(= (ticket $stage $sort $term $n) (== $sort "Ticket"))
+(= (ticket $stage $sort $term $n) (and (== $sort "Ticket") (== $term ("Receipt"))))
 (= (finished $stage $sort $term $n) (== $term ("Done")))
-(= (later $stage $sort $term $n) (and (>= $n 700) (ticket $stage $sort $term $n)))
+(= (later $stage $sort $term $n) (and (>= $n 7000) (ticket $stage $sort $term $n)))
 '''
     script.write_text(setup + '''
-!(gslt:observe-transform-stages visits (input) ticket LNil (rounds 0 0 500))
-!(gslt:observe-transform-stages visits (input) later LNil (rounds 0 0 500))
-!(gslt:observe-transform-stages visits (input) later LNil (rounds 1 1 500))
+!(gslt:observe-transform-stages visits (input) ticket LNil (rounds 0 0 5000))
+!(gslt:observe-transform-stages visits (input) later LNil (rounds 0 0 5000))
+!(gslt:observe-transform-stages visits (input) later LNil (rounds 1 1 5000))
 !(gslt:observe-transform-stages visits (question) finished LNil (rounds 0 0 1000))
-!(gslt:observe-transform-stages visits (question) finished LNil (rounds 0 0 (work 1000 (internal equational))))
+!(gslt:observe-transform-stages visits (question) finished LNil (rounds 0 0 (work 5000 (internal equational))))
 ''')
     ticket, low, later, literal, found = run(binary, script).splitlines()[1:]
     assert ticket.startswith("(found ") and '(prove (sorts "Term" "Ticket") ("A") ~>* ("Receipt")' in ticket, ticket
-    assert low == literal == "(not-yet 1)" and later.startswith("(found (probe-at 0 1000)"), (low, later, literal)
-    assert '(rewrite "Input"' in found and '(forward "Alias"' in found, found
+    assert low == literal == "(not-yet 1)" and later.startswith("(found (probe-at 0 10000)"), (low, later, literal)
+    assert '"Input"' in found and '.forward.0.Alias"' in found, found
     script.write_text(setup + f'''
 !(gslt:check-transform-observation visits (input) ticket {ticket} LNil 1000)
-!(gslt:check-transform-observation visits (question) finished {found} LNil (work 2000 (internal equational)))
+!(gslt:check-transform-observation visits (question) finished {found} LNil (work 5000 (internal equational)))
 !(gslt:check-transform-observation visits (input) finished {ticket} LNil 1000)
-!(gslt:check-transform-observation visits (input) ticket {ticket.replace('rewrite "Issue"', 'rewrite "Fire"')} LNil 1000)
+!(gslt:check-transform-observation visits (input) ticket {ticket.replace('"Issue"', '"Fire"')} LNil 1000)
 !(gslt:check-transform-observation visits (input) ticket {ticket.replace('probe-at 0', 'probe-at 1')} LNil 1000)
 ''')
     first, second, predicate, witness, missing = run(binary, script).splitlines()[1:]
     assert first.startswith('(Ok (prove (sorts "Term" "Ticket")') and second.startswith('(Ok (prove "Term"'), (first, second)
-    assert predicate.startswith('(gslt:refused "the observation did not accept'), predicate
-    assert witness.startswith('(gslt:refused "the path does not replay'), witness
-    assert missing.startswith('(gslt:refused "the probe is absent'), missing
+    assert predicate.startswith('(gslt:invalid "the observation did not accept'), predicate
+    assert witness.startswith('(gslt:invalid "the path does not replay'), witness
+    assert missing.startswith('(gslt:invalid "the probe is absent'), missing
 
 
 if __name__ == "__main__":

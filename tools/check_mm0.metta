@@ -6,7 +6,7 @@
 ; Transform. Each FILE is an MM0 proof file (.mmu). For each FILE there is one line with the verdict
 ; (lib/mm0_session.metta says what its parts mean). The exit status is that of the worst line:
 ;   0   all that the libraries state is right
-;   1   something is wrong: refused by the reader or by the program
+;   1   something is wrong: invalid according to the reader or by the program
 ;   2   nothing is known: a proof was left undecided or met a limit, or something was not read here
 ;   3   there is no verdict: PROGRAM is not MM0's logic, a FILE cannot be read, or the arguments are wrong
 ; The options are

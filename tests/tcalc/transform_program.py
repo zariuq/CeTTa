@@ -1,4 +1,5 @@
 """Run the module compiler and read the terms of a Transform program."""
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -24,7 +25,7 @@ def trees(text):
 
 
 def compile_module(binary, work, module, theory, expected=None, *,
-                   refusal=None, strategy=None, destination=None, limit=40):
+                   invalid=None, strategy=None, destination=None, limit=40):
     dest = destination or work / f"{theory}.tcalc"
     dest.unlink(missing_ok=True)
     cmd = [binary, "--lang", "petta", "--profile", "extended", "--no-results",
@@ -32,8 +33,13 @@ def compile_module(binary, work, module, theory, expected=None, *,
     if strategy is not None:
         cmd.append(strategy)
     result = subprocess.run(cmd, text=True, capture_output=True, timeout=limit, cwd=ROOT)
-    if refusal is not None:
-        assert result.returncode == 1 and not dest.exists() and refusal in result.stdout, result
+    if invalid is not None:
+        # A reader limitation, an open question, or an accidental match in
+        # the source text cannot establish a formation error.
+        reason, detail = invalid
+        where = list(map(json.dumps, detail)) if isinstance(detail, tuple) else json.dumps(detail)
+        assert result.returncode == 1 and not result.stderr and not dest.exists(), result
+        assert trees(result.stdout) == [["gslt:invalid", json.dumps(reason), where]], result
         return
     assert result.returncode == 0 and not result.stderr and dest.is_file(), result
     program = dest.read_text()

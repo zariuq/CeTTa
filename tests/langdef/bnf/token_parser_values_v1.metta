@@ -97,7 +97,7 @@
 !(let $first (token-demo:syntax (SyntaxLexicalPolicyV1 bnfc-documented))
    (let $second (token-demo:syntax (SyntaxLexicalPolicyV1 bnfc-2.9.6.3-c-flex-2.6.4))
      (case (langdef:join-syntax-gslts "token-mismatch" "Root" $first $second)
-       (((SyntaxGSLTRefusedV1 policy-mismatch
+       (((SyntaxGSLTInvalidV1 policy-mismatch
            (SyntaxPolicyMismatchV1 (SyntaxLexicalPolicyV1 bnfc-documented)
              (SyntaxLexicalPolicyV1 bnfc-2.9.6.3-c-flex-2.6.4)))
           (TokenCheckV1 policy-mismatch yes))

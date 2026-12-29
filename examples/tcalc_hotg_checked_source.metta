@@ -11,7 +11,7 @@
 ;     content hash; mg:tcalc re-typechecks, normalizes, and verifies tm_hashroot.
 ;   - Megalodon.axiom: NEVER minted dynamically; must already exist as a pinned
 ;     manifest grant in the session whose conclusion is convertible to the claim.
-;   - Megalodon.parameter / Megalodon.hole: NEVER minted dynamically; refused
+;   - Megalodon.parameter / Megalodon.hole: NEVER minted dynamically
 ;     unless an opaque parameter already matches the pinned startup signature.
 ;   - Megalodon.theorem: lowered to a goal claim; must be proved live in mg:tcalc
 ;     and submitted to PUBLISH under its 64-hex content hash.
@@ -26,9 +26,9 @@
 
 (= (hotg-is-sealed $x)
    (case $x
-     (((tcalc:refused $why) False)
+     (((tcalc:invalid $why) False)
       ((tcalc:incomplete $why) False)
-      ((tcalc:unavailable $why) False)
+      ((tcalc:interrupted $why) False)
       ($ok True))))
 
 ; Match dotted Megalodon wire heads via (repr $head) so the same lowering works
@@ -40,24 +40,24 @@
         ("Tp.base"
            (case $args
              (((0) (tcalc:node $s SET ()))
-              ($other (tcalc:refused "unsupported-base-type")))))
+              ($other (tcalc:invalid "unknown-base-type")))))
         ("Tp.var"
            (case $args
              ((($i) (tcalc:node $s TVAR ($i)))
-              ($other (tcalc:refused "malformed-type")))))
+              ($other (tcalc:invalid "malformed-type")))))
         ("Tp.arr"
            (case $args
              ((($a $b)
                  (let* (($la (hotg-lower-tp $s $a)) ($lb (hotg-lower-tp $s $b)))
                    (tcalc:node $s ARR ($la $lb))))
-              ($other (tcalc:refused "malformed-type")))))
+              ($other (tcalc:invalid "malformed-type")))))
         ("Tp.all"
            (case $args
              ((($a)
                  (let $la (hotg-lower-tp $s $a)
                    (tcalc:node $s TPALL ($la))))
-              ($other (tcalc:refused "malformed-type")))))
-        ($other (tcalc:refused "malformed-type"))))))
+              ($other (tcalc:invalid "malformed-type")))))
+        ($other (tcalc:invalid "malformed-type"))))))
 
 (= (hotg-lower-tm $s $tm)
    (let ($head $args) (decons-atom $tm)
@@ -65,75 +65,75 @@
        (("Tm.db"
            (case $args
              ((($i) (tcalc:node $s DB ($i)))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.prim"
            (case $args
              ((($i) (tcalc:node $s PRIM ($i)))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.named"
            (case $args
              ((($h) (tcalc:inspect $s NAME ($h)))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.app"
            (case $args
              ((($f $x)
                  (let* (($lf (hotg-lower-tm $s $f)) ($lx (hotg-lower-tm $s $x)))
                    (tcalc:node $s APP ($lf $lx))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.lam"
            (case $args
              ((($ty $body)
                  (let* (($lty (hotg-lower-tp $s $ty)) ($lb (hotg-lower-tm $s $body)))
                    (tcalc:node $s LAM ($lty $lb))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.imp"
            (case $args
              ((($p $q)
                  (let* (($lp (hotg-lower-tm $s $p)) ($lq (hotg-lower-tm $s $q)))
                    (tcalc:node $s IMP ($lp $lq))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.all"
            (case $args
              ((($ty $body)
                  (let* (($lty (hotg-lower-tp $s $ty)) ($lb (hotg-lower-tm $s $body)))
                    (tcalc:node $s ALL ($lty $lb))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.typeApp"
            (case $args
              ((($m $ty)
                  (let* (($lm (hotg-lower-tm $s $m)) ($lty (hotg-lower-tp $s $ty)))
                    (tcalc:node $s TAP ($lm $lty))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.typeLam"
            (case $args
              ((($m)
                  (let $lm (hotg-lower-tm $s $m)
                    (tcalc:node $s TLAM ($lm))))
-              ($other (tcalc:refused "malformed-term")))))
+              ($other (tcalc:invalid "malformed-term")))))
         ("Tm.typeAll"
            (case $args
              ((($m)
                  (let $lm (hotg-lower-tm $s $m)
                    (tcalc:node $s TALL ($lm))))
-              ($other (tcalc:refused "malformed-term")))))
-        ($other (tcalc:refused "malformed-term"))))))
+              ($other (tcalc:invalid "malformed-term")))))
+        ($other (tcalc:invalid "malformed-term"))))))
 
 (= (hotg-feed-def $s $hash $body)
    (case (tcalc:inspect $s NAME ($hash))
-     (((tcalc:refused $why)
+     (((tcalc:invalid $why)
          (let $lbody (hotg-lower-tm $s $body)
            (tcalc:declare $s DEFINE ($hash $lbody))))
       ($existing $existing))))
 
 (= (hotg-verify-axiom-node $s $hash $lprop)
    (case (tcalc:inspect $s NAMED ($hash))
-     (((tcalc:refused $why) (tcalc:refused "unverified-grant"))
+     (((tcalc:invalid $why) (tcalc:invalid "unverified-grant"))
       ($grant
          (let* (($empty (tcalc:node $s EMPTY ()))
                 ($ok (hotg-is-true (tcalc:inspect $s CHECK ($grant $empty $lprop)))))
            (case $ok
              ((True $grant)
-              ($other (tcalc:refused "grant-claim-mismatch")))))))))
+              ($other (tcalc:invalid "grant-claim-mismatch")))))))))
 
 (= (hotg-feed-axiom $s $hash $prop)
    (let $lprop (hotg-lower-tm $s $prop)
@@ -141,14 +141,14 @@
 
 (= (hotg-feed-param $s $hash $tp)
    (case (tcalc:inspect $s NAME ($hash))
-     (((tcalc:refused $why) (tcalc:refused "unverified-parameter"))
+     (((tcalc:invalid $why) (tcalc:invalid "unverified-parameter"))
       ($term
          (let* (($empty (tcalc:node $s EMPTY ()))
                 ($ltp (hotg-lower-tp $s $tp))
                 ($actual (tcalc:inspect $s TYPEOF ($empty $term))))
            (case (hotg-is-true (tcalc:same $actual $ltp))
              ((True $term)
-              ($other (tcalc:refused "parameter-type-mismatch")))))))))
+              ($other (tcalc:invalid "parameter-type-mismatch")))))))))
 
 (= (hotg-feed-decl $s $decl)
    (let ($head $args) (decons-atom $decl)
@@ -166,12 +166,12 @@
            (let ($hash $rest1) (decons-atom $args)
              (let ($tp $rest2) (decons-atom $rest1)
                (hotg-feed-param $s $hash $tp))))
-        ("Megalodon.hole" (tcalc:refused "hole"))
+        ("Megalodon.hole" (tcalc:invalid "hole"))
         ("Megalodon.theorem"
            (let ($hash $rest1) (decons-atom $args)
              (let ($claim $rest2) (decons-atom $rest1)
                (theorem-goal $hash (hotg-lower-tm $s $claim)))))
-        ($other (tcalc:refused "unsupported-declaration"))))))
+        ($other (tcalc:incomplete "unrecognized declaration"))))))
 
 ; Feed every declaration in an inventory tail in admission order, collecting
 ; theorem goals and refusing on the first unauthorized or ill-typed item.
@@ -180,9 +180,9 @@
        (let* ((($d $rest) (decons-atom $decls))
               ($res (hotg-feed-decl $s $d)))
          (case $res
-           (((tcalc:refused $why) $res)
+           (((tcalc:invalid $why) $res)
             ((tcalc:incomplete $why) $res)
-            ((tcalc:unavailable $why) $res)
+            ((tcalc:interrupted $why) $res)
             ((theorem-goal $hash $claim)
                (hotg-feed-decls $s $rest (cons-atom (theorem-goal $hash $claim) $goals)))
             ($ok (hotg-feed-decls $s $rest $goals)))))))

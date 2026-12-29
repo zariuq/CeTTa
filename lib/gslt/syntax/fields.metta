@@ -40,7 +40,7 @@
 (= (gslt:given-data $v)
    (case (is-ground ())
      ((True $v)
-      ($_ (if (syntax:inert? $v) $v (gslt:refused "a submitted record must not hold a call" record))))))
+      ($_ (if (syntax:inert? $v) $v (gslt:invalid "a submitted record must not hold a call" record))))))
 
 (: gslt:closed-fields (-> Atom Bool))
 (= (gslt:closed-fields $v)

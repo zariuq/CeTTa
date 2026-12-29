@@ -13,7 +13,13 @@ import re
 import subprocess
 import sys
 
-from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
+from functools import lru_cache
+
+from check_compiler_coverage import declarations
+from direct_observations import Gap, Probe, check, inventory, labels, one
+from guest_transform import NO_RUN, label_of, render, run
+from transform_program import trees
+from direct_cases import CASES, INVALID_CASES, TYPED_ENTRIES, Case, composed_numeral
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -66,17 +72,18 @@ def entry_point(root, name, source, theory):
     return source, theory, "()"
 
 
-def compiler_input(source, theory, library, notation, inputs, destination):
+def compiler_input(source, theory, library, notation, inputs, destination, wanted="automatic"):
     quoted = json.dumps
     return f'''!(import! &self {quoted(str(COMPILER))})
 !(import! &self {quoted(str(FIXTURES / "direct_probes.metta"))})
-!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {inputs} {quoted(str(destination))})
+!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {inputs}
+    {quoted(str(destination))} {quoted(str(destination.with_suffix(".formations.tcalc")))} {wanted})
 '''
 
 
 def execute(binary, arguments, timeout):
     result = subprocess.run([binary, *arguments], capture_output=True, text=True, timeout=timeout)
-    if result.returncode:
+    if result.returncode or result.stderr:
         raise ValueError(f"exit {result.returncode} " + (result.stderr or result.stdout)[-500:])
     return result.stdout.splitlines()
 
@@ -86,7 +93,7 @@ def selected_case(reading, probe):
         return Case("Diff", '(derive (prove "Item" ("GoDiff" ("C" ("A"))) ~> ("Ok")))',
                     changed='(prove "Item" ("GoSwap" ("C" ("A"))) ~> ("Bad"))')
     if reading.source == "fixtures/apart_nonhomogeneous_unit.module":
-        return Case("AB", '(derive (ab))', changed='(emptyEq)')
+        return Case("AB", '(derive (ab) (shared))', changed='(emptyEq)')
     if reading.source == "fixtures/short_forms.module":
         if reading.theory in ("AnyReply", "TermReply"):
             # Twice needs two steps from ok. Neither theory supplies even one.
@@ -113,251 +120,303 @@ def selected_case(reading, probe):
     return Case(json.loads(name) if name.startswith('"') else name, json.loads(goal))
 
 
-def observe(options, program, reading, probe):
-    declarations = program.read_text()
-    reading.emitted_rewrites = len(re.findall(r"^\(rewrite ", declarations, re.M))
-    reading.emitted_inferences = len(re.findall(r"^\(infer ", declarations, re.M))
-    reading.emitted_equations = len(re.findall(r"^\(equation ", declarations, re.M))
-    if reading.emitted_rewrites + reading.context_rules != reading.rewrites:
-        raise ValueError("each rewrite must give one contraction or only context positions")
-    if reading.mixed_rules > reading.emitted_rewrites or reading.context_rules + reading.mixed_rules > reading.frames:
-        raise ValueError("a declaration was counted without an associated contraction or context")
-    if reading.frames != reading.positions:
-        raise ValueError("a context schema lost or duplicated a typed position")
-    # The source reader discharges structural equations through collection
-    # algebras. A formation judgment can turn a remaining equation into an inference.
-    if reading.explicit_equations > reading.equations:
-        raise ValueError("the reader added an equation")
-    # Each source position has a qualified name. Its alternatives are
-    # adjacent. A marked equation shares its name with the structural
-    # reading of the same position, if one exists.
-    # Unnamed inferences receive their whole source clause as a quoted
-    # label. Read escaped quotes and spaces. The compiler writes ordinary
-    # positions first, then the promoted equations.
-    label = r'("(?:[^"\\]|\\.)*"|[^"\s]+)'
-    clauses = re.findall(r"^\(infer " + label + " ", declarations, re.M)
-    laws = re.findall(r"^\(equation " + label + " ", declarations, re.M)
-    cut = 0
-    seen = set()
-    for name in clauses:
-        if name not in seen and len(seen) == reading.inferences:
-            break
-        seen.add(name)
-        cut += 1
-    ordinary, promoted = clauses[:cut], clauses[cut:]
-    if any(not name.startswith('"') for name in promoted):
-        raise ValueError("unquoted promoted equation")
-    if len(set(ordinary)) != reading.inferences or len(set(laws + promoted)) != reading.explicit_equations:
-        raise ValueError("an inference or equation has no corresponding source position")
-    if len(set(laws)) != len(laws) or len(clauses) != reading.emitted_inferences:
-        raise ValueError("malformed clause inventory")
-    for labels in (ordinary, promoted):
-        groups = [name for i, name in enumerate(labels) if not i or name != labels[i - 1]]
-        if len(set(groups)) != len(groups):
-            raise ValueError("split readings of an inference position")
-    statements = re.findall(r"^\(infer .*$", declarations, re.M)
-    if len(set(statements)) != len(statements):
-        raise ValueError("duplicate reading of the same inference position")
-    if reading.emitted_rewrites + reading.emitted_inferences != reading.rules:
-        raise ValueError("the number of printed rules disagrees with compilation")
-    if len(re.findall(r"^\(context ", declarations, re.M)) != reading.frames:
-        raise ValueError("the number of printed frames disagrees with compilation")
-
-    if reading.source in TYPED_ENTRIES and reading.theory:
+def observe(options, program, reading, metadata, inputs, proof_images):
+    source = program.read_text()
+    table = inventory(reading, metadata[1:-1], source, inputs)
+    forms = program.with_suffix(".formations.tcalc")
+    if table.formation:
+        labels(forms.read_text(), table.formation)
+    if reading.source in TYPED_ENTRIES and reading.theory == TYPED_ENTRIES[reading.source].theory:
         cases = TYPED_ENTRIES[reading.source].cases
     else:
-        cases = selected_case(reading, probe)
+        cases = selected_case(reading, render(metadata[-1]))
         if not isinstance(cases, tuple):
             cases = (cases,)
+    if not cases or None in cases:
+        raise Gap("missing observation for compiled theory")
+    errors = []
+    statuses = []
     for index, selected in enumerate(cases):
-        if selected is None:
-            raise ValueError("missing observation for compiled theory")
-        check_case(options, program, reading, declarations, index, selected)
-        reading.checked_cases += 1
+        label = label_of(selected.label)
+        reading.observation = f"{reading.observation},{label}" if index else label
+        probe = Probe(options.binary, program.with_suffix(f".{index}"), options.budget,
+                      options.timeout or 1200, table, label)
+        try:
+            reading.result = check(probe, selected, source, forms, proof_images)
+            reading.checked_cases += 1
+            statuses.append((index, label, reading.result, ""))
+        except Gap as error:
+            errors.append(f"{label} {error}")
+            statuses.append((index, label, error.kind, str(error)))
+        except subprocess.TimeoutExpired as error:
+            errors.append(f"{label} timeout")
+            statuses.append((index, label, "timeout", f"exceeded {error.timeout} seconds"))
+        except (ValueError, OSError, IndexError, AttributeError, TypeError) as error:
+            errors.append(f"{label} {error}")
+            statuses.append((index, label, "error", str(error)))
+    with program.with_suffix(".observations.tsv").open("w") as evidence:
+        rows = csv.writer(evidence, delimiter="\t")
+        rows.writerow(("index", "label", "result", "detail"))
+        rows.writerows(statuses)
+    if errors:
+        category = ValueError if any(row[2] == "error" for row in statuses) else Gap
+        raise category(" | ".join(errors))
 
 
-def check_case(options, program, reading, declarations, index, selected):
-    prefix = "conditional-proof" if selected.premise else "proof"
-    guarded = re.search(r'^\(equation .*\(when ', declarations, re.M) is not None
+def order_projection(options, program, source, *, witness=False):
+    """Use the library traversal order only for witnesses. Compare all forms."""
+    from hashlib import sha256
+    parts = trees(source)
+    slots = sum(t[0] == "transform" for t in parts)
+    stem = program.stem + "." + sha256(source.encode()).hexdigest()[:16]
+    path = program.with_name(stem + ".input.tcalc")
+    target = program.with_name(stem + (".search.tcalc" if witness else ".ordered.tcalc"))
+    path.write_text(source)
+    operation, tag = ("gslt:witness-order", "Search") if witness else ("gslt:specific-first", "Compiled")
+    code = f'''!(import! &self {json.dumps(str(COMPILER))})
+!(import! &self fs)
+!(let* (($text (fs:read-text {json.dumps(str(path))}))
+        (({tag} $rules 0 $result) ({operation} (Compiled {slots} 0 $text)))
+        (() (fs:write {json.dumps(str(target))} $result)))
+   (println! $rules))'''
+    result = execute(options.binary, ["--lang", options.language, "--profile", "extended",
+                                      "--no-results", "-e", code], options.timeout)
+    arranged = target.read_text()
+    expected = Counter(map(render, parts))
+    if witness and any(t[0] == "transform" and t[2][1][0] == "convert" and t[3][:1] == ["make"]
+                       and t[3][1][0] == "exchange" for t in parts):
+        shortcut = "witness.exchange"
+        while shortcut in source:
+            shortcut += "_"
+        offer = (f'(transform "{shortcut}" (take (convert $s $p (v. (@ (return-values $q v $k))))) '
+                 '(make (exchange (e. $s) $q (v. (@ (return-values $p v $k))))))')
+        call = "under" if "(take (under " in source else "goal"
+        prior = (f'(transform "{shortcut}.before" (take ({call} $claim '
+                 '(@ (convert $s $p (v. (@ (return-values $q v $k))))))) '
+                 f'(make (exchange (e. $s) $q (r. (@ (return-values $p r (@ ({call} $claim $k))))))))')
+        expected[offer] += 1
+        expected[prior] += 1
+        slots += 2
+    if result != [str(slots)] or expected != Counter(map(render, trees(arranged))):
+        raise ValueError("the traversal order changed the Transform multiset")
+    return arranged
 
-    def run(kind, question):
-        if selected.premise and kind != "closed":
-            question = f"(under (premises {selected.premise}) {question})"
-        test = program.with_suffix(f".{index}.{kind}.tcalc")
-        test.write_text(f"{declarations}\n{question}\n")
-        def execute_at(internal):
-            profile = f"budget={options.budget},internal={internal}"
-            return execute(options.cetta, ["--lang", "tcalc", "--profile", profile, test], options.timeout)
 
-        result = execute_at("presentation")
-        if guarded and kind in ("replay", "negative", "wrong-citation"):
-            # Keep the actual witness fixed. Only the enclosing rewrite
-            # changes its reading. Conditions share one equality theory.
-            alternate = execute_at("equational")
-            def verdict(trace):
-                return trace[-1].split(" (work ", 1)[0] if trace else "no verdict"
-            if verdict(alternate) != verdict(result):
-                difference = f"{selected.label} {kind} has {verdict(result)} literally and {verdict(alternate)} modulo conversion"
-                if kind != "negative":
-                    raise ValueError(difference)
-                reading.other_reading = difference
-        return result
+def ground_projection(options, program, source, goal):
+    """Check the closed observer's source labels, support rows and complete request."""
+    from hashlib import sha256
+    _, tag, left, relation, right = goal
+    if relation != "~>":
+        raise ValueError("the ground-step observer needs a directed edge")
+    key = sha256((source + render(goal)).encode()).hexdigest()[:16]
+    raw = program.with_name(f"{program.stem}.{key}.base.tcalc")
+    target = program.with_name(f"{program.stem}.{key}.fixed.tcalc")
+    raw.write_text(source)
+    original = [row for row in trees(source) if row[0] == "transform"]
+    arguments = " ".join(json.dumps(render(term)) for term in (tag, left, right))
+    code = f'''!(import! &self {json.dumps(str(COMPILER))})
+!(import! &self fs)
+!(let $text (fs:read-text {json.dumps(str(raw))})
+   (println! (case (gslt:ground-step (Compiled {len(original)} 0 $text) {arguments})
+     (((Search $rules 0 $result) (let () (fs:write {json.dumps(str(target))} $result) $rules))
+      ($bad $bad)))))'''
+    result = execute(options.binary, ["--lang", options.language, "--profile", "extended",
+                                      "--no-results", "-e", code], options.timeout)
+    if len(result) != 1 or not result[0].isdecimal():
+        raise Gap("missing ground observation " + repr(result[:1])[:180])
+    body, query = target.read_text().rstrip().rsplit("\n", 1)
+    prefix = "decision_"
+    while prefix in source + arguments:
+        prefix += "_"
+    expected = ["focus", tag, ["e.", left], ["r.", ["@", [prefix + "result", ["@apply", "r", "unit"], right]]]]
+    if one(query) != expected:
+        raise ValueError("the closed step changed the requested endpoints")
+    forms = trees(body)
+    extra = [row for row in forms if row[0] == prefix + "supported"]
+    if any(len(row) != 2 or not isinstance(json.loads(row[1]), str) for row in extra):
+        raise ValueError("malformed productivity evidence")
+    rules = labels("\n".join(render(row) for row in forms if row not in extra), int(result[0]))
+    retained = {json.loads(row[1]) for row in original}
+    additions = set(rules) - retained
+    if (retained - set(rules) or prefix + "endpoint" not in additions or
+            any(not re.fullmatch(re.escape(prefix) + r"(?:endpoint|finish|parameter\.\d+)", name)
+                for name in additions)):
+        raise Gap("the ground observer lost or invented a source clause")
+    return body, query
 
-    def refuse_changed(question, verdict):
-        """The evidence for the question does not prove the changed statement."""
-        if selected.changed:
-            altered = run("changed", question)
-            if not altered or not altered[-1].startswith(verdict):
-                raise ValueError(f"{selected.label} changed statement {altered[-1:]}")
 
-    label, goal = selected.label, selected.question
-    reading.observation = f"{reading.observation},{label}" if index else label
-    declarations += "\n" + selected.facts
-    if goal.startswith("(read-sequent "):
-        answer = run("sequent", goal)
-        refused = run("missing-hypothesis", selected.refused)
-        if not answer or not answer[0].startswith("(sequent-proof checked "):
-            raise ValueError(f"{label} sequent {answer[:1]}")
-        if not refused or not refused[0].startswith("(sequent-proof invalid"):
-            raise ValueError(f"{label} absent hypothesis {refused[:1]}")
-        reading.result = "sequent"
-        return
-    if selected.refused and not goal.startswith("(canonical "):
-        rejected = run("negative", selected.refused)
-        if not rejected or not rejected[-1].startswith(f"({prefix} refused "):
-            raise ValueError(f"{label} negative {rejected[-1:]}")
-    answer = run("question", goal)
-    if selected.negative_only:
-        if len(answer) != 1 or not answer[0].startswith("(proof refused "):
-            raise ValueError(f"{label} unsupported conclusion {answer[-1:]}")
-        reading.result = "negative"
-        return
-    if goal.startswith(("(derive ", "(derive-sequent ")):
-        reader, verdict = "(read-judgment", "(judgment-proof"
-        proofs = [item for item in answer if item.startswith("(derivation ")]
-        if len(proofs) != 1:
-            raise ValueError(f"{label} derivation {answer[-1:]}")
-        proof = proofs[0]
-        shared = proof.startswith("(derivation (terms ")
-        expected = ""
-        if shared:
-            from guest_derivations import forms, display
-            [(_, terms, *nodes)] = forms(proof)
-            sites = re.findall(r'^\(infer (\S+)', declarations, re.M)
-            used = [node[2] for node in nodes if node[0] == "inference"]
-            names = [sites[int(site[1] if isinstance(site, tuple) else site)] for site in used]
-            if not names or names[-1] != label or not set(selected.citations).issubset(names):
-                raise ValueError(f"{label} missing a required inference in {names}")
-            [(command, *parts)] = forms(goal)
-            if command == "derive-sequent":
-                # The receipt holds under the assumptions of its question.
-                reader, verdict = f"(read-sequent {display(parts.pop(0))}", "(sequent-proof"
-            claim, *observations = parts
-            if selected.extent:
-                [rank] = [option[1] for option in observations if option[0] == "proofs"]
-                if f"(proofs {claim[0]} {selected.extent} (rank {rank}) (count 1))" not in answer:
-                    raise ValueError(f"{label} expected {selected.extent} proof family {answer[-2:]}")
-            expected = f" (conclusion {display(claim)})"
-        elif goal.startswith("(derive (prove "):
-            from guest_derivations import forms, display
-            [(_, claim, *_)] = forms(goal)
-            [(_, *nodes)] = forms(proof)
-            root = nodes[-1]
-            if root[0] != "computed" or root[3][0] != "prove" or root[3][:-1] != claim:
-                raise ValueError(f"{label} missing exact computation")
-            if not any(edge[:2] == ("rewrite", json.dumps(label)) for edge in root[3][-1][1:]):
-                raise ValueError(f"{label} missing from the computed witness")
-            expected = f" (conclusion {display(claim)})"
-        elif not any(f" {label} (parents" in item for item in answer):
-            raise ValueError(f"{label} missing from derivation")
-        replay = run("replay", f"{reader} {proof}{expected})")
-        if not replay or not replay[0].startswith(f"{verdict} checked "):
-            raise ValueError(f"{label} replay {replay[:1]}")
-        refuse_changed(f"{reader} {proof} (conclusion {selected.changed}))", f"{verdict} invalid")
-        forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
-        root = nodes[-1] if shared else ()
-        said = [node[1][:-1] for node in nodes] if shared else []
-        later = [i for i, parent in enumerate(root[4]) if i and said[int(parent) - 1] != said[0]] if shared else []
-        if later:
-            # Keep the conclusion, rule and arity. Cite an earlier proof of something else: a proof of the same
-            # statement under fewer assumptions would do.
-            parents = (*root[4][:later[0]], "1", *root[4][later[0] + 1:])
-            wrong = (*root[:4], parents, *root[5:])
-            forged = display(("derivation", terms, *nodes[:-1], wrong))
-        if forged == proof:
-            forged = re.sub(r"\(instance \d+ ", "(instance 999999 ", proof, count=1)
-        if forged == proof:
-            raise ValueError(f"{label} fixture did not alter a rule citation")
-        refused = run("wrong-citation", f"{reader} {forged}{expected})")
-        if not refused or not refused[0].startswith(f"{verdict} invalid"):
-            raise ValueError(f"{label} wrong inference {refused[:1]}")
-        reading.result = "derivation"
-        return
-    if goal.startswith("(canonical "):
-        if not answer or not answer[-1].startswith("(canonical checked "):
-            raise ValueError(f"{label} formation {answer[-1:]}")
-        wrong = selected.refused or re.sub(r'^\(canonical "(?:\\.|[^"\\])*"', '(canonical "UnusedSort!"', goal)
-        refused = run("wrong-sort", wrong)
-        if not refused or not refused[-1].startswith("(canonical refused "):
-            raise ValueError(f"{label} wrong sort {refused[-1:]}")
-        reading.result = "formation"
-        return
-    if reading.rewrites == 0 and reading.equations:
-        if len(answer) != 2 or not answer[-1].startswith(f"({prefix} proved "):
-            raise ValueError(f"{label} equality {answer[-1:]}")
-        witness = selected.witness or answer[0]
-        citation = f'(forward {json.dumps(label)} (at'
-        if citation not in witness:
-            raise ValueError(f"{label} wrong law {witness[:180]}")
-        replay = run("replay", f"{goal[:-1]} {witness})")
-        if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
-            raise ValueError(f"{label} replay {replay[:1]}")
-        refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
-        forged = witness.replace(citation, '(forward "MissingLaw!" (at', 1)
-        refused = run("wrong-citation", f"{goal[:-1]} {forged})")
-        if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
-            raise ValueError(f"{label} wrong law {refused[:1]}")
-        reading.result = "conversion"
-        return
-    if len(answer) != 2 or not answer[-1].startswith(f"({prefix} proved "):
-        raise ValueError(f"{label} proof {answer[-1:]}")
-    witness = answer[0]
-    if selected.witness:
-        # A conversion can make two rules reach the same endpoint with
-        # different premises. Replay both proofs with their own citations.
-        original = run("discovered", f"{goal[:-1]} {witness})")
-        if len(original) != 1 or not original[0].startswith(f"({prefix} checked "):
-            raise ValueError(f"{label} discovered proof did not replay {original[-1:]}")
-        witness = selected.witness
-    if selected.premise:
-        if "(hypothesis 1)" not in witness:
-            raise ValueError(f"{label} missing local assumption")
-        closed = run("closed", goal)
-        if len(closed) != 1 or not closed[0].startswith("(proof refused "):
-            raise ValueError(f"{label} assumption escaped its scope {closed[-1:]}")
-        forged = witness.replace("(hypothesis 1)", "(hypothesis 2)", 1)
-        altered = run("wrong-hypothesis", f"{goal[:-1]} {forged})")
-        if len(altered) != 1 or not altered[0].startswith("(conditional-proof invalid-witness "):
-            raise ValueError(f"{label} wrong local assumption {altered[-1:]}")
-    actions = iter(re.findall(r'\(rewrite "([^"]+)"', witness))
-    if not all(name in actions for name in selected.citations):
-        raise ValueError(f"{label} missing required citations in {witness[:180]}")
-    citation = "(rewrite " + json.dumps(label, ensure_ascii=False) + " (at"
-    if citation not in witness:
-        if selected.witness:
-            raise ValueError(f"{label} supplied proof lacks the selected citation")
-        # Two source rules can have the same endpoints. Require replay at
-        # the selected occurrence even if search returned a different one.
-        witness = re.sub(r'\(rewrite "(?:\\.|[^"\\])*" \(at', lambda _: citation, witness, count=1)
-    replay = run("replay", f"{goal[:-1]} {witness})")
-    if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
-        raise ValueError(f"{label} replay {replay[-1:]}")
-    refuse_changed(f"{selected.changed[:-1]} {witness})", f"({prefix} invalid-witness ")
-    forged = witness.replace(citation, '(rewrite "MissingRule!" (at', 1)
-    refused = run("wrong-citation", f"{goal[:-1]} {forged})")
-    if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
-        raise ValueError(f"{label} wrong citation {refused[-1:]}")
-    reading.result = "replay"
+def compile_proofs(options, source, theory, library, notation, program, inputs, rank):
+    if notation != "()":
+        raise Gap("proof projection does not preserve supplied notation")
+    paths, script = [], [f'!(import! &self {json.dumps(str(COMPILER))})',
+                         f'!(import! &self {json.dumps(str(FIXTURES / "direct_probes.metta"))})']
+    args = f"{json.dumps(str(source))} {json.dumps(theory)} {library}"
+    if inputs != "()":
+        record = f"(corpus:proof-file {args} record-proof {inputs} {rank if rank is not None else 'none'})"
+    elif rank is not None:
+        record = f"(gslt:compile-proof-family {args} {rank})"
+    else:
+        record = f"(gslt:compile-recording {args})"
+    imports = len(script)
+    stem = program.stem + (f".rank-{rank}" if rank is not None else "")
+    # Synthesize intermediate statements from the proof before checking
+    # their common forward reduct. Pin an all-input statement for a
+    # symmetric comparison that could otherwise explore infinitely many
+    # expansions before noticing a mismatched conclusion.
+    symmetric = any("(@ (convert " in line and ("(take (under " in line or "(take (goal " in line)
+                    for line in program.read_text().splitlines())
+    reader = (f"(corpus:proof-file {args} check-statement () none)"
+              if inputs == "()" and symmetric else f"(gslt:compile-with-proofs {args})")
+    for name, request in [("recording", record), ("with-proofs", reader)]:
+        output = program.with_name(f"{stem}.{name}.tcalc")
+        paths.append(output)
+        script.append(f'''!(case {request}
+  (((Compiled $rules $n $text) (let () (fs:write {json.dumps(str(output))} $text) (built $rules $n)))
+   ($other $other)))''')
+    driver = program.with_name(f"{stem}.proofs.metta")
+    driver.write_text("\n".join(script))
+    trace = execute(options.cetta, [driver], options.timeout)
+    if len(trace) != imports + 2 or trace[:imports] != ["true"] * imports:
+        raise ValueError("unexpected proof compiler output " + repr(trace)[:240])
+    images = []
+    for path, message in zip(paths, trace[imports:], strict=True):
+        counts = re.fullmatch(r"\(built (\d+) (\d+)\)", message)
+        if not counts:
+            raise Gap(f"proof projection did not compile {message[:230]}")
+        image = path.read_text()
+        labels(image, sum(map(int, counts.groups())))
+        images.append(image)
+    return images
+
+
+def compile_sequent(options, source, theory, library, notation, inputs, job):
+    if notation != "()":
+        raise Gap("sequent observation needs supplied notation")
+    base, statement, role, rank = job
+    path = base.with_name(base.name + ".scope-" + role + ".tcalc")
+    driver = path.with_suffix(".metta")
+    # A mode may synthesize a field used by a later premise. In the
+    # ordinary all-input reading, constrain the theorem immediately.
+    direction = "record-proof" if role in ("discover", "short") else (
+        "check-statement" if inputs == "()" else "check-proof")
+    driver.write_text(f'''!(import! &self {json.dumps(str(COMPILER))})
+!(import! &self {json.dumps(str(FIXTURES / "direct_probes.metta"))})
+!(corpus:sequent {json.dumps(str(source))} {json.dumps(theory)} {library} {inputs}
+  {statement} {direction} {rank} {json.dumps(str(path))})''')
+    trace = execute(options.cetta, [driver], options.timeout)
+    if len(trace) != 3 or trace[:2] != ["true", "true"]:
+        raise ValueError(f"unexpected sequent compiler response {trace[:2]!s}"[:240])
+    reply = one(trace[2])
+    if len(reply) != 5 or reply[0] != "question":
+        raise Gap(f"sequent projection did not compile {trace[2][:230]}")
+    _, head, rule, rules, frames = reply
+    image = path.read_text()
+    labels(image, int(rules) + int(frames))
+    return json.loads(head), json.loads(rule), image
+
+
+def compile_claim(options, source, theory, library, notation, program, claim, mode=None):
+    if notation != "()":
+        raise Gap("claim projection does not preserve supplied notation")
+    selector = json.dumps(theory)
+    if mode:
+        selector = f"(internal {mode} {selector})"
+    if claim is None:
+        operation = f"gslt:compile-transform {json.dumps(str(source))} {selector} {library}"
+        role = mode
+    else:
+        operation = f"gslt:compile-claim {json.dumps(str(source))} {selector} {library} {claim}"
+        role = "record-step" if "(derivations " in claim else "prove"
+        if mode:
+            role += "." + mode
+    path = program.with_suffix("." + role + ".tcalc")
+    driver = path.with_suffix(".metta")
+    driver.write_text(f'''!(import! &self {json.dumps(str(COMPILER))})
+!(case ({operation})
+  (((Compiled $rules $n $text) (let () (fs:write {json.dumps(str(path))} $text) (built $rules $n)))
+   ($other $other)))''')
+    trace = execute(options.cetta, [driver], options.timeout)
+    if len(trace) != 2 or trace[0] != "true":
+        raise ValueError(f"claim projection did not produce one request {trace[:2]!s}"[:240])
+    counts = re.fullmatch(r"\(built (\d+) (\d+)\)", trace[1])
+    if not counts:
+        raise Gap(f"claim projection did not compile {trace[1][:230]}")
+    if claim is None:
+        image = path.read_text()
+        labels(image, sum(map(int, counts.groups())))
+        return image
+    image, request = path.read_text().rstrip().rsplit("\n", 1)
+    labels(image, sum(map(int, counts.groups())))
+    return image, request
+
+
+def typed_inputs(options, source, theory, library, notation, program, fields):
+    """Check all new symbols and givens against the same source signature."""
+    driver = program.with_suffix(".providers.metta")
+    sidecar = program.with_suffix(".providers.signature")
+    signatures = COMPILER.parent / "gslt/interpretation/checker_signatures.metta"
+    script = f'''!(import! &self {json.dumps(str(COMPILER.with_name("tcalc_gslt_computed.metta")))})
+!(import! &self {json.dumps(str(signatures))})
+!(import! &self tcalc)
+!(import! &self fs)
+!(let* (((gslt:theory-document $name $value $blocks)
+          (gslt:read-theory-file {json.dumps(str(source))} {json.dumps(theory)} {library}))
+        ((Presentation $lang (gvalue $items $_ $_1 $_2 $_3))
+          (gslt:program-presentation $name $value {notation} $blocks))
+        ($table (signature:table $lang $items LNil))
+        (() (fs:write {json.dumps(str(sidecar))} $table))
+        ($program (fs:read-text {json.dumps(str(program))}))
+        ($s (tcalc:open (typed $program $table) "budget={options.budget}"))'''
+    checks, names = [], []
+    for field in trees(fields):
+        head, *parts = field
+        if head == "constructor":
+            name, sort = parts
+            # This is the type of a new constant in the signature table.
+            command = f"(tcalc:extend $s (result-sort {name} {render(sort)}) ())"
+            checks.append(["extended", name])
+        elif head == "given":
+            label, statement = parts
+            command = f"(tcalc:given $s {label} {render(statement)})"
+            checks.append(["given", label])
+        elif head == "relation-table":
+            continue
+        else:
+            raise Gap(f"unknown provider {head}")
+        names.append(f"$given{len(names)}")
+        script += f"\n        ({names[-1]} {command})"
+    driver.write_text(script + f')\n    (println! (verified {" ".join(names)})))\n')
+    proc = subprocess.run([options.binary, "--lang", options.language, "--profile", "extended",
+                           "--no-results", driver], capture_output=True, text=True, timeout=options.timeout)
+    if proc.returncode or proc.stderr or proc.stdout.splitlines() != [render(["verified", *checks])]:
+        raise Gap(f"provider types not established {proc.stderr[:120]} {proc.stdout[:200]}")
+
+
+def typed_page(options, source, theory, library, notation, program):
+    """Produce the proof-receiving image and its *separate* typed signature."""
+    path = program.with_suffix(".typed.tcalc")
+    sidecar = program.with_suffix(".signature")
+    driver = path.with_suffix(".metta")
+    signatures = COMPILER.parent / "gslt/interpretation/checker_signatures.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(COMPILER.with_name("tcalc_gslt_computed.metta")))})
+!(import! &self {json.dumps(str(signatures))})
+!(case (gslt:read-theory-file {json.dumps(str(source))} {json.dumps(theory)} {library})
+   (((gslt:theory-document $name $value $blocks)
+     (case (gslt:program-presentation $name $value {notation} $blocks)
+       (((Presentation $lang $named)
+         (case (signature:proofs $lang $named)
+           (((Typed $program $table)
+             (let* ((() (fs:write {json.dumps(str(path))} $program))
+                    (() (fs:write {json.dumps(str(sidecar))} $table))) built))
+            ($why $why))))
+        ($bad $bad))))
+    ($error $error)))''')
+    trace = execute(options.cetta, [driver], options.timeout)
+    if trace != ["true", "true", "built"]:
+        raise Gap(f"typed proof page did not compile {trace[-1:]!s}"[:240])
+    image = path.read_text()
+    labels(image, sum(term[0] == "transform" for term in trees(image)))
+    return path, sidecar, options.language
 
 
 def compare_logic(options, source, work, reading):
@@ -376,42 +435,34 @@ def compare_logic(options, source, work, reading):
     reading.detail = "Direct Transform and the logic client both derive Path(A,C)."
 
 
-def refusal_at(name, theory):
+def invalid_at(name, theory):
     source = name.removesuffix(".module")
     if source in ("fixtures/short_forms", "fixtures/short_forms_in_words"):
         # These are negative selectors in a file with many positive ones.
         # The independent paired reader test specifies the declaration and reason.
         for line in (FIXTURES / "short_forms.expected").read_text().splitlines():
-            prefix = f'(refused {json.dumps(theory)} '
+            prefix = f'(invalid {json.dumps(theory)} '
             if line.startswith(prefix):
                 reason = line[len(prefix):-1]
-                return "reader", f"(reader (gslt:refused {reason}))"
+                return "reader", f"(reader (gslt:invalid {reason}))"
     if source == "fixtures/refused_inductive_cross_block_shadow" and theory in ("", "Vecs"):
         reason = 'the telescope repeats a name or shadows a family or constructor'
-        return "reader", f'(reader (gslt:refused "{reason}" ("Cons" "Zero")))'
-    expected = REFUSALS.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
+        return "reader", f'(reader (gslt:invalid "{reason}" ("Cons" "Zero")))'
+    expected = INVALID_CASES.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
     if expected and not theory:
         phase, reason, detail = expected
-        return phase, f'({phase} (gslt:refused "{reason}" {detail}))'
+        return phase, f'({phase} (gslt:invalid "{reason}" {detail}))'
     return None
 
 
 def classify(reading):
-    source = reading.source.removesuffix(".module")
-    expected = refusal_at(reading.source, reading.theory)
+    expected = invalid_at(reading.source, reading.theory)
     if expected:
         if (reading.result, reading.detail) == expected:
-            reading.result = "refusal"
+            reading.result = "expected-invalid"
         else:
             reading.detail = f"expected {expected[1]}, got {reading.result} {reading.detail}"
             reading.result = "control-error"
-    if source in GAPS:
-        result, reason, explanation = GAPS[source]
-        if reading.result == result and reason in reading.detail:
-            reading.result += "-gap"
-            reading.detail = f"{explanation}. {reading.detail}"
-        elif reading.result != result:
-            print(f"{source}: the gap in direct_cases.py is closed", file=sys.stderr)
     return reading
 
 
@@ -428,52 +479,116 @@ def check_module(options, entry):
         driver = work / f"{index}.metta"
         program = work / f"{index}.tcalc"
         module, selected, notation = entry_point(options.gslt_source, name, source, theory)
-        inputs = TYPED_ENTRIES[name].inputs if theory and name in TYPED_ENTRIES else "()"
+        typed = name in TYPED_ENTRIES and theory == TYPED_ENTRIES[name].theory
+        inputs = TYPED_ENTRIES[name].inputs if typed else "()"
         if module != source or selected != theory:
             reading.interpreted_in = f"{module.name} {selected}"
         library = f"(LCons {json.dumps(str(source.parent))} {options.library})"
-        driver.write_text(compiler_input(module, selected, library, notation, inputs, program))
+        cases = TYPED_ENTRIES[name].cases if typed else selected_case(reading, "none")
+        known = cases if isinstance(cases, tuple) else (cases,)
+        formation = any(case and case.question.startswith("(canonical ") for case in known)
+        suggested = any(case and "(suggest " in case.question for case in known)
+        wanted = "suggest" if suggested else "formation" if formation else "provided" if cases else "automatic"
+        driver.write_text(compiler_input(module, selected, library, notation, inputs, program, wanted))
         phase = "compile"
         try:
             trace = execute(options.cetta, [driver], options.timeout)
             if len(trace) != 3 or trace[:2] != ["true", "true"]:
                 raise ValueError("unexpected compiler output " + repr(trace)[:360])
             message = trace[2]
-            if not theory and "a module with several theories and no entry" in message:
-                names = re.findall(r'\(LCons "([^"]+)" ', message)
-                if names:
-                    if name == "fixtures/modules/gslt/refused_no_entry.module" and names != ["First", "Second"]:
-                        raise ValueError(f"expected First and Second in the library, got {names}")
-                    selectors.extend(names)
-                    continue
+            metadata = one(message)
+            if not theory and metadata[0] == "reader" and metadata[1][:2] == [
+                    "gslt:invalid", '"a module with several theories and no entry: name the theory to read"']:
+                names, rest = [], metadata[1][2]
+                while isinstance(rest, list) and rest[0] == "LCons":
+                    names.append(json.loads(rest[1]))
+                    rest = rest[2]
+                if rest != "LNil" or not names or len(names) != len(set(names)):
+                    raise ValueError("invalid theory menu")
+                if name == "fixtures/modules/gslt/refused_no_entry.module" and names != ["First", "Second"]:
+                    raise ValueError(f"expected First and Second in the library, got {names}")
+                declared, default = declarations(source.read_text())
+                if default is not None or set(names) != {key for key, _ in declared}:
+                    raise Gap(f"selector menu changed {names} versus {declared}")
+                for key, arity in declared:
+                    if key not in selectors:
+                        if arity and entry_point(options.gslt_source, name, source, key)[0] == source:
+                            results.append(Reading(name, key, "application-gap", detail=f"needs {arity} parameters"))
+                        else:
+                            selectors.append(key)
+                continue
             if name == "fixtures/modules/gslt/refused_no_entry.module" and not theory:
                 raise ValueError("the library must decline an unnamed selection and offer both theories")
-            if message.startswith(("(reader ", "(presentation ", "(lowering ")):
-                reading.result = message.split()[0][1:]
-                reading.detail = message[:480]
+            if metadata[0] in ("reader", "presentation", "lowering"):
+                if (len(metadata) != 2 or not isinstance(metadata[1], list)
+                        or len(metadata[1]) != 3 or metadata[1][0] != "gslt:invalid"):
+                    raise Gap("uninterpreted compilation " + message[:360])
+                reading.result = metadata[0]
+                reading.detail = message
                 results.append(reading)
                 continue
-            counts = re.fullmatch(r"\(compiled " + r"(\d+) " * 9 + r"(.+)\)", message)
-            if not counts:
+            if len(metadata) != 13 or metadata[0] != "compiled":
                 raise ValueError("unexpected compilation result " + message[:360])
-            (reading.rewrites, reading.rules, reading.frames, reading.context_rules, reading.mixed_rules,
-             reading.positions, reading.equations, reading.explicit_equations, reading.inferences) = map(int, counts.groups()[:-1])
             phase = "load"
-            trace = execute(options.cetta, ["--lang", "tcalc", program], options.timeout)
-            if trace and not any("(finished true)" in line for line in trace):
-                raise ValueError("unexpected load result " + repr(trace)[:360])
+            loaded = run(options.binary, program.read_text(), "", options.budget, limit=options.timeout or 1200)
+            if loaded.fault != NO_RUN:
+                raise ValueError("unexpected load result " + repr(loaded)[:360])
             phase = "probe"
-            observe(options, program, reading, counts[10])
+            @lru_cache(maxsize=None)
+            def images(role="proofs", claim=None):
+                args = options, module, selected, library, notation, program
+                if role in ("ordered", "witness"):
+                    return order_projection(options, program, claim, witness=role == "witness")
+                if role == "ground":
+                    text, question = claim
+                    return ground_projection(options, program, text, one(question))
+                if role == "sequent":
+                    return compile_sequent(options, module, selected, library, notation, inputs, claim)
+                if role == "inputs":
+                    return typed_inputs(*args, claim)
+                if role == "typed":
+                    return typed_page(*args)
+                if role == "claim":
+                    return compile_claim(*args, claim)
+                if role in ("presentation", "equational"):
+                    return compile_claim(*args, claim, role)
+                return compile_proofs(*args, inputs, claim)
+            observe(options, program, reading, metadata, inputs, images)
             if name == "fixtures/modules/logic/RelationalLogic.module":
                 phase = "logic"
                 compare_logic(options, source, work, reading)
         except subprocess.TimeoutExpired:
             reading.result = phase + "-timeout"
-        except (ValueError, OSError) as exc:
+        except Gap as exc:
+            reading.result = phase + "-gap"
+            reading.detail = str(exc).replace("\n", " ")[:720]
+        except (ValueError, OSError, IndexError, AttributeError, TypeError) as exc:
             reading.result = phase + "-error"
             reading.detail = str(exc).replace("\n", " ")[:480]
         results.append(reading)
     return [classify(reading) for reading in results]
+
+
+def authored_cases(pattern=None):
+    """Keep distinct questions with the same root label in their original order."""
+    groups = {(name + ".module", ""): cases if isinstance(cases, tuple) else (cases,)
+              for name, cases in CASES.items()}
+    for path, entry in TYPED_ENTRIES.items():
+        if (path, entry.theory) in groups:
+            raise ValueError(f"duplicate group of questions for {path} {entry.theory}")
+        groups[path, entry.theory] = entry.cases
+    return {key: tuple(label_of(case.label) for case in cases) for key, cases in groups.items()
+            if not pattern or re.search(pattern, key[0])}
+
+
+def check_authored(requirements, results):
+    wanted = Counter((source, theory, ",".join(labels), len(labels))
+                     for (source, theory), labels in requirements.items())
+    actual = Counter((r.source, r.theory, r.observation, r.checked_cases)
+                     for r in results if (r.source, r.theory) in requirements)
+    if wanted != actual:
+        raise Gap(f"missing authored results {list(wanted - actual)} and unexpected results {list(actual - wanted)}")
+    return sum(map(len, requirements.values()))
 
 
 def main():
@@ -483,14 +598,16 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--library", type=Path, action="append", default=[])
     parser.add_argument("--only", help="regular expression on the source path")
-    parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
+    parser.add_argument("--authored", action="store_true",
+                        help="require every handwritten question and its selected theory")
+    parser.add_argument("--require-complete", action="store_true", help="also check full grammar coverage on an unfiltered run")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--language", choices=("petta", "he"), default="petta",
                         help="the dialect that runs the programs (default petta)")
     parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
     options = parser.parse_args()
-    options.cetta = options.cetta.resolve(strict=True)
+    options.binary = options.cetta = options.cetta.resolve(strict=True)
     if options.language == "he":
         os.environ["CETTA_ENGINE"], options.cetta = str(options.cetta), FIXTURES / "he_engine.py"
     root = options.gslt_source.resolve(strict=True)
@@ -505,35 +622,49 @@ def main():
              for path in sorted(folder.rglob("*.module"))]
     if options.only:
         files = [entry for entry in files if re.search(options.only, entry[0])]
+    if options.authored:
+        required = authored_cases(options.only)
+        paths = {source for source, _ in required}
+        files = [entry for entry in files if entry[0] in paths]
+        missing = paths - {source for source, _ in files}
+        if missing:
+            parser.error(f"missing authored sources {sorted(missing)}")
     if not files:
         parser.error("no modules selected")
     counts = Counter()
     totals = Counter()
-    accepted = {"conversion", "formation", "replay", "sequent", "derivation", "negative", "refusal"}
+    accepted = {"conversion", "formation", "replay", "sequent", "derivation", "negative", "expected-invalid"}
     failed = False
+    results = []
     with (options.work / "coverage.tsv").open("w") as ledger, ThreadPoolExecutor(options.jobs) as pool:
         report = csv.DictWriter(ledger, fieldnames=Reading.__annotations__, delimiter="\t")
         report.writeheader()
         futures = [pool.submit(check_module, options, entry) for entry in files]
         for future in futures:
             for reading in future.result():
+                results.append(reading)
                 counts[reading.result] += 1
                 totals.update({k: v for k, v in asdict(reading).items() if isinstance(v, int)})
                 if reading.other_reading:
                     print(reading.source, reading.other_reading, file=sys.stderr)
-                    if options.require_complete:
-                        failed = True
+                    failed = True
                 if reading.result not in accepted:
                     print(reading.source, reading.theory, reading.result, reading.detail, file=sys.stderr)
-                    if options.require_complete or not reading.result.endswith("-gap"):
-                        failed = True
+                    failed = True
                 report.writerow(asdict(reading))
             ledger.flush()
     print(len(files), "files", dict(counts))
     print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"] - totals["mixed_rules"],
           "contraction only +", totals["mixed_rules"], "both +", totals["context_rules"],
           "context only,", totals["positions"], "typed positions")
-    if options.require_complete and not options.only:
+    if options.authored:
+        try:
+            checked = check_authored(required, results)
+            print(f"{checked} authored questions checked across {len(required)} selected theories")
+        except Gap as error:
+            print(str(error), file=sys.stderr)
+            failed = True
+    if options.require_complete and not (options.only or options.authored):
         subprocess.run([sys.executable, "-B", FIXTURES / "check_module_inventory.py",
                         options.cetta, root, options.work], check=True)
     return int(failed)

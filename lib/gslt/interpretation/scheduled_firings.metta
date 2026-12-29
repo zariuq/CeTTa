@@ -29,7 +29,7 @@
      (((prove $s $x = $y $w)
        (if (and (gslt:same $s $sort) (gslt:map-section witness $w))
            (Ok $x $y leaf (LCons $tree LNil))
-           (gslt:refused "the equality needs a witness at the mapped sort" $tree)))
+           (gslt:invalid "the equality needs a witness at the mapped sort" $tree)))
       ((cut $l $r)
        (case (schedule:reason $sort $l)
          (((Ok $x $y $a $left)
@@ -37,10 +37,10 @@
              (((Ok $z $end $b $right)
                (if (gslt:alpha-eq $y $z)
                    (Ok $x $end (cut $a $b) (gslt:append $left $right))
-                   (gslt:refused "the equality cut has two different terms" ($y $z))))
+                   (gslt:invalid "the equality cut has two different terms" ($y $z))))
               ($bad $bad))))
           ($bad $bad))))
-      ($_ (gslt:refused "expected an equality or a cut" $tree)))))
+      ($_ (gslt:invalid "expected an equality or a cut" $tree)))))
 
 ; A step below a discarded field needs no receiving proof. Test the
 ; image of a fresh hole at its actual binding depth, even when both
@@ -53,8 +53,8 @@
          (((Ok LNil)
            (if (gslt:alpha-eq $a $b)
                (Ok hidden (witness))
-               (gslt:refused "the hidden call has distinct images" ($a $b))))
-          ((Ok $places) (gslt:refused "the selected place still has an image" $places))
+               (gslt:invalid "the hidden call has distinct images" ($a $b))))
+          ((Ok $places) (gslt:invalid "the selected place still has an image" $places))
           ($bad $bad))))
       ((quiet $selected $tree)
        (if (and (== $at (at)) (== $site $selected))
@@ -62,10 +62,10 @@
              (((Ok $left $right $group $proofs)
                (if (gslt:alpha-eq ($a $b) ($left $right))
                    (Ok $group (schedule:tuple witness $proofs))
-                   (gslt:refused "the supplied equality has different endpoints" $role)))
+                   (gslt:invalid "the supplied equality has different endpoints" $role)))
               ($bad $bad)))
-           (gslt:refused "the equation must be authorized at this root declaration" ($selected $site $at))))
-      ($_ (gslt:refused "expected a hidden place or a root site with its equality" $role)))))
+           (gslt:invalid "the equation must be authorized at this root declaration" ($selected $site $at))))
+      ($_ (gslt:invalid "expected a hidden place or a root site with its equality" $role)))))
 
 ; Choose the displayed claim to replay. Preserve the actual equality
 ; proof even when another walk would justify the same endpoints.
@@ -74,8 +74,8 @@
    (case $record
      (((Scheduled $_ $given)
        (if (gslt:alpha-eq $given $path) (Ok $given)
-           (gslt:refused "the supplied proof differs from the scheduled path" $given)))
-      ($_2 (gslt:refused "expected a schedule record and a receiving path" $record)))))
+           (gslt:invalid "the supplied proof differs from the scheduled path" $given)))
+      ($_2 (gslt:invalid "expected a schedule record and a receiving path" $record)))))
 
 (= (schedule:quiet-result $request $output $path $origin)
    (let (AtTarget $program $view $relations $profile) $output
@@ -111,7 +111,7 @@
                  (schedule:quiet-at $request $output $boundary $key (site $i $label) $source
                    (Call $s $x $y (occurrence $n $label) $at $parts) $here))
                 ($bad $bad))))
-            (none (gslt:refused "missing source rule" $label)))))
+            (none (gslt:invalid "missing source rule" $label)))))
         ((Ok $_4) (TransportPending schedule-selection $root))
         ($bad $bad)))))
 
@@ -133,9 +133,9 @@
            (if (gslt:map-section quiet $initial)
                (schedule:quiet $env $before $boundary $view $claim $initial $request $permissions)
                (placement:prepare $env $before $boundary $view $claim $initial $request $permissions))
-           (gslt:refused "an image of a whole call takes the entire scheduled call" $initial))
+           (gslt:invalid "an image of a whole call takes the entire scheduled call" $initial))
        (if (gslt:map-section joins $initial)
-           (if (== $rest LNil) (gslt:refused "a schedule needs at least one phase" $initial)
+           (if (== $rest LNil) (gslt:invalid "a schedule needs at least one phase" $initial)
                (schedule:start $env $before $boundary $view $claim $rest $request
                  (gslt:receipt-fields joins $initial) $permissions))
            (schedule:start $env $before $boundary $view $claim (LCons $initial $rest) $request LNil $permissions))))
@@ -188,7 +188,7 @@
      (if (gslt:closed-data $record)
          (schedule:dispatch (verify $record) $view $src $s $dst $t $library
            (gslt:given-data $written) (gslt:computation-input $claim) $sr $tr $profile)
-         (gslt:refused "the submitted record must be ground" $record))))
+         (gslt:invalid "the submitted record must be ground" $record))))
 
 (= (schedule:dispatch $request $view $src $s $dst $t $library $written $claim $sr $tr $profile)
    (if (and (or (== $view rows) (== $view native))
@@ -204,5 +204,5 @@
                        $profile $view (gslt:computation-input $claim) (LCons $boundary (LCons $phase $more)))))
                   ($bad $bad))))
               ($bad $bad))))
-          ($_ (gslt:refused "a schedule needs a boundary and at least one phase" $written))))
-       (gslt:refused "expected a ground schedule and a rows or native view" ($view $written))))
+          ($_ (gslt:invalid "a schedule needs a boundary and at least one phase" $written))))
+       (gslt:invalid "expected a ground schedule and a rows or native view" ($view $written))))

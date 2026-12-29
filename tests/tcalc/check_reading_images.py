@@ -241,7 +241,7 @@ def receipt_dependencies(binary, work):
         assert valid.startswith("(proof checked ") and expanded.count('"Link"') == 2, (valid, expanded)
         for change in (swapped, unrelated):
             [(fault,)] = forms(change)
-            assert fault[0] == "gslt:refused" and "does not replay" in fault[1], change
+            assert fault[0] == "gslt:invalid" and "does not replay" in fault[1], change
     print("Both child calls keep the original tuple and conversion through transport.")
 
 
@@ -337,7 +337,7 @@ def domain_images(binary, work):
         ]))
         probe = '!(collapse (let $answer (mapping steps "Missing") (car-atom $answer)))'
         src, dst, batch, answers = programs(binary, module, [probe])
-        assert len(answers) == 3 and answers[-1] in ("(TransportPending)", "(gslt:refused)"), answers
+        assert len(answers) == 3 and answers[-1] in ("(TransportPending)", "(gslt:invalid)"), answers
         if not equation:
             nested_domains(binary, src, dst, batch)
         requests, checks = [], []
@@ -399,7 +399,7 @@ def derived_images(binary, work):
 }
 ''')
     src, dst, batch, answers = programs(binary, module, ['!(mapping steps "Target")'])
-    expected = '(gslt:refused "the target cannot derive one step for the rewrite" "Flip")'
+    expected = '(gslt:invalid "the target cannot derive one step for the rewrite" "Flip")'
     assert len(answers) == 3 and answers[2] == expected, answers[:3]
     commands = []
     for head, kind in (('"Group"', '"T"'), ('(HashBag "T")', '(HashBag "T")')):

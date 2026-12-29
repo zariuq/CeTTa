@@ -265,14 +265,14 @@ def check_negative_controls(r):
 !(let* (($q &q) ($art &art)) (transport:verify (quote (Transported (Origin Aczel) (Via Common) (Target Foundation) (Support ()) $q $art)) 5000))
 !(let* (($q &q) ($art &art)) (transport:verify (quote (Transported (Origin Aczel) (Via Common) (Target Foundation) (Support (ContainsEmpty Refl)) $q $art)) 5000))
 !(let* (($art &art)) (transport:verify (quote (Transported (Origin Aczel) (Via Common) (Target Foundation) (Support (ContainsEmpty)) (proves Initial (In Infinity EmptySet)) $art)) 5000))
-!(let* (($q &q)) (transport:verify (quote (Transported (Origin Aczel) (Via Common) (Target Foundation) (Support (ContainsEmpty)) $q (derivation junk))) 5000))
+!(let* (($q &q)) (transport:verify (quote (Transported (Origin Aczel) (Via Common) (Target Foundation) (Support (ContainsEmpty)) $q (ByProof junk))) 5000))
 !(let* (($no2 &no2) ($no2-art &no2-art)) (transport:verify (quote (Transported (Origin Foundation) (Via Common) (Target Aczel) (Support (ImpIntro ImpElim AllIntro AllElim MembershipInduction)) $no2 $no2-art)) 5000))
 !(let* (($q &q) ($art &art)) (transport:verify (quote (Transported (Origin Dependent) (Via Shared) (Target Foundation) (Support (ContainsEmpty)) $q $art)) 5000))
 !(transport:verify (quote (NotAPacket)) 5000)
 
 ; Wrong origin, invalid article, non-material profiles, and budget honesty
 !(transport:judgment Common Foundation &no2 &no2-art 5000)
-!(transport:judgment Aczel Foundation &q (quote (derivation junk)) 5000)
+!(transport:judgment Aczel Foundation &q (quote (ByProof junk)) 5000)
 !(transport:judgment Dependent Foundation &q &art 5000)
 !(transport:judgment Aczel Dependent &q &art 5000)
 !(transport:derive Aczel Foundation &q 0)
@@ -303,12 +303,12 @@ def check_negative_controls(r):
         "(RejectedTransport support-mismatch)",
         "(RejectedTransport support-mismatch)",
         "(RejectedTransport (RefusedOrigin Aczel (Rejected article)))",
-        "(RejectedTransport (RefusedOrigin Aczel (Outside response)))",
+        "(RejectedTransport (RefusedOrigin Aczel (Rejected article)))",
         "(RejectedTransport (BlockedTransport (Origin Foundation) (Via Common) (Target Aczel) (UnsupportedRules (MembershipInduction)) (Support (ImpIntro ImpElim AllIntro AllElim MembershipInduction)) (FragmentCheck (Rejected article)) (TargetCheck (Rejected article))))",
         "(RejectedTransport invalid-profile)",
         "(RejectedTransport invalid-packet)",
         "(RefusedOrigin Common (Rejected article))",
-        "(RefusedOrigin Aczel (Outside response))",
+        "(RefusedOrigin Aczel (Rejected article))",
         "(Outside profile Dependent)",
         "(Outside profile Dependent)",
         "(PendingTransport Derive Aczel budget)",

@@ -66,8 +66,8 @@ smoke() {   # smoke MODULE THEORY NAME: the census line of a module's theory, in
             line="$n: compiled (${took} s), $rules rules; the smoke run $end (${ran} s), $fired of $seeds seeds step, $depth2"
             if [ "$rules" = 0 ]; then static_line; fi
             ;;
-        "(tcalc:gslt-refused "*)
-            line="$n: refused (${took} s): $(printf '%s' "$got" | sed 's/^(tcalc:gslt-refused //; s/)$//' | cut -c1-400)"
+        "(tcalc:gslt-invalid "*)
+            line="$n: refused (${took} s): $(printf '%s' "$got" | sed 's/^(tcalc:gslt-invalid //; s/)$//' | cut -c1-400)"
             ;;
         *)
             [ -n "$got" ] || got="no answer within ${compile_limit} s"

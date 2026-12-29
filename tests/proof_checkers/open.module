@@ -1,0 +1,37 @@
+-- An extension can add a premise to a family with no written clauses.
+-- The premise has to see exactly the caller's surrounding assumptions.
+Module Lines {
+  Theory Context() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; }
+    Judgments {
+      known(T); needs(T); asked(T, T);
+      equal(T, T); universally(T); projected(T) -> (T);
+      nested(T); excluded(T); against(T); laterLoop(T); undecided(T);
+    }
+    Inferences {
+      Under . x:T, y:T | with known(x) in { needs(y) } |- asked(x,y);
+      FirstRow . |- projected((A),(A));
+      NextRow . |- projected((A),(B));
+      Later . x:T | projected(x,(B)) |- nested(x);
+      Excludes . x:T | not nested(x) |- excluded(x);
+      ViaLine . x:T, y:T | projected(x,y), needs(y) |- against(x);
+      Cycle . | laterLoop((B)) |- laterLoop((B));
+      Hidden . x:T, y:T | projected(x,y), laterLoop(y) |- undecided(x);
+    }
+  }
+  Theory Commands() {
+    Context()
+    Judgments { request(T, T); }
+    Inferences { Means . x:T, y:T | asked(x,y) |- request(x,y); }
+  }
+  Strategy Answers for Commands {
+    Given { asked(x,y); }
+    *: first;
+  }
+  Strategy Metered for Commands {
+    Given { asked(x,y); }
+    Later: 2; *: first;
+  }
+  theory Commands()
+}

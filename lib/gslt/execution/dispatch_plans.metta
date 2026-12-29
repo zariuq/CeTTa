@@ -11,12 +11,16 @@
 ; so later arms' guards are NOT even evaluated if an earlier arm commits or stays pending!
 
 (: tcalc:dispatch-resolve (-> Symbol Atom %Undefined%))
+(: execution:dispatch-resolve (-> Symbol Atom %Undefined%))
 (= (tcalc:dispatch-resolve $policy $arms)
+   (gslt:reply-or-hold (execution:dispatch-resolve $policy $arms)
+     tcalc:dispatch-resolve ($policy $arms)))
+(= (execution:dispatch-resolve $policy $arms)
    (if (or (== $policy speculative-commit) (== $policy immediate-once))
        (if (disp:valid-arms $arms)
            (disp:walk-arms $policy $arms)
-           (disp:refused "malformed dispatch arms (expected guarded arms and optional final otherwise)" $arms))
-       (disp:refused "dispatch policy must be speculative-commit or immediate-once" $policy)))
+           (tcalc:dispatch-invalid "malformed dispatch arms (expected guarded arms and optional final otherwise)" $arms))
+       (tcalc:dispatch-invalid "dispatch policy must be speculative-commit or immediate-once" $policy)))
 
 (= (disp:valid-arms $arms)
    (if (== (get-metatype $arms) Expression)
@@ -36,8 +40,8 @@
    (case $g
      (((verdict $v) $v)
       ((obs-control $obs $path $theory $lib $decl $sort $start)
-       (tcalc:control-observe $obs $path $theory $lib $decl $sort $start))
-      ($other (disp:refused "unknown guard form" $g)))))
+       (execution:control-observe $obs $path $theory $lib $decl $sort $start))
+      ($other (tcalc:dispatch-invalid "unknown guard form" $g)))))
 
 (= (disp:walk-arms $policy $arms)
    (if (== $arms ()) (dispatch-exhausted none)
@@ -52,7 +56,7 @@
                   ((observed no $detail) (disp:walk-arms $policy $rest))
                   ((observed unknown) (dispatch-pending $name unknown))
                   ((observed unknown $detail) (dispatch-pending $name unknown))
-                  ($refused $refused)))))
+                  ($otherResult $otherResult)))))
             ((otherwise $name $plan $answer)
              (disp:try-plan $policy $name $plan $answer ())))))))
 

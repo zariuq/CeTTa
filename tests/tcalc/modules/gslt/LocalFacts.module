@@ -63,5 +63,29 @@ Module LocalFacts {
         with note(a,"A") in {with note(a,"B") in {copy(a,x)}} |- choice(a,x);
     }
   }
+  Theory Groups() {
+    Types { T; Items; ProofIndex; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Tokens . values:HashSet(T) |- "items" "{" values sep(",") "}" : Items;
+      Open . names:Items |- "open" names : T;
+      Closed . names:Items |- "closed" names : T;
+      Here . |- "here" : ProofIndex;
+    }
+    Judgments {
+      permission(T);
+      eq(T,T) -> (ProofIndex);
+      admit(Items);
+    }
+    Formation { T : eq; }
+    Inferences {
+      Same . x:T |- eq(x,x,"Here");
+      Allow . p:Items | with permission("A") in {eq("Open"(p),"Closed"(p),"Here")} |- admit(p);
+    }
+    Equations {
+      Check . items:HashSet(T) | forAll(items,x,permission(x)) |- "Open"(#{...items}) = "Closed"(#{...items});
+    }
+  }
   theory ScopeChoice()
 }

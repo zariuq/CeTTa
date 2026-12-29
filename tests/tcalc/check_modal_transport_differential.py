@@ -908,7 +908,7 @@ def parse_decision(atom) -> tuple[str, str]:
         if atom[0] == "TransportPending":
             why = display(atom[1]) if len(atom) > 1 else ""
             return "pending", f"pending({why})"
-        if atom[0] == "gslt:refused":
+        if atom[0] == "gslt:invalid":
             return "refused", display(atom)[:110]
     return "other", display(atom)[:110]
 
@@ -967,7 +967,7 @@ DIFF_HELPERS = r'''
                                          (((modal $ms (question $mqf (at $mqst $mcs $mcx) $mqr $mqc) $mpf)
                                            (if (and (== $mcs $cs1) (gslt:alpha-eq $mcx $cx1))
                                                (modal:verify (Access $frames $p1 $prof) $pt1 $code1 $ms $mpf)
-                                               (gslt:refused "moved endpoint differs from expected target point" (Pair (point $mcs $mcx) $pt1))))
+                                               (gslt:invalid "moved endpoint differs from expected target point" (Pair (point $mcs $mcx) $pt1))))
                                           ($other no-replay))))
                                  ($sv (modal:verify (Access $frames $p0 $prof) $pt0 $code0 $sg $pf))
                                  ($dv (case $dr
@@ -1021,7 +1021,7 @@ def pending_reason(case_id, source, direct, moved, image, verified):
         return None
     if case_id in COVERAGE_GROWTH:
         if (direct[:2] == ("Decision", "yes") and moved[:3] == ("modal", "pending", "modal-image")
-                and image[0] == "Ok" and verified[0] == "gslt:refused"
+                and image[0] == "Ok" and verified[0] == "gslt:invalid"
                 and tuple(map(coverage_size, (source[2], direct[2], image[1]))) == COVERAGE_GROWTH[case_id]):
             return "coverage"
     elif case_id in ACTION_COUNTS:
@@ -1638,7 +1638,7 @@ def run_hygiene_batch(binary: Path, work: Path, bidx: int,
     lines = [
         f'!(import! &self {json.dumps(str(MODAL_LIB))})',
         '(= (one $c) (case $c ((() EMPTY) (($x) $x) ($m (MULTI $m)))))',
-        '(= (tag-mod $r) (case $r (((modal $s $q $p) (MOD $s)) ((gslt:refused $w $d) (MOD-REF $w)) (EMPTY EMPTY) ($o (MOD-OTH $o)))))',
+        '(= (tag-mod $r) (case $r (((modal $s $q $p) (MOD $s)) ((gslt:invalid $w $d) (MOD-REF $w)) (EMPTY EMPTY) ($o (MOD-OTH $o)))))',
         '(: hyg:obs-move (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom %Undefined%))',
         '''(= (hyg:obs-move $sp0 $p0 $tip $moves $prof $sort $term $fm)
    (let* (($fp (gslt:form-probe-point $sp0 $sort $term $prof))
@@ -1668,7 +1668,7 @@ def run_hygiene_batch(binary: Path, work: Path, bidx: int,
                       ($r_bnd (hyg:obs-move $sp0 $p0 $tip $moves $prof $sort $bterm (dia top))))
                  (println! (HYG $role $word MAP-OK $r_box $r_dia $r_bnd))))
               ($rb (println! (HYG $role $word (ROUTE-BAD $rb) SKIP SKIP SKIP)))))))
-        ((gslt:refused "the module does not parse" $d)
+        ((gslt:invalid "the module does not parse" $d)
          (println! (HYG $role $word PARSE-KW PARSE-KW PARSE-KW PARSE-KW)))
         ($bad
          (println! (HYG $role $word (COMPILE-FAIL $bad) SKIP SKIP SKIP)))))))''',
@@ -1738,7 +1738,7 @@ def run_negative_batch(binary: Path, work: Path, bidx: int,
     lines = [
         f'!(import! &self {json.dumps(str(MODAL_LIB))})',
         '(= (one $c) (case $c ((() EMPTY) (($x) $x) ($m (MULTI $m)))))',
-        '(= (tag $r) (case $r (((TheoryMapWitnesses $a $b $c $d) ACCEPTED) ((TransportPending $p $l) (PENDING $p)) ((gslt:refused $w $d) (REFUSED $w)) (EMPTY EMPTY) ($o (OTHER $o)))))',
+        '(= (tag $r) (case $r (((TheoryMapWitnesses $a $b $c $d) ACCEPTED) ((TransportPending $p $l) (PENDING $p)) ((gslt:invalid $w $d) (REFUSED $w)) (EMPTY EMPTY) ($o (OTHER $o)))))',
         '''(= (neg:run-mode $mode $pres $tgt $map $readings)
    (tag (one (collapse (gslt:map-result (gslt:check-map-interpretation $mode $map $pres $tgt $readings "budget=24000"))))))''',
         '''(= (neg:id false $src_rd $pres) SKIP)
@@ -1865,7 +1865,7 @@ def run_bracket_lifecycle_check(binary: Path, work: Path) -> tuple[int, list[str
         ($bad_rw (rewrite "Bad" LNil LNil (apply "MissingOp" LNil) (apply "MissingOp" LNil) none))
         ($lang_bad (language "Bad" (LCons "T" LNil) (LCons (grule "Ok" "T" LNil none wrapped) LNil) LNil (LCons $bad_rw LNil)))
         ($ref_res (gslt:transform-language-at $lang_bad LNil LNil))
-        ($clean_after_refusal (and (== (car-atom $ref_res) gslt:refused) (lc:store-clean)))
+        ($clean_after_refusal (and (== (car-atom $ref_res) gslt:invalid) (lc:store-clean)))
 
         ($need_t (grule "NeedT" "T" (LCons (psimple "x" (tbase "T")) LNil) none wrapped))
         ($terms_bare_bad (LCons $need_t $termsA))

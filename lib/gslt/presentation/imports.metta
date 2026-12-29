@@ -266,7 +266,9 @@
 (= (gslt:coercion-base (LCons $lexical $grammar) $c)
    (if (== (get-type $c) String)
        (case $lexical
-         (((coercionsOf $base $levels)
+         (((categoryCoercion $outer $inner $base $_notation)
+           (if (or (== $c $outer) (== $c $inner)) $base (gslt:coercion-base $grammar $c)))
+          ((coercionsOf $base $levels)
            (if (if (str:starts-with $c $base)
                    (gslt:level-within (str:byte-slice $c (str:byte-length $base) (str:byte-length $c)) $levels)
                    False)

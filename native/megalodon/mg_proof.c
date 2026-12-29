@@ -4121,7 +4121,6 @@ static void tactic_body(MgElab *e, void *ctx) {
     case MG_TAC_APPLY: tac_apply(e, it); break;
     case MG_TAC_CLAIM: tac_claim(e, it); break;
     case MG_TAC_PROVE: tac_prove(e, it); break;
-    case MG_TAC_CASES: mge_fail(e, "cases tactic is not yet implemented");
     case MG_TAC_WITNESS: tac_witness(e, it); break;
     case MG_TAC_REWRITE: tac_rewrite(e, it); break;
     case MG_TAC_SPECIAL: tac_special(e, it); break;
@@ -4148,6 +4147,16 @@ void mge_eval_pftac(MgElab *e, const MgSourceItem *it) {
 }
 
 static void eval_pftac(MgElab *e, const MgSourceItem *it) {
+    /* Megalodon's read_case omits the last binding in each arm and
+     * read_cases omits the last arm. The source projection preserves
+     * that reading. A prefix cannot justify an elimination proof.
+     * Keep the goal and stop before any enclosing Qed or admission. */
+    if (it->kind == MG_TAC_CASES) {
+        if (!e->unchecked_proof)
+            (void)current_goal(e, "cases tactic cannot be used when there is no claim");
+        e->pending_tactic = true;
+        return;
+    }
     /* Once the theorem's budget has run out, its goals are unknown here:
      * the rest of the script is counted, an admit still makes the proof
      * one with admits. */

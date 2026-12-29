@@ -18,6 +18,16 @@ typedef struct {
     bool first; /* one answer is wanted, the first in the order of the inferences */
     uint32_t computed; /* the first way to compute its answers, counted from one, or zero */
 } JudgmentMode;
+
+/* The public fields of a proof constructor, in source order. The
+ * implementation of the operation lives in the Transform program. */
+typedef struct {
+    char *label;
+    uint32_t mode, parameters, inputs, children;
+    TcTerm telescope;
+    uint32_t *position;
+    TcTerm *child;
+} ProofPort;
 /* A way to compute the answers of a judgment, see tcalc_computed.inc. */
 enum { COMPUTED_TAKEN = 3 + TC_NATURAL_IN };
 typedef struct {
@@ -114,6 +124,9 @@ typedef struct {
 } JudgmentDisplay;
 
 struct TcJudgments {
+    ProofPort *proof_ports;
+    size_t nproof_ports, proof_port_cap;
+    bool confirmation;  /* the generated query image has a complete alternative to ordered choice */
     tr_ctx *context;
     /* The laws of values. A program that writes a collection of terms with
      * unknowns or bound names puts each instance in form again. */
@@ -218,6 +231,12 @@ static void judgment_free_derivation(tc_call_evidence *nodes, const tc_context *
 
 void tc_judgments_free(TcJudgments *program) {
     if (!program) return;
+    for (size_t i = 0; i < program->nproof_ports; ++i) {
+        free(program->proof_ports[i].label);
+        free(program->proof_ports[i].position);
+        free(program->proof_ports[i].child);
+    }
+    free(program->proof_ports);
     for (size_t i = 0; i < program->nmodes; ++i) free(program->modes[i].name);
     for (size_t i = 0; i < program->nfamilies; ++i) free(program->families[i].name);
     for (size_t i = 0; i < program->ncarriers; ++i) {
@@ -2467,7 +2486,7 @@ static bool receipt_node(Reader *r, TcTerms *terms, TcJudgments *program,
                        .receipt_binders = !r->binder && form_head(r, proof, "scope")};
         TcTerm claim = term_of(r, terms, proof, &scope, false);
         scope_free(&scope);
-        node->rule = receipt_rule(r, position);
+        node->rule = program->nproof_ports ? (size_t)position : receipt_rule(r, position);
         node->produced = claim ? tr_code(program->context, claim) : TR_NONE;
         return node->produced != TR_NONE;
     }

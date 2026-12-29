@@ -17,7 +17,7 @@
    (case $ans
      (((Ok (prove "Nat" $from ~>* $to $_))
        (proved (lang:repr lib3 $from) ~>* (lang:repr lib3 $to)))
-      ((gslt:refused $why $where) (refused $why $where))
+      ((gslt:invalid $why $where) (refused $why $where))
       ($other $other))))
 
 !(let* (($r1 (gslt:search-family (gl:mod) "Library" "stage1Proof" LNil (rounds 0 0 80000)))
@@ -36,7 +36,7 @@
         ($s3-at-1 (gl:run "stage3DefAtStage1"))
         ((Ok (fixed $bad-d) $_qb) (gslt:read-family (gl:mod) "Library" "brokenStageMap"))
         ($bad-cone (case (gslt:check-transform-cone $bad-d LNil 80000)
-                     (((gslt:refused $why $where) (refused $why $where))
+                     (((gslt:invalid $why $where) (refused $why $where))
                       ($other $other)))))
    (growing-library
      (stage1-proof (gl:summary $c1))

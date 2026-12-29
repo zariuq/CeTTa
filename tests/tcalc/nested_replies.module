@@ -1,0 +1,34 @@
+Module NestedReplies {
+  Theory NestedReplies() {
+    Types { T; Container; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Read . |- "read" : T;
+      ReadPair . |- "readPair" : T;
+      Shared . |- "shared" : T;
+      Copy . |- "copy" : T;
+      Pair . a:T, b:T |- "pair" a b : T;
+      Saved . ^x.b:[T -> T] |- "saved" b : T;
+      Menu . |- "menu" : Container;
+      More . |- "more" : Container;
+      Under . |- "under" : Container;
+      Wrap . a:HashBag(T) |- "wrap" a : Container;
+      Joint . a:Container, b:Container |- "joint" a b : Container;
+      Scope . ^x.b:[T -> Container] |- "scope" b : Container;
+    }
+    Rewrites {
+      Offer : "Menu" ~> "Wrap"({"A","B"});
+      Both : "More" ~> "Joint"("Wrap"({"A","B"}),"Wrap"({"B","A"}));
+      Binding : "Under" ~> "Scope"(^i."Wrap"({i,"B"}));
+      Read . x:T, rest:HashBag(T) | "Menu" ~> "Wrap"({x,...rest}) |- "Read" ~> x;
+      ReadPair . x:T, y:T, first:HashBag(T), second:HashBag(T) |
+        "More" ~> "Joint"("Wrap"({x,...first}), "Wrap"({y,...second})) |- "ReadPair" ~> "Pair"(x,y);
+      Shared . x:T, first:HashBag(T), second:HashBag(T) |
+        "More" ~> "Joint"("Wrap"({x,...first}), "Wrap"({x,...second})) |- "Shared" ~> "Pair"(x,x);
+      Copy . x:T -> T, rest:HashBag(T) |
+        "Under" ~> "Scope"(^i."Wrap"({?x[i],...rest})) |- "Copy" ~> "Saved"(^u.?x[u]);
+    }
+  }
+  theory NestedReplies()
+}

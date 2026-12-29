@@ -9,30 +9,31 @@ tests/definitions/beyond, tests/definitions/beyond/open and tests/definitions/op
 and compares with `cetta --lang petta --run-observation`, query by query: the answers
 up to the names of their variables and their order, the text that is printed, and
 whether the query ends in an error. Each authored fixture must agree. Generated
-questions outside the definition are reported separately. Then so many agreed
-programs are derived and replayed, the short ones first, that each clause which some
-answer rests on is replayed once.  --generated takes programs from
-lib/definition_programs.metta; --every-clause takes one clause away at a time and
-asks that a program notices.
+questions outside the definition are reported separately. Replay the native
+choice paths of enough agreed programs to cover each used clause, shortest
+paths first. --generated draws from lib/definition_programs.metta. The
+--every-clause test removes each source clause and asks that a program notice.
+Use --probe for a foreground witness without an exhaustive comparison, and
+--record to save and check every observed path.
 """
 
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import hashlib
 import json
-import mmap
 import os
 from pathlib import Path
 import re
 import struct
 import subprocess
 import sys
-import threading
 import tempfile
 
 from check_petta_ho import enc_text
-from transform_program import ROOT, TOKEN, compile_module, trees
+from guest_transform import Fact, NO_RUN, Result, dispatch, provide, read_signature, run, verify, without
+from transform_program import ROOT, TOKEN, check_program, compile_module, trees
 
 LANG = "petta"
 ORACLE_NAME = "the engine"
@@ -55,6 +56,25 @@ def compiled(cetta, work):
     return compile_module(cetta, work, PAGE, "Language", destination=work / f"{LANG}.tcalc", limit=1200)
 
 
+def check_source_labels(program, interface):
+    clauses = interface.clauses
+    labels = dispatch(program).sites.keys()
+    if not clauses or labels != clauses:
+        raise ValueError(f"{LANG} source clause inventory mismatch, "
+                         f"missing {sorted(clauses - labels)}, extra {sorted(labels - clauses)}")
+
+
+def load_program(cetta, work, path=None, *, interface_for=None):
+    if path:
+        program = path.read_text()
+        check_program(program, PAGE, "Language")
+    else:
+        program = compiled(cetta, work)
+    interface = interface_for(program) if interface_for else read_signature(cetta, PAGE)
+    check_source_labels(program, interface)
+    return program
+
+
 # ── Programs as terms ────────────────────────────────────────────────────────
 
 class NoSuchAtom(Exception):
@@ -74,15 +94,16 @@ class Writer:
 
     def name(self, text):
         if text in self.known:
-            return f'("{text}")'
+            return f'({json.dumps(text, ensure_ascii=False)})'
         code = "'" + text.encode("utf-8").hex()
         self.new.add(code)
         return f'("{code}")'
 
     def spelling_facts(self):
         """Include the words the definition can produce as well as the ones it reads."""
-        return "".join(f'(infer Spelling{i} --- (spelling ("{code}") {enc_text(word_of(code))}))\n'
-                       for i, code in enumerate(sorted(self.known | self.new)))
+        for i, code in enumerate(sorted(self.known | self.new)):
+            yield Fact(f"Spelling{i}", "spelling", (f"({json.dumps(code, ensure_ascii=False)})",),
+                       (enc_text(word_of(code)),))
 
     @staticmethod
     def number(value):
@@ -219,8 +240,9 @@ def source_facts(writer, cetta, path):
             target = source_file(source.parent, name, library)
             if target is None:
                 continue
-            request = "libraryFile" if library else f"localFile {files[source]}"
+            request = "libraryFile" if library else "localFile"
             arg = writer.atom(operand, {})
+            inputs = (arg,) if library else (files[source], arg)
             if target is MISSING_SOURCE:
                 reply = '("MissingSource")'
             else:
@@ -235,26 +257,41 @@ def source_facts(writer, cetta, path):
                         # forms unknown even if the request sits in dead code.
                         pass
                     else:
-                        facts.append(f'(infer FileBody{len(files)} --- (sourceForms {key} {forms}))\n')
+                        facts.append(Fact(f"FileBody{len(files)}", "sourceForms", (key,), (forms,)))
                         pending.append((target, imported))
                 reply = f'("FoundSource" {files[target]})'
-            facts.append(f'(infer FileLookup{len(observed)} --- ({request} {arg} {reply}))\n')
-    return "".join(facts) + writer.spelling_facts()
+            facts.append(Fact(f"FileLookup{len(observed)}", request, inputs, (reply,)))
+    yield from facts
+    yield from writer.spelling_facts()
 
 
-def question(cetta, program, prelude, path):
-    # A constructor with arguments is not a word, even if its result sort is Name.
-    literals = set(re.findall(r'\(result-sort "([^"]+)" "Name"\)', program))
-    literals.difference_update(re.findall(r'\(congruence "([^"]+)" [0-9]+ ', program))
-    writer = Writer(literals)
+def prepare(cetta, prelude, path, *, interface=None):
+    if interface is None:
+        interface = read_signature(cetta, PAGE)
+    writer = Writer(interface.words)
     world = '("Void")'
     for tree in prelude:
         world = f'("Holds" {world} ("Word" ("&prelude")) {writer.entry(tree)})'
     writer.inputs = atoms_of(cetta, path)
     forms = writer.forms(writer.inputs)
-    facts = source_facts(writer, cetta, path)
-    names = "".join(f'(result-sort "{name}" "Name")\n' for name in sorted(writer.new))
-    return names + program + "\n" + facts, f'runs {world} ("Do" {forms})'
+    facts = tuple(source_facts(writer, cetta, path))
+    goal = f'(goal (runs {world} ("Do" {forms})) returns (w. (r. (s. (@ (answer (w r s)))))))'
+    return interface, facts, goal
+
+
+def question(cetta, program, prelude, path):
+    interface, facts, goal = prepare(cetta, prelude, path)
+    return provide(program, interface, facts), goal
+
+
+def missing_observation(cetta, program, prelude, path, budget, premise):
+    # Rebuild the dispatch as well as the positive fact. Leaving a stale
+    # choice behind would block a negative conclusion on a missing row.
+    interface, facts, asked = prepare(cetta, prelude, path)
+    kept = [fact for fact in facts if not fact.label.startswith(premise)]
+    if len(kept) == len(facts):
+        return False
+    return run(cetta, provide(program, interface, kept), asked, budget, first=True).fault == NO_RUN
 
 
 # ── What the calculus answers ────────────────────────────────────────────────
@@ -282,56 +319,10 @@ def term(text):
     return stack[0][0]
 
 
-def answered(cetta, text, asked, budget, limit=1200):
-    """The answers to a question, how often each clause was used for them, and how the search ended."""
-    found, used, last = [], Counter(), "no answer"
-    with subprocess.Popen([cetta, "--lang", "tcalc", "--profile", f"budget={budget}", "/dev/stdin"], text=True,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=ROOT) as run:
-        late = threading.Timer(limit, run.kill)
-        late.start()
-        run.stdin.write(f"{text}(query {asked})\n")
-        run.stdin.close()
-        for line in run.stdout:
-            if line.startswith("(evidence "):
-                used[line.split(" ", 3)[2]] += 1
-            elif line.startswith("(answer "):
-                found.append(term(line)[2][1:])
-            last = line.rstrip("\n")
-        late.cancel()
-    return found, used, last
-
-
-def replayed(cetta, text, asked, budget, replay_budget, work):
-    """Reuse the proof bytes in place. A single shared derivation can exceed a gigabyte."""
-    prefix = (text + "(read-judgment ").encode()
-    with tempfile.TemporaryFile(dir=work) as stream:
-        stream.seek(len(prefix))
-        made = subprocess.run([cetta, "--lang", "tcalc", "--profile", f"budget={budget}", "/dev/stdin"],
-                              input=f"{text}(derive {asked} (shared))\n".encode(), stdout=stream,
-                              stderr=subprocess.PIPE, timeout=1200, cwd=ROOT)
-        if made.returncode or stream.tell() == len(prefix):
-            return f"derive failed ({made.returncode}, {made.stderr[-200:]})"
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            first = data.find(b"(derivation ", len(prefix))
-            last = data.find(b"\n", first)
-            if (first < 0 or last < 0 or data.find(b"(derivation ", last) != -1 or
-                    not data[-100:].rstrip().endswith(b"(queried runs answered)")):
-                return f"expected one complete derivation, got {data[-200:]}"
-        start = first - len(prefix)
-        # Opening /dev/stdin can restart a seekable file at offset zero.
-        stream.seek(0)
-        stream.write(b" " * start)
-        stream.write(prefix)
-        stream.seek(last)
-        stream.write(b")\n")
-        stream.truncate()
-        stream.seek(start)
-        ran = call([cetta, "--lang", "tcalc", "--profile", f"budget={replay_budget}", "/dev/stdin"], 1200,
-                   stdin=stream)
-    if ran.returncode or ran.stdout.count("(judgment-proof checked ") != 1:
-        tail = ran.stdout[-200:].strip() or ran.stderr[-200:].strip()
-        return f"read-judgment did not accept derivation ({tail})"
-    return ""
+def answered(cetta, text, asked, budget, *, first=False, record=False, limit=1200, session=None):
+    """The first-answer mode is a witness probe. The regular comparison
+    still requires a complete search with exactly one terminal answer."""
+    return run(cetta, text, asked, budget, first=first, record=record, limit=limit, session=session)
 
 
 def value_of(number):
@@ -504,9 +495,6 @@ def agrees_all(said, seen):
     return ""
 
 
-NO_RUN = "(queried runs refused)"
-
-
 def displayed(atom, cells, path=frozenset()):
     """Resolve HE state references only when the reference printer would."""
     if not cells:
@@ -526,15 +514,33 @@ def displayed(atom, cells, path=frozenset()):
     return ("Cons", word("State"), ("Cons", value, ("Basic", ("Nil",))))
 
 
+@dataclass(frozen=True)
+class ProcessExit:
+    """A deliberate process exit stops the stream and carries its own code."""
+    code: int
+
+    def __bool__(self):
+        return False
+
+
 def query_stream(reply, *, display_states=False):
     """Keep ordered answer occurrences and text at each query boundary."""
     world, end, _ = reply
+    if end not in (("End",), ("Stop",)):
+        raise ValueError(f"unfinished document ({end[0]})")
     log = []
     while world[0] == "Holds":
         log.append((world[2], world[3]))
         world = world[1]
-    pending, cells, output = [], {}, ""
+    if world != ("Void",):
+        raise ValueError("improper document world")
+    pending, cells, output, exited = [], {}, "", False
     for location, entry in reversed(log):
+        if LANG == "petta" and location == ("Exited",):
+            if entry != ("One", ("Basic", ("Nil",))) or end != ("Stop",):
+                raise ValueError("inconsistent PeTTa process exit")
+            exited = True
+            continue
         if location[0] == "Slot":
             cells[value_of(location[1])] = entry
             continue
@@ -561,35 +567,58 @@ def query_stream(reply, *, display_states=False):
             raise ValueError("improper answer stream")
         yield True, answers, text
     if end[0] == "Stop":
-        yield False, [], output
+        yield ProcessExit(1) if exited else False, [], output
     elif output:
         raise ValueError("output outside a query")
 
 
-def by_definition(cetta, text, asked, budget):
-    found, used, last = answered(cetta, text, asked, budget)
-    if last != "(queried runs answered)":
-        return None, last
-    if len(found) != 1:
-        return None, f"{len(found)} results of one run"
-    queries = [(ok, Counter(blind(answer) for answer in answers), text)
-               for ok, answers, text in query_stream(found[0], display_states=LANG == "he")]
-    return queries, used
+def observations(found):
+    return [(ok, Counter(blind(answer) for answer in answers), text)
+            for ok, answers, text in query_stream(term(found.answer), display_states=LANG == "he")]
 
 
 # ── What the engine does ─────────────────────────────────────────────────────
 
 def by_engine(cetta, path, log):
-    call([os.environ.get("CETTA_ENGINE", cetta), "--lang", LANG, "--run-observation", log, path], 60)
-    queries, answers, output = [], Counter(), b""
-    for line in log.read_text().splitlines():
-        event = json.loads(line)
+    # Do not let an unsuccessful invocation reuse the last observation.
+    with tempfile.TemporaryDirectory(dir=log.parent, prefix="observed-") as directory:
+        current = Path(directory) / "events.jsonl"
+        ran = call([os.environ.get("CETTA_ENGINE", cetta), "--lang", LANG, "--run-observation", current, path], 60)
+        if not current.is_file():
+            raise RuntimeError(f"missing PeTTa observations ({ran.returncode}, {ran.stderr[-200:]})")
+        current.replace(log)
+    return decode_observation(log, ran)
+
+
+def decode_observation(log, ran):
+    queries, answers, output, started = [], Counter(), b"", False
+    has_space = stopped = False
+    header, *events, final = map(json.loads, log.read_text().splitlines())
+    if (header != dict(event="header", version=1, answers="query-frontier",
+                       effects="thread-host-services", values="cetta-structural-v1")
+            or final.get("event") != "final" or final["framing_ok"] is not True
+            or final["foreign_activity"]):
+        raise ValueError("invalid or unfinished PeTTa observation")
+    request, exit_code = final.get("process_exit"), None
+    if "process_exit" in final and (
+            not isinstance(request, dict) or type(request.get("query")) is not int or request["query"] <= 0
+            or type(request.get("code")) is not int or not 0 <= request["code"] <= 255
+            or request.get("output_ok") is not True or request.get("cleanup_ok") is not True):
+        raise ValueError("invalid or incomplete PeTTa exit observation")
+    for event in events:
+        if stopped or event["query"] != len(queries) + 1 or (not started and event["event"] != "begin"):
+            raise ValueError("event outside its PeTTa query")
         if event["event"] == "begin":
-            answers, output = Counter(), b""
+            if started:
+                raise ValueError("unclosed PeTTa query")
+            answers, output, started = Counter(), b"", True
         elif event["event"] == "effect":
+            if event["channel"] != 0:
+                raise ValueError("PeTTa output on an unexpected channel")
             output += bytes.fromhex(event["bytes"])
         elif event["event"] == "answer":
             names, parts = {}, []
+            opaque = False
             for kind, value in event["value"]:
                 if kind in ("symbol", "string"):
                     value = bytes.fromhex(value).decode("utf-8")
@@ -599,13 +628,46 @@ def by_engine(cetta, path, log):
                     value = names.setdefault(value, len(names))
                 elif kind == "boolean":
                     kind, value = "symbol", str(value)
-                elif kind in ("space", "unobserved-grounded"):
+                # The guest observes only space identity up to renaming.
+                # Among opaque host values only GV_SPACE has that meaning.
+                elif kind == "space" or (kind, value) == ("unobserved-grounded", 5):
+                    if kind != "space":
+                        has_space = opaque = True
                     kind, value = "space", ""
+                elif kind.startswith("unobserved-"):
+                    raise ValueError(f"unobserved PeTTa value {kind} {value}")
                 parts.append((kind, value))
+            if not parts or event["complete"] != (not opaque):
+                raise ValueError("incomplete PeTTa answer")
             answers[tuple(parts)] += 1
         elif event["event"] == "end":
-            fine = event["stop"] == 0
-            queries.append((fine, answers if fine else Counter(), output.decode("utf-8")))
+            # An explicit process exit abandons the current answers.
+            # Check delivery of all preceding effects and host cleanup
+            # independently. A mere interruption never qualifies.
+            if request and request["query"] == event["query"]:
+                exit_code = request["code"]
+                if (event["output_ok"] is not False or event["cleanup_ok"] is not True or answers
+                        or event["stop"] != (4 if exit_code == 2 else 1)):
+                    raise ValueError("inconsistent PeTTa process exit")
+                started, stopped = False, True
+                queries.append((ProcessExit(exit_code), answers, output.decode("utf-8")))
+                continue
+            if not event["output_ok"] or not event["cleanup_ok"] or event["stop"] not in (0, 4):
+                raise ValueError("incomplete PeTTa query frontier")
+            started = False
+            stopped = event["stop"] == 4
+            queries.append((not stopped, Counter() if stopped else answers, output.decode("utf-8")))
+        else:
+            raise ValueError(f"unrecognized PeTTa observation {event['event']}")
+    if request and exit_code is None:
+        raise ValueError("PeTTa exit outside the observed query")
+    status = exit_code if request else 2 if stopped else 0
+    contract = 1 if request and exit_code != 2 else status
+    skipped = final["queries_declared"] - len(queries)
+    if (started or skipped < 0 or (skipped and not stopped) or final["queries_unsettled"] != skipped
+            or final["values_complete"] != (not has_space) or final["dialect_exit"] != status
+            or final["contract_exit"] != contract or ran.returncode != status):
+        raise RuntimeError(f"incomplete PeTTa observations ({ran.returncode}, {ran.stderr[-200:]})")
     return queries
 
 
@@ -619,40 +681,93 @@ def log_path(work, path):
 
 
 @dataclass(frozen=True)
+class Witness:
+    path: Path
+    digest: str
+    answer: str
+
+
+@dataclass(frozen=True)
 class Comparison:
     fault: str = ""
     open_reason: str = ""
     used: Counter = None
     seen: object = None
+    no_run: bool = False
+    witness: Witness = None
 
     @property
     def agreed(self):
         return not self.fault and not self.open_reason
 
 
-def compared(cetta, program, prelude, path, work, budget, generated_paths=frozenset(), cached_seen=None):
-    """Only the generated population may include questions outside the definition."""
+def fingerprint(text, asked):
+    return hashlib.sha256((text + "\n" + asked).encode()).hexdigest()
+
+
+def compared(cetta, program, prelude, path, work, budget, generated_paths=frozenset(), cached_seen=None,
+             *, first=False, records=None):
+    """Only generated inputs may be outside the definition. A timeout,
+    malformed observation or missing evidence stays an explicit fault."""
+    generated_input = path.resolve() in generated_paths
+    witness = None
     try:
         text, asked = question(cetta, program, prelude, path)
-        said, used = by_definition(cetta, text, asked, budget)
-    except NoSuchAtom as atom:
-        said, used = None, f"{NO_RUN}: it has no {atom}"
-    left_open = said is None and isinstance(used, str) and used.startswith(NO_RUN)
-    if left_open and path.resolve() in generated_paths:
-        return Comparison(open_reason=used)
-    if said is None:
-        return Comparison(fault=f"the definition: {used}")
+    except NoSuchAtom as err:
+        reason = f"unrepresented atom {err}"
+        return Comparison(open_reason=reason) if generated_input else Comparison(fault=reason)
+    except (RuntimeError, ValueError, UnicodeError, IndexError, KeyError, TypeError,
+            OSError, subprocess.SubprocessError) as err:
+        return Comparison(fault=f"guest input failed: {err}")
+    try:
+        found = answered(cetta, text, asked, budget, first=first, record=records is not None)
+        if found.fault:
+            if found.fault == NO_RUN and generated_input:
+                return Comparison(open_reason=NO_RUN, no_run=True)
+            return Comparison(fault=f"the definition: {found.fault}", no_run=found.fault == NO_RUN)
+        said = observations(found)
+        if records is not None:
+            if not found.steps or not found.used:
+                return Comparison(fault="the selected run has no recorded steps")
+            digest = fingerprint(text, asked)
+            location = records / f"{digest}.steps"
+            with tempfile.NamedTemporaryFile(mode="w", dir=records, delete=False) as out:
+                out.write(found.steps + "\n")
+            Path(out.name).replace(location)
+            witness = Witness(location, digest, found.answer)
+    except NoSuchAtom as err:
+        return Comparison(fault=f"unrepresented answer {err}")
+    except (RuntimeError, ValueError, UnicodeError, IndexError, KeyError, TypeError,
+            OSError, subprocess.SubprocessError) as err:
+        return Comparison(fault=f"guest input or observation failed: {err}")
     try:
         seen = cached_seen if cached_seen is not None else by_engine(cetta, path, log_path(work, path))
     except Exception as err:
         return Comparison(fault=f"{ORACLE_NAME}: {err}")
     fault = agrees_all(said, seen)
-    if fault:
-        return Comparison(fault=fault, used=used, seen=seen)
-    return Comparison(used=used, seen=seen)
+    return Comparison(fault=fault, used=found.used, seen=seen, witness=witness)
+
+
+def replayed(cetta, program, prelude, path, witness, budget):
+    if witness is None:
+        return "no saved choices"
+    try:
+        text, asked = question(cetta, program, prelude, path)
+        if witness.digest != fingerprint(text, asked):
+            return "the guest inputs or transforms changed before replay"
+        record = Result(witness.answer, steps=witness.path.read_text().strip())
+        return verify(cetta, text, asked, record, budget)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+        return f"step replay failed: {err}"
 
 
 def generated(cetta, work, count):
+    with tempfile.TemporaryDirectory(dir=work, prefix="generated-") as fresh:
+        paths = generate_documents(cetta, Path(fresh), count)
+        return [path.replace(work / path.name) for path in paths]
+
+
+def generate_documents(cetta, work, count):
     source = work / f"generate_{LANG}.metta"
     forms = "\n".join(f'!(import! &self "{ROOT / file}")' for file in FORMS)
     source.write_text(f'''!(import! &self (library fs))
@@ -664,7 +779,7 @@ def generated(cetta, work, count):
 ''')
     ran = call([cetta, "--quiet", "--lang", "petta", "--profile", "extended", source], 300)
     paths = [work / f"generated-{n}.metta" for n in range(1, count + 1)]
-    if not all(path.exists() for path in paths):
+    if ran.returncode or not all(path.is_file() for path in paths):
         sys.exit(f"FAIL: no generated programs: {ran.stdout[-500:]}{ran.stderr[-500:]}")
     return paths
 
@@ -710,9 +825,9 @@ def float_controls(work):
         examples["negative-index"] = "!(index-atom (a b) -1.5)"
         examples["zero-index"] = "!(index-atom (a b) -0.0)"
     examples.update({f"mixed-{i}": f"!({op} 1 1.0)" for i, op in enumerate(operators)})
-    refusals = {"floating-remainder": "!(% 1 1.0)"}
+    absence_cases = {"floating-remainder": "!(% 1 1.0)"}
     if LANG == "he":
-        refusals["nonfinite"] = "!(+ (+ 1.7976931348623157e308 1.7976931348623157e308) 1)"
+        absence_cases["nonfinite"] = "!(+ (+ 1.7976931348623157e308 1.7976931348623157e308) 1)"
     else:
         examples["subtract-index"] = "!(index-atom (a b) 1.5)"
 
@@ -724,13 +839,13 @@ def float_controls(work):
             paths.append(path)
         return paths
 
-    return write(examples), write(refusals)
+    return write(examples), write(absence_cases)
 
 
-def refuses(cetta, program, prelude, path, budget):
+def has_no_answer(cetta, program, prelude, path, budget):
     # A reader failure, cutoff or PeTTa execution error cannot establish this.
     text, asked = question(cetta, program, prelude, path)
-    return by_definition(cetta, text, asked, budget) == (None, NO_RUN)
+    return run(cetta, text, asked, budget, first=True).fault == NO_RUN
 
 
 def import_controls(cetta, work, program, prelude, budget):
@@ -767,10 +882,7 @@ def import_controls(cetta, work, program, prelude, budget):
     # open. In particular it must never derive the stopped run by default.
     for path, premise in ((examples[0], "FileLookup"), (examples[0], "FileBody"),
                           (examples[6], "FileLookup")):
-        text, asked = question(cetta, program, prelude, path)
-        reduced = "".join(line for line in text.splitlines(keepends=True)
-                          if not line.startswith(f"(infer {premise}"))
-        if text == reduced or by_definition(cetta, reduced, asked, budget) != (None, NO_RUN):
+        if not missing_observation(cetta, program, prelude, path, budget, premise):
             sys.exit(f"FAIL: {path.name} without {premise} should have no derivation")
     return examples
 
@@ -791,7 +903,10 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--budget", type=int, default=300_000_000)
     parser.add_argument("--replay-budget", type=int, default=10_000_000_000_000,
-                        help="work for checking an entire proof including its repeated premises")
+                        help="work for replaying a complete sequence of native choices")
+    parser.add_argument("--probe", action="store_true", help="compare a first answer without asserting uniqueness")
+    parser.add_argument("--compiled", type=Path, help="read a previously compiled guest program")
+    parser.add_argument("--record", action="store_true", help="retain and verify every agreed path")
     parser.add_argument("--generated", type=int, default=0)
     parser.add_argument("--every-clause", action="store_true")
     parser.add_argument("--float-controls", action="store_true",
@@ -800,10 +915,16 @@ def main():
                         help="include source lookup controls even with explicit programs")
     add_arguments(parser)
     options = parser.parse_args()
+    if options.jobs <= 0 or options.budget <= 0 or options.replay_budget <= 0 or options.generated < 0:
+        parser.error("jobs and budgets must be positive, generated count must be nonnegative")
+    if options.probe and options.every_clause:
+        parser.error("clause removal needs exhaustive results")
     configure(options)
     cetta, work = str(Path(options.cetta).resolve()), options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    program = compiled(cetta, work)
+    program = load_program(cetta, work, options.compiled)
+    image = dispatch(program)
+    own = read_signature(cetta, PAGE).clauses
     prelude = atoms_of(cetta, PRELUDE)
     paths = [path.resolve() for path in options.programs] or [
         path.resolve() for folder in PROGRAMS for path in sorted(folder.glob("*.metta"))]
@@ -812,17 +933,22 @@ def main():
         made = [p.resolve() for p in generated(cetta, work, options.generated)]
         gen_paths.update(made)
         paths += made
-    floats, refusals = float_controls(work) if not options.programs or options.float_controls else ([], [])
+    floats, absence_cases = float_controls(work) if not options.programs or options.float_controls else ([], [])
     sources = (import_controls(cetta, work, program, prelude, options.budget)
                if not options.programs or options.import_controls else [])
     controls = floats + sources
-    own = {name for page in (PAGE, PAGE.with_name("MeTTa.module"), PAGE.with_name("BinaryFloat.module"))
-           for name in re.findall(r"(?m)^      ([A-Z]\w*) \.", page.read_text().split("    Inferences {")[1])}
-    failed, rests, seen_cache, left_open = 0, {}, {}, []
+    if not paths:
+        parser.error("no guest programs found")
+    failed, rests, seen_cache, left_open, witnesses = 0, {}, {}, [], {}
     agreed = opened = replayed_count = 0
-    with ThreadPoolExecutor(options.jobs) as pool:
+    with tempfile.TemporaryDirectory(dir=work) as staging, ThreadPoolExecutor(options.jobs) as pool:
+        records = None
+        if options.record or not options.probe:
+            records = work / "steps" if options.record else Path(staging)
+            records.mkdir(exist_ok=True)
         for path, result in zip(paths + controls, pool.map(
-                lambda path: compared(cetta, program, prelude, path, work, options.budget, gen_paths), paths + controls)):
+                lambda path: compared(cetta, program, prelude, path, work, options.budget, gen_paths,
+                                      first=options.probe, records=records), paths + controls)):
             if result.fault or (result.open_reason and path in controls):
                 failed += 1
                 print(f"FAIL {path.parent.name}/{path.name}: {result.fault or result.open_reason}"[:1500], flush=True)
@@ -832,20 +958,24 @@ def main():
                 print(f"OPEN {path.parent.name}/{path.name}: {result.open_reason}", flush=True)
             else:
                 agreed += int(path not in controls)
-                rests[path] = result.used
+                rests[path] = Counter({name: count for name, count in result.used.items() if name in image.sites})
+                witnesses[path] = result.witness
                 seen_cache[path] = result.seen
-        refused = 0
-        for path in refusals:
-            if refuses(cetta, program, prelude, path, options.budget):
-                refused += 1
+        absences = 0
+        for path in absence_cases:
+            if has_no_answer(cetta, program, prelude, path, options.budget):
+                absences += 1
             else:
                 failed += 1
-                print(f"FAIL {path.name}: expected a refused judgment", flush=True)
+                print(f"FAIL {path.name}: expected a complete search with no answer", flush=True)
         # Cover the original programs first, then any additional clauses used by the controls.
         chosen, seen_clauses, regular_clauses = [], set(), set()
         for path in sorted(rests, key=lambda path: (path in controls, rests[path].total())):
             clauses = own & rests[path].keys()
-            if not seen_clauses.issuperset(clauses):
+            if records is not None and not clauses:
+                failed += 1
+                print(f"FAIL {path.name}: no authored clause in the recorded run", flush=True)
+            if options.record or not seen_clauses.issuperset(clauses):
                 chosen.append(path)
                 seen_clauses.update(clauses)
                 if path not in controls:
@@ -853,8 +983,8 @@ def main():
         extra = sum(path in controls for path in chosen)
         extra_replayed = 0
         for path, reason in zip(chosen, pool.map(
-                lambda path: replayed(cetta, *question(cetta, program, prelude, path), options.budget,
-                                      options.replay_budget, work), chosen)):
+                lambda path: replayed(cetta, program, prelude, path, witnesses[path],
+                                      options.replay_budget), chosen)):
             if reason:
                 failed += 1
                 print(f"FAIL {path.parent.name}/{path.name}: {reason}", flush=True)
@@ -864,52 +994,58 @@ def main():
                 replayed_count += 1
         if floats:
             print(f"Binary64 controls: {sum(path in rests for path in floats)}/{len(floats)} agree, "
-                  f"{refused}/{len(refusals)} unsupported operations refused", flush=True)
+                  f"{absences}/{len(absence_cases)} negative controls completed with no answer", flush=True)
         if sources:
             print(f"{sum(path in rests for path in sources)}/{len(sources)} import controls agree, "
-                  "3 missing observations leave the run underived", flush=True)
-        if controls:
-            print(f"{extra_replayed}/{extra} control proofs replayed covering "
+                  "source omission and lookup checks passed", flush=True)
+        if controls and records is not None:
+            print(f"{extra_replayed}/{extra} control paths replayed covering "
                   f"{len(seen_clauses - regular_clauses)} more clauses", flush=True)
-        print(f"{replayed_count}/{len(chosen) - extra} programs replayed, covering {len(regular_clauses)} clauses", flush=True)
+        if records is not None:
+            print(f"{replayed_count}/{len(chosen) - extra} programs replayed, covering {len(regular_clauses)} clauses", flush=True)
         if options.every_clause and not failed:
-            lines = program.split("\n")
-            places = [n for n, line in enumerate(lines) if line.startswith("(infer ") and line.split()[1] in own]
-            few = options.budget // 10
+            places = [name for name in image.sites if name in own]
+            few = max(1, options.budget // 10)
             ordered_agreed = sorted(rests, key=lambda path: rests[path].total())
 
-            def noticed(place):
-                name, rest = lines[place].split()[1], "\n".join(lines[:place] + lines[place + 1:])
-                folder = work / f"without-{place}"
+            def noticed(name):
+                rest = without(program, name)
+                folder = work / f"without-{name}"
                 folder.mkdir(exist_ok=True)
                 using = [path for path in ordered_agreed if name in rests[path]]
                 others = [path for path in ordered_agreed if name not in rests[path] and rests[path].total() < few // 100]
-                for path in using + left_open + refusals + others:
-                    if path in refusals:
-                        if not refuses(cetta, rest, prelude, path, options.budget):
+                for path in using + left_open + absence_cases + others:
+                    if path in absence_cases:
+                        text, asked = question(cetta, rest, prelude, path)
+                        positive = run(cetta, text, asked, options.budget, first=True)
+                        if positive.answer and not positive.fault:
+                            observations(positive)
                             return True
                         continue
                     probe_budget = options.budget if path in rests and rests[path].total() >= few // 100 else few
                     res = compared(cetta, rest, prelude, path, folder, probe_budget, gen_paths,
                                    cached_seen=seen_cache.get(path))
+                    # Budget exhaustion, a reader error or a failed oracle
+                    # comparison cannot establish that the clause matters.
                     if path in left_open:
-                        if res.fault:
+                        if res.seen is not None:
                             return True
-                    elif not res.agreed:
+                    elif res.no_run or (res.seen is not None and res.fault):
                         return True
                 return False
 
             missed = 0
-            for place, good in zip(places, pool.map(noticed, places)):
+            for name, good in zip(places, pool.map(noticed, places)):
                 if not good:
                     failed += 1
                     missed += 1
-                    print(f"FAIL: nothing notices that {lines[place].split()[1]} is gone", flush=True)
+                    print(f"FAIL: no conclusive difference after removing {name}", flush=True)
             print(f"{len(places) - missed}/{len(places)} clauses noticed when removed", flush=True)
     if failed:
-        sys.exit(f"FAIL: {failed} differences ({agreed} agreed, {opened} left open, {replayed_count} derivations replayed)")
-    print(f"PASS: {len(paths)} programs checked, {agreed} agree with {ORACLE_NAME}, "
-          f"{opened} left open, {replayed_count} derivations replayed")
+        sys.exit(f"FAIL: {failed} differences ({agreed} agreed, {opened} left open, {replayed_count} paths replayed)")
+    label = "FIRST ANSWER PROBE" if options.probe else "PASS"
+    print(f"{label}: {len(paths)} programs checked, {agreed} agree with {ORACLE_NAME}, "
+          f"{opened} left open, {replayed_count} paths replayed")
 
 
 if __name__ == "__main__":

@@ -1,31 +1,54 @@
+(step one)
 (native-binder lam)
+(observe outcomes)
 
-; Store one row per Boolean operation, not a row per plan.
+; Boolean operations are shared by all plans.
 (Or no no no) (Or yes no yes) (Or no yes yes) (Or yes yes yes)
 (Needs no no no) (Needs no yes yes) (Needs yes no no) (Needs yes yes no)
-(mode seen (in $plan) (out $needs $asks))
-(mode separates (in $context $left $right))
-(infer done --- (seen done no no))
-(infer ask --- (seen ask no yes))
-(infer act --- (seen act yes no))
-(infer serial
-  (seen $p $l $a) (seen $q $r $b)
-  (read (Needs $a $r $open)) (read (Or $l $open $n)) (read (Or $a $b $k))
-  --- (seen (then $p $q) $n $k))
-(infer parallel
-  (seen $p $l $a) (seen $q $r $b)
-  (read (Or $l $r $n)) (read (Or $a $b $k))
-  --- (seen (both $p $q) $n $k))
-(infer experiment
-  (seen (@apply $ctx $left) yes $x)
-  (seen (@apply $ctx $right) no $y)
-  --- (separates $ctx $left $right))
 
-(query seen done)
-(query seen ask)
-(query seen act)
-(query seen (both act ask))
-(query separates (p. p) done ask)
-(query separates (p. (then p act)) done ask)
-(query seen (then ask act))
-(query seen (both ask act))
+; Return the two observations and their derivation to the caller.
+(transform done (take (look done $k)) (make (* (@apply $k no no done))))
+(transform ask  (take (look ask $k))  (make (* (@apply $k no yes ask))))
+(transform act  (take (look act $k))  (make (* (@apply $k yes no act))))
+(transform children
+  (take (look ($op $p $q) $k))
+  (make (look $p (l. (a. (s. (@ (look $q
+          (r. (b. (t. (@ (join $op l a s r b t $k)))))))))))))
+(transform serial
+  (take (join then $l $a $s $r $b $t $k))
+  (read (Needs $a $r $open) (Or $l $open $n) (Or $a $b $v))
+  (make (* (@apply $k $n $v (serial $s $t)))))
+(transform parallel
+  (take (join both $l $a $s $r $b $t $k))
+  (read (Or $l $r $n) (Or $a $b $v))
+  (make (* (@apply $k $n $v (parallel $s $t)))))
+
+; Ask one question at a time. An experiment applies the very same
+; abstraction to both operands. Compare only after both observations.
+(transform observe-plan
+  (take (next $i) (plan $i $p $j))
+  (make (look $p (n. (a. (proof. (@ (report $i n a proof $j))))))))
+(transform report
+  (take (report $i $n $a $proof $j))
+  (make (seen $i $n $a $proof) (next $j)))
+(transform experiment
+  (take (next $i) (experiment $i $ctx $left $right $j))
+  (make (look (@apply $ctx $left) (l. (a. (s. (@ (look (@apply $ctx $right)
+             (r. (b. (t. (@ (compare $i l r s t $j)))))))))))))
+(transform witness
+  (take (compare $i yes no $s $t $j))
+  (make (separates $i $s $t) (next $j)))
+(transform mismatch
+  (take (compare $i $l $r $s $t $j))
+  (check (/= (pair $l $r) (pair yes no)))
+  (make (not-separated $i $l $r) (next $j)))
+
+(next 1)
+(plan 1 done 2)
+(plan 2 ask 3)
+(plan 3 act 4)
+(plan 4 (both act ask) 5)
+(experiment 5 (p. p) done ask 6)
+(experiment 6 (p. (then p act)) done ask 7)
+(plan 7 (then ask act) 8)
+(plan 8 (both ask act) finished)

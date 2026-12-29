@@ -3,9 +3,9 @@
 #   sh tests/tcalc/modules/run.sh CETTA WORK        (from the CeTTa root)
 # - NAME.module with NAME.atoms: the module read by demand, with the atoms (a relation's atoms and the
 #   calls asked), runs as NAME.expected says;
-# - refused_NAME.module: the reading refuses it as refused_NAME.expected says;
+# - refused_NAME.module: the request stays symbolic and no file is written;
 # - choice.module: the overlap whose call the reading answers with two values: rulec compiles the
-#   judgment nondet, giving both values, and refuses it as a function (--functional);
+#   judgment nondet, giving both values, and detects the overlap as a function (--functional);
 # - the lambda client of rulec (tests/rulec/lambda): rulec's compiled C and the reading agree on
 #   every case;
 # - the Megalodon kernel (megalodon_kernel.tcalc): the calls of megalodon_theory.cap (a parameter is
@@ -31,16 +31,16 @@
 #   of lib/tcalc_gslt_observe.metta, an optional "under" line, an observation whose cut run it
 #   reads, or "policy yes", for the first line of its program); NAME.expected is its answer;
 # - NAME.checks: a module's critical pairs and the overlaps of its rules with its oriented
-#   equations, checked; NAME.expected is the (checks ...) line, or its refusal;
+#   equations, checked; NAME.expected is the (checks ...) line, or a diagnosis of the input;
 # - NAME.classes: a reach case run by the coverage search: the rule steps of each reached
 #   representative and of its spellings within two equation moves, read at their classes;
 #   NAME.expected says whether the representative's steps reach every class its spellings' do,
-#   or the refusal of the search by representatives for the case's module;
+#   or a counterexample to the requested representative strategy;
 # - NAME.run: one run of the program from (current START) under step one ends at its target;
 # - NAME.static: a module's static program (term formation and well-formedness) asks each
 #   constructor applied to least terms, and with an argument of another sort, at its category, and
 #   NAME.expected says how many check;
-# - refused_NAME.module: the compiler refuses the module as refused_NAME.expected says.
+# - refused_NAME.module: check malformed inputs separately from symbolic requests.
 set -eu
 bin=$1
 work=$2
@@ -55,19 +55,26 @@ $cc -O2 -std=c11 -DRC_CHECK_BINDERS -I. tests/rulec/spill_capacity.c -o "$work/s
 
 translate() {   # translate MODULE OUT [THEORY]: prints the reading's answer
     theory=${3:-$(sed -n '1s/^-- theory: //p' "$1")}
-    printf '!(import! &self "%s/lib/tcalc_modules.metta")\n!(tcalc:module-write "%s/%s" "%s" "%s")\n' \
+    printf '!(import! &self "%s/lib/tcalc_modules.metta")\n!(println! (tcalc:module-write "%s/%s" "%s" "%s"))\n' \
         "$root" "$root" "$1" "$theory" "$2" > "$work/translate.metta"
-    "$bin" "$work/translate.metta" 2>&1 | tail -1
+    "$bin" --no-results "$work/translate.metta" 2>&1
 }
 
-# the readings with their atoms, and the refusals
+# the readings with their atoms and the open calls
 for m in "$here"/*.module; do
     n=$(basename "$m" .module)
     case $n in
         refused_*)
-            got=$(translate "$m" "$work/$n.tcalc")
-            if [ "$got" != "$(cat "$here/$n.expected")" ]; then
+            theory=$(sed -n '1s/^-- theory: //p' "$m")
+            printf 'unchanged\n' > "$work/$n.tcalc"
+            got=$(translate "$m" "$work/$n.tcalc" "$theory")
+            want=$(printf '(tcalc:module-write "%s/%s" "%s" "%s")' "$root" "$m" "$theory" "$work/$n.tcalc")
+            if [ "$got" != "$want" ] || [ "$(cat "$work/$n.tcalc")" != unchanged ]; then
                 echo "FAIL: $n: $got"; fail=1
+            fi
+            text=$("$bin" --no-results -e "!(import! &self \"lib/tcalc_modules.metta\") !(println! (tcalc:module-text \"$m\" \"$theory\"))" 2>&1)
+            if [ "$text" != "$(cat "$here/$n.expected")" ]; then
+                echo "FAIL: $n: $text"; fail=1
             fi
             continue ;;
     esac
@@ -93,10 +100,10 @@ wire() {   # wire MODULE THEORY OUT: the module's core declarations, printed by 
 }
 
 # choice: what the reading answers with two values rulec compiles nondet, both values given; as a
-# function (--functional) it is refused
+# function (--functional) the overlap is an error
 wire "$here/choice.module" Calc "$work/choice.wire"
 if ! "$work/rulec" "$work/choice.wire" --census "$work/choice.census" --emit "$work/choice.c" > "$work/choice.rulec" 2>&1; then
-    echo "FAIL: rulec refuses choice.module:"; cat "$work/choice.rulec"; fail=1
+    echo "FAIL: rulec fails on choice.module:"; cat "$work/choice.rulec"; fail=1
 elif ! grep -q '^  c:toss  *nondet' "$work/choice.census"; then
     echo "FAIL: rulec does not compile c:toss nondet"; fail=1
 else
@@ -107,7 +114,7 @@ fi
 if "$work/rulec" "$work/choice.wire" --functional --emit "$work/choice.c" > "$work/choice.rulec" 2>&1; then
     echo "FAIL: rulec compiles choice.module as a function"; fail=1
 elif ! grep -q 'left side overlaps rule' "$work/choice.rulec"; then
-    echo "FAIL: rulec refuses choice.module as a function for another reason:"; cat "$work/choice.rulec"; fail=1
+    echo "FAIL: rulec fails on choice.module as a function for another reason:"; cat "$work/choice.rulec"; fail=1
 fi
 
 # lambda: the compiled module (every rule as written) against the reading, case by case
@@ -136,7 +143,7 @@ for c in theory proofs; do
     fi
 done
 
-# GSLT modules: the compiled program of each case, run by tcalc, and the refusals
+# GSLT modules: the compiled program of each case, run by tcalc, and the diagnostics
 gslt=$here/gslt
 gwork=$work/gslt
 mkdir -p "$gwork"
@@ -263,7 +270,7 @@ for c in "$gslt"/*.observe; do
     else call="tcalc:gslt-observe $(field observe "$c")"; fi
     cat > "$gwork/$n.metta" <<EOT
 !(import! &self "$root/lib/tcalc_gslt_observe.metta")
-!($call "$root/$gslt/$(field module "$c")" "" $(strings "$(field supply "$c")") "$(field sort "$c")" "$(q "$(field start "$c")")" $(relations "$c"))
+!($call "$gslt/$(field module "$c")" "" $(strings "$(field supply "$c")") "$(field sort "$c")" "$(q "$(field start "$c")")" $(relations "$c"))
 EOT
     "$bin" "$gwork/$n.metta" 2>&1 | tail -1 > "$gwork/$n.out"
     if cmp -s "$gwork/$n.out" "$gslt/$n.expected"; then greached=$((greached + 1));
@@ -283,7 +290,7 @@ for c in "$gslt"/*.classes; do
     n=$(basename "$c" .classes)
     r="$gslt/$(field case "$c").reach"
     if ! reach_program "$r" "$gwork/$n" reach coverage > "$gwork/$n.compiled"; then
-        sed -n 's/^FAIL: .* is not compiled: (tcalc:gslt-refused \(.*\))$/refused: \1/p' "$gwork/$n.compiled" > "$gwork/$n.out"
+        sed -n 's/^FAIL: .* is not compiled: (tcalc:gslt-invalid \(.*\))$/strategy: \1/p' "$gwork/$n.compiled" > "$gwork/$n.out"
         if cmp -s "$gwork/$n.out" "$gslt/$n.expected"; then greached=$((greached + 1));
         else cat "$gwork/$n.compiled"; diff "$gslt/$n.expected" "$gwork/$n.out" | head -10; fail=1; fi
         continue
@@ -361,24 +368,45 @@ for c in "$gslt"/*.static; do
     if cmp -s "$gwork/$n.out" "$gslt/$n.expected"; then greached=$((greached + 1));
     else echo "FAIL: $n runs otherwise"; diff "$gslt/$n.expected" "$gwork/$n.out" | head -10; fail=1; fi
 done
-grefused=0
+invalid=0
+held=0
 for m in "$gslt"/refused_*.module; do
     n=$(basename "$m" .module)
-    printf '!(import! &self "%s/lib/tcalc_gslt.metta")\n!(tcalc:gslt-text "%s/%s" "" LNil reach)\n' \
-        "$root" "$root" "$m" > "$gwork/$n.metta"
+    printf '!(import! &self "%s/lib/tcalc_gslt.metta")\n!(tcalc:gslt-text "%s" "" LNil reach)\n' \
+        "$root" "$m" > "$gwork/$n.metta"
     expected=$gslt/$n.expected
     if [ ! -s "$expected" ]; then
-        echo "FAIL: $n has no refusal oracle"
+        echo "FAIL: $n has no reading oracle"
         fail=1
     elif got=$("$bin" "$gwork/$n.metta" 2>&1) &&
          [ "$got" = "$(printf 'true\n'; cat "$expected")" ]; then
-        grefused=$((grefused + 1))
+        if grep -q '^(tcalc:gslt-invalid ' "$expected"; then
+            invalid=$((invalid + 1))
+            continue
+        fi
+        # A partial demand interpreter can leave the question in its
+        # input form. Require a real executable image from the compiler.
+        cat > "$gwork/$n.image.metta" <<EOT
+!(import! &self "$root/lib/tcalc_gslt_transform.metta")
+!(case (gslt:compile-transform "$m" "" LNil)
+   (((Compiled \$rules \$contexts \$text)
+     (case (tcalc:outcomes \$text "")
+       (((\$mode (outcome) (explored (states 1) (work \$w) (finished true) (cycle false))) (> \$rules 0))
+        (\$bad \$bad))))
+    (\$error \$error)))
+EOT
+        if image=$("$bin" "$gwork/$n.image.metta" 2>&1) &&
+           [ "$image" = "$(printf 'true\ntrue')" ]; then
+            held=$((held + 1))
+        else
+            echo "FAIL: $n has no loadable Transform image: $image"; fail=1
+        fi
     else
         echo "FAIL: $n: $got"
         fail=1
     fi
 done
-echo "GSLT modules: $greached runs as expected, $grefused refusals as expected"
+echo "GSLT modules: $greached run and strategy checks, $invalid source diagnostics, $held symbolic requests with executable images"
 
 [ $fail -eq 0 ] || exit 1
-echo "PASS: rule modules read as tcalc programs: readings, refusals, rulec against the reading (lambda, Megalodon); GSLT modules modulo their equations"
+echo "PASS: rule modules, rulec comparisons and GSLT modules modulo their equations"

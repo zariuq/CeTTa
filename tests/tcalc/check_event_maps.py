@@ -84,8 +84,8 @@ def check_diagram(binary, work, library):
     # map reaches Again at 2 and 3. The last map sends both rules to Here.
     assert vectors == [[0, 1], [0, 1], [2, 3], [0, 1, 0, 1], [0, 1], [0, 1], [0, 1]], vectors
     wrong, early, later = answers[7:]
-    assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
-    assert early.startswith('(gslt:refused "the maps choose different proof positions'), early
+    assert wrong.startswith('(gslt:invalid "the receiving position has a different proof"'), wrong
+    assert early.startswith('(gslt:invalid "the maps choose different proof positions'), early
     assert vector(later, (0, 3)) == vectors[6]
     print("Checked seven proof actions, the failed early comparison and the later merger.")
 
@@ -164,9 +164,9 @@ def collection_square(binary, work, library):
     assert loaded == "true" and syntax.startswith("(Ok (syntax-action "), syntax
     assert positions(direct) == positions(implicit) == [(0, 1), (0, 1)]
     for wrong in swapped, merged:
-        assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
+        assert wrong.startswith('(gslt:invalid "the receiving position has a different proof"'), wrong
     assert positions(via) == [(1, 0), (0, 1), (0, 1)]
-    assert conflict.startswith('(gslt:refused "a generator changes the receiving occurrence"'), conflict
+    assert conflict.startswith('(gslt:invalid "a generator changes the receiving occurrence"'), conflict
     print("Both legs kept the selected copies. Only syntax commuted in the triangle.")
 
 
@@ -293,7 +293,7 @@ def matched_occurrences(issue, submit):
         (empty, "a match needs nonempty slots"),
         (lost, "an image needs a source and target declaration"),
     ]:
-        assert result.startswith(f'(gslt:refused "{reason}"'), result
+        assert result.startswith(f'(gslt:invalid "{reason}"'), result
     assert pending.startswith("(TransportPending event "), pending
 
 
@@ -325,13 +325,13 @@ def matched_occurrences(issue, submit):
     for plan in plans:
         assert plan[0][2] == plan[1][2] and '"Again"' in display(plan[0][2]), plan
         assert '"Here"' in display(plan[2][2]), plan
-    assert wrong.startswith('(gslt:refused "no permutation preserves the parameter origins"'), wrong
+    assert wrong.startswith('(gslt:invalid "no permutation preserves the parameter origins"'), wrong
     [(_, _, last)] = slots(dropped, 1)
     assert '"Here"' in display(last), last
     assert "^2" in display(slots(deeper, 1)[0]), deeper
     assert "^1" in display(slots(binder, 1)[0]), binder
-    assert mismatch.startswith('(gslt:refused "expected a declared operator at this arity"'), mismatch
-    assert absent.startswith('(gslt:refused "the receiving stage drops a relation declaration or fact"'), absent
+    assert mismatch.startswith('(gslt:invalid "expected a declared operator at this arity"'), mismatch
+    assert absent.startswith('(gslt:invalid "the receiving stage drops a relation declaration or fact"'), absent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -453,7 +453,7 @@ def main():
         (repeated, "expected a distinct generator index"),
         (malformed, "proof tables and positions must be ground"),
     ]:
-        assert reply.startswith(f'(gslt:refused "{reason}"'), reply
+        assert reply.startswith(f'(gslt:invalid "{reason}"'), reply
 
     # An empty interpretation on the same presentation has the same
     # proof action as the empty route, including after reindexing.
@@ -480,7 +480,7 @@ def main():
     assert all(r.startswith("(found ") and '(rewrite "Again"' in r and
                '(rewrite "Here"' not in r for r in moved), moved
     assert "(stage-at 1 " in moved[-1]
-    assert invalid.startswith("(gslt:refused "), invalid
+    assert invalid.startswith("(gslt:invalid "), invalid
 
     # Two distinct positions contain identical derivations. The two
     # arrows agree on terms. They first agree on slots after a merger.
@@ -490,7 +490,7 @@ def main():
         "(ex:cone (ex:d (ex:later) (word)))",
         "(ex:cone (ex:submitted))")
     assert same.startswith("(Ok (index-cone finite"), same
-    assert early.startswith('(gslt:refused "a path equation changes a proof occurrence"'), early
+    assert early.startswith('(gslt:invalid "a path equation changes a proof occurrence"'), early
     assert late.startswith("(Ok (event-cone finite"), late
     assert partial.startswith("(Ok (event-cone (fragment "), partial
     assert positions(late) == positions(partial) == [(1,), (1, 1, 0), (0, 1)]
@@ -510,8 +510,8 @@ def main():
         "(legs (at (ex:m 0) 1)) LNil 15000)")
     assert positions(square) == [(1,), (1, 1, 0)]
     assert positions(composite) == [(1,)]
-    assert wrong_slot.startswith('(gslt:refused "a generator changes the receiving occurrence"'), wrong_slot
-    assert wrong_rule.startswith('(gslt:refused "the receiving position has a different proof"'), wrong_rule
+    assert wrong_slot.startswith('(gslt:invalid "a generator changes the receiving occurrence"'), wrong_slot
+    assert wrong_rule.startswith('(gslt:invalid "the receiving position has a different proof"'), wrong_rule
     [selection] = issue("selection", "(legs (at (ex:m 0) 1))")
     for name, request, record, part in (
             ("cone", "(gslt:check-transform-event-cone (ex:small) (ex:data) (parse $record) LNil 15000)",
@@ -546,7 +546,7 @@ def main():
         (wrong, "the event comparisons differ"),
         (forged, "the event positions changed"),
     ]:
-        assert reply.startswith(f'(gslt:refused "{reason}"'), reply
+        assert reply.startswith(f'(gslt:invalid "{reason}"'), reply
     # A proof and a position are different data. Only a declared arrow can
     # exchange equal copies. The empty route has no such choice.
     # The same explicitly declared syntax action can support several slot maps.
@@ -588,7 +588,7 @@ def main():
         "(ev:follow (along wrong (legs (via)) (ev:one 1)) (ev:left 1))")
     assert positions(fixed_slots) == [(0, 1, 2)]
     for bad in (swapped, collapsed, empty, missing):
-        assert bad.startswith("(gslt:refused "), bad
+        assert bad.startswith("(gslt:invalid "), bad
 
     # The first cone ends outside the receiving fragment. The second map
     # inspects the representative at stage 1, where slot zero still exists.
@@ -603,7 +603,7 @@ def main():
         "(ev:follow (then-map (ev:input) (ev:one 1)) (then-legs (ev:left 1) identity))")
     assert positions(landed) == [(2,)] and positions(composed) == [(1,)]
     assert positions(square) == [(1,), (1, 1, 0)]
-    assert broken.startswith('(gslt:refused "a generator changes the receiving occurrence"'), broken
+    assert broken.startswith('(gslt:invalid "a generator changes the receiving occurrence"'), broken
     assert left == right and positions(left) == [(1,)]
     assert unit_l == unit_r and positions(unit_l) == [(1,)]
 
@@ -614,11 +614,11 @@ def main():
         "(ev:test 3 1 1)", "(ev:test 2 1 1)",
         "(ev:search 0)", "(ev:search 1)",
         "(gslt:search-transform-events probe:q same-positions LNil (rounds 0 0 14000))")
-    assert separate.startswith('(gslt:refused "the maps choose different proof positions'), separate
+    assert separate.startswith('(gslt:invalid "the maps choose different proof positions'), separate
     assert positions(common) == [(1,)]
-    assert wrong_actions.startswith('(gslt:refused "the receiving generator actions differ"'), wrong_actions
-    assert missed.startswith('(gslt:refused "no such receiving position"'), missed
-    assert bad.startswith('(gslt:refused "the receiving position has a different proof"'), bad
+    assert wrong_actions.startswith('(gslt:invalid "the receiving generator actions differ"'), wrong_actions
+    assert missed.startswith('(gslt:invalid "no such receiving position"'), missed
+    assert bad.startswith('(gslt:invalid "the receiving position has a different proof"'), bad
     assert early == unrelated == "(not-yet 1)" and later.startswith("(found (probe-at 1 "), later
 
     [(tag, rank, tests, probe, (kind, base, tip, (legs, first)))] = forms(later)
@@ -637,8 +637,8 @@ def main():
         *(f"(gslt:check-transform-events {listing} same-positions {claim} LNil 15000)"
           for listing, claim in [("ev:agree", later), ("ev:agree", altered), ("probe:q", later)]))
     assert positions(original) == [(1,)]
-    assert changed.startswith('(gslt:refused "the event positions changed"'), changed
-    assert other.startswith('(gslt:refused "the probe is absent'), other
+    assert changed.startswith('(gslt:invalid "the event positions changed"'), changed
+    assert other.startswith('(gslt:invalid "the probe is absent'), other
     # The target has two different declarations for the same open rule.
     # An explicit choice fixes the declaration for the whole interpretation.
     setup += r'''
@@ -661,7 +661,7 @@ def main():
         '(ev:choose (ev:select-many (rewrites ("Choose"))) 0)')
     assert positions(here) == [(0,)] and positions(again) == [(1,)]
     for bad in (wrong, absent, unknown, repeated, malformed):
-        assert bad.startswith("(gslt:refused "), bad
+        assert bad.startswith("(gslt:invalid "), bad
 
     # Both declarations still prove this particular step at A. The second
     # fails on an arbitrary x, so its successful example is insufficient.
@@ -672,7 +672,7 @@ def main():
     accepted, too_specific = issue("rule-generality",
         '(ev:choose (ev:select "Here") 0)', '(ev:choose (ev:select "Again") 1)')
     assert positions(accepted) == [(0,)]
-    assert too_specific.startswith('(gslt:refused "the selected rewrite does not cover'), too_specific
+    assert too_specific.startswith('(gslt:invalid "the selected rewrite does not cover'), too_specific
     print("Proof positions, open templates, composition, commuting squares and eventual agreement checked.")
 
 

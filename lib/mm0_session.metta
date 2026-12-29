@@ -16,7 +16,7 @@
 ;
 ; The answer is (Checked VERDICT (asked N) (theorems T) (axioms A) (defs D)). The verdict is:
 ;   (Accepted N)            all N declarations are right
-;   (Refused PLACE... WHY)  the declaration or piece at PLACE is wrong
+;   (Invalid PLACE... WHY)  the declaration or piece at PLACE is wrong
 ;   (Undecided PLACE... WHY) a proof ended undecided or needs-obligations
 ;   (Limit PLACE... NAME)   a proof met a limit (budget, memory, depth or size)
 ;   (NotRead PLACE... WHAT) valid MM0 construct not supported by this encoding (e.g. input/output,
@@ -191,7 +191,8 @@
              (let $num (str:byte-slice $rest 0 $colon)
                (if (and (not (== $num "")) (== (str:trim-chars "0123456789" "both" $num) ""))
                    (let* (($lno (str:string->number $num))
-                          ($base (size-atom (str:split "\n" $definition)))
+                          ($signature (case $definition (((typed $_program $table) $table) ($raw $raw))))
+                          ($base (size-atom (str:split "\n" $signature)))
                           ($idx (- (- $lno $base) 1)))
                      (if (and (>= $idx 0) (< $idx (size-atom $places)))
                          (index-atom $places $idx)
@@ -442,10 +443,34 @@
               ($xs (mm0-session:sort-text (mm0-session:binder-sort $xb))))
          (str:join "" ("(Arrow " $xs " " $inner ")")))))))
 
+; Each constructor field gives one legal edge in a conversion path.
+; Both endpoints must have the same head and agree at every other
+; position. Only the chosen field is passed to the next frame.
+(= (mm0-session:fields $which $at $i $n)
+   (if (== $i $n) ""
+       (let* (($v (if (== $i $at) $which (str:concat "$p" (str:number->string $i))))
+              ($tail (mm0-session:fields $which $at (+ $i 1) $n)))
+         (str:join "" (" (@apply " $v " e)" $tail)))))
+(= (mm0-session:frames $name $i $n)
+   (if (== $i $n) ""
+       (let* (($pos (str:number->string $i))
+              ($label (str:join "" ("inside." $pos "." $name)))
+              ($left (mm0-session:fields "$l" $i 0 $n))
+              ($right (mm0-session:fields "$r" $i 0 $n))
+              ($tail (mm0-session:frames $name (+ $i 1) $n)))
+         (str:join "" ("(transform " (repr $label) " (take (equality-edge $name (site " $pos " $rest) (e. ("
+                        (repr $name) $left ")) (e. (" (repr $name) $right ")) $k)) "
+                        "(make (equality-edge $name $rest $l $r $k)))\n" $tail)))))
+(= (mm0-session:opening $name $lhs $rhs)
+   (let $label (str:concat "unfold." $name)
+     (str:join "" ("(transform " (repr $label) " (take (equality-edge " (repr $name)
+                    " nil (e. " $lhs ") $to $k)) (tell (= (e. " $rhs ") $to)) (make (* $k)))"))))
 (= (mm0-session:constructor-text $name $binders $ret)
    (let* (($regs (mm0-session:reg-binders $binders))
-          ($body (mm0-session:pi-text $regs $binders 0 (str:join "" ("(result " (mm0-session:sort-text $ret) ")")))))
-     (str:join "" ("(telescope \"" $name "\" " $body ")"))))
+          ($body (mm0-session:pi-text $regs $binders 0 (str:join "" ("(result " (mm0-session:sort-text $ret) ")"))))
+          ($signature (str:join "" ("(telescope " (repr $name) " " $body ")")))
+          ($rules (mm0-session:frames $name 0 (size-atom $regs))))
+     (Declaration $signature $rules)))
 (= (mm0-session:reg-binders $bs)
    (case $bs
      ((() ())
@@ -473,7 +498,8 @@
          (((Some (Reg $_n $_s $ds))
            (let* (($args (mm0-session:lookup-env-list $ds $env $binders $dummies false))
                   ((Some $sv) (mm0-session:assoc $x $smap)))
-             (if (== $args ()) $sv (str:join "" ("(@apply " $sv " " (str:join " " $args) ")")))))
+             (if (== $args ()) (str:join "" ("(@apply " $sv " e)"))
+                 (str:join "" ("(@apply " $sv " e " (str:join " " $args) ")")))))
           ($_ (case (mm0-session:assoc $x $env)
                 (((Some $v) $v)
                  (none (let $_ (checker:is-wrong (NotInScope $x)) ""))))))))
@@ -511,7 +537,7 @@
 
 ; When IN-PROOF is true and X is a declared bound binder/dummy whose sort lacks a closed witness term,
 ; MM0 allows X (assuming non-strict/non-free sorts inhabited) while this encoding lacks a witness, so
-; report NotRead rather than Refused.
+; report NotRead rather than Invalid.
 (= (mm0-session:missing-bound-var $x $binders $dummies $in-proof)
    (if $in-proof
        (case (mm0-session:find-var $x $dummies)
@@ -635,13 +661,14 @@
                                                             ($lhs (App $name (mm0-session:var-list (mm0-session:binder-names $clean))))
                                                             ($lhs-txt (mm0-session:write-text-expr $lhs $clean $clean-ds $smap () 0 (+ $pl 1)))
                                                             ($rhs-txt (mm0-session:write-text-expr $body $clean $clean-ds $smap () 0 $pl))
-                                                            ($eq-txt (str:join "" ("(equation \"" $name "\" (at " (mm0-session:sort-text $ret) " " $lhs-txt " = " $rhs-txt "))"))))
+                                                            ($unfold (mm0-session:opening $name $lhs-txt $rhs-txt))
+                                                            ((Declaration $header $paths) $ct)
+                                                            ($compiled (Declaration $header (str:concat $paths $unfold))))
                                                        (if (not (== (checker:wrong) none))
                                                            (Stopped ($line $name) (checker:wrong))
                                                            (let* (($_ld (change-state! &mm0-session:last-def ($line $name)))
                                                                   ($_df (mm0-session:bump &mm0-session:defs))
-                                                                  ($_a1 (mm0-session:push-add ($line $name) $ct))
-                                                                  ($_a2 (mm0-session:push-add ($line $name) $eq-txt)))
+                                                                  ($_a1 (mm0-session:push-add ($line $name) $compiled)))
                                                              true))))))))))))))))))))))))))))
 
 (= (mm0-session:var-list $xs)
@@ -851,7 +878,9 @@
                 ((cons $item ()) (collapse (match &mm0-session:queue (QItem $i $v) $v)))
                 ($_drop (remove-atom &mm0-session:queue (QItem $i $item)))
                 ($_r (checker:begin-entry))
-                ($res (mm0-session:replay-one $item))
+                ; Only an explicit success advances the queue. An
+                ; unanswered operation cannot skip a pending proof.
+                ($res (checker:only (collapse (mm0-session:replay-one $item))))
                 ($wrong (checker:wrong)))
            (if (not (== $wrong none))
                (checker:verdict (mm0-session:item-place $item) $wrong)
@@ -904,7 +933,7 @@
               ($rest (mm0-session:take-edges (+ $i 1) $n)))
          (cons $e $rest))))
 
-(= (mm0-session:replay-one (CheckTheorem $line $name $dummies $proof))
+(= (mm0-session:derivation $name $dummies $proof)
    (if (mm0-session:has-sorry $proof)
        (checker:is-wrong (Sorry $name))
        (let* (($_cl (mm0-session:clear-proof))
@@ -924,9 +953,14 @@
                     ($_cl2 (mm0-session:clear-proof))
                     ($deriv (if (== $ctxs ())
                                 (cons derivation $steps)
-                                (cons derivation (cons (cons contexts $ctxs) $steps))))
-                    ($ans (checker:prove (Theorem $name) (t $name) $deriv)))
-               (if (== $ans true) (let $_ (mm0-session:bump &mm0-session:theorems) true) $ans))))))
+                                (cons derivation (cons (cons contexts $ctxs) $steps)))))
+               $deriv)))))
+
+(= (mm0-session:replay-one (CheckTheorem $line $name $dummies $proof))
+   (let $deriv (mm0-session:derivation $name $dummies $proof)
+     (if (== $deriv wrong) wrong
+         (let $ans (checker:prove (Theorem $name) (t $name) $deriv)
+           (if (== $ans true) (let $_ (mm0-session:bump &mm0-session:theorems) true) $ans)))))
 
 (= (mm0-session:default-bound-env $all $benv)
    (case $all

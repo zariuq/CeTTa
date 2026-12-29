@@ -47,7 +47,7 @@
 !(case (tcalc:cek-must any-value 9000 (data-path) "" LNil (data-order) "Term" (forked))
     (((tcalc:must no $counterexample) no) ($other $other)))
 !(tcalc:eval-linear-generate (data-path) "" LNil (strategy "Incomplete"))
-!(cek:read-fields tcalc:cek-refused (LCons (values (value-at "Pair" 0)) (LCons (strict "Pair" 0) LNil))
+!(cek:read-fields tcalc:cek-invalid (LCons (values (value-at "Pair" 0)) (LCons (strict "Pair" 0) LNil))
     (LCons (grule "Pair" "Term" (LCons (psimple "item" (tbase "Term")) LNil) none bare)
       (LCons (grule "Pair" "Flag" (LCons (psimple "item" (tbase "Flag")) LNil) none bare) LNil)))
 

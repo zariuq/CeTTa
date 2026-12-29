@@ -25,6 +25,7 @@ typedef struct {
 typedef struct { uint64_t number; uint32_t table, next, last; } SessionPlace;
 
 struct TcJudgmentSession {
+    TcProgram *executor;   /* when reading a typed Transform file, the only executable program */
     TcJudgments *program;   /* as it was read, with the commands that wait */
     TcJudgments view;       /* the same with what a run adds */
     tc_contexts *declared;  /* the contexts of the program's own derivations */
@@ -131,7 +132,7 @@ static const JudgmentLemma *session_labeled(const TcJudgmentSession *session, Tc
 }
 
 static OutsideLine session_outside_line(const TcJudgmentSession *session, const JudgmentLemma *line) {
-    return line ? (OutsideLine){session->first_line + (size_t)(line - session->lines), line->parameters, line->nouter, line->outer} :
+    return line ? (OutsideLine){session->outside.inferences + (size_t)(line - session->lines), line->parameters, line->nouter, line->outer} :
                   (OutsideLine){.place = SIZE_MAX};
 }
 
@@ -146,6 +147,7 @@ static void session_drop_lines(TcJudgmentSession *session, size_t count) {
         --session->nlines;
         free((void *)session->lines[session->nlines].context);
         free(session->lines[session->nlines].outer);
+        if (session->executor) continue;
         tc_call_rule *rule = &session->rules[session->first_line + session->nlines];
         judgment_goals_free(rule->goals, rule->ngoals);
         free((void *)rule->fresh_parents);
@@ -153,7 +155,23 @@ static void session_drop_lines(TcJudgmentSession *session, size_t count) {
     session->sites.count = session->first_line + session->nlines;
     session->view.nlines = session->nlines;
     if (session->nlines < session->retained_lines) session_reset_prefix(session);
-    if (session->sites.count < before) tc_inference_index_shorten(session->sites.index, session->sites.count, before);
+    if (!session->executor && session->sites.count < before)
+        tc_inference_index_shorten(session->sites.index, session->sites.count, before);
+}
+
+/* A typed file retains the sequent itself. Its Pi telescope preserves
+ * the scope of each parameter across the conclusion and hypotheses. */
+static TcTerm session_closed_line(TcJudgmentSession *session, TcTerms *terms, const JudgmentLemma *line) {
+    size_t n = line->ncontext;
+    if (n >= UINT32_MAX-1) return 0;
+    tc_assumption *rows = calloc(n+1, sizeof *rows);
+    if (!rows) return 0;
+    if (n) memcpy(rows, line->context, n * sizeof *rows);
+    rows[n] = (tc_assumption){.judgment = line->conclusion.mode,
+                              .input = line->conclusion.input, .output = line->conclusion.output};
+    tr_term claim = judgment_close_sequent(session->program, terms, rows, n+1);
+    free(rows);
+    return claim ? tr_value_written(session->program->context, claim) : 0;
 }
 
 /* Takes the context of the line and its outer names. */
@@ -162,21 +180,28 @@ static bool session_add_inference(TcJudgmentSession *session, TcTerms *terms, Ju
     for (size_t i = 0; i < line->ncontext; ++i) line->parameters += line->context[i].family == JUDGMENT_BINDING;
     JudgmentLemma *lines = judgment_grow(session->lines, session->nlines, &session->line_capacity, sizeof(*lines));
     if (lines) session->view.lines = session->lines = lines;
-    tc_call_rule *rules = judgment_grow(session->rules, place, &session->rule_capacity, sizeof(*rules));
-    if (rules) session->sites.rules = session->rules = rules;
-    tc_call_rule rule;
-    if (!lines || !rules || session->nlines >= UINT32_MAX - 1 ||
-        !judgment_lemma_rule(session->program, terms, line, line->conclusion.mode, &rule)) {
+    tc_call_rule *rules = NULL;
+    tc_call_rule rule = {0};
+    bool ok = lines && session->nlines < UINT32_MAX - 1;
+    if (ok && session->executor) {
+        line->telescope = session_closed_line(session, terms, line);
+        ok = line->telescope != 0;
+    } else if (ok) {
+        rules = judgment_grow(session->rules, place, &session->rule_capacity, sizeof(*rules));
+        if (rules) session->sites.rules = session->rules = rules;
+        ok = rules && judgment_lemma_rule(session->program, terms, line, line->conclusion.mode, &rule);
+    }
+    if (!ok) {
         free((void *)line->context);
         free(line->outer);
         return false;
     }
-    if (line->parameters) {   /* the values at which it is cited have the sorts of its names */
+    if (rules && line->parameters) {   /* the values at which it is cited have the sorts of its names */
         rule.parameters = line->parameters;
         rule.check_parameters = judgment_parameters_formed;
         rule.parameter_data = &session->sites;
     }
-    rules[place] = rule;
+    if (rules) rules[place] = rule;
     lines[session->nlines++] = *line;
     ++session->sites.count;
     session->view.nlines = session->nlines;
@@ -403,6 +428,30 @@ static TcJudgmentSession *session_open(TcJudgments *program, TcProgram *store, c
 }
 
 /* A proof question can come at any time, so its inference is made ready too. */
+static TcJudgmentSession *session_attach(TcJudgmentSession *session, int *status) {
+    TcJudgments *program = session->program;
+    size_t count = session->first_line;
+    if (!session->executor) {
+        session->rule_capacity = count + 8;
+        session->rules = calloc(session->rule_capacity, sizeof(*session->rules));
+        session->nothing = tr_state_new(program->context);
+        if (!session->rules || !session->nothing) {
+            tc_judgment_session_close(session);
+            *status = 1;
+            return NULL;
+        }
+        if (count) memcpy(session->rules, session->sites.rules, count * sizeof(*session->rules));
+        session->sites.rules = session->rules;
+    }
+    session->outside = (TcOutside){session, session->store, program->context, session_entry, session_line_place,
+                                   session_hypothesis, session->executor ? program->nproof_ports : count};
+    session->command = session->outside;
+    session->command.hypothesis = NULL;
+    if (program->binder)
+        session->binder = (Form){.kind = F_SYMBOL, .text = program->binder, .length = strlen(program->binder)};
+    return session;
+}
+
 TcJudgmentSession *tc_judgment_session_open(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
                                             const TcJudgmentStore *host, FILE *out, FILE *err, int *status) {
     bool proofs = program->proofs;
@@ -411,24 +460,7 @@ TcJudgmentSession *tc_judgment_session_open(TcJudgments *program, TcProgram *sto
     program->proofs = proofs;
     if (!session) return NULL;
     session->proofs = proofs;
-    size_t count = session->first_line;
-    session->rule_capacity = count + 8;
-    session->rules = calloc(session->rule_capacity, sizeof(*session->rules));
-    session->nothing = tr_state_new(program->context);
-    if (!session->rules || !session->nothing) {
-        tc_judgment_session_close(session);
-        *status = 1;
-        return NULL;
-    }
-    if (count) memcpy(session->rules, session->sites.rules, count * sizeof(*session->rules));
-    session->sites.rules = session->rules;
-    session->outside = (TcOutside){session, session->store, program->context, session_entry, session_line_place,
-                                   session_hypothesis, count};
-    session->command = session->outside;
-    session->command.hypothesis = NULL;
-    if (program->binder)
-        session->binder = (Form){.kind = F_SYMBOL, .text = program->binder, .length = strlen(program->binder)};
-    return session;
+    return session_attach(session, status);
 }
 
 /* ---- Questions and commands ------------------------------------------------ */
@@ -794,10 +826,10 @@ static bool session_keeps_judgment(tr_term input, tr_term output, TcRetainer *ke
 static bool session_keeps_line(const JudgmentLemma *line, const tc_call_rule *rule, TcRetainer *kept) {
     bool ok = session_keeps(line->label, kept) && session_keeps(line->telescope, kept) &&
               session_keeps_judgment(line->conclusion.input, line->conclusion.output, kept) &&
-              session_keeps_judgment(rule->input, rule->output, kept);
+              (!rule || session_keeps_judgment(rule->input, rule->output, kept));
     for (size_t i = 0; ok && i < line->ncontext; ++i)
         ok = session_keeps_judgment(line->context[i].input, line->context[i].output, kept);
-    for (size_t i = 0; ok && i < rule->ngoals; ++i) {
+    for (size_t i = 0; ok && rule && i < rule->ngoals; ++i) {
         const tc_call_goal *goal = &rule->goals[i];
         ok = session_keeps_judgment(goal->as.call.input, goal->as.call.output, kept);
         for (size_t k = 0; ok && k < goal->as.call.nscope; ++k)
@@ -847,7 +879,7 @@ static bool session_keeps_terms(TcRetainer *kept, const void *data) {
     }
     size_t l0 = full ? 0 : session->retained_lines;
     for (size_t i = l0; ok && i < session->nlines; ++i)
-        ok = session_keeps_line(&session->lines[i], &session->rules[session->first_line + i], kept);
+        ok = session_keeps_line(&session->lines[i], session->executor ? NULL : &session->rules[session->first_line + i], kept);
     return ok;
 }
 
@@ -1189,7 +1221,8 @@ static bool session_has_constructor(const TcJudgmentSession *session, tr_term te
             while (tr_term_kind(context, function) == TR_APP && tr_term_arity(context, function) &&
                    !strcmp(tr_symbol_name(context, tr_term_symbol(context, function)), "@apply"))
                 function = tr_term_arg(context, function, 0);
-            if (tr_term_kind(context, function) == TR_LOCAL) continue;
+            if (tr_term_kind(context, function) == TR_LOCAL ||
+                (session->executor && tr_term_kind(context, function) == TR_NAME)) continue;
         }
         for (uint32_t i = tr_term_arity(context, at); ok && i--;)
             ok = tc_push_u32(tc_memory_bytes, &stack, &size, &capacity, tr_term_arg(context, at, i));
@@ -1214,7 +1247,8 @@ static bool session_say(TcJudgmentSession *session, Reader *r, TcTerm head, uint
         return false;
     }
     return session_add_line(session, r, label, &line) &&
-           (session_has_constructor(session, session->rules[session->sites.count - 1].input, head) ||
+           (session_has_constructor(session, session->executor ? line.conclusion.input :
+                                    session->rules[session->sites.count - 1].input, head) ||
             fail(r, form->line, form->column, "the inputs of this judgment do not have the constructor at all values of its names"));
 }
 
@@ -1297,7 +1331,10 @@ static TcVerdict session_verdict(tr_verdict status) {
 
 /* Whether the last sequent is derived, from the atoms of the store, or at all
  * values of its names, which no store can tell. */
+static TcVerdict typed_derivation(TcJudgmentSession *session, SessionDerivation *proof);
+
 static TcVerdict session_check(TcJudgmentSession *session, SessionDerivation *derivation, bool every_instance) {
+    if (session->executor) return typed_derivation(session, derivation);
     TcJudgments *program = &session->view;
     TcTerms *terms = tc_program_terms(session->store);
     size_t nrules = session->sites.count;
@@ -1346,7 +1383,7 @@ static bool session_lemma(TcJudgmentSession *session, Reader *r, const Form *lab
                 root->judgment, receipt_claim_value(r, &session->view, form, root->input),
                 receipt_claim_value(r, &session->view, form, root->output)}};
             ok = line.conclusion.input && line.conclusion.output &&
-                 (judgment_uses_deeper(&session->view, session->rules, derivation.nodes, derivation.count,
+                 (session->executor || judgment_uses_deeper(&session->view, session->rules, derivation.nodes, derivation.count,
                                        context, scope->count, &line.deeper) || no_memory(r));
             session_drop_hypotheses(session, &derivation);
             if (ok) ok = session_add_line(session, r, word, &line);

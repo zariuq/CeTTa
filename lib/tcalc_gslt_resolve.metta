@@ -3,7 +3,7 @@
 ;
 ;   !(import! &self "lib/tcalc_gslt_resolve.metta")
 ;   !(tcalc:resolve-check PROFILE)
-;       ; (tcalc:resolve-checked VALUATION RESOLVER EFFECTS BUDGET), or a refusal
+;       ; (tcalc:resolve-checked VALUATION RESOLVER EFFECTS BUDGET), or a diagnostic
 ;   !(tcalc:resolve PROFILE CANDIDATES)
 ;       ; (resolved NAME ANSWER GRADE WITNESS)
 ;       ; | (resolved-sample NAME ANSWER (Prob P) WITNESS)
@@ -14,7 +14,7 @@
 ;       ; | (resolve-unknown budget DECIDED-NAMES)
 ;       ; | (resolve-exhausted REASON)
 ;       ; | (resolve-commit-failed NAME)
-;       ; | (tcalc:resolve-refused REASON DETAIL)
+;       ; | (tcalc:resolve-invalid REASON DETAIL)
 ;
 ; Profile syntax:
 ;   (profile

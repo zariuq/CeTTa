@@ -2315,6 +2315,21 @@ $ cetta --lang tcalc --profile 'step=one' tests/tcalc/token_race.tcalc
 * `(outcome ATOM ...)`: a state reached in which no step is admitted. States are
   bags; atoms print in the order of their text and outcomes in the order of
   theirs. The order means nothing.
+  With `--profile outcomes=answer`, print every such state containing
+  the symbol `answer` as an atom or as the direct head of an atom. The
+  entire matching state is printed, even when it contains open terms or
+  several answers. An answer under a continuation does not qualify.
+  `(other-outcomes N)` in the summary counts the remaining states.
+  This selection affects printing only. For a step-one program,
+  `outcomes=answer,record=steps` also records the first route found
+  by breadth-first search to a terminal state consisting of a single
+  closed answer. Other outcomes remain visible. A receiving process
+  can replay that route with `first=answer,replay=steps`. An initial
+  terminal answer has the empty route `(steps)`. A run with no eligible
+  answer emits no route.
+  The alternatives `first=answer` and `shortest=answer` stop the
+  search at one such answer, using depth-first and breadth-first search
+  respectively. Select at most one of these three observation options.
 * `(ambiguous (matches N) ATOM ...)`: under `unique`, a state with more than one
   match, so no step. It ends a run as an outcome does, and is listed apart.
 * `(explored ...)`: the states reached; the units of work spent;
@@ -3285,7 +3300,10 @@ outcome (`completed_outcomes_agree`, `RuleSyntax/SetStoreOutcomes.lean`), which 
 with every value its rewrites give it. A call asked twice is one occurrence, so a cycle of calls ends:
 a call with no finite derivation has no value.
 
-The reading refuses, with the rewrite and the reason, what it has no meaning for:
+An invalid source declaration returns `(gslt:invalid REASON DETAIL)`.
+For a well-formed source outside the demand interpretation, the original
+`tcalc:module-text` or `tcalc:module-write` call remains symbolic. A write
+leaves the destination untouched. These cases include
 - equations in the core, and a binding annotation;
 - a premise or term form other than calls, relation queries, variables and constructor applications;
 - a rewrite that uses a variable before a read binds it (in tcalc a variable only a make mentions is a
@@ -3350,6 +3368,25 @@ replies at that continuation.
   A `fresh` premise extends the lexical environment. The return step
   unifies the result under the same binders, so a local name may
   occur in a returned abstraction but cannot escape as a free value.
+  An input can be open. A later premise can supply the value used by
+  an earlier comparison, so the comparison waits for that return.
+* On pure search pages where the declared modes establish that every
+  positive premise receives closed inputs and returns closed fields,
+  rules with leading tests can also use a supplied-input projection.
+  For instance, `(goal (J INPUT) returns (a. (b. (@ (answer (a b))))))`
+  asks a judgment with one input and two outputs. A receiver waits for
+  the input to close, introduces two local slots and applies the
+  continuation in declaration order. The same source clauses run and
+  can check their inputs before recursion. Attached observations must
+  also supply closed values. The PeTTa and HE document readers use
+  this entry for the three outputs of `runs`.
+  The PeTTa comparison tracks a deliberate exit separately from
+  an evaluation fault. The guest records `Exited` in its world.
+  The native `--run-observation` stream records an optional
+  `process_exit` object on the final event, giving the query,
+  requested code, output delivery and cleanup status. The affected
+  query keeps its incomplete frontier. A fuel cut leaves the comparison
+  undecided, even if it gives the same operating system exit code.
 * A negative call waits for closed inputs and tries the clauses of its
   judgment. Ordinary calls and negative questions share each clause body.
   A head mismatch skips to the next candidate. If a later premise
@@ -3360,6 +3397,15 @@ replies at that continuation.
   restart entries. Only judgments reachable from them need offer rules
   and a clause for each head mismatch. A cycle or budget limit leaves
   the question open.
+  On these closed searches, a clause index can omit heads of a
+  different operation or arity. Wildcard heads stay in order with the
+  matching ones. A first premise with no output fields can run a nested
+  search when its inputs are closed. If the search fails, the caller
+  can skip the clause. If it succeeds, the caller keeps the untried
+  alternatives. Two proofs with the same empty output may have
+  different labels and prices. Later failures can revisit either
+  proof using the saved choices. An open subgoal still needs every
+  potentially unifiable alternative.
 * For a space presentation such as `examples/IterPoll.module`, the entry
   uses the space compiler. The room's rows are the input atoms. Absence of
   a member becomes an `absent` check only after checking the complete
@@ -3923,8 +3969,12 @@ assumed there, and the ones before it have to be assumed around it:
 AssumedValued(x:Expr, v:Expr, A:Expr): if x ∈ A, value(x, v, A) then valued(x, v, A);
 ```
 
-The result is `(Compiled RULES FRAMES TEXT LEFT)`. `LEFT` lists the other
-inferences that are not in the program, each with the reason. Here it is
+When all required computations are present the result is
+`(Compiled RULES FRAMES TEXT)`. Otherwise the original request remains
+symbolic. The file compiler only writes a complete program.
+`(gslt:computing-plan PATH THEORY LIBRARY STRATEGY)` exposes
+`(ComputingPlan (Compiled RULES FRAMES TEXT) LEFT)`. The candidate and
+the list of omitted inferences can be inspected together. One example is
 `Witness`, which asks for some term of a given type:
 
 ```lisp
@@ -5220,7 +5270,7 @@ Different derivations can reach the same typed target. Use `derivations`
 to count proofs. A partial enumeration can already witness possibility
 or refute a universal. When the evidence does not settle the question
 the result is `(modal pending REASON DETAIL)`. Malformed inputs and
-invalid receipts return `gslt:refused`.
+invalid receipts return `gslt:invalid`.
 
 ### Weights of proofs at a point
 
@@ -5561,7 +5611,7 @@ syntax, over a set store:
 where an import that is not beside its module is found. Terms are written in the module's notation
 (`"NQuote"("PZero")`, `{P, ...rest}`, `^.p`, `#0`, `[q/#0]p`), and `RELATIONS` lists the atoms of the
 relations premises query, each `(NAME (TERM ...))`.
-A refusal is `(tcalc:gslt-refused REASON DETAIL)`.
+A refusal is `(tcalc:gslt-invalid REASON DETAIL)`.
 
 **Policies.** Each operation that writes a program has a form ending in `-with`
 (`tcalc:gslt-reach-write-with`, `-query-write-with`, `-run-write-with`, `-write-with`,
@@ -6840,15 +6890,16 @@ after `Given` describe the representation and operations.
 `Digits` names the constructors for zero, for twice a number and for twice a
 number and one. The constants for the digits 0 and 1 follow if an operation
 takes digits. A constructor without an argument stands in brackets. A line of
-`Arithmetic` names a judgment and the operation that answers it. The operation
-takes the variables of the given arguments in the order in which they are
-written, and it finds the arguments that are written `_`. The operations are
-those of [Numbers in binary digits](#numbers-in-binary-digits). The
-module compiler checks the constructors, arities and input positions.
-The same transforms implement the arithmetic in either case. The
-annotations do not install a second arithmetic evaluator. Selecting
-only the first answer remains a separate observation that the space
-compiler cannot yet supply.
+`Arithmetic` names a judgment and an operation from
+[Numbers in binary digits](#numbers-in-binary-digits). The operation
+takes each distinct input variable once in written order and finds the
+arguments marked `_`. The compiler checks the constructors, the operation
+signature, the input positions and the number sort of the outputs.
+The source inferences implement the arithmetic. In
+`tests/tcalc/numbers_on_a_page.module`, the three valid strategies produce
+identical Transform programs, including their first-answer selection.
+The dedicated binary arithmetic machine has a separate cost test in
+`tests/tcalc/check_computed_numbers.py`.
 
 For recursive data, mark each field that must itself contain a value. The
 following strategy returns a pair after visiting its right field and then

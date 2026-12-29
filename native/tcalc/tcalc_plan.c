@@ -210,13 +210,14 @@ static bool check_ready(const TcTerms *t, TcTerm term, const bool *bound, const 
  * when no symbol is fixed at its head (a local, an abstraction or an
  * application, or an expression headed by another term); a term with no items
  * is of the relation (0, 0). */
-static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length) {
+static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length, const ProgramView *v) {
     TcNode n = term_node(t, term);
     *head = 0;
     *length = 0;
     if (n.kind == TC_LOCAL) { *head = PLAN_OPEN; return; }
     if (n.kind != TC_EXPRESSION || n.length == 0) return;
-    if (tc_builtin_collection_kind(t, term_item(t, n.start))) { *head = PLAN_OPEN; return; }
+    if (tc_builtin_collection_kind(t, term_item(t, n.start)) ||
+        (v->collections && tc_collection_has_form(t, v, term))) { *head = PLAN_OPEN; return; }
     if (term_node(t, term_item(t, n.start)).kind != TC_SYMBOL) { *head = PLAN_OPEN; return; }
     *head = term_item(t, n.start);
     *length = n.length;
@@ -227,7 +228,7 @@ static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_
  * binder, and a part with binders is no constant, since it can still have
  * something to compute. */
 static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t depth, uint32_t *paths,
-                         TcTerm *at, uint32_t *n) {
+                         TcTerm *at, uint32_t *n, const ProgramView *v) {
     if (*n == PLAN_PLACES) return;
     TcNode tn = term_node(t, term);
     if (tn.kind == TC_EXPRESSION && tn.length) {
@@ -235,6 +236,9 @@ static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t 
         /* An open head may become a bag. Its written member positions
          * cannot be used to discard a candidate before selection. */
         if (!tc_ground(t, head) || tc_builtin_collection_kind(t, head)) return;
+        /* Named carriers use the same matching views as structural
+         * ones. A remainder is a selection, never an @rest data key. */
+        if (v->collections && tc_collection_has_form(t, v, term)) return;
     }
     if (tc_binder_tag(t, term) != TC_SYNTAX || (tn.ground && depth == 3 && tc_has_binding(t, term))) return;
     if (tn.kind == TC_LOCAL || (tn.ground && (tn.kind != TC_EXPRESSION || tn.length == 0 || depth == 3))) {
@@ -245,7 +249,7 @@ static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t 
     }
     if (tn.kind != TC_EXPRESSION || depth == 3) return;
     for (uint32_t i = 0; i < tn.length && i < 1022u; i++)
-        places_below(t, term_item(t, tn.start + i), path | (i + 1u) << (10 * depth), depth + 1, paths, at, n);
+        places_below(t, term_item(t, tn.start + i), path | (i + 1u) << (10 * depth), depth + 1, paths, at, n, v);
 }
 
 /* The search `term` makes given the bound locals: the paths of its places
@@ -254,7 +258,7 @@ static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t 
  * *split, the first of those (0: none) and *split_key its constant; *joined,
  * whether a bound local is among them. */
 static uint32_t term_search(const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals, uint32_t *out,
-                            uint32_t *constants, uint32_t *split, TcTerm *split_key, bool *joined) {
+                            uint32_t *constants, uint32_t *split, TcTerm *split_key, bool *joined, const ProgramView *v) {
     uint32_t paths[PLAN_PLACES] = {0}, places = 0, n = 0;
     TcTerm at[PLAN_PLACES] = {0};
     TcNode tn = term_node(t, term);
@@ -264,7 +268,7 @@ static uint32_t term_search(const TcTerms *t, TcTerm term, const bool *bound, ui
     *split_key = 0;
     if (tn.kind != TC_EXPRESSION) return 0;
     for (uint32_t a = 1; a < tn.length && a < 1024u; a++)
-        places_below(t, term_item(t, tn.start + a), a, 1, paths, at, &places);
+        places_below(t, term_item(t, tn.start + a), a, 1, paths, at, &places, v);
     uint32_t kept[PLAN_PLACES] = {0};
     TcTerm held[PLAN_PLACES] = {0};
     for (uint32_t i = 0; i < places; i++) {
@@ -350,13 +354,14 @@ static uint32_t planner_search(TcPlanner *pl, uint32_t head, uint32_t length, co
 
 /* A probe of `term` given the bound locals, among the plan's pending ones:
  * its position.  UINT32_MAX when memory ran out. */
-static uint32_t planner_probe(TcPlanner *pl, const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals) {
+static uint32_t planner_probe(TcPlanner *pl, const TcTerms *t, TcTerm term, const bool *bound,
+                              uint32_t locals, const ProgramView *v) {
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, search = 0, constants = 0, split = 0;
     TcTerm split_key = 0;
     bool joined = false;
-    term_relation(t, term, &head, &length);
+    term_relation(t, term, &head, &length, v);
     if (head != PLAN_OPEN) {
-        uint32_t n = term_search(t, term, bound, locals, paths, &constants, &split, &split_key, &joined);
+        uint32_t n = term_search(t, term, bound, locals, paths, &constants, &split, &split_key, &joined, v);
         search = planner_search(pl, head, length, paths, n, constants, split, split_key);
         if (search == UINT32_MAX) return UINT32_MAX;
     }
@@ -478,12 +483,12 @@ static uint64_t pattern_rank(const TcTerms *t, const ProgramView *v, const TcSto
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, keys = 0, rank_class = 3, completes = 0;
     bool joined = false;
     if (pattern_waits(rp, k)) return UINT64_C(5) << 48 | k;
-    term_relation(t, pattern, &head, &length);
+    term_relation(t, pattern, &head, &length, v);
     if (head == PLAN_OPEN) rank_class = 4;
     else {
         uint32_t constants = 0, split = 0;
         TcTerm split_key = 0;
-        keys = term_search(t, pattern, rp->bound, rp->locals, paths, &constants, &split, &split_key, &joined);
+        keys = term_search(t, pattern, rp->bound, rp->locals, paths, &constants, &split, &split_key, &joined, v);
         if (locals_in(t, pattern, rp->bound, rp->locals, false)) rank_class = 0;
         else if (joined) rank_class = 1;
         else if (keys) rank_class = 2;
@@ -523,7 +528,7 @@ static uint32_t planner_plan(TcPlanner *pl, const TcTerms *t, const ProgramView 
     pl->pendings = 0;
     if (!planner_checks(pl, t, v, r, rp, probes)) return 0;   /* checks no pattern binds a local of */
     if (entered) {
-        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, entry), rp->bound, rp->locals);
+        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, entry), rp->bound, rp->locals, v);
         if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, entry, probe)) return 0;
     }
     for (uint32_t step = 0; step < total; step++) {
@@ -537,7 +542,7 @@ static uint32_t planner_plan(TcPlanner *pl, const TcTerms *t, const ProgramView 
             }
         }
         if (!entered || k != entry) {
-            uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals);
+            uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals, v);
             if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, k, probe)) return 0;
         }
         if (!planner_op(pl, PLAN_UNIFY, k, 0)) return 0;
@@ -595,7 +600,7 @@ static uint32_t planner_rule(TcPlanner *pl, const TcTerms *t, const ProgramView 
         TcCheck c = check_at(v, r, i);
         if (check_binary(c.kind)) continue;
         pl->pendings = 0;
-        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals);
+        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals, v);
         ok = p != UINT32_MAX && (probes[i] = planner_write_probe(pl, p)) != 0;
     }
     if (ok) {   /* the rule's record, its plan offsets filled in as they are written */
@@ -765,15 +770,7 @@ static bool planner_indexes(TcPlanner *pl, const TcTerms *t, bool growing) {
 /* Writes the plans of the program's rules into pl's pool: its header, each
  * rule's plans, the indexes.  False when memory ran out. */
 static bool planner_program(TcPlanner *pl, const TcProgram *p) {
-    /* the rules as the planner reads them: no plans yet */
-    ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
-                     .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
-                     .port = p->port, .ports = p->ports,
-                         .port_slot = p->port_slot, .port_link = p->port_link, .port_slots = p->port_slots,
-                         .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
-                         .constructor_slots = p->constructor_slots, .collection = p->collection, .collections = p->collections,
-                     .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
-                     .contextual = p->contextual, .equations = p->equations};
+    ProgramView v = program_view(p);
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
     for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
     for (uint32_t r = 0; ok && r < p->rules; r++) {

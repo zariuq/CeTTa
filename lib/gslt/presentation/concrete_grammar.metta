@@ -1236,4 +1236,4 @@
               ((note:defined $defs $meanings) (concrete:definitions $rules 1 $others LNil)))
          (note:grammar (LbnfDocumentV1 "notation" (gslt:append (concrete:names $use $new) $defs))
                   $meanings $entries (gslt:append $literals $own) $trees $injections $missing $order $meet)))
-      ($bad (gslt:refused "no theory" $bad)))))
+      ($bad (gslt:invalid "no theory" $bad)))))

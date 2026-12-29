@@ -20,7 +20,7 @@
        (LCons (grule $name $sort (word:installed-ports $sorts (gslt:tuple-list $fields)) none wrapped)
               (word:installed-grammar $sorts $rest))))))
 (= (word:failed-install $owner $why)
-   (let $_ (langdef:close-source-compiler $owner) (tcalc:word-refused installation $why)))
+   (let $_ (langdef:close-source-compiler $owner) (tcalc:word-invalid installation $why)))
 (= (word:installed-reader $owner $theory $mode $sorts $grammar)
    (case (gslt:pattern-reader)
      (((gslt:reader (Error $op $why)) (word:failed-install $owner $why))
@@ -37,7 +37,7 @@
          ($bad (word:failed-install $owner $bad))))))))
 (= (tcalc:word-install $provider)
    (case (langdef:load-source-compiler $provider)
-     (((Error $op $why) (tcalc:word-refused installation $why))
+     (((Error $op $why) (tcalc:word-invalid installation $why))
       ($owner (word:installed $owner)))))
 (= (tcalc:word-close (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar))
    (let* (($read (langdef:close-authored-parser $parser))
@@ -59,8 +59,8 @@
          (((some ($id $ports))
            (if (== (gslt:length $args) (gslt:length $ports))
                (word:prefix-input (repr $id) (word:input-fields $grammar $depth $args $suffix))
-               (tcalc:word-refused input-arity $head)))
-          (none (tcalc:word-refused input-constructor $head)))))
+               (tcalc:word-invalid input-arity $head)))
+          (none (tcalc:word-invalid input-constructor $head)))))
       ((lambda $display $body)
        (word:prefix-input "binder" (word:source-input $grammar (+ $depth 1) $body $suffix)))
       ((bvar $n)
@@ -69,36 +69,36 @@
            (let $outside (- $n $depth)
              (word:prefix-input (str:concat "ambient:" (repr $outside)) $suffix))))
       ((fvar $name) (word:prefix-input (str:concat "name:" $name) $suffix))
-      ($bad (tcalc:word-refused input-pattern $bad)))))
+      ($bad (tcalc:word-invalid input-pattern $bad)))))
 (= (word:read-installed $parser $theory $sorts $grammar $start)
    (let $term (gslt:read-term (gslt:reader $parser) (language $theory $sorts $grammar LNil LNil) $start)
      (case $term
-       (((gslt:refused $why $where)
+       (((gslt:invalid $why $where)
          (case (langdef:parser-info $parser)
-           (((ParserFailureV1 $reason) (tcalc:word-refused input-reader $reason))
-            ($live (tcalc:word-refused input-pattern $term)))))
+           (((ParserFailureV1 $reason) (tcalc:word-invalid input-reader $reason))
+            ($live (tcalc:word-invalid input-pattern $term)))))
         ($pattern (word:source-input $grammar 0 $pattern (Ok LNil)))))))
 (= (word:invoke $owner $theory $mode $sort $op $args)
    (case (langdef:source-compiler-call $owner $op $args)
-     (((Error $source $why) (tcalc:word-refused native $why))
+     (((Error $source $why) (tcalc:word-interrupted native $why))
       ($text (tcalc:word-report $theory $mode $sort (json:parse $text))))))
 (= (word:answer-quota first) (Ok "1"))
 (= (word:answer-quota all) (Ok "all"))
 (= (word:answer-quota (take $count))
-   (if (langdef:natural-budget? $count) (Ok (repr $count)) (tcalc:word-refused demand (take $count))))
+   (if (langdef:natural-budget? $count) (Ok (repr $count)) (tcalc:word-invalid demand (take $count))))
 (= (word:observe-answers $owner $theory $mode $sort $id $args $op ($form $demand $work))
    (if (langdef:natural-budget? $work)
        (case (word:answer-quota $demand)
          (((Ok $quota)
            (word:invoke $owner $theory $mode $sort $op
              (LCons (repr $id) (LCons (repr $work) (LCons $quota $args)))))
-          ($bad (tcalc:word-refused demand $demand))))
-       (tcalc:word-refused budget ($form $demand $work))))
+          ($bad (tcalc:word-invalid demand $demand))))
+       (tcalc:word-invalid budget ($form $demand $work))))
 (= (word:observe-root $owner $theory $mode $sort $id $args $op ($form $work))
    (if (langdef:natural-budget? $work)
        (word:invoke $owner $theory $mode $sort $op
          (LCons (repr $id) (LCons (repr $work) $args)))
-       (tcalc:word-refused budget ($form $work))))
+       (tcalc:word-invalid budget ($form $work))))
 
 ; The native observer supplies the closed graph. Use the same avoiding
 ; region and cycle test as the Transform observation commands.
@@ -133,12 +133,12 @@
        (if (and (langdef:natural-budget? $guest) (langdef:natural-budget? $work))
            (word:invoke $owner $theory $mode $sort "observe-private-calls-budgeted"
              (LCons (repr $id) (LCons (repr $work) (LCons (repr $guest) $args))))
-           (tcalc:word-refused budget $limit)))
+           (tcalc:word-invalid budget $limit)))
       ((table $work)
        (if (langdef:natural-budget? $work)
            (word:invoke $owner $theory $mode $sort "observe-private-calls"
              (LCons (repr $id) (LCons (repr $work) $args)))
-           (tcalc:word-refused budget $limit)))
+           (tcalc:word-invalid budget $limit)))
       ((answers $demand $work)
        (word:observe-answers $owner $theory $mode $sort $id $args
          "observe-private-calls-ordered" $limit))
@@ -169,14 +169,14 @@
       ((root-scans $work)
        (word:observe-root $owner $theory $mode $sort $id $args
          "observe-private-root-scans" $limit))
-      ($bad (tcalc:word-refused budget $bad)))))
+      ($bad (tcalc:word-invalid budget $bad)))))
 (= (word:declaration-tokens $sorts LNil $subject) (Ok $subject))
 (= (word:declaration-tokens $sorts (LCons ($name $sort) $rest) $subject)
    (case (gslt:index-of $sort $sorts 0)
      (((some $id)
        (word:prefix-input (repr $id)
          (word:prefix-input $name (word:declaration-tokens $sorts $rest $subject))))
-      (none (tcalc:word-refused external-sort $sort)))))
+      (none (tcalc:word-invalid external-sort $sort)))))
 
 (= (word:context-tokens $sorts $declarations $args)
    (let $names (gslt:tuple-list $declarations)
@@ -200,14 +200,14 @@
      (((some $id)
        (case (word:read-installed $parser $theory $sorts $grammar $start)
          (((Ok $args) (word:observe-with-context $owner $theory $mode $sort $sorts $id $args $limit)) ($bad $bad))))
-      (none (tcalc:word-refused input-at-sort $sort)))))
+      (none (tcalc:word-invalid input-at-sort $sort)))))
 
 (= (word:open-query $owner $theory $mode $sort $id $args $query $operation)
    (let $input (LCons (repr $id) $args)
      (case (langdef:start-source-call $owner $operation $input)
        (((SourceExecutionStartedV1 $run) (tcalc:word-running $run $theory $mode $sort $query))
-        (SourceExecutionDeclinedV1 (tcalc:word-refused retained-query $query))
-        ((Error $op $why) (tcalc:word-refused native $why))))))
+        (SourceExecutionDeclinedV1 (gslt:no-reading (retained-query $query)))
+        ((Error $op $why) (tcalc:word-interrupted native $why))))))
 
 (= (word:start-query $owner $theory $mode $sort $id $args $query)
    (case $query
@@ -216,10 +216,10 @@
          (((Ok $quota)
            (word:open-query $owner $theory $mode $sort $id (LCons $quota $args) $query
              "observe-private-calls-ordered"))
-          ($bad (tcalc:word-refused demand $demand)))))
+          ($bad (tcalc:word-invalid demand $demand)))))
       (must (word:open-query $owner $theory $mode $sort $id $args $query "observe-private-must-graph"))
       (must-graph (word:open-query $owner $theory $mode $sort $id $args $query "observe-private-must-graph"))
-      ($bad (tcalc:word-refused retained-query $bad)))))
+      ($bad (tcalc:word-invalid retained-query $bad)))))
 
 (= (word:start-query-with-context $owner $theory $mode $sort $sorts $id $args $request)
    (case $request
@@ -232,12 +232,15 @@
 ; A retained query owns its parsed subject and private-call state. Each
 ; resume offers additional work, and can publish an interval of answers.
 (= (tcalc:word-start (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $query)
+   (gslt:reply-or-hold (execution:word-start (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $query)
+     tcalc:word-start ((tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $query)))
+(= (execution:word-start (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $query)
    (case (gslt:index-of $sort $sorts 0)
      (((some $id)
        (case (word:read-installed $parser $theory $sorts $grammar $start)
          (((Ok $args) (word:start-query-with-context $owner $theory $mode $sort $sorts $id $args $query))
           ($bad $bad))))
-      (none (tcalc:word-refused input-at-sort $sort)))))
+      (none (tcalc:word-invalid input-at-sort $sort)))))
 
 (= (tcalc:word-resume (tcalc:word-running $run $theory $mode $sort $query) $work)
    (if (langdef:natural-budget? $work)
@@ -250,8 +253,8 @@
           ((SourceExecutionDoneV1 $paid $text)
            (let $report (tcalc:word-report $theory $mode $sort (json:parse $text))
              (if (== $query must) (word:report-must $report) $report)))
-          ((Error $op $why) (tcalc:word-refused native $why))))
-       (tcalc:word-refused budget $work)))
+          ((Error $op $why) (tcalc:word-interrupted native $why))))
+       (tcalc:word-invalid budget $work)))
 
 (= (word:object-block $objects $suffix)
    (let $count (gslt:length $objects)
@@ -266,7 +269,7 @@
              (((Ok $rest) (Ok (LCons (repr $id) (LCons $found (word:object-block $key $rest)))))
               ($bad $bad))))
           ($bad $bad))))
-      (none (tcalc:word-refused entry-sort $sort)))))
+      (none (tcalc:word-invalid entry-sort $sort)))))
 
 (= (word:entry-blocks $parser $theory $sorts $grammar LNil $suffix) (Ok $suffix))
 (= (word:entry-blocks $parser $theory $sorts $grammar (LCons $entry $rest) $suffix)
@@ -284,8 +287,8 @@
                      (Ok (LCons (repr $rank) (word:object-block $value $more)))))
                   ($bad $bad))))
               ($bad $bad)))
-           (tcalc:word-refused entry-rank $rank)))
-        ($bad (tcalc:word-refused entry $bad))))))
+           (tcalc:word-invalid entry-rank $rank)))
+        ($bad (tcalc:word-invalid entry $bad))))))
 
 ; A prepared snapshot has an owner, a revision and entries selected from that
 ; snapshot. A folded head is explicit. The comparison returns its next
@@ -311,7 +314,7 @@
                  (gslt:tuple-list $declarations) $instance $revision (gslt:tuple-list $entries) $work))
               ($bad $bad))))
           ($bad $bad))))
-      (none (tcalc:word-refused input-at-sort $sort)))))
+      (none (tcalc:word-invalid input-at-sort $sort)))))
 
 (= (word:compare-input $operation $owner $parser $theory $mode $sorts $grammar $sort $id $a $b
      $names $instance $revision $entries $work)
@@ -329,4 +332,4 @@
                    (LCons (repr $id) (LCons (repr $work) (LCons "using" (LCons (repr $width) $input)))))))
               ($bad $bad)))))
         ($bad $bad)))
-     (tcalc:word-refused comparison-budget ($instance $revision $work))))
+     (tcalc:word-invalid comparison-budget ($instance $revision $work))))

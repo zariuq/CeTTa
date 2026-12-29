@@ -18,7 +18,7 @@
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a generating arrow" $bad)))))
+      ($bad (gslt:invalid "expected a generating arrow" $bad)))))
 
 ; Inspect the outer constructor of an operation template under all
 ; its abstracted parameters. A formal or a redex at the root cannot
@@ -109,8 +109,8 @@
        (if (and (and (== (car-atom $forward) from) (== (car-atom $images) to))
                 (sep:valid $family $x $y (gslt:receipt-fields from $forward) (gslt:receipt-fields to $images)))
            (paths absent)
-           (gslt:refused "the proposed regions do not separate the diagram" $proof)))
-      ($other (gslt:refused "expected two regions of the diagram" $other)))))
+           (gslt:invalid "the proposed regions do not separate the diagram" $proof)))
+      ($other (gslt:invalid "expected two regions of the diagram" $other)))))
 
 (= (sep:endpoint (StagePoint (StageProgram $s $src $pg) (Object $sort) $term))
    (at $s (heads:outer (point $sort $term))))
@@ -139,7 +139,7 @@
            (sep:prepare (gslt:receipt-fields arrows $arrows) $left $right $library
              (gslt:route-profile (gslt:stage-profile $n $reading)) $operation))
           ($bad $bad)))
-       (gslt:refused "a separation needs a finite list of generators" $arrows)))
+       (gslt:invalid "a separation needs a finite list of generators" $arrows)))
 
 (= (gslt:separate-transform-diagram $arrows $left $right $library $work)
    (sep:query $arrows $left $right $library $work discover))

@@ -150,7 +150,7 @@ def literal_checks(binary, work):
     driver.write_text("\n".join(rows) + "\n")
     lines = run(binary, driver).splitlines()
     assert lines[3] == '(compiled "Joined" 0 0)', lines
-    assert lines[4].startswith('(gslt:refused "a join of declarations that collide" (collision (lbl sort "A")'), lines
+    assert lines[4].startswith('(gslt:invalid "a join of declarations that collide" (collision (lbl sort "A")'), lines
     both = joined.read_text()
     assert both.count('(object-signature') == 1 and '(object-signature (String "A"))' in both
     for value in ('"Other"', '("Other")'):
@@ -158,7 +158,7 @@ def literal_checks(binary, work):
         result = execute(binary, both, f'(prove "A" {wrapped} = {wrapped})', 30000)
         assert result[-1].startswith("(proof proved "), result
     outcomes = ['(approved)'] * 3 + [
-        '(gslt:refused "the target sort does not carry the source values" ("A" String "A"))'
+        '(gslt:invalid "the target sort does not carry the source values" ("A" String "A"))'
     ] * 2
     assert lines[:3] == ['true', '(compiled "Data" 5 0)', '(compiled "Family" 0 0)'], lines
     assert lines[5:] == outcomes * 2, lines
@@ -251,10 +251,10 @@ def literal_checks(binary, work):
     ]) + "\n")
     answers = run(binary, driver).splitlines()
     assert answers[:2] == ["true", '(compiled "Tokens" 3 0)'], answers
-    assert answers[2:4] == ['(gslt:refused "conflicting token declarations" "T")',
-                            '(gslt:refused "conflicting literal carriers" "A")'], answers
+    assert answers[2:4] == ['(gslt:invalid "conflicting token declarations" "T")',
+                            '(gslt:invalid "conflicting literal carriers" "A")'], answers
     assert answers[4:] == ['(approved)',
-        '(gslt:refused "the target sort does not carry the source values" ("T" (counterexample 65) "T"))',
+        '(gslt:invalid "the target sort does not carry the source values" ("T" (counterexample 65) "T"))',
         '(approved)', '(approved)'], answers
 
     tokens = words.read_text()

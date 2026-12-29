@@ -179,9 +179,11 @@
        (((dterm $rule) (layer:wrong-constructor $layer $rule))
         ((dequation $equation) (layer:wrong-equation $layer $standing $origin $equation))
         ((drewrite $rewrite) (layer:wrong-rewrite $layer $standing $origin $rewrite))
-        ((djudgment $name $ports $inputs "~>")
-         (let ($vars $types) (case $ports (((scheme $vs $ts) ($vs $ts)) ((PortTelescope $ns $ts2) (LNil $ts2))))
-           (if (layer:among $layer $vars $types) (layer:wrong "a judgment below a layer asks for steps" $name) LNil)))
+        ((djudgment $name $ports $inputs $op)
+         (if (layer:motion $op)
+             (let ($vars $types) (case $ports (((scheme $vs $ts) ($vs $ts)) ((PortTelescope $ns $ts2) (LNil $ts2))))
+               (if (layer:among $layer $vars $types) (layer:wrong "a judgment below a layer asks for steps" $name) LNil))
+             LNil))
         ((dinference $name2 $context $premises $goal)
          (if (layer:asks $layer (case $context (((scheme $vs2 $fs) $vs2) ($plain LNil))) $premises)
              (layer:wrong "an inference below a layer asks for steps" $name2) LNil))
@@ -202,11 +204,14 @@
 (= (layer:at-one-of $sort $vars (LCons $type $types))
    (if (case $type (((tbase $name) (or (== $name $sort) (gslt:member $name $vars))) ($other False))) True (layer:at-one-of $sort $vars $types)))
 (= (layer:among (layer:pair $label $sort $purse $together $held) $vars $types) (layer:at-one-of $sort $vars $types))
+; A path can include a paid step. Both a named service and an inline
+; premise have to respect the same change of the subject sort.
+(= (layer:motion $op) (or (== $op "~>") (== $op "~>*")))
 ; Whether one of these premises asks for a step at the sort S
 (= (layer:asks $layer $vars LNil) False)
 (= (layer:asks $layer $vars (LCons $premise $premises))
    (if (case $premise
-         (((proving $sign $a $b $l $r) (if (or (== $sign "~>") (== $sign "~>*")) (layer:among $layer $vars (LCons $a (LCons $b LNil))) False))
+         (((proving $sign $a $b $l $r) (if (layer:motion $sign) (layer:among $layer $vars (LCons $a (LCons $b LNil))) False))
           ((step $s $t) True)
           ((path $s2 $t2) True)
           ((scoped $binders $at $s3 $t3) (layer:among $layer $vars (LCons $at LNil)))

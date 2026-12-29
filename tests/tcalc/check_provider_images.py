@@ -62,7 +62,7 @@ def tables(*expected):
 
 
 def rejected(result):
-    assert result[:2] == ("gslt:refused", '"the receiving stage drops a relation declaration or fact"'), result
+    assert result[:2] == ("gslt:invalid", '"the receiving stage drops a relation declaration or fact"'), result
 
 
 def split(run):
@@ -181,7 +181,7 @@ def conflicts(run):
         checks.append(check(left, right))
     loaded, plain, repeated, *invalid = run.guest("conflicts", LOAD, *checks)
     assert loaded == "true" and plain == repeated == ("admitted",)
-    assert len(invalid) == 6 and all(item[:2] == ("gslt:refused", json.dumps(reason)) for item in invalid)
+    assert len(invalid) == 6 and all(item[:2] == ("gslt:invalid", json.dumps(reason)) for item in invalid)
     print("Both stage boundaries agree with native acceptance, including unqueried conflicts.", flush=True)
 
 

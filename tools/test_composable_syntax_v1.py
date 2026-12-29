@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public syntax-value lifecycle and refusal controls, without private calls."""
+"""Public syntax-value lifecycle and invalid-input controls, without private calls."""
 import argparse
 import functools
 import json
@@ -67,8 +67,8 @@ def check_case(name, expression, pattern):
                      form('$other', form('SyntaxCheckV1', name, 'no', '$other'))))
 
 
-def refusal(name, expression, reason):
-    return check_case(name, expression, form('SyntaxGSLTRefusedV1', reason, '$witness'))
+def invalid_join(name, expression, reason):
+    return check_case(name, expression, form('SyntaxGSLTInvalidV1', reason, '$witness'))
 
 
 def parser_check(name, value, source, count, evidence=True, expected_values=None):
@@ -125,7 +125,7 @@ def program():
         form('SyntaxGSLTAdmittedV1', '$value'))))
 
     # One label with different bodies/signatures, or an independent origin,
-    # must be refused instead of becoming first-wins or body-only deduplication.
+    # must fail on incompatible roles.
     variants = [
         ('label-conflict', operand('Other', [rule('X', 'z')])),
         ('equal-body-distinct-origin', operand('Other', [x])),
@@ -133,48 +133,48 @@ def program():
             [form('SyntaxNonTerminal', text('a'))])])),
     ]
     for name, other in variants:
-        add(name, lets([('$left', left), ('$other', other)], refusal(name,
+        add(name, lets([('$left', left), ('$other', other)], invalid_join(name,
             form('langdef:join-syntax-gslts', text('Conflict'), text('E'), '$left', '$other'),
             'label-conflict')))
     renamed = operand('Renamed', [rule('RenamedX', 'z')], sites=[origin('Left', 0)])
     add('origin-view', lets([('$left', left), ('$renamed', renamed),
         ('$view', form('langdef:join-syntax-gslts', text('View'), text('E'), '$left', '$renamed'))],
         parser_check('origin-view', '$view', 'z', 1)))
-    add('origin-coherent-refusal', lets([('$left', left), ('$renamed', renamed)], refusal(
-        'origin-coherent-refusal', form('langdef:join-coherent-syntax-gslts', text('Coherent'),
+    add('origin-coherent-conflict', lets([('$left', left), ('$renamed', renamed)], invalid_join(
+        'origin-coherent-conflict', form('langdef:join-coherent-syntax-gslts', text('Coherent'),
         text('E'), '$left', '$renamed'), 'origin-conflict')))
-    add('missing-reference', refusal('missing-reference', operand('Missing', [
+    add('missing-reference', invalid_join('missing-reference', operand('Missing', [
         rule('Missing', '', [('a', 'Undeclared')], [form('SyntaxNonTerminal', text('a'))])]),
         'grammar-admission'))
-    add('missing-start', lets(inputs, refusal('missing-start', form('langdef:join-syntax-gslts',
+    add('missing-start', lets(inputs, invalid_join('missing-start', form('langdef:join-syntax-gslts',
         text('BadStart'), text('Undeclared'), '$left', '$right'), 'grammar-admission')))
-    add('origin-list-length', refusal('origin-list-length', form('langdef:syntax-gslt',
+    add('origin-list-length', invalid_join('origin-list-length', form('langdef:syntax-gslt',
         *parts('WrongOrigins', [x])[:3], '(SyntaxOriginsV1 LNil LNil LNil LNil)'),
         'origin-occurrence-mismatch'))
     malformed = form('SyntaxGSLTAdmittedV1', form('SyntaxGSLTV1',
         *parts('OtherPolicy', [y], policy='(SyntaxLexicalPolicyV1 MaximalMunchV1)')))
-    add('policy-mismatch', lets([('$left', left)], refusal('policy-mismatch',
+    add('policy-mismatch', lets([('$left', left)], invalid_join('policy-mismatch',
         form('langdef:join-syntax-gslts', text('BadPolicy'), text('E'), '$left', malformed),
         'policy-mismatch')))
-    add('unsupported-policy', refusal('unsupported-policy', operand('OtherPolicy', [x],
-        policy='(SyntaxLexicalPolicyV1 MaximalMunchV1)'), 'unsupported-policy'))
+    add('invalid-policy', invalid_join('invalid-policy', operand('OtherPolicy', [x],
+        policy='(SyntaxLexicalPolicyV1 MaximalMunchV1)'), 'invalid-policy'))
     forged = form('SyntaxGSLTAdmittedV1', form('SyntaxGSLTV1',
         *parts('Missing', [rule('Missing', '', [('a', 'Undeclared')],
             [form('SyntaxNonTerminal', text('a'))])])))
     add('forged-observation', check_case('forged-observation',
         form('langdef:inspect-syntax-gslt', forged),
         '(SyntaxGSLTInspectionV1 $language $profile $policy $origins)'))
-    add('forged-admission', refusal('forged-admission',
+    add('forged-admission', invalid_join('forged-admission',
         form('langdef:inspect-syntax-gslt-checked', forged), 'grammar-admission'))
-    add('forged-compilation', refusal('forged-compilation',
+    add('forged-compilation', invalid_join('forged-compilation',
         form('langdef:load-syntax-gslt-parser', forged), 'grammar-admission'))
     # A failed join must not disturb an already compiled parser.
-    add('atomic-refusal', lets(inputs + [
+    add('atomic-conflict', lets(inputs + [
         ('$parser', form('langdef:load-syntax-gslt-parser', '$joined')),
-        ('$_refused', form('langdef:join-syntax-gslts', text('Bad'), text('Missing'), '$left', '$right')),
+        ('$_invalid', form('langdef:join-syntax-gslts', text('Bad'), text('Missing'), '$left', '$right')),
         ('$answer', form('langdef:parse-authored-text', '$parser', text('(x,y)'))),
         ('$_closed', form('langdef:close-authored-parser', '$parser'))],
-        check_case('atomic-refusal', '$answer', form('LangDef:AuthoredParseAccepted',
+        check_case('atomic-conflict', '$answer', form('LangDef:AuthoredParseAccepted',
             '$n', '$b', '$s', '($tree)'))))
 
     # Ambiguity is retained by the packed forest; the public evidence entry
@@ -207,14 +207,14 @@ def program():
         parser_check('gt-after', '$both', '>>', 2)))
     # Data rejection must never evaluate a constructor-shaped effect.
     payload = '(Payload (println! "SYNTAX-UNEXPECTED-EFFECT"))'
-    add('inspect-no-effects', refusal('inspect-no-effects',
+    add('inspect-no-effects', invalid_join('inspect-no-effects',
         form('langdef:inspect-syntax-gslt', payload), 'unadmitted-value'))
-    add('admit-no-effects', refusal('admit-no-effects',
+    add('admit-no-effects', invalid_join('admit-no-effects',
         form('langdef:syntax-gslt', payload, payload, POLICY, payload), 'malformed-envelope'))
-    add('join-no-effects', lets([('$left', left)], refusal('join-no-effects',
+    add('join-no-effects', lets([('$left', left)], invalid_join('join-no-effects',
         form('langdef:join-syntax-gslts', text('Never'), text('E'), '$left', payload),
         'unadmitted-value')))
-    add('load-no-effects', refusal('load-no-effects',
+    add('load-no-effects', invalid_join('load-no-effects',
         form('langdef:load-syntax-gslt-parser', payload), 'unadmitted-value'))
     # Even an otherwise valid declaration whose constructor has a program
     # equation remains syntax data during admission and compilation.

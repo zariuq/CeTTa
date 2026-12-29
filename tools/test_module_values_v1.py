@@ -381,7 +381,7 @@ def rewrite_bundle_controls(binary, language, output, reader_artifact,
            result["ambiguous-projected"][1][0] == result["ambiguous-projected"][1][1] and
            result["ambiguous-projected"][1][0][1] == (Symbol("NatZ"),),
            "independent compatible productions retain two real derivations and two equal typed terms")
-    expect(headed(result["unshared-join"], "SyntaxGSLTRefusedV1", 2) and
+    expect(headed(result["unshared-join"], "SyntaxGSLTInvalidV1", 2) and
            result["unshared-join"][1] == Symbol("label-conflict"),
            "equal category spellings do not silently identify independently authored signature origins")
     expect(headed(result["joined-syntax"], "SyntaxGSLTAdmittedV1", 1) and

@@ -508,6 +508,94 @@ static void recycled_record(bool fields) {
     tc_terms_free(t);
 }
 
+/* The suspended function is open in the state but independent of
+ * the surrounding binder. Preserve the presentation of this very
+ * occurrence, including a spelling distinct from the node's default. */
+static void retained_occurrence(void) {
+    TcTerms *t = tc_terms_new();
+    TcTerm identity = bind(t, index_at(t, 0)), f = tc_unknown(t, 0);
+    TcSpelling x = tc_spell(t, identity, "x.", 2, (TcSpelling[]){0, 0}, 2);
+    TcSpelling y = tc_spell(t, identity, "y.", 2, (TcSpelling[]){0, 0}, 2);
+    TcTerm waiting = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){f, identity}, 2);
+    TcSpelling first = tc_spell_like(t, waiting, 0, (TcSpelling[]){0, 0, x}, 3);
+    TcSpelling second = tc_spell_like(t, waiting, 0, (TcSpelling[]){0, 0, y}, 3);
+    assert(first && second && first != second && tc_spelling(t, waiting) == first);
+    TcTerm ignore = bind(t, waiting), data = identity;
+    TcSpelling body = tc_spell(t, ignore, "z.", 2, (TcSpelling[]){0, second}, 2);
+    TcTerm redex = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){ignore, data}, 2);
+    TcSpelling source = tc_spell_like(t, redex, 0, (TcSpelling[]){0, body, x}, 3);
+    size_t entries = t->labels_len;
+    for (unsigned i = 0; i < 128; ++i) {
+        TcSpelling actual = tc_product_spelling(t, NULL, NULL, 0, 0, 0, redex, source, redex, waiting, 0, NULL);
+        assert(actual == second && tc_spell_child(t, actual, 2) == y);
+    }
+    assert(entries == t->labels_len);
+    /* When the argument does supply the loose index, its binder
+     * spelling travels with it to the result. */
+    TcTerm use = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){f, index_at(t, 0)}, 2);
+    assert(!tc_indices_within(t, use, 0));
+    TcTerm lambda = bind(t, use);
+    TcSpelling fn = tc_spell(t, lambda, "z.", 2, (TcSpelling[]){0, 0}, 2);
+    TcTerm call = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){lambda, identity}, 2);
+    TcSpelling active = tc_spell_like(t, call, 0, (TcSpelling[]){0, fn, y}, 3);
+    TcSpelling got = tc_product_spelling(t, NULL, NULL, 0, 0, 0, call, active, call, waiting, 0, NULL);
+    assert(got && tc_spell_child(t, got, 2) == y && tc_spelling(t, waiting) == first);
+    /* (p. ((z. z (x. x)) (u. p (y. y)))) reduces to p (y. y)
+     * under p. The body of z, and the result under p, have the same
+     * term number. They refer to different occurrences of identity. */
+    TcTerm local = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){index_at(t, 0), identity}, 2);
+    TcTerm distant = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){index_at(t, 1), identity}, 2);
+    assert(!tc_indices_within(t, local, 0));
+    TcSpelling local_style = tc_spell_like(t, local, 0, (TcSpelling[]){0, 0, x}, 3);
+    TcSpelling distant_style = tc_spell_like(t, distant, 0, (TcSpelling[]){0, 0, y}, 3);
+    TcTerm left = bind(t, local), right = bind(t, distant);
+    TcSpelling left_style = tc_spell(t, left, "z.", 2, (TcSpelling[]){0, local_style}, 2);
+    TcSpelling right_style = tc_spell(t, right, "u.", 2, (TcSpelling[]){0, distant_style}, 2);
+    TcTerm app = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){left, right}, 2);
+    TcSpelling app_style = tc_spell_like(t, app, 0, (TcSpelling[]){0, left_style, right_style}, 3);
+    TcTerm wrapped = bind(t, app);
+    TcSpelling original = tc_spell(t, wrapped, "p.", 2, (TcSpelling[]){0, app_style}, 2);
+    TcTerm reduced = 0;
+    uint64_t remaining = 10000;
+    assert(tc_frame_value(t, wrapped, &reduced, &remaining) == TC_DECIDED_ADMITTED && reduced == left);
+    TcSpelling written = tc_product_spelling(t, NULL, NULL, 0, 0, 0, wrapped, original, wrapped, reduced, 0, NULL);
+    assert(tc_spell_child(t, tc_spell_child(t, written, 1), 2) == y);
+    tc_terms_free(t);
+}
+
+/* Re-entering a shared result can change the name at the root or at
+ * either child. Two equally printed binder positions must remain
+ * independently substitutable when their actual arguments differ. */
+static void shared_spellings(void) {
+    TcTerms *t = tc_terms_new();
+    TcTerm identity = bind(t, index_at(t, 0));
+    TcTerm pair = tc_expression(t, (TcTerm[]){word(t, "pair"), identity, identity}, 3);
+    const TcSpelling none[2] = {0};
+    TcSpelling x = tc_spell(t, identity, "x.", 2, none, 2);
+    TcSpelling y = tc_spell(t, identity, "y.", 2, none, 2);
+    TcSpelling both[3] = {0, x, x}, mixed[3] = {0, x, y};
+    TcSpelling first = tc_spell_like(t, pair, 0, both, 3);
+    size_t entries = t->labels_len;
+    for (unsigned i = 0; i < 128; ++i)
+        assert(tc_spell_like(t, pair, 0, both, 3) == first);
+    assert(t->labels_len == entries);
+    TcSpelling actual = tc_spell_like(t, pair, 0, mixed, 3);
+    assert(actual != first && tc_spell_child(t, actual, 2) == y);
+    TcSpelling parameters = tc_spelling_parameters(t, pair, first);
+    TcSpelling left = tc_spell_child(t, parameters, 1), right = tc_spell_child(t, parameters, 2);
+    assert(left && right && t->labels[left + 1] != t->labels[right + 1]);
+    TcSpelling a = tc_spelling_instance(t, parameters, actual, left);
+    TcSpelling b = tc_spelling_instance(t, parameters, actual, right);
+    assert(a && b && t->labels[a + 1] == t->labels[x + 1] && t->labels[b + 1] == t->labels[y + 1]);
+    TcTerm outer = bind(t, identity);
+    TcSpelling canonical = tc_spell(t, outer, "v.", 2, (TcSpelling[]){0, x}, 2);
+    TcSpelling sibling = tc_spell(t, outer, "v.", 2, (TcSpelling[]){0, y}, 2);
+    TcSpelling rebuilt = tc_spell_like(t, outer, sibling, (TcSpelling[]){0, x}, 2);
+    assert(rebuilt && rebuilt != canonical && t->labels[rebuilt + 1] == t->labels[sibling + 1]);
+    assert(tc_spell_child(t, rebuilt, 1) == x && tc_spell_child(t, sibling, 1) == y);
+    tc_terms_free(t);
+}
+
 /* The names that a term was written with go with it. A term that gets its
  * number has none, and one that stays has the names that it had. */
 static void names_of_a_term(void) {
@@ -1449,6 +1537,38 @@ static void test_overlay_snapshot_changes_and_id_collision(void) {
     test_overlay_snapshot_changes_and_id_collision_mode(true, true);
 }
 
+/* The frame shortcut permits a rigid name in this arena. This does
+ * not give a closed proof or a value independent of the name table.
+ * In particular, building a spelling later must disable the shortcut
+ * for old terms as well as newly constructed ones. */
+static void frame_names(void) {
+    TcTerms *terms = tc_terms_new();
+    assert(terms);
+    TcTerm zero = tc_integer(terms, 0), name = tc_binding_form(terms, TC_BINDER_NAME, &zero, 1);
+    TcTerm var = index_at(terms, 0), id = bind(terms, var);
+    TcTerm app = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){id, name}, 2);
+    TcTerm term = bind(terms, tc_expression(terms, (TcTerm[]){word(terms, "pair"), var, app}, 3));
+    TcTerm want = bind(terms, tc_expression(terms, (TcTerm[]){word(terms, "pair"), var, name}, 3));
+    uint64_t remaining = 10000;
+    TcTerm result = 0;
+    assert(zero && name && app && term && want);
+    assert(tc_frame_value(terms, term, &result, &remaining) == TC_DECIDED_ADMITTED && result == want);
+    assert(tc_locally_closed(terms, term) == TC_DECIDED_DECLINED);
+    assert(tc_closed_value(terms, term, &result, &remaining) == TC_DECIDED_DECLINED);
+    assert(tc_frame_value(terms, var, &result, &remaining) == TC_DECIDED_DECLINED);
+    TcTerm suspended = tc_unknown(terms, 0);
+    assert(tc_frame_value(terms, suspended, &result, &remaining) == TC_DECIDED_ADMITTED && result == suspended);
+    assert(tc_closed_value(terms, suspended, &result, &remaining) == TC_DECIDED_DECLINED);
+    TcTerm text = tc_binding_form(terms, TC_BINDER_TEXT, &suspended, 1);
+    assert(text && !tc_rigid_names(terms));
+    assert(tc_frame_value(terms, term, &result, &remaining) == TC_DECIDED_DECLINED);
+    assert(tc_frame_value(terms, name, &result, &remaining) == TC_DECIDED_DECLINED);
+    assert(tc_frame_value(terms, id, &result, &remaining) == TC_DECIDED_ADMITTED && result == id);
+    assert(tc_locally_closed(terms, id) == TC_DECIDED_ADMITTED);
+    assert(tc_closed_value(terms, id, &result, &remaining) == TC_DECIDED_ADMITTED && result == id);
+    tc_terms_free(terms);
+}
+
 int main(void) {
     test_stamped_memo_rollover_and_regrow();
     test_binder_all_tables_invalidation_and_rollover();
@@ -1470,6 +1590,9 @@ int main(void) {
     recycled_record(true);
     recycled_record(false);
     names_of_a_term();
+    retained_occurrence();
+    frame_names();
+    shared_spellings();
     if (SEEDS > 1 && !crowded()) return 1;
     for (uint64_t seed = 1; seed <= SEEDS; ++seed) {
         uint64_t random = seed * UINT64_C(0x9e3779b97f4a7c15);

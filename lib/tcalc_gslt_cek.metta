@@ -8,11 +8,11 @@
 ;
 ;   !(import! &self "lib/tcalc_gslt_cek.metta")
 ;   !(tcalc:cek-generate PATH THEORY LIBRARY DECLARATION)
-;       ; (tcalc:cek-generated LANGUAGE CONTROL RULES CLAUSES), or a refusal
+;       ; (tcalc:cek-generated LANGUAGE CONTROL RULES CLAUSES), or a diagnostic
 ;   !(tcalc:cek-observe OBSERVATION PATH THEORY LIBRARY DECLARATION SORT START)
-;       ; (observed VERDICT ...), or a refusal
+;       ; (observed VERDICT ...), or a diagnostic
 ;   !(tcalc:cek-observe-write OBSERVATION PATH THEORY LIBRARY DECLARATION SORT START OUT)
-;       ; (tcalc:gslt-written OUT), or a refusal
+;       ; (tcalc:gslt-written OUT), or a diagnostic
 ;
 ; Inside OBSERVATION, (target (value "V")) is shorthand for the halted state
 ; (target (term "\"CekDone_<SORT>\"(V)")), while (target (term "STATE"))

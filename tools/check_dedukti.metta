@@ -6,7 +6,7 @@
 ; permits function eta. For each FILE there is one line with the verdict (lib/dk_session.metta says what its
 ; parts mean). The exit status is that of the worst line:
 ;   0   all entries of the files are right
-;   1   an entry is wrong: it is refused, by the reader or by the program
+;   1   an entry is wrong: it is invalid, by the reader or by the program
 ;   2   nothing is known: a question was left undecided or met a limit, or a file has something that is
 ;       not read here, or a module that is not found
 ;   3   there is no verdict: PROGRAM is no such program, a FILE cannot be read, or the arguments are wrong

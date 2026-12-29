@@ -19,14 +19,14 @@
 !(import! &self "../../../lib/lean_axioms.metta")
 !(import! &self "../statements/changes.metta")
 !(bind! &definition (new-state ""))
-!(let* (((cons $argument $_more) (system:args)) ($path (str:concat $argument "")) ($text (fs:read-text $path)))
+!(let* (((cons $argument $_more) (system:args)) ($path (str:concat $argument "")) ($text (checker:definition $path)))
    (change-state! &definition $text))
 (= (definition) (get-state &definition))
 (= (lines $name) (let $path (str:concat $name ".ndjson") (fs:read-lines $path)))
 
-; What is said of a file: (Stated N) if all its N declarations are admitted; (Refused LINE reader) or
-; (Refused LINE kernel) if the reader or the program refuses the one at LINE; (Refused LINE false) if the
-; program has shown that everything follows from its type; (Refused LINE open) if
+; What is said of a file: (Stated N) if all its N declarations are admitted; (Invalid LINE reader) or
+; (Invalid LINE kernel) if the reader or the program refuses the one at LINE; (Invalid LINE false) if the
+; program has shown that everything follows from its type; (Invalid LINE open) if
 ; it has a variable or a level that nothing binds. Two others are no verdicts: (Undecided LINE)
 ; says that no proof was found there, and not shown either that there is none, and (Limit LINE NAME)
 ; that a limit was met.
@@ -37,11 +37,11 @@
      (in-short $verdict)))
 (= (in-short $verdict)
    (case $verdict
-     (((Refused $_n $line (NotAdmitted $_sentence)) (Refused $line kernel))
-      ((Refused $_n $line (NotClosed $_sentence)) (Refused $line open))
-      ((Refused $_n $line (Disproved $_sentence)) (Refused $line false))
-      ((Refused $_n $line (TypeMismatch $_sentence)) (Refused $line mismatch))
-      ((Refused $_n $line $_why) (Refused $line reader))
+     (((Invalid $_n $line (NotAdmitted $_sentence)) (Invalid $line kernel))
+      ((Invalid $_n $line (NotClosed $_sentence)) (Invalid $line open))
+      ((Invalid $_n $line (Disproved $_sentence)) (Invalid $line false))
+      ((Invalid $_n $line (TypeMismatch $_sentence)) (Invalid $line mismatch))
+      ((Invalid $_n $line $_why) (Invalid $line reader))
       ((Undecided $_n $line (NoProof $_sentence $_end)) (Undecided $line))
       ((Undecided $_n $line (Limit $_sentence $name)) (Limit $line $name))
       ($_ $verdict))))
@@ -77,29 +77,21 @@
      (if (== $verdict $should) right ($rule $verdict))))
 ; With the other proposition in its place there is no proof. For one of them the second search is too long.
 (= (with-another-statement $lines $line $other $_inferences)
-   (let $verdict (with $lines (($line "thm" "type" $other))) ($verdict (Refused $line kernel))))
+   (let $verdict (with $lines (($line "thm" "type" $other))) ($verdict (Invalid $line kernel))))
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines with-another-statement))))
        (12 (("a recursor at a constructor" (Undecided 174)))))
 ; An opaque constant is not its value.
 (= (opaque-itself)
    "{\"opaque\":{\"all\":[15],\"isUnsafe\":false,\"levelParams\":[],\"name\":15,\"type\":28,\"value\":30}}")
 !(test (let* (($lines (lines "files/conversion")) ($new (with-text $lines 51 (opaque-itself)))) (said $new))
-       (Refused 74 kernel))
+       (Invalid 74 kernel))
 ; It is the definition that decides. If the inferences are taken out of it, then the theorem has no
 ; proof, and the other theorems are admitted; only a function at an argument stands in one of them too.
-(= (without-inferences $definition $names)
-   (case $names
-     ((() $definition)
-      ((cons $name $more)
-       (let* (($head (str:join "" ("\n(infer " $name " ")))
-              ((cons $before (cons $from ())) (str:split $head $definition))
-              ((cons $_inference $after) (str:split "\n" $from))
-              ($less (str:join "\n" (cons $before $after))))
-         (without-inferences $less $more))))))
+!(import! &self "../../proof_checkers/change.metta")
 (= (without-the-inferences $lines $line $_other $inferences)
    (let* (($definition (definition)) ($less (without-inferences $definition $inferences))
           ($verdict (said-by Session $less $lines)))
-     ($verdict (Refused $line kernel))))
+     ($verdict (Invalid $line kernel))))
 (= (without-the-theorem $lines $line $_other $inferences)
    (let* (($n (- $line 1)) ($others (without $lines $n)) ($definition (definition))
           ($less (without-inferences $definition $inferences)) ($verdict (said-by Session $less $others)))
@@ -107,7 +99,7 @@
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines without-the-inferences))))
        (12 (("a recursor at a constructor" (Undecided 174)))))
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines without-the-theorem))))
-       (12 (("a function at an argument" (Refused 121 kernel)))))
+       (12 (("a function at an argument" (Invalid 121 kernel)))))
 ; If the inference for theorems does not ask whether the proof proves the statement, then a theorem
 ; with another statement is admitted.
 (= (without-the-proof $definition)
@@ -115,7 +107,7 @@
           ($premise (str:concat "(equal $v $v $T) " $end))
           ((cons $before (cons $after ())) (str:split $premise $definition)))
      (str:join $end ($before $after))))
-!(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "type" 1)))) (Refused 14 kernel))
+!(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "type" 1)))) (Invalid 14 kernel))
 !(test (let* (($lines (lines "files/theorems")) ($new (changed $lines ((14 "thm" "type" 1))))
               ($definition (definition)) ($weaker (without-the-proof $definition)))
          (said-by Session $weaker $new))
@@ -127,28 +119,28 @@
 !(test (let $lines (lines "files/axioms") (said $lines)) (Stated 14))
 ; Even one unused parameter changes the interface of the axiom.
 !(test (let $lines (lines "files/axioms") (with $lines ((119 "axiom" "levelParams" (And 17)))))
-       (Refused 119 kernel))
+       (Invalid 119 kernel))
 !(test (let $lines (lines "files/axioms") (with $lines ((159 "axiom" "levelParams" (And 17)))))
-       (Refused 159 kernel))
+       (Invalid 159 kernel))
 !(test (let $lines (lines "files/axioms") (with $lines ((248 "axiom" "levelParams" (And 17)))))
-       (Refused 248 kernel))
+       (Invalid 248 kernel))
 ; Move the level 1 in front of Eq, and give Eq a parameter it never uses.
 ; Its instance at Prop is unchanged.
 !(test (let* (($lines (lines "files/axioms")) ($one (index-atom $lines 110))
               ($early (with-text (twice $lines 69) 70 $one)) ($moved (without $early 111)))
          (with $moved ((72 "sort" 3))))
-       (Refused 119 kernel))
+       (Invalid 119 kernel))
 ; State choice at a single universe, with the original level binder still present.
 !(test (let* (($lines (lines "files/axioms")) ($choice (index-atom $lines 158))
               ($later (with-text (twice (without $lines 158) 165) 166 $choice)))
          (with $later ((166 "axiom" "type" 120))))
-       (Refused 166 kernel))
+       (Invalid 166 kernel))
 ; The family and its named constructor are both part of the library interface.
-!(test (let $lines (lines "files/axioms") (with $lines ((8 "str" "str" "other")))) (Refused 119 kernel))
-!(test (let $lines (lines "files/axioms") (with $lines ((135 "str" "str" "other")))) (Refused 159 kernel))
-!(test (let $lines (lines "files/axioms") (with $lines ((2 "str" "str" "LikeIff")))) (Refused 119 kernel))
-!(test (let $lines (lines "files/axioms") (with $lines ((67 "str" "str" "LikeEq")))) (Refused 119 kernel))
-!(test (let $lines (lines "files/axioms") (with $lines ((133 "str" "str" "Inhabited")))) (Refused 159 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((8 "str" "str" "other")))) (Invalid 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((135 "str" "str" "other")))) (Invalid 159 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((2 "str" "str" "LikeIff")))) (Invalid 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((67 "str" "str" "LikeEq")))) (Invalid 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((133 "str" "str" "Inhabited")))) (Invalid 159 kernel))
 ; Equality needs the reflexivity statement. Its constructor can have another name.
 !(test (let $lines (lines "files/axioms") (with $lines ((75 "str" "str" "other")))) (Stated 14))
 ; A declaration is visible in the calculus and in the dependency reader exactly when admitted.
@@ -166,38 +158,38 @@
        ((Declined 13 282 (AxiomPolicy "Axioms.one_more")) ("propext" "Classical.choice" "Quot.sound")
         answered (Rests "propext" ("propext"))))
 !(test (visibility "sealed" ()) ((Declined 2 119 (AxiomPolicy "propext")) () refused (NotDeclared "propext")))
-!(test (visibility "open" ((115 "app" "arg" 9))) ((Refused 119 kernel) () refused (NotDeclared "propext")))
+!(test (visibility "open" ((115 "app" "arg" 9))) ((Invalid 119 kernel) () refused (NotDeclared "propext")))
 !(test (visibility "standard" ((119 "axiom" "levelParams" (And 17))))
-       ((Refused 119 kernel) () refused (NotDeclared "propext")))
+       ((Invalid 119 kernel) () refused (NotDeclared "propext")))
 ; Formation precedes a policy decline.
 !(test (let* ((true (lean-session:use-policy "standard")) ($lines (lines "files/theorems"))
               ($bad (with-text $lines 3 "{\"bvar\":0,\"ie\":0}")) ($answer (said $bad))
               (true (lean-session:use-policy "open"))) $answer)
-       (Refused 4 open))
+       (Invalid 4 open))
 ; P = P in the place of P = Q.
-!(test (let $lines (lines "files/axioms") (with $lines ((115 "app" "arg" 9)))) (Refused 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((115 "app" "arg" 9)))) (Invalid 119 kernel))
 ; The axiom as it is, for an Iff P Q whose second part is Q and not Q -> P: then False = True follows.
 !(test (let $lines (lines "files/axioms")
          (with $lines ((23 "forallE" "type" 3) (47 "forallE" "type" 9) (60 "lam" "type" 5))))
-       (Refused 119 kernel))
+       (Invalid 119 kernel))
 ; Every type has an element, whether it is empty or not.
-!(test (let $lines (lines "files/axioms") (with $lines ((158 "forallE" "body" 16)))) (Refused 159 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((158 "forallE" "body" 16)))) (Invalid 159 kernel))
 ; The classes of a and b are equal if there is a proposition, and not if R a b holds.
-!(test (let $lines (lines "files/axioms") (with $lines ((243 "forallE" "type" 0)))) (Refused 248 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((243 "forallE" "type" 0)))) (Invalid 248 kernel))
 ; Each name has its own statement. What choice says, under the name propext and under Quot.sound:
 (= (named $lines $names) (let $new (foldl-atom $names $lines $l $name (one-named $l $name)) (said $new)))
 (= (one-named $lines ($at $n $parent $last))
    (let $text (format-args "{\"in\":{},\"str\":{\"pre\":{},\"str\":\"{}\"}}" ($n $parent $last))
      (with-text $lines $at $text)))
 !(test (let $lines (lines "files/axioms") (named $lines ((110 22 0 "mine") (156 33 0 "propext"))))
-       (Refused 159 kernel))
+       (Invalid 159 kernel))
 !(test (let $lines (lines "files/axioms") (named $lines ((155 32 0 "Quot") (156 33 32 "sound"))))
-       (Refused 159 kernel))
+       (Invalid 159 kernel))
 ; What propext says, under the name Quot.sound, and what Quot.sound says, under the name propext.
 !(test (let $lines (lines "files/axioms") (named $lines ((88 21 0 "Quot") (110 22 21 "sound"))))
-       (Refused 119 kernel))
+       (Invalid 119 kernel))
 !(test (let $lines (lines "files/axioms") (named $lines ((110 22 0 "mine") (234 46 0 "propext"))))
-       (Refused 248 kernel))
+       (Invalid 248 kernel))
 ; Under another name each of them is admitted as an axiom of the file.
 !(test (let* (($lines (lines "files/axioms")) ($name "{\"in\":22,\"str\":{\"pre\":0,\"str\":\"mine\"}}")
               ($new (with-text $lines 110 $name)))
@@ -209,10 +201,10 @@
 ; If it cites itself, or if the two cite each other, then nothing is wrong with them but the order: each
 ; would be proved if it were published before it is asked. The reader refuses such a file.
 !(test (let $lines (lines "files/theorems") (said $lines)) (Stated 3))
-!(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "value" 3)))) (Refused 14 reader))
-!(test (let $lines (lines "files/theorems") (with $lines ((13 "thm" "value" 3)))) (Refused 13 reader))
+!(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "value" 3)))) (Invalid 14 reader))
+!(test (let $lines (lines "files/theorems") (with $lines ((13 "thm" "value" 3)))) (Invalid 13 reader))
 ; The second theorem before the first: Lean accepts this file, because it sorts the declarations.
-!(test (let* (($lines (lines "files/theorems")) ($new (exchanged $lines 13))) (said $new)) (Refused 13 reader))
+!(test (let* (($lines (lines "files/theorems")) ($new (exchanged $lines 13))) (said $new)) (Invalid 13 reader))
 ; The session does not rely on the reader. Here it hears of another constant than the file has, so that the
 ; second theorem cites itself; or it does not hear of the first theorem.
 (= (statement:tell (Hears $constant $other) $sentence)
@@ -232,8 +224,8 @@
       ($_ (statement:tell Session $sentence)))))
 (= (theorems-by $to)
    (let* (($lines (lines "files/theorems")) ($definition (definition))) (said-by $to $definition $lines)))
-!(test (theorems-by (Hears (of in 2) (of in 3))) (Refused 14 kernel))
-!(test (theorems-by (Misses (of in 2))) (Refused 14 kernel))
+!(test (theorems-by (Hears (of in 2) (of in 3))) (Invalid 14 kernel))
+!(test (theorems-by (Misses (of in 2))) (Invalid 14 kernel))
 !(test (theorems-by (Hears (of in 3) (of in 2))) (Stated 3))
 
 ; ---- One line of the file identity, or one value of the file records, is another one. These are the
@@ -244,8 +236,8 @@
 (= (as-said $who $n $stated $verdict)
    (case $verdict
      (((Stated $stated) (== $who nobody))
-      ((Refused $m kernel) (and (== $who kernel) (<= $n $m)))
-      ((Refused $m open) (and (== $who kernel) (<= $n $m)))
+      ((Invalid $m kernel) (and (== $who kernel) (<= $n $m)))
+      ((Invalid $m open) (and (== $who kernel) (<= $n $m)))
       ((Undecided $m)
        (let $_ (change-state! &undecided (+ 1 (get-state &undecided))) (and (== $who kernel) (<= $n $m))))
       ($_ false))))
@@ -293,8 +285,8 @@
 ; statement is no question for the calculus, and so the file is wrong; no limit was met.
 (= (identity-with $changes)
    (let $lines (lines "../statements/files/identity") (with $lines $changes)))
-!(test (identity-with ((23 "app" "arg" 1))) (Refused 24 open))
-!(test (identity-with ((14 "def" "levelParams" ()))) (Refused 14 open))
+!(test (identity-with ((23 "app" "arg" 1))) (Invalid 24 open))
+!(test (identity-with ((14 "def" "levelParams" ()))) (Invalid 14 open))
 
 ; ---- Two names are the same only if they are written the same. The file two-names defines a as Prop -> Prop
 ; and b as Prop, a function of the type a, and one of the type Sort a -> Sort b -> Sort a for all levels a and b.
@@ -317,20 +309,20 @@
    (let* (($lines (with-the-names $a $b)) ($right (said $lines)) ($type (with $lines ((14 "const" "name" 2))))
           ($level (with $lines ((20 "forallE" "body" 7))))
           ($verdicts ($right $type $level)))
-     (if (== $verdicts ((Stated 4) (Refused 15 kernel) (Refused 25 kernel))) right ($a $b $verdicts))))
+     (if (== $verdicts ((Stated 4) (Invalid 15 kernel) (Invalid 25 kernel))) right ($a $b $verdicts))))
 !(test (let $names (alike-names)
          (tally (collapse (let ($a $b) (superpose $names) (kept-apart $a $b)))))
        (7 ()))
 ; With one name for both, the second definition is of a constant that is there already.
 !(test (let* (($name "\"str\":{\"pre\":0,\"str\":\"a\"}") ($lines (with-the-names $name $name))) (said $lines))
-       (Refused 11 reader))
+       (Invalid 11 reader))
 ; The name without a text and a number is a name like the others: for a level, and for a constant. It is no
 ; other one: a file that names it where identity is meant, or identity where it is meant, is wrong.
 !(test (identity-with ((6 "param" 0) (14 "def" "levelParams" (0)))) (Stated 3))
-!(test (identity-with ((6 "param" 0))) (Refused 14 open))
+!(test (identity-with ((6 "param" 0))) (Invalid 14 open))
 !(test (identity-with ((14 "def" "all" (0)) (14 "def" "name" 0) (22 "const" "name" 0))) (Stated 3))
-!(test (identity-with ((14 "def" "all" (0)) (14 "def" "name" 0))) (Refused 24 reader))
-!(test (identity-with ((22 "const" "name" 0))) (Refused 24 reader))
+!(test (identity-with ((14 "def" "all" (0)) (14 "def" "name" 0))) (Invalid 24 reader))
+!(test (identity-with ((22 "const" "name" 0))) (Invalid 24 reader))
 
 ; ---- The type of a type, or of a constructor, may have to be computed before it shows the indices, the
 ; universe or the fields. Then the reader asks the session for it, and states the declaration with the
@@ -370,14 +362,14 @@
      (of $name 0)))
 (= (with-a-wrong-answer $how $name)
    (let* (($lines (lines $name)) ($definition (definition))) (said-by (Wrong $how) $definition $lines)))
-!(test (with-a-wrong-answer next-universe "files/type-behind-a-definition") (Refused 64 kernel))
-!(test (with-a-wrong-answer universe-above "files/type-behind-a-definition") (Refused 64 kernel))
-!(test (with-a-wrong-answer universe-below "files/type-behind-a-definition") (Refused 64 kernel))
-!(test (with-a-wrong-answer index-more "files/type-behind-a-definition") (Refused 64 reader))
-!(test (with-a-wrong-answer index-in-the-form "files/type-behind-a-definition") (Refused 64 kernel))
-!(test (with-a-wrong-answer index-in-the-number "files/type-behind-a-definition") (Refused 64 reader))
-!(test (with-a-wrong-answer field-less "files/field-behind-a-definition") (Refused 109 kernel))
-!(test (with-a-wrong-answer field-more "files/field-behind-a-definition") (Refused 109 kernel))
+!(test (with-a-wrong-answer next-universe "files/type-behind-a-definition") (Invalid 64 kernel))
+!(test (with-a-wrong-answer universe-above "files/type-behind-a-definition") (Invalid 64 kernel))
+!(test (with-a-wrong-answer universe-below "files/type-behind-a-definition") (Invalid 64 kernel))
+!(test (with-a-wrong-answer index-more "files/type-behind-a-definition") (Invalid 64 reader))
+!(test (with-a-wrong-answer index-in-the-form "files/type-behind-a-definition") (Invalid 64 kernel))
+!(test (with-a-wrong-answer index-in-the-number "files/type-behind-a-definition") (Invalid 64 reader))
+!(test (with-a-wrong-answer field-less "files/field-behind-a-definition") (Invalid 109 kernel))
+!(test (with-a-wrong-answer field-more "files/field-behind-a-definition") (Invalid 109 kernel))
 ; In the file hidden the names Small and Truth stand for Type and for Prop. A type may have such a name in the
 ; place of its type, and then it is what it was: S and Q have projections, and theorems of the file use them.
 !(test (let $lines (lines "files/hidden") (said $lines)) (Stated 17))
@@ -390,8 +382,8 @@
 !(test (let $lines (lines "files/hidden")
          (with $lines ((101 "inductive" "types" 0 "type" 5) (122 "forallE" "type" 48)
                        (123 "proj" "typeName" 30) (124 "lam" "type" 48))))
-       (Refused 125 kernel))
-!(test (let $lines (lines "files/hidden") (with $lines ((119 "inductive" "types" 0 "type" 5)))) (Refused 119 kernel))
+       (Invalid 125 kernel))
+!(test (let $lines (lines "files/hidden") (with $lines ((119 "inductive" "types" 0 "type" 5)))) (Invalid 119 kernel))
 ; Family stands for the type of E and F, which are declared together and have a parameter. The first one has to
 ; show its parameters. The second may hide them, but then nothing can be nested in it, as G is. If the type of F
 ; is Small, then F has no parameter.
@@ -401,9 +393,9 @@
    (let* (($all (lines "files/hidden")) ($lines (first-lines $n $all)))
      (with $lines ((321 "inductive" "types" $k "type" $type)))))
 !(test (with-a-family 364 1 6) (Stated 16))
-!(test (with-a-family 542 1 6) (Refused 542 reader))
-!(test (with-a-family 364 0 6) (Refused 321 reader))
-!(test (with-a-family 364 1 4) (Refused 321 reader))
+!(test (with-a-family 542 1 6) (Invalid 542 reader))
+!(test (with-a-family 364 0 6) (Invalid 321 reader))
+!(test (with-a-family 364 1 4) (Invalid 321 reader))
 
 ; ---- What a recursor can do. The file recursors says of each type whether its recursors go into every
 ; universe, and whether they compute with K. It may say that they do not although they could, and then its
@@ -427,7 +419,7 @@
    (let* (($lines (lines $name)) ($table (small-recursors)) ($row (superpose $table))
           ($new (with-a-small-recursor $lines $row $claims)) ($verdict (said $new))
           (($type $_declared $line $_small) $row) ($at (- $line 1))
-          ($should (if $right (Stated 11) (Refused $at reader))))
+          ($should (if $right (Stated 11) (Invalid $at reader))))
      (if (== $verdict $should) right ($type $verdict))))
 (= (goes-into-prop) (1 "inductive" "types" 0 "hasLargeElim" false))
 !(test (let $claim (goes-into-prop) (tally (collapse (each-small-recursor "files/recursors" ($claim) true)))) (4 ()))
@@ -437,14 +429,14 @@
          (with $lines ((155 "inductive" "types" 0 "isK" false) (155 "inductive" "recs" 0 "k" false))))
        (Stated 12))
 !(test (let $lines (lines "files/recursors-older") (with $lines ((155 "inductive" "recs" 0 "k" false))))
-       (Refused 155 reader))
+       (Invalid 155 reader))
 (= (without-k $name $claims)
    (let* (($lines (lines $name)) ($all (cons (1 "inductive" "recs" 0 "k" false) $claims))
           ($new (with-a-small-recursor $lines ("Same" 134 142 97) $all)))
      (said $new)))
 !(test (let $claim (goes-into-prop) (without-k "files/recursors" ($claim (1 "inductive" "types" 0 "isK" false))))
        (Stated 11))
-!(test (without-k "files/recursors-older" ()) (Refused 141 reader))
+!(test (without-k "files/recursors-older" ()) (Invalid 141 reader))
 ; A file may leave out a recursor in both formats, and then it says nothing about it.
 !(test (let $lines (lines "files/recursors") (with $lines ((36 "inductive" "recs" ())))) (Stated 12))
 !(test (let $lines (lines "files/recursors-older") (with $lines ((36 "inductive" "recs" ())))) (Stated 12))
@@ -452,16 +444,16 @@
 ; recursor that goes only into Prop. In small-recursor the field is a number, and the recursor is wrong. In
 ; small-recursor-at-u the type lies in the universe u of its field, so it may be a proposition or not. Then
 ; Lean 4.37 makes this recursor, although Lean 4.38 makes one that goes into every universe.
-!(test (let $lines (lines "files/small-recursor") (said $lines)) (Refused 65 reader))
+!(test (let $lines (lines "files/small-recursor") (said $lines)) (Invalid 65 reader))
 !(test (let $lines (lines "files/small-recursor-at-u") (said $lines)) (Stated 1))
 ; A constructor with a variable that nothing binds, and a type with a level that nothing binds.
 !(test (let $lines (lines "files/small-recursor") (with $lines ((65 "inductive" "ctors" 0 "type" 4))))
-       (Refused 65 open))
+       (Invalid 65 open))
 !(test (let $lines (lines "files/small-recursor") (with $lines ((65 "inductive" "types" 0 "type" 3))))
-       (Refused 65 open))
+       (Invalid 65 open))
 
 ; ---- A limit is no verdict. With whatever budget, a right file is admitted or the limit is named, and
-; a wrong one is refused or the limit is named; with enough there is a verdict.
+; a wrong one is invalid or the limit is named; with enough there is a verdict.
 (= (with-budgets $lines $budgets)
    (case $budgets
      ((() ())
@@ -477,7 +469,7 @@
      (unique-atom $all)))
 !(test (let $lines (lines "files/theorems") (verdicts $lines)) (limit (Stated 3)))
 !(test (let* (($lines (lines "files/theorems")) ($new (changed $lines ((14 "thm" "type" 1))))) (verdicts $new))
-       (limit (Refused 14 kernel)))
+       (limit (Invalid 14 kernel)))
 !(test (let $lines (lines "../statements/files/small") (verdicts $lines)) (limit (Stated 3)))
 ; Whether recursors that do more are admitted is a question too, and if it meets a limit then nothing is
 ; known of the file, although all its declarations are admitted. The least budget with a verdict is found
@@ -502,7 +494,7 @@
 !(test (let $lines (always-alone) (first-verdict $lines)) (Stated 1))
 !(test (let* (($lines (always-alone)) ($new (changed $lines ((147 "inductive" "recs" 0 "k" false)))))
          (first-verdict $new))
-       (Refused 147 reader))
+       (Invalid 147 reader))
 ; The type of small-recursor-at-u, and the same type one universe higher, where it is no proposition at any
 ; level. Then its recursor, which goes only into Prop, is wrong.
 (= (one-universe-higher $lines)
@@ -512,7 +504,7 @@
        (let $rest (with-more $more (- $n 1) $text) (cons $line $rest))))
 !(test (let $lines (lines "files/small-recursor-at-u") (first-verdict $lines)) (Stated 1))
 !(test (let* (($lines (lines "files/small-recursor-at-u")) ($new (one-universe-higher $lines))) (first-verdict $new))
-       (Refused 42 reader))
+       (Invalid 42 reader))
 
 ; ---- What a question costs does not grow with what was admitted before it. After the file theorems
 ; come N more of them, each of which cites the one before it. The least power of two that is enough of
@@ -557,7 +549,7 @@
 (= (each-program $lines $table)
    (let* ((($program $line $other) (superpose $table))
           (($verdict $_should) (with-another-statement $lines $line $other ())))
-     (if (== $verdict (Refused $line false)) right ($program $verdict))))
+     (if (== $verdict (Invalid $line false)) right ($program $verdict))))
 !(test (let* (($lines (lines "files/programs")) ($table (programs))) (tally (collapse (each-program $lines $table))))
        (10 ()))
 ; A part whose value takes 2 ^ 40 steps is on both sides of a proposition, and they are equal part by part.
@@ -609,7 +601,7 @@
           ($new (changed $lines ((1609 "thm" "type" 1189))))
           ($less (without-inferences (definition) $removed)))
      (said-by Session $less $new)))
-!(test (distant-numerals ("Consecutive")) (Refused 1609 mismatch))
+!(test (distant-numerals ("Consecutive")) (Invalid 1609 mismatch))
 !(test (distant-numerals ("Consecutive" "SmallerFirst" "SmallerSecond")) (Undecided 1609))
 !(test (let $lines (lines "files/functions") (rounds-are-cheap $lines 9442 "7532" 261)) true)
 
@@ -630,7 +622,7 @@
 ; Two levels are compared for what they are, and not for how they are written: in the place of max v u may
 ; stand max u v, and not u.
 !(test (let $lines (lines "files/universes") (with $lines ((1039 "sort" 6)))) (Stated 66))
-!(test (let $lines (lines "files/universes") (with $lines ((1039 "sort" 2)))) (Refused 1045 kernel))
+!(test (let $lines (lines "files/universes") (with $lines ((1039 "sort" 2)))) (Invalid 1045 kernel))
 !(test (let $lines (lines "files/universes") (rounds-are-cheap $lines 1325 "1008" 66)) true)
 
 ; ---- Programs that carry a value along an equation, as an equality test does that Lean derives. The file casts
@@ -688,23 +680,23 @@
 !(test (let $lines (lines "files/arithmetic") (said $lines)) (Stated 184))
 !(test (let* (($lines (lines "files/arithmetic")) ($table (operations)))
          (tally (collapse (each-program $lines $table))))
-       (20 (("the number after another one" (Refused 552 mismatch))
-            ("the number before another one" (Refused 637 mismatch))
-            ("a sum" (Refused 663 mismatch))
-            ("a difference" (Refused 717 mismatch))
-            ("a quotient" (Refused 2429 mismatch))
-            ("a remainder" (Refused 2627 mismatch))
-            ("the remainder of a power" (Refused 2655 mismatch))
-            ("digits taken from behind" (Refused 2831 mismatch))
-            ("a logarithm" (Refused 2882 mismatch))
-            ("a common divisor" (Refused 3528 mismatch))
-            ("digits that both have" (Refused 3691 mismatch))
-            ("digits that one of them has" (Refused 3721 mismatch))
-            ("digits that only one of them has" (Refused 3828 mismatch)))))
+       (20 (("the number after another one" (Invalid 552 mismatch))
+            ("the number before another one" (Invalid 637 mismatch))
+            ("a sum" (Invalid 663 mismatch))
+            ("a difference" (Invalid 717 mismatch))
+            ("a quotient" (Invalid 2429 mismatch))
+            ("a remainder" (Invalid 2627 mismatch))
+            ("the remainder of a power" (Invalid 2655 mismatch))
+            ("digits taken from behind" (Invalid 2831 mismatch))
+            ("a logarithm" (Invalid 2882 mismatch))
+            ("a common divisor" (Invalid 3528 mismatch))
+            ("digits that both have" (Invalid 3691 mismatch))
+            ("digits that one of them has" (Invalid 3721 mismatch))
+            ("digits that only one of them has" (Invalid 3828 mismatch)))))
 
 ; ---- What is false. Where no proof of a statement is found, the program writes a proof that every
 ; proposition follows from it, and this proof is asked for like any other. Only if it is admitted the
-; statement is refused as false. The file disproofs is like the file programs, and each of the other
+; statement is invalid as false. The file disproofs is like the file programs, and each of the other
 ; propositions says that two values are equal that differ.
 (= (falsehoods) (
    ("zero and another number" 207 134)
@@ -726,7 +718,7 @@
 ; would follow if one were zero, from one = one.
 !(test (let $lines (lines "files/disproofs")
          (with $lines ((2956 "const" "name" 455) (2958 "thm" "type" 2331))))
-       (Refused 2958 false))
+       (Invalid 2958 false))
 ; A statement is not false because its proof is wrong: a theorem with the proof of another one is undecided.
 !(test (let $lines (lines "files/disproofs") (with $lines ((228 "thm" "value" 149)))) (Undecided 228))
 !(test (let $lines (lines "files/disproofs") (with $lines ((3326 "thm" "value" 149)))) (Undecided 3326))
@@ -737,7 +729,7 @@
                  ",\"type\":" (repr $type) "}}")))
 !(test (let* (($lines (lines "files/disproofs")) ($axiom (as-axiom 46 163)) ($new (with-text $lines 228 $axiom)))
          ((said $new) (with $new ((379 "thm" "type" 269)))))
-       ((Stated 117) (Refused 379 mismatch)))
+       ((Stated 117) (Invalid 379 mismatch)))
 ; A proposal which assigns the same motive to both values fails ordinary
 ; admission. The independently observed type mismatch still rules out the
 ; supplied witness. With both sources of evidence removed, the question stays open.
@@ -749,12 +741,12 @@
 (= (by-the-definition $definition)
    (let* (($lines (lines "files/disproofs")) ($new (changed $lines ((379 "thm" "type" 269)))))
      (said-by Session $definition $new)))
-!(test (let $definition (definition) (by-the-definition $definition)) (Refused 379 false))
+!(test (let $definition (definition) (by-the-definition $definition)) (Invalid 379 false))
 !(test (let* (($definition (definition)) ($wrong (with-the-same-at-both $definition))) (by-the-definition $wrong))
-       (Refused 379 mismatch))
+       (Invalid 379 mismatch))
 !(test (let* (($definition (definition)) ($less (without-inferences $definition ("DisproofOfEquation"))))
          (by-the-definition $less))
-       (Refused 379 mismatch))
+       (Invalid 379 mismatch))
 !(test (let* (($definition (definition)) ($less (without-inferences $definition ("DisproofOfEquation" "OtherTags"))))
          (by-the-definition $less))
        (Undecided 379))
@@ -766,7 +758,7 @@
 (= (other-fiber)
    (let $lines (lines "files/fibers") (changed $lines ((203 "thm" "value" 53)))))
 !(test (let $lines (lines "files/fibers") (said $lines)) (Stated 15))
-!(test (let $new (other-fiber) (verdicts $new)) (limit (Refused 203 mismatch)))
+!(test (let $new (other-fiber) (verdicts $new)) (limit (Invalid 203 mismatch)))
 !(test (let* (($text (definition)) ($less (without-inferences $text ("AtInstance"))) ($new (other-fiber)))
          (said-by Session $less $new))
        (Undecided 203))
@@ -781,7 +773,7 @@
 
 ; ---- What is not proved has its name in the answer: the axioms, whose statements have to be types; and
 ; what the file marks as unsafe or partial, which nobody asks for, so that it may be wrong, and a
-; declaration that cites it is refused.
+; declaration that cites it is invalid.
 (= (listed $lines)
    (let* (($definition (definition))
           ((Checked $verdict $_asked $_computed $axioms $aside)
@@ -795,7 +787,7 @@
 (= (small-with $changes)
    (let* (($lines (lines "../statements/files/small")) ($new (changed $lines $changes))) (listed $new)))
 !(test (small-with ()) ((Stated 3) (axioms ()) (aside ())))
-!(test (small-with ((33 "def" "value" 17))) ((Refused 33 kernel) (axioms ()) (aside ())))
+!(test (small-with ((33 "def" "value" 17))) ((Invalid 33 kernel) (axioms ()) (aside ())))
 !(test (small-with ((33 "def" "value" 17) (33 "def" "safety" "partial")))
        ((Stated 3) (axioms ()) (aside ("b"))))
-!(test (small-with ((29 "def" "safety" "unsafe"))) ((Refused 33 reader) (axioms ()) (aside ("A"))))
+!(test (small-with ((29 "def" "safety" "unsafe"))) ((Invalid 33 reader) (axioms ()) (aside ("A"))))

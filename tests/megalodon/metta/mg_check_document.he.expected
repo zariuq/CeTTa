@@ -3,3 +3,6 @@
 [(not-verified (entries (theorem "and_comm" 15 verified) (theorem "or_comm" 18 verified) (theorem "iff_trans" 21 verified) (theorem "eq_trans" 24 verified) (theorem "uses_hint" 27 verified) (theorem "peirce" 30 aby)))]
 [(not-verified (entries (theorem "Small" 1 verified) (theorem "Large" 4 out-of-budget) (theorem "UsesLarge" 8 (dependent "Large")) (theorem "Independent" 11 verified)))]
 [(failed "Syntax error between line 1 char 33 and line 1 char 33:")]
+[(__cetta_lib_megalodon_check-document () "tests/megalodon/verdict/pending-cases.mg" ())]
+[(__cetta_lib_megalodon_try-check-document () "tests/megalodon/verdict/pending-cases.mg" ())]
+[(verified (entries (theorem "Either" 1 verified)))]

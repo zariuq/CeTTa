@@ -15,8 +15,8 @@
 ;
 ; The answer is (Checked VERDICT (asked N)) with the number of the questions. The verdict is
 ;   (Accepted N)            all N entries of the file are right
-;   (Refused MODULE I WHY)  the entry I of this module, counted from zero, is wrong. WHY is
-;                           (NotAdmitted WHAT), where the question about WHAT is refused: (TypeOf NAME),
+;   (Invalid MODULE I WHY)  the entry I of this module, counted from zero, is wrong. WHY is
+;                           (NotAdmitted WHAT), where the question about WHAT is invalid: (TypeOf NAME),
 ;                           (ValueOf NAME), (UnitOf NAME) or what a text says. Or it says what the reader
 ;                           has found
 ;   (Undecided MODULE I (NoProof WHAT END))   the search for WHAT ended without a proof, and it does not
@@ -205,7 +205,7 @@
    (case $kinds
      ((() true)
       ((cons $k $more) (and (not (or (== $k none) (is-member $k $more))) (dk-session:distinct-kinds $more))))))
-; An assertion has to hold, or not to hold, and it does not hold only if the question is refused. A check
+; An assertion has to hold, or not to hold, and it does not hold only if the question is invalid. A check
 ; claims nothing.
 (= (dk-session:command $word $question)
    (let $answer (checker:ask-about "an assertion" $question)

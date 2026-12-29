@@ -104,6 +104,7 @@ struct TmContinuation {
         Space *saved_space;
         TmIteration *iteration;
         TmContinuation *outer_choice;
+        struct TmCaseScratch *case_scratch;
         TmTransform *transform;
     };
     Atom *expected;
@@ -254,6 +255,7 @@ typedef struct TmMachine {
     TmTail *tail;
     ArenaMark entry;
     TmCode *entry_code;
+    uint64_t case_writes;
     TmCode *ready_call;
     TmBranch *suspended;
     TmBranch *active;
@@ -3431,6 +3433,7 @@ static const char *file_named(const Atom *spec) {
 }
 
 static bool effect(TmMachine *machine, TmBranch *branch, Atom *call) {
+    ++machine->case_writes;
     Atom **args = call->expr.elems;
     uint64_t n = call->expr.len;
     if (machine->read_only || branch->collector->caller) {
@@ -3948,6 +3951,8 @@ static void relay_release_tail(TmMachine *m, TmBranch *b, Atom *call) {
  * not its file loader or space-eval (which has a dialect fallback). */
 static const char *relay_transform_port(Atom *head, CettaExprLen count) {
     if (count == 2 && tm_named(head, "transform:outcomes")) return "__cetta_lib_tcalc_outcomes";
+    if (count == 1 && tm_named(head, "transform:pack")) return "__cetta_lib_tcalc_pack";
+    if (count == 2 && tm_named(head, "transform:unpack")) return "__cetta_lib_tcalc_unpack";
     if (count == 3 && tm_named(head, "transform:step")) return "__cetta_lib_tcalc_step";
     if (count == 3 && tm_named(head, "transform:query")) return "__cetta_lib_tcalc_query";
     if (count == 1 && tm_named(head, "transform:rules")) return "__cetta_lib_tcalc_rule_classes";
@@ -4060,6 +4065,10 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
                     &machine->arena, op, call->expr.elems + 1,
                     (uint32_t)(call->expr.len - 1), &result)) return false;
             if (result.kind != CETTA_CALL_VALUE || !result.term) return false;
+            if (tm_named(head, "transform:unpack") && !relay_data(result.term)) {
+                raise_error(machine, call, "ExpectedTransformData");
+                return true;
+            }
             branch->code = NULL;
             branch->value = result.term;
             return true;
@@ -5663,6 +5672,93 @@ static bool boolean(const Atom *term) {
     return term && term->kind == ATOM_GROUNDED && term->ground.gkind == GV_BOOL;
 }
 
+/* The caller parked by case already protects its environment. A
+ * solitary producer can allocate many short-lived lexical scopes
+ * before returning a small value. Record this boundary only in the
+ * ordinary, closed Relay evaluator. A live choice or solver image
+ * needs the normal lifetime of the whole machine. */
+typedef struct TmCaseScratch {
+    ArenaMark mark;
+    TmScope *boundary;
+    TmCollector *collectors;
+    TmCode *runtime;
+    TmProgramPin *pins;
+    CettaIndex answers;
+    uint64_t writes;
+    bool indexed;
+} TmCaseScratch;
+
+/* A directive containing a lexical pattern can have one unbound
+ * input frame. Its slots were opened before any call in the query. */
+static bool case_input_frames(const TmMachine *m, const Bindings *bindings) {
+    uint32_t count = bindings_frame_count(bindings);
+    if (!count) return true;
+    const TmScope *input = m->input_scope;
+    if (count != 1 || !input || !input->slots || !bindings_frame_schema_len(input->schema))
+        return false;
+    const Atom *key = input->slots[0];
+    return key && key->kind == ATOM_VAR && bindings_owns_variable(bindings, key->var_id);
+}
+
+static bool case_is_local(const TmMachine *m, const TmBranch *b) {
+    return m->query.relay && m->answer_use == TM_VALUES_ONLY &&
+        b->collector == &m->root && m->branches == b && !m->root.reads &&
+        !m->pending && !m->suspended && !m->fifo && !m->committed_choice && !m->watches &&
+        !m->names_read && !m->transaction && !m->exports && !m->checkpoint.instance_id &&
+        !m->escaped_locals && !m->error && !m->ready_call && !m->arena.read_elsewhere &&
+        !m->retain_reads && !m->partial_demand && !m->direct_demand && !m->tree_visit &&
+        !b->choice && !b->delay && !b->residual && !b->retry_constraints &&
+        !b->pull && !b->census && !b->provider && !b->suffix && !b->bindings.prime_ext &&
+        bindings_logically_empty(&b->bindings) && case_input_frames(m, &b->bindings);
+}
+
+static TmCaseScratch *case_scratch(TmMachine *m, TmBranch *b) {
+    if (m->arena.live_bytes < 8u * 1024u * 1024u || b->code->op == TM_DATA ||
+        !case_is_local(m, b) || b->producer->caller != b->allocated_next) return NULL;
+    TmCaseScratch *r = work(m, sizeof *r);
+    if (r) *r = (TmCaseScratch){.mark = arena_mark(&m->arena), .boundary = m->scopes,
+        .collectors = m->collectors, .runtime = m->query.allocated, .pins = m->program_pins,
+        .answers = m->output.len, .writes = m->case_writes, .indexed = m->entered_indexed};
+    return r;
+}
+
+/* First and last yield of this producer, immediately above the
+ * same caller. The continuation and its scope predate the mark.
+ * Newly compiled code, effects, live collectors or opaque results can refer
+ * to the producer, so in those cases leave all allocations alone. */
+static void release_case_scratch(TmMachine *m, TmBranch *b, const TmCaseScratch *r) {
+    TmCallCensus *p = b->producer;
+    if (!r || p->pending != 1 || p->yielded || p->offered || p->caller != b->allocated_next ||
+        m->arena.live_bytes < r->mark.live_bytes + 1024u * 1024u || !case_is_local(m, b) ||
+        r->runtime != m->query.allocated || r->pins != m->program_pins || r->answers != m->output.len ||
+        r->writes != m->case_writes || r->indexed != m->entered_indexed ||
+        !b->value || atom_has_vars(b->value) || !relay_data(b->value)) return;
+    for (TmCollector *c = m->collectors; c != r->collectors; c = c->next)
+        if (!c || c->live || c->caller || c->closing) return;
+
+    Arena temporary;
+    if (!arena_try_init_detached(&temporary)) return;
+    Atom *saved = atom_deep_copy(&temporary, b->value);
+    if (saved && temporary.live_bytes <= (m->arena.live_bytes - r->mark.live_bytes) / 3 &&
+        atom_graph_is_closed_for_arena(&temporary, saved)) {
+        while (m->collectors != r->collectors) {
+            TmCollector *c = m->collectors;
+            capture_set_free(&c->support.names);
+            answer_bank_free(c->answers);
+            m->collectors = c->next;
+        }
+        while (m->scopes != r->boundary) {
+            TmScope *s = m->scopes;
+            bindings_frame_schema_release(s->schema);
+            m->scopes = s->allocated_next;
+        }
+        arena_reset(&m->arena, r->mark);
+        b->value = atom_deep_copy(&m->arena, saved);
+        if (!b->value) m->episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+    }
+    arena_free(&temporary);
+}
+
 /* Preserve the caller until the producer is exhausted. Results pass
  * straight through, so choosing an arm needs neither an answer bag nor
  * a read-only delimiter. A suspended producer keeps its place. */
@@ -5684,6 +5780,7 @@ static bool start_case(TmMachine *machine, TmBranch *branch, TmCode *code) {
     child->continuation = yield;
     yield->next = select;
     child->code = code->children[0];
+    yield->case_scratch = case_scratch(machine, child);
     machine->active = NULL;
     schedule(machine, child);
     return true;
@@ -5913,6 +6010,7 @@ static bool apply_continuation(TmMachine *machine, TmBranch *branch) {
         return iterate_sequence(machine, branch, frame);
     case K_CASE_YIELD: {
         TmCallCensus *producer = branch->producer;
+        release_case_scratch(machine, branch, frame->case_scratch);
         producer->yielded = true;
         branch->producer = producer->caller->producer;
         if (branch->producer) ++branch->producer->pending;

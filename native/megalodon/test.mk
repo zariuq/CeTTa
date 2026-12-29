@@ -42,7 +42,7 @@ MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU
 # site they exercise (MG_TEST_HOOKS).
 MEGALODON_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread \
 	-DMG_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-MEGALODON_UNITS = test_mg_core test_mg_session test_mg_conv test_mg_lazy test_mg_threads
+MEGALODON_UNITS = test_mg_core test_mg_session test_mg_conv test_mg_lazy test_mg_threads test_mg_pending
 MG_STREAM_TEST = $(MEGALODON_TEST_DIR)/test_mg_stream
 MEGALODON_TOOLS = mg_replay mg_diff
 MEGALODON_METTA_TESTS = $(sort $(basename $(notdir $(wildcard tests/megalodon/metta/*.metta))))

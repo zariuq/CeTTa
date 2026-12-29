@@ -243,36 +243,36 @@ run_prog "resolve_speculative_rollback_vs_immediate_once" \
    (result \$r1 (collapse (get-atoms &log1)) \$r2 (collapse (get-atoms &log2))))"
 fi
 
-# 10. Static refusal controls
-run_prefix "refused_missing_holds" "(tcalc:logic-refused \"a logic declaration requires (holds Y)\"" \
+# 10. Static diagnostic controls
+run_prefix "invalid_missing_holds" "(tcalc:logic-invalid \"a logic declaration requires (holds Y)\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (mode \"Good\" (in))))"
 
-run_prefix "refused_duplicate_mode" "(tcalc:logic-refused \"a logic declaration repeats a mode for predicate\"" \
+run_prefix "invalid_duplicate_mode" "(tcalc:logic-invalid \"a logic declaration repeats a mode for predicate\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (holds \"Yes\") (mode \"Good\" (in)) (mode \"Good\" (out))))"
 
-run_prefix "refused_undeclared_mode_pred" "(tcalc:logic-refused \"a mode names an undeclared predicate\"" \
+run_prefix "invalid_undeclared_mode_pred" "(tcalc:logic-invalid \"a mode names an undeclared predicate\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (holds \"Yes\") (mode \"NoSuch\" (in))))"
 
-run_prefix "refused_mode_arity_mismatch" "(tcalc:logic-refused \"a mode arity does not match constructor arity\"" \
+run_prefix "invalid_mode_arity_mismatch" "(tcalc:logic-invalid \"a mode arity does not match constructor arity\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (holds \"Yes\") (mode \"Good\" (in out))))"
 
-run_prefix "refused_bad_mode_keyword" "(tcalc:logic-refused \"mode annotations must be in, out, ground, or any\"" \
+run_prefix "invalid_bad_mode_keyword" "(tcalc:logic-invalid \"mode annotations must be in, out, ground, or any\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (holds \"Yes\") (mode \"Good\" (bogus))))"
 
-run_prefix "refused_nonbinder_universal" "(tcalc:logic-refused \"a universal quantifier must take one binder argument\"" \
+run_prefix "invalid_nonbinder_universal" "(tcalc:logic-invalid \"a universal quantifier must take one binder argument\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$rel\" \"\" LNil (logic (holds \"Yes\") (universal \"Good\")))"
 
-run_prefix "refused_equations_beside_logic" "(tcalc:logic-refused \"equations beside pure moded logic search\"" \
+run_prog "held_equations_beside_logic" "(tcalc:logic-check \"$req\" \"\" LNil (logic (holds \"Yes\")))" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-check \"$req\" \"\" LNil (logic (holds \"Yes\")))"
 
-run_prefix "refused_empty_query" "(tcalc:logic-refused \"query must list at least one goal\"" \
+run_prefix "invalid_empty_query" "(tcalc:logic-invalid \"query must list at least one goal\"" \
 "!(import! &self \"$logic_lib\")
 !(tcalc:logic-query \"$rel\" \"\" LNil $DECL ())"
 

@@ -84,8 +84,8 @@ def formation(run):
         projected("Outer", "Image", bad, image), projected("Outer", "Image", good, wrong),
         projected("Outer", "Image", outside, indexed(SUCC)))
     for reply in (left, right):
-        assert reply[0] == "gslt:refused" and "tuple must be formed" in reply[1], reply
-    assert level[0] == "gslt:refused" and "outside its binder" in level[1], level
+        assert reply[0] == "gslt:invalid" and "tuple must be formed" in reply[1], reply
+    assert level[0] == "gslt:invalid" and "outside its binder" in level[1], level
     # Incompleteness at declaration admission and at proof checking are
     # independent. Neither one can issue an affirmative result.
     answers = ("()", "((proof unfinished (work 1)))", '((Error q "out of memory"))',

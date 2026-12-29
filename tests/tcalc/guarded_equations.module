@@ -70,5 +70,17 @@ Module GuardedEquations {
     }
   }
   Theory Checked() { CheckedProofs(GuardedEquations()) }
+  Theory Indexed(base:GuardedEquations) {
+    base
+    Types { Kind; }
+    Terms {
+      Here . |- "here" : Kind;
+      There . |- "there" : Kind;
+    }
+    Judgments { sameAt(Term,Term) -> (Kind); }
+    Formation { Term : sameAt; }
+    Inferences { Form . x:Term |- sameAt(x,x,"Here"); }
+  }
+  Theory Typed() { Indexed(GuardedEquations()) }
   theory GuardedEquations()
 }

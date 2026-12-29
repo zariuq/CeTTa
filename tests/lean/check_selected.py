@@ -84,7 +84,7 @@ def portable(args, path, last, count, expected):
     cmd = [runner, '--runtime', 'both', '--cetta', args.binary, '--policy', POLICY,
            '--budget', str(args.work), path]
     run = subprocess.run(cmd, cwd=ROOT, timeout=args.timeout, capture_output=True)
-    verdict = (f'(Refused {count - 1} {json.dumps(last, ensure_ascii=False)})'
+    verdict = (f'(Invalid {count - 1} {json.dumps(last, ensure_ascii=False)})'
                if expected else f'(Verified {count})')
     output = run.stdout.decode().splitlines()
     require(run.returncode == expected and len(output) == 5 and

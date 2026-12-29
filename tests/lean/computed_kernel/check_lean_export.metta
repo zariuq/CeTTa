@@ -63,21 +63,25 @@
 !(test (decline "transform") (2 (Declined 0 4 (AxiomPolicy "P")) (axioms ())))
 !(test (decline "parser") (2 (Declined 0 4 (AxiomPolicy "P")) (axioms ())))
 !(test (decline "json") (2 (Declined 0 4 (AxiomPolicy "P")) (axioms ())))
-; A cetta that does not stand beside the folder lib names the file that the command then lacks. The libraries that the
-; command imports are found all the same: they are looked for in the present folder too.
-(= (by-a-cetta-elsewhere $file)
+; The declaration layer travels with the program. Only the grammar
+; reader needs the separately installed JsonSyntax module.
+(= (by-a-cetta-elsewhere $reader $file)
    (let* ((($program $cetta) (get-state &arguments)) ($root (system:runtime-root))
           ($elsewhere (str:concat $root "/runtime/lean/elsewhere"))
           ($command (str:join " && " ("cd \"$1\"" "mkdir -p \"$2\"" "cp \"$3\" \"$2/cetta\""
-             "\"$2/cetta\" --no-results --lang petta tools/check_lean_export.metta \"$4\" \"$5\"")))
+             "\"$2/cetta\" --no-results --lang petta tools/check_lean_export.metta --reader \"$6\" \"$4\" \"$5\"")))
           ((proc:result (proc:exited $status) $_cause $printed $_errors $_capture)
-           (proc:run ("/bin/sh" "-c" $command "sh" $root $elsewhere $cetta $program $file) ()))
+           (proc:run ("/bin/sh" "-c" $command "sh" $root $elsewhere $cetta $program $file $reader) ()))
           ($_removed (fs:remove (str:concat $elsewhere "/cetta"))) ($_gone (fs:remove-directory $elsewhere)))
      ($status $printed)))
-!(test (let* ((($status $printed) (by-a-cetta-elsewhere "tests/lean/computed_kernel/files/theorems.ndjson"))
-              ((Checked (Undecided 0 0 (NoFile $file $_why)) $_asked $_computed $_axioms $_aside) (sread $printed)))
-         ($status (str:ends-with $file "/elsewhere/lib/lean_session.tcalc")))
+!(test (let* ((($status $printed) (by-a-cetta-elsewhere "parser" "tests/lean/computed_kernel/files/theorems.ndjson"))
+              ((Checked (Undecided 0 1 (NoAnswer (text 1) (NoFile $file $_why))) $_asked $_computed $_axioms $_aside) (sread $printed)))
+         ($status (str:ends-with $file "/elsewhere/langdef/json/JsonSyntax.module")))
        (3 true))
+!(test (let* ((($status $printed) (by-a-cetta-elsewhere "json" "tests/lean/computed_kernel/files/theorems.ndjson"))
+              ((Checked $verdict $_asked $_computed $_axioms $_aside) (sread $printed)))
+         ($status $verdict))
+       (0 (Stated 3)))
 ; The same for a file with this text.
 (= (check-text $text)
    (let* (($file (str:concat (system:runtime-root) "/runtime/lean/check_lean_export.ndjson"))
@@ -146,4 +150,4 @@
           ((Checked $verdict $_asked $_computed $_axioms $_aside) (sread $line)))
      ($status $verdict)))
 !(test (map-atom ("transform" "parser" "json") $reader (with-a-wrong-line $reader))
-       ((1 (Refused 0 3 (NoParse 3 9 (expected Text)))) (1 (Refused 0 3 (NoParse 3 9 (expected Text)))) (1 (Refused 0 3 Form))))
+       ((1 (Invalid 0 3 (NoParse 3 9 (expected Text)))) (1 (Invalid 0 3 (NoParse 3 9 (expected Text)))) (1 (Invalid 0 3 Form))))

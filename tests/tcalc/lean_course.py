@@ -96,19 +96,26 @@ class Checker:
         self.env = dict(os.environ, LEAN_PATH=str(work), LEAN_SYSROOT=str(prefix),
                         PATH=str(self.tools) + os.pathsep + os.environ["PATH"])
         compiler = self.root / "lib/tcalc_gslt_computed.metta"
+        signatures = self.root / "lib/gslt/interpretation/checker_signatures.metta"
+        registry = self.root / "lib/gslt/interpretation/checker_registry.metta"
+        layer = self.root / "lib/lean_session.module"
+        signature = self.program.with_suffix(".tcalc.signature")
         driver = work / "compile-logic.metta"
         module = modules / "LeanComputation.module"
         driver.write_text(f'''!(import! &self {json.dumps(str(compiler))})
+!(import! &self {json.dumps(str(signatures))})
+!(import! &self {json.dumps(str(registry))})
 !(import! &self fs)
-!(case (gslt:compile-computing {json.dumps(str(module))} "Kernel" LNil "Answers")
-   (((Compiled $rules $frames $text $omissions)
-      (let $saved (fs:write {json.dumps(str(self.program))} $text) (compiled $rules $frames $omissions)))
+!(case (signature:compile {json.dumps(str(module))} "Kernel" (Session {json.dumps(str(layer))} "Answers"))
+   (((Typed $text $ports)
+      (let* ((() (fs:write {json.dumps(str(signature))} $ports))
+             (() (fs:write {json.dumps(str(self.program))} $text))) (compiled)))
     ($other $other)))
 ''')
         made = subprocess.run([binary, driver], cwd=self.root, capture_output=True, text=True)
         (work / "compilation.log").write_text(made.stdout + made.stderr)
-        if (made.returncode or not made.stdout.startswith("true\ntrue\n(compiled ") or
-                not self.program.is_file() or not self.program.stat().st_size):
+        if (made.returncode or "(compiled)" not in made.stdout.splitlines() or
+                not all(path.is_file() and path.stat().st_size for path in (self.program, signature))):
             raise ValueError(f"could not compile Kernel/Answers: {made.stdout[-300:]} {made.stderr[-200:]}")
 
         # Build the grammar once, next to the program. Each check starts
@@ -141,7 +148,7 @@ class Checker:
         if len(result) != 1 or result[0][0] != "Checked":
             raise ValueError((path.name, proc.returncode, proc.stdout[-600:], proc.stderr[-600:]))
         [(tag, verdict, asked, computed, axioms, aside)] = result
-        assert proc.returncode == {"Stated": 0, "Refused": 1, "Undecided": 2}[expected] and verdict[0] == expected, (
+        assert proc.returncode == {"Stated": 0, "Invalid": 1, "Undecided": 2}[expected] and verdict[0] == expected, (
             path.name, expected, proc.returncode, verdict, proc.stderr[-200:])
         if expected == "Stated":
             assert int(asked[1]) and aside == ("aside", ()), result
@@ -179,14 +186,14 @@ class Checker:
             path.write_bytes(prefix + last)
             accepted = self.check(path, "Stated")
             path.write_bytes(prefix + last + last)
-            duplicate = self.check(path, "Refused")
+            duplicate = self.check(path, "Invalid")
             assert duplicate[1] == accepted[1], (label, accepted, duplicate)
             if label in declarations:
                 row = json.loads(last)
                 assert row[kind]["type"] != wrong
                 row[kind]["type"] = wrong
                 path.write_bytes(prefix + json.dumps(row).encode() + b"\n")
-                changed = self.check(path, "Refused")
+                changed = self.check(path, "Invalid")
                 assert int(changed[1]) + 1 == int(accepted[1]), (label, accepted, changed)
                 path.write_bytes(prefix + last)
                 cut = self.check(path, "Undecided", allowance=1)
@@ -214,7 +221,7 @@ class Checker:
             base = self.check(path, "Stated")
             (doc.theorem if theorem else doc.define)(name, ty, value)
             path.write_bytes(doc.encode())
-            answer = self.check(path, "Refused")
+            answer = self.check(path, "Invalid")
             assert answer[1] == base[1], (name, answer, base)
 
     def dependencies(self):
@@ -236,7 +243,7 @@ class Checker:
             assert omitted < end
             file = self.work / f"{root}-omit-{omitted}.ndjson"
             file.write_bytes(b"".join(self.lines[:omitted] + self.lines[omitted + 1:end + 1]))
-            verdict = self.check(file, "Refused")
+            verdict = self.check(file, "Invalid")
             why = verdict[3]
             assert (why[0] if isinstance(why, tuple) else why) == reason, (root, omitted, verdict)
         for family, root, needed in (("Nat", "L07.addRec", True), ("L07.Pair", "L07.Pair", False)):
@@ -248,7 +255,7 @@ class Checker:
             lines[i] = json.dumps(record).encode() + b"\n"
             path = self.work / f"{root}-without-elimination.ndjson"
             path.write_bytes(b"".join(lines))
-            verdict = self.check(path, "Refused" if needed else "Stated")
+            verdict = self.check(path, "Invalid" if needed else "Stated")
             if needed:
                 assert verdict[3][0] == "Undeclared", verdict
         print("Ten record omissions covering text, names, environments, equations, recursors and quotients")

@@ -42,9 +42,9 @@ def main():
     observed = run(binary, driver).splitlines()
     assert observed[1:4] == ['(compiled "Data" 5 0)', '(compiled "Backwards" 5 0)',
                              '(compiled "Relocated" 7 0)'], observed
-    assert observed[4].startswith('(gslt:refused "a judgment argument has the wrong sort"'), observed
+    assert observed[4].startswith('(gslt:invalid "a judgment argument has the wrong sort"'), observed
     assert observed[5] == '(compiled "AnySort" 1 0)', observed
-    assert observed[6].startswith('(gslt:refused "incompatible sorts" ((lbl inference "Crossed")'), observed
+    assert observed[6].startswith('(gslt:invalid "incompatible sorts" ((lbl inference "Crossed")'), observed
 
     written = forward.read_text()
     permuted = backward.read_text()

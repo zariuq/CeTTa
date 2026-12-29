@@ -23,7 +23,8 @@
    (case $heads
      ((LNil LNil)
       ((LCons (clause:head $name3 telescope $context3) $more3)
-       (LCons (gslt:bad "declarations whose sorts depend on each other belong to an inference" $name3) LNil))
+       (LCons (telescoped $kind $name3 $context3 $premises $left $right)
+              (clause:rewritings $kind $more3 $premises $left $right)))
       ((LCons (clause:head $name $vars $context) $more)
        (LCons ($kind $name $context (if (clause:declares-plain $context) (gslt:append $premises (LCons as-declared LNil)) $premises) $left $right
                 (if (== $vars LNil) none (parameters $vars)))

@@ -3,7 +3,7 @@
 Compares the unmodified guest compiler against a temporary in-memory/tempdir
 copy with candidate definitions from guest_fast.metta substituted via a local
 modules.metta, without modifying any shared compiler, runtime, registry, or
-test files. Enforces full correctness and refusal parity before reporting
+test files. Enforces full correctness and diagnostic parity before reporting
 isolated and end-to-end measurements (including non-target/fallback losses).
 """
 import argparse
@@ -100,50 +100,17 @@ def audit_candidate_source(gslt_text, fast_text):
     return replaced, fast_heads
 
 
-def line_paren_delta(line):
-    delta = 0
-    in_str = False
-    esc = False
-    for ch in line:
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        else:
-            if ch == ";":
-                break
-            if ch == '"':
-                in_str = True
-            elif ch == "(":
-                delta += 1
-            elif ch == ")":
-                delta -= 1
-    return delta
-
-
 def substitute_source(gslt_text, fast_text):
     replaced, _ = audit_candidate_source(gslt_text, fast_text)
-    override_set = set(replaced)
-    kept = []
-    skip_depth = 0
-    for line in gslt_text.splitlines():
-        if skip_depth > 0:
-            skip_depth += line_paren_delta(line)
-            check(skip_depth >= 0, "unbalanced parentheses while skipping overridden head")
-            continue
-        s = line.strip()
-        if s.startswith("(= ("):
-            head = s[4:].split()[0].rstrip(")")
-            if head in override_set:
-                skip_depth = line_paren_delta(line)
-                check(skip_depth >= 0, f"unbalanced override start for {head}")
-                continue
-        kept.append(line)
-    check(skip_depth == 0, "unterminated skipped definition in gslt_source.metta")
-    return "\n".join(kept) + "\n" + fast_text + "\n", replaced
+    fallbacks = {"gslt:read-inference-value": "fast:ordinary-reading",
+                 "gslt:edit-annotation": "fast:ordinary-edit"}
+    check(set(replaced) == set(fallbacks), f"unexpected overrides: {replaced}")
+    # Preserve the whole declaration body. Only its entry label changes.
+    for head, fallback in fallbacks.items():
+        opening = f"(= ({head} "
+        check(gslt_text.count(opening) == 1, f"ambiguous compiler entry {head}")
+        gslt_text = gslt_text.replace(opening, f"(= ({fallback} ")
+    return gslt_text + "\n" + fast_text + "\n", replaced
 
 
 class WorkspaceEnv:
@@ -153,7 +120,6 @@ class WorkspaceEnv:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         gslt_text = GSLT_SOURCE.read_text()
-        guest_text = RELAY_GUEST.read_text()
         fast_gslt, self.replaced_heads = substitute_source(gslt_text, fast_text)
 
         self.base_dir = self.root / "base"
@@ -162,23 +128,19 @@ class WorkspaceEnv:
         self.fast_dir.mkdir()
 
         # Both directories mirror the live production module export boundary.
-        guest_module_line = next(
-            (line.strip() for line in MODULES_FILE.read_text().splitlines()
-             if line.strip().startswith("(module guest ")),
-            "(module guest gslt_source relay_guest (exports book compile open))",
-        )
-        (self.base_dir / "gslt_source.metta").write_text(gslt_text)
-        (self.base_dir / "relay_guest.metta").write_text(guest_text)
-        (self.base_dir / "modules.metta").write_text(guest_module_line + "\n")
-
-        (self.fast_dir / "gslt_source.metta").write_text(fast_gslt)
-        (self.fast_dir / "relay_guest.metta").write_text(guest_text)
-        (self.fast_dir / "modules.metta").write_text(guest_module_line + "\n")
-
-        # Separate probe copies (flat script includes) for phase-level and
-        # isolated-operation measurements that call internal gslt:/fast: heads.
-        self.base_flat = guest_text + "\n" + gslt_text + "\n"
-        self.fast_flat = guest_text + "\n" + fast_gslt + "\n"
+        guest_module_line, = [line.strip() for line in MODULES_FILE.read_text().splitlines()
+                              if line.strip().startswith("(module guest ")]
+        stems = guest_module_line.split("(exports", 1)[0].split()[2:]
+        chapters = {name: RELAY_GUEST.with_name(name + ".metta").read_text()
+                    for name in stems if name != "gslt_source"}
+        for directory, compiler in ((self.base_dir, gslt_text), (self.fast_dir, fast_gslt)):
+            (directory / "gslt_source.metta").write_text(compiler)
+            for name, body in chapters.items():
+                (directory / (name + ".metta")).write_text(body)
+            (directory / "modules.metta").write_text(guest_module_line + "\n")
+        # Flat copies expose private compiler operations for phase probes.
+        self.base_flat = "\n".join((*chapters.values(), gslt_text, ""))
+        self.fast_flat = "\n".join((*chapters.values(), fast_gslt, ""))
 
     def close(self):
         self._tmp.cleanup()
@@ -302,10 +264,10 @@ def verify_exact_parity(env, binary, label, relay_expr, relay_text_path=None):
 
 
 def verify_correctness_gate(env, binary, all_profiles):
-    """Run check_guest.py coverage plus adversarial refusal, binder, and fallback tests."""
+    """Run check_guest.py coverage plus adversarial diagnostic, binder, and fallback tests."""
     # 1. Exact bit-for-bit compilation across RelayWorkshop and library profiles.
     workshop_names = ("EchoService", "BumpService", "PlanBase", "FlagControl")
-    workshop_images = compile_sources(binary, [(n, WORKSHOP, n) for n in workshop_names])
+    workshop_images = compile_sources(binary, [(n, WORKSHOP, n) for n in workshop_names], projection="gslt:compile-transform")
     for name, image in workshop_images.items():
         expr = (
             '!(import! &self guest)\n'
@@ -317,7 +279,7 @@ def verify_correctness_gate(env, binary, all_profiles):
 
     profile_entries = [
         ("Dependent", "Core", DEPENDENT),
-        ("ExplicitPaths", "ExplicitPaths", DEPENDENT),  # 34 judgments -> exercises PortHash
+        ("ExplicitPaths", "ExplicitPaths", DEPENDENT),
         ("Sealed", "Syntax", SEALED),
         ("RequestReplay", "RequestReplay", RELAY_DEF),
     ]
@@ -334,7 +296,7 @@ def verify_correctness_gate(env, binary, all_profiles):
             '!(import! &self guest)\n'
             '!(import! &self theory)\n'
             f'!(let (Compiled $n $f $code) (guest:compile (document:text &source) {json.dumps(entry)})\n'
-            f'   (== $code (theory:text {prof})))\n'
+            f'   (== $code (theory:program {prof} plain)))\n'
         )
         out = verify_exact_parity(env, binary, f"profile:{prof}/{entry}", expr, path)
         check(out.splitlines() == ["[True]"], f"profile:{prof}/{entry} mismatch: {out[:200]}")
@@ -468,13 +430,13 @@ def verify_correctness_gate(env, binary, all_profiles):
   (case ($ask (quote (Query Infer (colour) 60000)))
    (((Inferred $name $claim $a)
      (let $review ($ask (quote (Query (Replay $a) $claim 60000)))
-       (Choice (index-atom $claim 1) (index-atom (index-atom $a 1) 2)
+       (Choice (index-atom $claim 1) (car-atom (index-atom (index-atom $a 2) 1))
                (== $review (Checked $id)))))
     ($bad $bad))))
 """
     out = verify_exact_parity(env, binary, "repeated_alternatives", rep_expr)
     rows = out.strip()[1:-1].split(", ")
-    check(sorted(rows) == ["(Choice Blue 0 True)", "(Choice Blue 2 True)", "(Choice Rose 1 True)"],
+    check(sorted(rows) == ['(Choice Blue "proof:B" True)', '(Choice Blue "proof:B2" True)', '(Choice Rose "proof:R" True)'],
           f"repeated_alternatives mismatch: {out}")
 
     # Documents, bundles, authority, and closed-input checks.
@@ -484,12 +446,15 @@ def verify_correctness_gate(env, binary, all_profiles):
         'Judgments { same(Expr,Expr); } Inferences { Yes . x:Expr |- same(x,x); } } }'
     )
     use_mod = 'import "base" as Base Module Combined { Theory Main() { Base.Syntax() } }'
-    bad_mod = base_mod.replace("same(x,x)", "same(x,y)")
+    implicit = base_mod.replace("same(x,x)", "same(x,y)")
+    explicit = implicit.replace("x:Expr |-", "x:Expr, y:Expr |-")
+    bad_mod = base_mod.replace("same(x,x)", "same(x,y,x)")
     docs_expr = f"""!(import! &self guest)
 (= (first-two $r) (Tags (car-atom $r) (index-atom $r 1)))
 !(bind! &base {json.dumps(base_mod)})
 !(bind! &use {json.dumps(use_mod)})
 !(== (guest:compile (Bundle &use (("base" &base))) "Main") (guest:compile &base "Syntax"))
+!(== (guest:compile {json.dumps(implicit)} "Syntax") (guest:compile {json.dumps(explicit)} "Syntax"))
 !(guest:compile (Bundle &use (("base" &base) ("base" &base))) "Main")
 !(guest:compile (Bundle &use (("base" &self))) "Main")
 !(guest:compile (Bundle &use (("bogus"))) "Main")
@@ -504,6 +469,7 @@ def verify_correctness_gate(env, binary, all_profiles):
     out = verify_exact_parity(env, binary, "documents_authority", docs_expr)
     check(out.splitlines() == [
         "[True]",
+        "[True]",
         "[(Outside documents)]",
         "[(Outside open)]",
         "[(Outside documents)]",
@@ -515,7 +481,7 @@ def verify_correctness_gate(env, binary, all_profiles):
 
     # 3. Adversarial edge cases: named-binder hygiene, shadowing, reserved premise names,
     #    non-plain fallbacks (bare collections, subst, proving, formed equations, computed
-    #    judgments), and exact refusal/error-priority parity!
+    #    judgments), and diagnostic priority.
     adversarial_cases = [
         # Nested same-named binders, fresh colliding with formal name, nullary shadowed by formal.
         ("binder_shadowing_and_nullary", """Module Hygiene { Theory Core() {
@@ -638,7 +604,7 @@ def verify_correctness_gate(env, binary, all_profiles):
             CallMulti . |- take2(^[x, y]."Pair"(x, y));
           }
         } }""", "Core"),
-        # Computed judgment allowed in premise, refused in conclusion.
+        # Computed judgments can be called in a premise. Their definition already supplies the conclusion.
         ("computed_premise_ok", """Module CompOK { Theory Core() {
           Types { Expr; }
           Terms { One . |- "one" : Expr; Two . |- "two" : Expr; }
@@ -646,74 +612,74 @@ def verify_correctness_gate(env, binary, all_profiles):
           Judgments { eval(Expr) ~> (Expr); ok(Expr); }
           Inferences { Use . x:Expr, y:Expr | eval(x, y) |- ok(y); }
         } }""", "Core"),
-        ("refuse_computed_conclusion", """Module CompBad { Theory Core() {
+        ("invalid_computed_conclusion", """Module CompBad { Theory Core() {
           Types { Expr; }
           Terms { One . |- "one" : Expr; }
           Judgments { eval(Expr) ~> (Expr); }
           Inferences { Bad . |- eval("One", "One"); }
         } }""", "Core"),
-        # Exact refusal parity & error priority checks:
-        ("refuse_dup_formal", """Module R1 { Theory Core() {
+        # Check malformed inputs and diagnostic priority.
+        ("invalid_dup_formal", """Module R1 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:Expr, x:Expr |- ok(x); }
         } }""", "Core"),
-        ("refuse_dup_before_bad_sort", """Module R2 { Theory Core() {
+        ("invalid_dup_before_bad_sort", """Module R2 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:NoSuch, x:Expr |- ok(x); }
         } }""", "Core"),
-        ("refuse_undeclared_ctx_sort", """Module R3 { Theory Core() {
+        ("invalid_undeclared_ctx_sort", """Module R3 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:Ghost |- ok("One"); }
         } }""", "Core"),
-        ("refuse_undeclared_fresh_sort", """Module R4 { Theory Core() {
+        ("invalid_undeclared_fresh_sort", """Module R4 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . | fresh x:Ghost in { ok("One") } |- ok("One"); }
         } }""", "Core"),
-        ("refuse_undeclared_judgment", """Module R5 { Theory Core() {
+        ("invalid_undeclared_judgment", """Module R5 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . |- nope("One"); }
         } }""", "Core"),
-        ("refuse_wrong_arity", """Module R6 { Theory Core() {
+        ("invalid_wrong_arity", """Module R6 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . |- ok("One", "One"); }
         } }""", "Core"),
-        ("refuse_arity_before_arg_sort", """Module R7 { Theory Core() {
+        ("invalid_arity_before_arg_sort", """Module R7 { Theory Core() {
           Types { Expr; Other; } Terms { One . |- "one" : Expr; Two . |- "two" : Other; }
           Judgments { ok(Expr); }
           Inferences { Bad . |- ok("Two", "One"); }
         } }""", "Core"),
-        ("refuse_wrong_arg_sort", """Module R8 { Theory Core() {
+        ("invalid_wrong_arg_sort", """Module R8 { Theory Core() {
           Types { Expr; Other; } Terms { One . |- "one" : Expr; Two . |- "two" : Other; }
           Judgments { ok(Expr); }
           Inferences { Bad . |- ok("Two"); }
         } }""", "Core"),
-        ("refuse_premise_before_conclusion", """Module R9 { Theory Core() {
+        ("invalid_premise_before_conclusion", """Module R9 { Theory Core() {
           Types { Expr; Other; } Terms { One . |- "one" : Expr; Two . |- "two" : Other; }
           Judgments { ok(Expr); }
           Inferences { Bad . | ok("Two") |- nope("One"); }
         } }""", "Core"),
-        ("refuse_undeclared_claim_sort", """Module R10 { Theory Core() {
+        ("invalid_undeclared_claim_sort", """Module R10 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:Expr | [Ghost] x == x |- ok(x); }
         } }""", "Core"),
-        ("refuse_undeclared_var_arg", """Module R11 { Theory Core() {
+        ("inferred_variable_at_declared_port", """Module R11 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:Expr |- ok(y); }
         } }""", "Core"),
-        ("refuse_non_arrow_invoke", """Module R12 { Theory Core() {
+        ("invalid_non_arrow_invoke", """Module R12 { Theory Core() {
           Types { Expr; } Terms { One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . x:Expr |- ok(?x["One"]); }
         } }""", "Core"),
-        ("refuse_ctor_arity", """Module R13 { Theory Core() {
+        ("invalid_ctor_arity", """Module R13 { Theory Core() {
           Types { Expr; } Terms { Wrap . x:Expr |- "w" x : Expr; One . |- "one" : Expr; }
           Judgments { ok(Expr); }
           Inferences { Bad . |- ok("Wrap"("One", "One")); }
@@ -729,7 +695,7 @@ def verify_correctness_gate(env, binary, all_profiles):
           Judgments { has(Bag); }
           Inferences { Split . |- has({"One"}); }
         } }""", "Core"),
-        ("refuse_ill_typed_subst", """Module R15 { Theory Core() {
+        ("invalid_ill_typed_subst", """Module R15 { Theory Core() {
           Types { A; B; }
           Terms { One . |- "one" : A; }
           Judgments { ok(B); }
@@ -790,8 +756,8 @@ def verify_correctness_gate(env, binary, all_profiles):
     for label, mod_text, entry in adversarial_cases:
         expr = f'!(import! &self guest)\n!(guest:compile {json.dumps(mod_text)} {json.dumps(entry)})\n'
         out = verify_exact_parity(env, binary, f"adv:{label}", expr)
-        if label.startswith("refuse_"):
-            check("Refused" in out, f"expected Refused on {label}, got: {out[:250]}")
+        if label.startswith("invalid_"):
+            check(out.startswith("[(Refused formation "), f"expected a malformed declaration on {label}, got: {out[:250]}")
         else:
             check(out.startswith("[(Compiled "), f"expected Compiled on {label}, got: {out[:250]}")
 
@@ -804,11 +770,14 @@ def verify_correctness_gate(env, binary, all_profiles):
                  (dinference "R" LNil
                    (LCons (proving "=" (tbase (bvar 5)) (tbase (bvar 5)) (fvar "bad") (fvar "bad")) LNil)
                    (judgment "ok" (LCons (fvar "bad") LNil))))))
-   (gslt:transform-calculus $lang $ports LNil (LCons $rule LNil) LNil False LNil))
+   (let (LCons (GoalClause $name $params $head $premises) LNil)
+        (gslt:read-goals $lang $ports (gslt:declaration-bodies (LCons $rule LNil)))
+     (Diagnostics (gslt:bad-in $premises) (gslt:bad-in $head))))
 """
     b_prio = env.run_flat(binary, "base", proving_prio_expr)
     f_prio = env.run_flat(binary, "fast", proving_prio_expr)
-    check(b_prio == f_prio and "unbound variable in rewrite" in f_prio,
+    check(b_prio == f_prio and '(gslt:bad "unbound variable in rewrite" 5)' in f_prio
+          and "a judgment argument has the wrong sort" in f_prio,
           f"proving error priority mismatch:\n  BASE: {b_prio}\n  FAST: {f_prio}")
 
     proj_mod = """Module Proj { Theory Core() {
@@ -817,9 +786,9 @@ def verify_correctness_gate(env, binary, all_profiles):
       Judgments { pair(A, B); }
       Inferences { Make . x:A, y:B |- pair(x, y); }
     } }"""
-    proj_expr = f"""!(let* (((Resolved $env $scope $module) (guest:documents {json.dumps(proj_mod)} ()))
+    proj_expr = f"""!(let* (((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents {json.dumps(proj_mod)} ()))
         ((gslt:theory-value $name $value) (gslt:entry-in $env $scope $module "Core"))
-        ((Presentation $lang $v) (gslt:read-presentation $name $value)))
+        ((Presentation $lang $v) (gslt:program-presentation $name $value () $blocks)))
    (gslt:transform-theory-observing $lang $v (LCons ("pair" (1)) LNil)))
 """
     b_proj = env.run_flat(binary, "base", proj_expr)
@@ -853,39 +822,34 @@ def run_phase_breakdown(env, binary, runs):
         ($r (guest:documents $t ())))
    (car-atom $r))''', lambda out, n: out.strip() == "[Resolved]"),
         ("4_entry", lambda e: f'''!(let* (($t (document:text &source))
-        ((Resolved $env $scope $module) (guest:documents $t ()))
+        ((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents $t ()))
         ($r (gslt:entry-in $env $scope $module {json.dumps(e)})))
    (car-atom $r))''', lambda out, n: out.strip() == "[gslt:theory-value]"),
         ("5a_pres_ports", lambda e: f'''!(let* (($t (document:text &source))
-        ((Resolved $env $scope $module) (guest:documents $t ()))
+        ((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents $t ()))
         ((gslt:theory-value $name $value) (gslt:entry-in $env $scope $module {json.dumps(e)}))
-        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:read-presentation $name $value))
+        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:program-presentation $name $value () $blocks))
         ((JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items))
         ($declarations (gslt:declaration-bodies $judgments))
         ($readings (gslt:read-judgment-ports LNil $declarations)))
    (gslt:length $rules))''', lambda out, n: out.strip() == f"[{n}]"),
         ("5b_jclauses", lambda e: f'''!(let* (($t (document:text &source))
-        ((Resolved $env $scope $module) (guest:documents $t ()))
+        ((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents $t ()))
         ((gslt:theory-value $name $value) (gslt:entry-in $env $scope $module {json.dumps(e)}))
-        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:read-presentation $name $value))
+        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:program-presentation $name $value () $blocks))
         ((JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items))
         ($declarations (gslt:declaration-bodies $judgments))
         ($readings (gslt:read-judgment-ports LNil $declarations))
         ((JudgmentClauses $reading $formations $ordinary $marked) (gslt:judgment-clauses $lang $readings $items $rules)))
    (gslt:length $ordinary))''', lambda out, n: out.strip() == f"[{n}]"),
-        ("5c_inf_elab_emit", lambda e: f'''!(let* (($t (document:text &source))
-        ((Resolved $env $scope $module) (guest:documents $t ()))
+        ("5c_checked_goals", lambda e: f'''!(let* (($t (document:text &source))
+        ((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents $t ()))
         ((gslt:theory-value $name $value) (gslt:entry-in $env $scope $module {json.dumps(e)}))
-        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:read-presentation $name $value))
-        ((JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items))
-        ($declarations (gslt:declaration-bodies $judgments))
-        ($readings (gslt:read-judgment-ports LNil $declarations))
-        ((JudgmentClauses $reading $formations $ordinary $marked) (gslt:judgment-clauses $lang $readings $items $rules))
-        ($r2 (gslt:write-inferences $reading $readings (gslt:declaration-bodies $ordinary)))
-        ($txt (gslt:inference-text $r2)))
-   (== $txt $txt))''', lambda out, n: out.strip() == "[True]"),
-        # Full guest:compile: delta over 5c covers object-signature, modes, families,
-        # bad-in, transform-language-at, and guest:compile wrapper overhead.
+        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:program-presentation $name $value () $blocks))
+        ((CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $sig $families $numeric)
+            (gslt:check-declarations $lang $items LNil)))
+   (gslt:length $clauses))''', lambda out, n: out.strip() == f"[{n}]"),
+        # The final phase emits the scoped handlers and their continuations.
         ("6_full_compile", lambda e: f'''!(let (Compiled $n $f $code) (guest:compile (document:text &source) {json.dumps(e)})
    (Compiled $n $f (== $code $code)))''', lambda out, n: out.strip().startswith("[(Compiled ") and out.strip().endswith(" True)]")),
     ]
@@ -912,46 +876,30 @@ def run_phase_breakdown(env, binary, runs):
 
 
 def run_isolated_comparison(env, binary, runs):
-    """Compare baseline vs candidate on the isolated inference elaboration+emission operation."""
-    print("\n=== 2. ISOLATED OPERATION (inference elaboration + emission, delta above jclauses) ===")
+    """Compare baseline vs candidate on the isolated typed inference elaboration."""
+    print("\n=== 2. ISOLATED OPERATION (typed inference elaboration, delta above jclauses) ===")
     print(f"  {'target':16s} {'base(M)':>10s} {'fast(M)':>10s} {'speedup':>8s} {'b_proc_RSS':>10s} {'f_proc_RSS':>10s}")
     for tname, path, entry, expected_rules in [
         ("EchoService", WORKSHOP, "EchoService", "12"),
         ("Dependent/Core", DEPENDENT, "Core", "97"),
     ]:
         prefix = f'''!(let* (($t (document:text &source))
-        ((Resolved $env $scope $module) (guest:documents $t ()))
+        ((Resolved $env $scope (ModuleSource $module $blocks)) (guest:documents $t ()))
         ((gslt:theory-value $name $value) (gslt:entry-in $env $scope $module {json.dumps(entry)}))
-        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:read-presentation $name $value))
+        ((Presentation $lang (gvalue $items $exports $origins $collections $bare)) (gslt:program-presentation $name $value () $blocks))
         ((JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items))
         ($declarations (gslt:declaration-bodies $judgments))
         ($readings (gslt:read-judgment-ports LNil $declarations))
         ((JudgmentClauses $reading $formations $ordinary $marked) (gslt:judgment-clauses $lang $readings $items $rules)))
    '''
         jc_expr = prefix + "(gslt:length $ordinary))"
-        base_text_expr = prefix + (
-            "(let* (($r2 (gslt:write-inferences $reading $readings (gslt:declaration-bodies $ordinary)))"
-            " (none (gslt:bad-in $r2))) (gslt:inference-text $r2)))"
-        )
-        fast_text_expr = prefix + (
-            "(let* (($fenv (fast:build-env $reading $readings))"
-            " ((Ok $lines) (fast:emit-inferences $fenv False $ordinary))) (fast:join-lines $lines)))"
-        )
-        # Verify exact byte-for-byte text equality of the isolated operation before timing.
-        b_txt = env.run_flat(binary, "base", base_text_expr, path)
-        f_txt = env.run_flat(binary, "fast", fast_text_expr, path)
-        check(b_txt == f_txt and len(b_txt) > 100,
-              f"isolated op text mismatch on {tname}: len base={len(b_txt)} fast={len(f_txt)}")
-
-        base_op_expr = prefix + (
-            "(let* (($r2 (gslt:write-inferences $reading $readings (gslt:declaration-bodies $ordinary)))"
-            " (none (gslt:bad-in $r2)) ($txt (gslt:inference-text $r2))) (== $txt $txt)))"
-        )
-        fast_op_expr = prefix + (
-            "(let* (($fenv (fast:build-env $reading $readings))"
-            " ((Ok $lines) (fast:emit-inferences $fenv False $ordinary))"
-            " ($txt (fast:join-lines $lines))) (== $txt $txt)))"
-        )
+        read = "(gslt:read-goals $reading $readings (gslt:declaration-bodies $ordinary))"
+        # Compare actual clause syntax, including captures, guards and order.
+        b_txt = env.run_flat(binary, "base", prefix + read + ")", path)
+        f_txt = env.run_flat(binary, "fast", prefix + read + ")", path)
+        check(b_txt == f_txt and "GoalClause" in b_txt and "gslt:bad" not in b_txt,
+              f"isolated reading differs on {tname}: {b_txt[:160]} vs {f_txt[:160]}")
+        base_op_expr = fast_op_expr = prefix + f"(== (gslt:length {read}) {expected_rules}))"
         jc_b_rows, jc_f_rows, b_rows, f_rows = [], [], [], []
         for _ in range(runs):
             jbi, _, _, jbo = env.measure_flat(binary, "base", jc_expr, path)
@@ -978,12 +926,12 @@ def run_isolated_comparison(env, binary, runs):
 def run_end_to_end_and_losses(env, binary, runs):
     """Paired end-to-end guest:compile / guest:book benchmarks including loss/fallback cases."""
     workshop_names = ("EchoService", "BumpService", "PlanBase", "FlagControl")
-    workshop_images = compile_sources(binary, [(n, WORKSHOP, n) for n in workshop_names])
+    workshop_images = compile_sources(binary, [(n, WORKSHOP, n) for n in workshop_names], projection="gslt:compile-transform")
     dep_images = compile_sources(binary, [
         ("Core", DEPENDENT, "Core"),
         ("ExplicitPaths", DEPENDENT, "ExplicitPaths"),
-    ])
-    hotg_images = compile_sources(binary, [("HOTG", MATERIAL, "HOTG")])
+    ], projection="gslt:compile-transform")
+    hotg_images = compile_sources(binary, [("HOTG", MATERIAL, "HOTG")], projection="gslt:compile-transform")
 
     workloads = [
         ("EchoService 1 fresh", WORKSHOP, {"EchoService": workshop_images["EchoService"]}, False),
@@ -1071,7 +1019,7 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--all-profiles", action="store_true",
-                        help="verify all 16 profiles in the correctness gate (default checks key profiles)")
+                        help="verify all installed profiles in the correctness gate (default checks key profiles)")
     parser.add_argument("--verify-only", action="store_true",
                         help="run only the correctness and refusal parity gate")
     args = parser.parse_args()
@@ -1081,7 +1029,7 @@ def main():
     env = WorkspaceEnv(fast_text)
     try:
         profiles_n, adv_n = verify_correctness_gate(env, binary, args.all_profiles)
-        print(f"PASS: correctness gate ({profiles_n} exact profiles, {adv_n} adversarial/refusal checks, "
+        print(f"PASS: correctness gate ({profiles_n} exact profiles, {adv_n} adversarial and diagnostic checks, "
               f"replaced heads: {', '.join(env.replaced_heads)})", flush=True)
         if not args.verify_only:
             run_phase_breakdown(env, binary, args.runs)

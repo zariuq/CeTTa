@@ -1001,7 +1001,11 @@ bool tc_program_has_binding(const TcProgram *p) {
 }
 
 bool tc_program_has_contexts(const TcProgram *p) {
-    return p->ports != 0 || p->contextual || p->collections != 0 || p->cancellation.outer != 0 || p->relations != 0;
+    return p->collections != 0 || tc_program_has_contextual_actions(p);
+}
+
+bool tc_program_has_contextual_actions(const TcProgram *p) {
+    return p->ports != 0 || p->contextual || p->cancellation.outer != 0 || p->relations != 0;
 }
 
 bool tc_program_has_normals(const TcProgram *p) {
@@ -1785,6 +1789,8 @@ static void delta_free(DeltaStore *s) {
 
 struct TcOutcomes {
     TcSpelling spellings;
+    TcTerm steps;
+    bool invalid_steps;
     TcTerm *atom; size_t atoms, atom_cap;        /* the atoms of every listed state */
     TcRunEdit *edit; size_t edits;               /* optional changes between states */
     uint32_t *start; size_t starts, start_cap;  /* outcome i: atoms start[i] .. */
@@ -2617,9 +2623,13 @@ static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb
     return verdict;
 }
 
-static void outcomes_release(TcOutcomes *o) {
+static void outcome_storage_free(TcOutcomes *o) {
     free(o->atom); free(o->start); free(o->size); free(o->edit);
     free(o->amb_start); free(o->amb_size); free(o->amb_matches);
+}
+
+static void outcomes_release(TcOutcomes *o) {
+    outcome_storage_free(o);
     free(o);
 }
 
@@ -2631,6 +2641,8 @@ TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *o, size_t
 }
 
 size_t tc_outcomes_count(const TcOutcomes *o) { return o->outcomes; }
+TcTerm tc_outcomes_steps(const TcOutcomes *o) { return o->steps; }
+bool tc_outcomes_invalid_steps(const TcOutcomes *o) { return o->invalid_steps; }
 /* (Atoms of states that are all empty are never stored: the list may be null,
  * and an empty state's atoms are then the empty list.) */
 const TcTerm *tc_outcome_atoms(const TcOutcomes *o, size_t i, size_t *atoms) {

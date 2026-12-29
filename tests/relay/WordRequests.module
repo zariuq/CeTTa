@@ -1,0 +1,27 @@
+Module WordRequests {
+  Theory Words() {
+    Empty Terms {
+      token Flag {"ok"} ;
+      token Pair ('a' | 'b') digit ;
+    }
+    Judgments { copy(Flag) -> (Flag); pass(Pair); }
+    Inferences { Same . x:Flag |- copy(x,x); Pass . x:Pair |- pass(x); }
+  }
+  Theory Other() {
+    Empty Terms { token Flag {"ko"} ; }
+    Judgments { copy(Flag) -> (Flag); }
+    Inferences { Same . x:Flag |- copy(x,x); }
+  }
+  Theory Invalid() { Empty Terms { token Misformed digit* ; } }
+  Theory Mark() {
+    Types { Expr; }
+    Terms {
+      token Flag {"ok"} ;
+      Lit . Expr ::= Flag;
+      Seal . Expr ::= "seal" Expr;
+      Lam . Expr ::= "lam" x:Expr "." ^x.Expr;
+    }
+    Judgments { pass(Expr); }
+    Inferences { Same . x:Expr |- pass(x); }
+  }
+}

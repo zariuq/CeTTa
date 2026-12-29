@@ -149,11 +149,18 @@ static inline bool run_schedule_from_name(const char *name, size_t length, RunSc
  * keep_steps, the steps found from each state expanded, as positions in that
  * order, so that a cycle among them can be found. */
 typedef struct {
+    size_t next, end;
+    uint32_t parent;
+    bool seen, open;
+} RunDepthVisit;
+
+typedef struct {
     bool keep_steps;
     uint32_t *order; size_t len, cap;          /* position -> state                    */
     uint32_t *place; size_t places;            /* state -> position + 1, 0 unreached    */
     uint32_t *edge; size_t edges, edge_cap;    /* the steps of expanded states          */
     uint32_t *first; size_t firsts, first_cap; /* position -> its first step            */
+    RunDepthVisit *visits; size_t visit_cap;    /* depth-first cursors, or a requested shortest path */
 } RunGraph;
 
 /* Whether the state is reached. */
@@ -232,7 +239,7 @@ static inline bool run_cyclic(const RunGraph *g, bool *cyclic) {
 }
 
 static inline void run_graph_free(RunGraph *g) {
-    free(g->order); free(g->place); free(g->edge); free(g->first);
+    free(g->order); free(g->place); free(g->edge); free(g->first); free(g->visits);
 }
 
 /* What a lane says of the state it expanded. */
@@ -244,6 +251,15 @@ typedef enum {
 
 typedef RunExpansion (*RunExpand)(void *lane, uint32_t state, RunGraph *g);
 
+/* A saved breadth-first frontier advances one distinct vertex. The
+ * caller owns the position, so a suspended client need not replay any
+ * previous expansion to resume the same traversal. */
+static inline RunExpansion run_breadth_step(RunGraph *g, size_t position,
+                                             RunExpand expand, void *lane) {
+    if (!g->order || position >= g->len) return RUN_FAILED;
+    return expand(lane, g->order[position], g);
+}
+
 /* Explores breadth first from `initial`.  The lane owns any work-budget
  * accounting because its expansion may have a more precise unit of work.
  * *finished: every state reached was expanded.  False when memory ran out. */
@@ -253,13 +269,88 @@ static inline bool run_breadth_first(RunGraph *g, uint32_t initial,
     size_t k = 0;
     if (!run_reach(g, initial)) return false;
     for (; k < g->len; k++) {
-        if (!g->order) return false;
-        RunExpansion e = expand(lane, g->order[k], g);
+        RunExpansion e = run_breadth_step(g, k, expand, lane);
         if (e == RUN_FAILED) return false;
         if (e == RUN_STOP) return true;
     }
     *finished = true;
     return true;
+}
+
+static inline bool run_depth_grow(RunDepthVisit **visits, size_t old, size_t capacity) {
+    if (capacity > SIZE_MAX / sizeof **visits) return false;
+    RunDepthVisit *grown = realloc(*visits, capacity * sizeof *grown);
+    if (!grown) return false;
+    memset(grown + old, 0, (capacity - old) * sizeof *grown);
+    *visits = grown;
+    return true;
+}
+
+/* The first edge to discover a vertex in breadth-first order belongs
+ * to a shortest path. Reconstruct the path only for a recorded hit.
+ * Its outgoing edge cursors then have the same meaning as the active
+ * stack in a depth-first search. No work is added to ordinary expansion. */
+static inline bool run_breadth_path(RunGraph *g, uint32_t target) {
+    if (!g->keep_steps || target >= g->len || g->visits || (target && (!g->first || !g->edge)))
+        return false;
+    size_t size = (size_t)target + 1;
+    if (!size || !run_depth_grow(&g->visits, 0, size)) return false;
+    g->visit_cap = size;
+    g->visits[0].parent = UINT32_MAX;
+    size_t found = 1;
+    for (size_t from = 0; found < size && from < g->firsts; ++from) {
+        size_t end = from + 1 < g->firsts ? g->first[from+1] : g->edges;
+        for (size_t i = g->first[from]; i < end && found < size; ++i) {
+            if (g->edge[i] != found) continue;
+            if (from >= found) return false;
+            g->visits[found++] = (RunDepthVisit){.parent = (uint32_t)from, .end = i+1};
+        }
+    }
+    if (found != size) return false;
+    for (uint32_t v = target; v; v = g->visits[v].parent)
+        g->visits[g->visits[v].parent].next = g->visits[v].end;
+    return true;
+}
+
+/* A caller seeking one witness can visit the same successors in depth-first
+ * order. A successful cut is RUN_STOP, so it cannot certify exhaustion.
+ * Keep a cursor for each open vertex. Child positions are in discovery
+ * order, not expansion order. A second edge to a closed vertex is sharing,
+ * while an edge to an open ancestor is a cycle. */
+static inline bool run_depth_first(RunGraph *g, uint32_t initial,
+                                  RunExpand expand, void *lane, bool *finished, bool *cyclic) {
+    *finished = *cyclic = false;
+    if (!g->keep_steps || !run_reach(g, initial)) return false;
+    uint32_t current = 0, parent = UINT32_MAX;
+    bool ok = true;
+    for (;;) {
+        if (g->len > g->visit_cap) {
+            if (!run_depth_grow(&g->visits, g->visit_cap, g->cap)) { ok = false; break; }
+            g->visit_cap = g->cap;
+        }
+        if (!g->visits || !g->order) return false;
+        RunDepthVisit v = g->visits[current];
+        if (!v.seen) {
+            g->visits[current] = (RunDepthVisit){.seen = true, .open = true, .next = g->edges, .parent = parent};
+            RunExpansion e = expand(lane, g->order[current], g);
+            if (e != RUN_EXPANDED) { ok = e == RUN_STOP; break; }
+            if (!g->visits) return false;
+            g->visits[current].end = g->edges;
+            continue;  /* expansion may have discovered new vertices */
+        }
+        if (v.next == v.end) {
+            g->visits[current].open = false;
+            if (v.parent == UINT32_MAX) { *finished = true; break; }
+            current = v.parent;
+        } else {
+            if (!g->edge) return false;
+            uint32_t child = g->edge[v.next];
+            g->visits[current].next++;
+            if (g->visits[child].open) *cyclic = true;
+            if (!g->visits[child].seen) { parent = current; current = child; }
+        }
+    }
+    return ok;
 }
 
 #endif

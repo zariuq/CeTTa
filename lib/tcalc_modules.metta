@@ -24,9 +24,9 @@
 ; Every rule only reads and makes, so every run of the program reaches one store: the calls asked,
 ; transitively, each with every value the rules give it (a call with no value has none).
 ;
-; Refused, with the reason: equations in the core, a binding annotation, a premise or term form other
-; than those above, and a rule that uses a variable before any read binds it (in tcalc a variable only
-; a make mentions is a fresh unknown, which no module rule means).
+; The demand interpretation requires distinct relation and stage names,
+; and each variable that a rule makes must be bound by an earlier read.
+; A source outside this interpretation leaves the request symbolic.
 
 !(import! &self "tcalc_gslt_read.metta")
 !(import! &self fs)
@@ -72,13 +72,13 @@
 (= (tcalc-module:length LNil) 0)
 (= (tcalc-module:length (LCons $x $xs)) (let $n (tcalc-module:length $xs) (+ $n 1)))
 
-; ---- terms as tcalc text; anything else is refused ----
+; ---- terms of the demand interpretation as tcalc text ----
 (= (tcalc-module:text $t)
    (case $t
      (((fvar $x) (format-args "${}" ($x)))
       ((apply $c LNil) (format-args "({})" ($c)))
       ((apply $c (LCons $a $as)) (let $ts (tcalc-module:texts (LCons $a $as)) (format-args "({} {})" ($c $ts))))
-      ($other (Error $other "tcalc modules: a term form other than a variable or a constructor application")))))
+      ($other (cons-atom tcalc-module:text ($other))))))
 (= (tcalc-module:texts LNil) "")
 (= (tcalc-module:texts (LCons $a LNil)) (tcalc-module:text $a))
 (= (tcalc-module:texts (LCons $a (LCons $b $bs)))
@@ -137,18 +137,19 @@
       ((Query $q) (let $b2 (tcalc-module:vars $q $bound) (tcalc-module:bound-ok $rest $b2 $r)))
       ($other False))))
 
-; a form the reading does not have, anywhere in a rule's premises or right side
+; Every printed operand must be a variable or a constructor application.
 (= (tcalc-module:unread-term $t)
    (case $t
-     (((Unread $x) True)
+     (((fvar $x) False)
       ((apply $c LNil) False)
       ((apply $c (LCons $a $as)) (if (tcalc-module:unread-term $a) True (tcalc-module:unread-term (apply $c $as))))
-      ($other False))))
+      ($other True))))
 (= (tcalc-module:unread LNil $r) (tcalc-module:unread-term $r))
 (= (tcalc-module:unread (LCons $p $rest) $r)
    (case $p
      (((Unread $x) True)
-      ((Call $src $t) (if (tcalc-module:unread-term $src) True (tcalc-module:unread $rest $r)))
+      ((Call $src $t) (if (or (tcalc-module:unread-term $src) (tcalc-module:unread-term $t))
+                           True (tcalc-module:unread $rest $r)))
       ((Query $q) (if (tcalc-module:unread-term $q) True (tcalc-module:unread $rest $r)))
       ($other True))))
 
@@ -181,51 +182,56 @@
               ($tail (tcalc-module:steps $l $i2 $d $rest $next $ts2 $r)))
          (format-args "{}{}" ($got $tail)))))))
 
-; one rule: (Read TEXT) or (Refused LABEL REASON)
+; Translating only the rules that happen to fit would change the program.
 (= (tcalc-module:rule $js $rels $x)
    (case $x
      (((rewrite $l $c $ps $lhs $rhs none)
        (let* (((Prems $prems $n1) (tcalc-module:prems $ps $js 0))
               ((Flat $r $rprems $n2) (tcalc-module:flat $rhs $js $n1))
-              ($all (tcalc-module:append $prems $rprems))
-              ($stages (tcalc-module:length $all)))
-         (if (tcalc-module:unread $all $r)
-             (Refused $l "a premise or term form the reading does not have")
-             (if (tcalc-module:stage-clash $l 1 $stages $rels)
-                 (Refused $l "a relation named as one of this rule's stages")
-                 (if (tcalc-module:bound-ok $all (tcalc-module:vars $lhs LNil) $r)
-                     (let* (($d (tcalc-module:text $lhs)) ($first (format-args "(demand {})" ($d))))
-                       (Read (tcalc-module:steps $l 1 $d $all $first "" $r)))
-                     (Refused $l "a variable used before any read binds it"))))))
-      ((rewrite $l $c $ps $lhs $rhs $other) (Refused $l "a binding annotation"))
-      ($other (Refused "?" "a declaration other than a rewrite rule")))))
+              ($all (tcalc-module:append $prems $rprems)))
+         (if (or (tcalc-module:unread-term $lhs) (tcalc-module:unread $all $r))
+             NoReading
+             (if (or (tcalc-module:stage-clash $l 1 (tcalc-module:length $all) $rels)
+                     (not (tcalc-module:bound-ok $all (tcalc-module:vars $lhs LNil) $r)))
+                 NoReading
+                 (let* (($d (tcalc-module:text $lhs)) ($first (format-args "(demand {})" ($d))))
+                   (Read (tcalc-module:steps $l 1 $d $all $first "" $r)))))))
+      ($other NoReading))))
 
-; (Rules TEXT REFUSED): the program's rules, and (LABEL REASON) per rule refused
-(= (tcalc-module:rules $js $rels LNil) (Rules "" LNil))
+(= (tcalc-module:rules $js $rels LNil) (Read ""))
 (= (tcalc-module:rules $js $rels (LCons $x $rest))
-   (let* (($one (tcalc-module:rule $js $rels $x)) ((Rules $text $refused) (tcalc-module:rules $js $rels $rest)))
-     (case $one
-       (((Read $a) (let $t (format-args "{}{}" ($a $text)) (Rules $t $refused)))
-        ((Refused $l $why) (Rules $text (LCons ($l $why) $refused)))))))
+   (case (tcalc-module:rule $js $rels $x)
+     (((Read $one)
+       (case (tcalc-module:rules $js $rels $rest)
+         (((Read $body) (Read (format-args "{}{}" ($one $body))))
+          ($other $other))))
+      ($other $other))))
 
-; The program as a string, or (tcalc:module-refused REASON DETAIL).
+(= (tcalc-module:read $path $theory)
+   (case (gslt:read-module-file by-kind $path $theory LNil)
+     (((gslt:language (language $name $types $terms LNil $rws))
+       (let $rels (tcalc-module:relations $rws LNil)
+         (if (or (tcalc-module:member "demand" $rels) (tcalc-module:member "value" $rels))
+             NoReading
+             (case (tcalc-module:rules (tcalc-module:judgments $rws LNil) $rels $rws)
+               (((Read $body)
+                 (Read (format-args "; module {}, theory {}, read by demand\n(space set)\n(step every)\n{}"
+                                    ($name $theory $body))))
+                ($other $other))))))
+      ((gslt:language $other) NoReading)
+      ((gslt:no-reading $_) NoReading)
+      ($error $error))))
+
 (= (tcalc:module-text $path $theory)
-   (case (gslt:read-module-theory $path $theory)
-       (((gslt:language (language $name $types $terms LNil $rws))
-         (let* (($js (tcalc-module:judgments $rws LNil))
-                ($rels (tcalc-module:relations $rws LNil))
-                ((Rules $body $refused) (tcalc-module:rules $js $rels $rws)))
-           (if (or (tcalc-module:member "demand" $rels) (tcalc-module:member "value" $rels))
-             (tcalc:module-refused "a relation named demand or value would read the reading's own atoms" $rels)
-           (case $refused
-             ((LNil (format-args "; module {}, theory {}, read by demand\n(space set)\n(step every)\n{}" ($name $theory $body)))
-              ($some (tcalc:module-refused "rules the reading does not have" $some)))))))
-        ((gslt:language (language $name $types $terms $eqs $rws)) (tcalc:module-refused "the core has equations" $eqs))
-        ((gslt:refused $why $what) (tcalc:module-refused $why $what)))))
+   (case (tcalc-module:read $path $theory)
+     (((Read $text) $text)
+      (NoReading (cons-atom tcalc:module-text ($path $theory)))
+      ($error $error))))
 
-; The program written to OUT: (tcalc:module-written OUT), or the refusal.
 (= (tcalc:module-write $path $theory $out)
-   (let $text (tcalc:module-text $path $theory)
-     (case $text
-       (((tcalc:module-refused $why $detail) $text)
-        ($s (let $w (fs:write $out $s) (tcalc:module-written $out)))))))
+   (case (tcalc-module:read $path $theory)
+     (((Read $text)
+       (case (fs:write $out $text)
+         ((() (tcalc:module-written $out)) ($error $error))))
+      (NoReading (cons-atom tcalc:module-write ($path $theory $out)))
+      ($error $error))))

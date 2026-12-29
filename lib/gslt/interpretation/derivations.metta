@@ -228,16 +228,18 @@
           ($syntax (gslt:stage-declarations $sourceItems $targetItems $sourceTerms $terms $equations $empty))
           ($map (gslt:literal-images $syntax $sourceItems $targetItems)))
      (case $map
-       (((gslt:bad $reason $origin) (gslt:refused $reason $origin))
+       (((gslt:bad $reason $origin) (gslt:invalid $reason $origin))
         ($actions
-         (case (gslt:transform-theory $source $sourceValue)
+         (case (gslt:compile-declarations $source $sourceValue LNil)
            (((Compiled $rules $frames $before)
-             (case (gslt:transform-theory $target $targetValue)
+             (case (gslt:compile-declarations $target $targetValue LNil)
                (((Compiled $rules2 $frames2 $after)
                  (let $positions (gslt:stage-judgments $actions $source $sourceItems $target $targetItems)
                    (case (gslt:bad-in $positions)
-                     ((none (CompiledRoute (gslt:install-frames (gslt:interp-with-judgments $actions $positions) $source) $before $after))
-                      ((some (gslt:bad $reason $origin)) (gslt:refused $reason $origin))))))
+                     ((none (CompiledRoute (gslt:install-frames (gslt:interp-with-judgments $actions $positions) $source)
+                        (StageActions $before $source $sourceValue "")
+                        (StageActions $after $target $targetValue "")))
+                      ((some (gslt:bad $reason $origin)) (gslt:invalid $reason $origin))))))
                 ($bad $bad))))
             ($bad $bad))))))))
 
@@ -271,7 +273,7 @@
 ; FROM selects the module's entry when empty. TO takes the source value as its argument.
 (= (gslt:compile-transform-route $path $from $to $library)
    (case (gslt:canonical-file $path)
-     ((none (gslt:refused "no module file" $path))
+     ((none (gslt:invalid "no module file" $path))
       ((some $key)
        (case (gslt:module-parser)
          (((gslt:parser $parser)
@@ -282,7 +284,7 @@
                              ($bad $bad))))
                   ($closed (langdef:close-authored-parser $parser)))
              (case $result
-               (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))
+               (((gslt:bad $reason $detail) (gslt:invalid $reason $detail)) ($answer $answer)))))
           ($refused $refused)))))))
 
 (= (gslt:stage-lookup $entries $label)
@@ -1525,7 +1527,14 @@
                            (gslt:stage-each-citation $map (gslt:read-carrier $value) (gslt:tuple-list $uses))))
                 ($unknown (gslt:bad "an unrecognized premise reading" $claim))))))))))))
 
+(= (gslt:action-code $actions)
+   (case $actions (((StageActions $code $_ $_1 $_2) $code) ($text $text))))
+
 (= (gslt:run-stage-goal $program $goal $profile)
+   (case $program
+     (((StageActions $source $lang $page $rows) (stage:observe $source $lang $page $rows $goal $profile))
+      ($text (gslt:run-written-goal $text $goal $profile)))))
+(= (gslt:run-written-goal $program $goal $profile)
    (let* (((Pair $source $options)
            (case $profile
              (((ListedProfile $budget $listing)
@@ -1571,9 +1580,9 @@
        (if (and (or (== $kind parameter) (== $kind lemma))
                 (or (== $status needs-obligations) (or (== $status incomplete) (== $status undecided))))
            (TransportPending scoped-proof-body $name)
-           (gslt:refused $failure $result)))
-      ((Error $operation $why) (gslt:refused $failure (quote (Error $operation $why))))
-      ($other (gslt:refused $failure $other)))))
+           (gslt:invalid $failure $result)))
+      ((Error $operation $why) (gslt:invalid $failure (quote (Error $operation $why))))
+      ($other (gslt:invalid $failure $other)))))
 
 (= (gslt:definition-reading LNil $origin) none)
 (= (gslt:definition-reading (LCons (definition $index $steps $premises $computations) $rest) $origin)
@@ -1647,7 +1656,7 @@
    (case $result
      (((($_ unfinished (work $_2))) (TransportPending $side $claim))
       ((($_3 undecided (work $_4))) (TransportPending $side (undecided $claim)))
-      ((($_5 invalid-witness (work $_6))) (gslt:refused $failure ($claim $result)))
+      ((($_5 invalid-witness (work $_6))) (gslt:invalid $failure ($claim $result)))
       ($other $other))))
 
 (= (gslt:claim-check $side $program $claim $profile $failure)
@@ -1721,7 +1730,7 @@
            ((none (gslt:receive-movement $target $frames $reading $profile
                     "the target does not replay the transported proof"))
             ((some (gslt:bad choice-order $choice)) (TransportPending choice-order $choice))
-            ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
+            ((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))))))
       ($bad $bad))))
 
 (= (gslt:stage-judgment-position (Positions $old $new) $slot)
@@ -1746,3 +1755,32 @@
          (arguments (gslt:stage-judgment-input $map (Positions $old $new) $claim-mode $input)
                     (gslt:stage-written-term $map $result))))
       ($ordinary (gslt:stage-written-term $map $output)))))
+
+; Read a finite presentation before matching its fields. A free
+; variable is never a request to synthesize an interpretation.
+(= (gslt:map-section $tag $section)
+   (if (and (== (get-metatype $section) Expression) (not (== $section ())))
+       (== (car-atom $section) $tag) False))
+
+(= (gslt:max-nat $a $b) (if (> $a $b) $a $b))
+
+(= (gslt:free-index-depth-list LNil $depth) 0)
+(= (gslt:free-index-depth-list (LCons $item $rest) $depth)
+   (gslt:max-nat (gslt:free-index-depth $item $depth)
+     (gslt:free-index-depth-list $rest $depth)))
+
+(= (gslt:free-index-depth $term $depth)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $label $body)) (gslt:free-index-depth $body (+ $depth 1)))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (gslt:free-index-depth-list (gslt:tuple-list $term) $depth)
+           (case (gslt:evidence-index $term)
+             (((some $idx) (if (< $idx $depth) 0 (+ (- $idx $depth) 1)))
+              (none 0))))))))
+
+(= (gslt:path-sorts $type)
+   (case $type (((sorts $a $b) (Pair $a $b)) ($other (Pair $type $type)))))
+
+(= (gslt:probe-path-sort $left $right)
+   (if (gslt:same $left $right) $left (sorts $left $right)))

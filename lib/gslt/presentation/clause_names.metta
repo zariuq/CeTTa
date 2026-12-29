@@ -2,13 +2,19 @@
 ; What the names mean that a clause declares, and what an inference is called that has no name. The heads of clauses are read
 ; in gslt/syntax/clauses.metta.
 
+; All three clause kinds bind the same ordered telescope. Read it
+; after the notation for the clause has been resolved.
+(= (clause:context $declared)
+   (case (gslt:authored-port-telescope $declared)
+     (((Tel $names $types) (Ok (gslt:telescope-context $names $types))) ($bad $bad))))
+
 ; An inference for each head
 (= (clause:inferences $heads $premises $goal)
    (case $heads
      ((LNil LNil)
       ((LCons (clause:head $name2 telescope $declared) $more2)
-       (LCons (case (gslt:authored-port-telescope $declared)
-                (((Tel $names $types) (dinference $name2 (gslt:telescope-context $names $types) $premises $goal)) ($bad $bad)))
+       (LCons (case (clause:context $declared)
+                (((Ok $ctx) (dinference $name2 $ctx $premises $goal)) ($bad $bad)))
               (clause:inferences $more2 $premises $goal)))
       ((LCons (clause:head $name $vars $context) $more)
        (LCons (dinference $name (if (== $vars LNil) $context (scheme $vars $context)) $premises $goal)
@@ -20,7 +26,11 @@
 (= (clause:settled (LCons $clause $clauses))
    (let $rest (clause:settled $clauses)
      (LCons (case $clause
-              ((($kind $name $context $premises $left $right $vars)
+              (((telescoped $op $id $parameters $ps $src $dst)
+                (case (clause:context $parameters)
+                  (((Ok $ctx) (clause:with-declared $op $id $ctx $ps $src $dst none))
+                   ($problem $problem))))
+               (($kind $name $context $premises $left $right $vars)
                 (if (clause:is-marked $premises) (clause:with-declared $kind $name $context (clause:unmarked $premises) $left $right $vars) $clause))
                ($other $other)))
             $rest)))

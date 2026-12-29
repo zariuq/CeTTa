@@ -449,7 +449,7 @@ def refusal_reason(val: str) -> str:
     if val.startswith("(TransportPending "):
         toks = val[1:-1].split()
         return " ".join(toks[:3]) if len(toks) >= 2 else val[:50]
-    if val.startswith("(gslt:refused "):
+    if val.startswith("(gslt:invalid "):
         # Extract quoted reason string
         if '"' in val:
             q1 = val.index('"')
@@ -1827,12 +1827,12 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
         chk(tr_c.startswith("(found ") and f'(rewrite "{r_a}"' in tr_c and f'(rewrite "{r_b}"' not in tr_c, f"tr_comp wrong rule: {tr_c[:140]}")
         chk(got.get("ev_r1", "").startswith("(Ok (event-cone "), f"ev_r1 failed: {got.get('ev_r1', '')[:120]}")
         chk(got.get("ev_r2", "").startswith("(Ok (event-cone "), f"ev_r2 failed: {got.get('ev_r2', '')[:120]}")
-        chk(got.get("ev_wrongslot", "").startswith("(gslt:refused "), f"ev_wrongslot FALSELY ACCEPTED: {got.get('ev_wrongslot', '')[:120]}")
-        chk(got.get("ev_early_diff", "").startswith("(gslt:refused "), f"ev_early_diff FALSELY AGREED: {got.get('ev_early_diff', '')[:120]}")
+        chk(got.get("ev_wrongslot", "").startswith("(gslt:invalid "), f"ev_wrongslot FALSELY ACCEPTED: {got.get('ev_wrongslot', '')[:120]}")
+        chk(got.get("ev_early_diff", "").startswith("(gslt:invalid "), f"ev_early_diff FALSELY AGREED: {got.get('ev_early_diff', '')[:120]}")
         chk(got.get("ev_later_merge", "").startswith("(Ok (event-cone "), f"ev_later_merge failed: {got.get('ev_later_merge', '')[:120]}")
         chk(got.get("id_ok", "").startswith("(Ok (event-cone "), f"id_ok failed: {got.get('id_ok', '')[:120]}")
         for k in ("id_swap_ref", "id_merge_ref", "via_swap_ref"):
-            chk(got.get(k, "").startswith("(gslt:refused "), f"{k} FALSELY ACCEPTED: {got.get(k, '')[:120]}")
+            chk(got.get(k, "").startswith("(gslt:invalid "), f"{k} FALSELY ACCEPTED: {got.get(k, '')[:120]}")
         al, ar = got.get("assoc_l", ""), got.get("assoc_r", "")
         ul, ur = got.get("unit_l", ""), got.get("unit_r", "")
         chk(al.startswith("(Ok (event-cone ") and al == ar, f"associativity mismatch: L={al[:90]} R={ar[:90]}")

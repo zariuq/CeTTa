@@ -1,6 +1,6 @@
-; A derivation article refers to a declaration, its formal parameters
-; and its proof children. Project these from the checked source before
-; execution introduces auxiliary steps or changes the shape of the goal.
+; An article refers to source sites and the telescope of each proof.
+; Read them before execution introduces its auxiliary steps. Only the
+; ordinary scoped compiler emits instructions.
 
 (= (article:parameters LNil) LNil)
 (= (article:parameters (LCons ($name $sort) $rest))
@@ -8,105 +8,110 @@
      (LCons (form (LCons $key (LCons (gslt:type-tree LNil $sort) LNil)))
             (article:parameters $rest))))
 
-(= (article:clauses LNil LNil) LNil)
-(= (article:clauses (LCons (dinference $name $context $_ $_1) $more)
-                    (LCons (GoalClause $name $_2 $head $premises) $rest))
-   (let* (($fields (if (== $context LNil) $premises
-                       (LCons (form (article:parameters $context)) $premises)))
-          ($line (form (LCons (token "infer") (LCons (token $name)
-                    (gslt:append $fields (LCons (token "---") (LCons $head LNil))))))))
-     (LCons $line (article:clauses $more $rest))))
+; A site identifies its complete checked declaration, including premise
+; order. A route additionally compares the actual scoped operands modulo
+; renaming inside the source book. A digest never authorizes transport.
+(= (article:sites LNil LNil) (Sites "" LNil))
+(= (article:sites (LCons (dinference $name $context $_ $_1) $more)
+                  (LCons (GoalClause $name $_2 $head $premises) $rest))
+   (let* (((Sites $tail $keys) (article:sites $more $rest))
+          ((form (LCons (token $judgment) $_3)) $head)
+          ($params (form (article:parameters $context)))
+          ($source (gslt:transform-text (form (LCons $params (LCons $head $premises)))))
+          ($key (sha256 $source))
+          ($line (gslt:format "(rule-site {} {} {} {})\n{}"
+                  $name (gslt:transform-text $params) $judgment (repr $key) $tail)))
+     (Sites $line (LCons $source $keys))))
 
-(= (article:families LNil) LNil)
-(= (article:families (LCons $j $rest))
-   (LCons (gslt:binary-form "family" (token $j) (token $j)) (article:families $rest)))
+(= (article:signature $term-rules $signature $ports)
+   (gslt:format "{}{}\n{}" (signature:terms $term-rules "(native-binder lam)\n")
+     (repr $signature) (signature:ports $ports)))
 
-(= (article:positions $numeric LNil) LNil)
-(= (article:positions $numeric (LCons $i $rest))
-   (LCons (token (gslt:format (if $numeric "{}" "$p{}") $i)) (article:positions $numeric $rest)))
-(= (article:modes $numeric LNil) LNil)
-(= (article:modes $numeric (LCons (JudgmentPorts $j $telescope $in $out $observer) $rest))
-   (let $line
-     (case ($telescope $observer)
-       ((((PortTelescope LNil $types) ordinary)
-         (let* (($i (form (LCons (token "in") (article:positions $numeric $in))))
-                ($o (form (LCons (token "out") (article:positions $numeric $out))))
-                ($order (gslt:select-ports (gslt:append $in $out) $types))
-                ($s (form (LCons (token "sorts") (gslt:transform-sort-list $order)))))
-           (form (LCons (token "mode") (LCons (token $j) (LCons $i (LCons $o (LCons $s LNil))))))))
-        ($other (gslt:bad "an article needs an ordinary judgment signature" $j))))
-     (LCons $line (article:modes $numeric $rest))))
-
-(= (article:signature LNil $text) $text)
-(= (article:signature (LCons (grule $label $sort $fields $law $notation) $more) $text)
-   (let* (($result (gslt:format "(result-sort {} {})\n" (repr $label) (repr $sort)))
-          ($line (str:concat $text $result)))
-     (article:signature $more (gslt:transform-congruence-ports LNil $label 0 $fields $line))))
-
-; The proof cursor uses the declared context and the exact positions of
-; a rewrite when locating its redex again in a supplied witness.
+; Validate the same readings as the executable page without publishing
+; either endpoint or any instructions in a declaration table.
 (= (article:frames LNil $body) $body)
 (= (article:frames (LCons (ContextPort $head $index $domain) $more) $body)
    (let $detail (case $domain ((none "") ((some $ty) (gslt:format " (body {})" (gslt:transform-type $ty)))))
-     (article:frames $more (str:concat $body (gslt:format "(context {} {}{})\n" $head $index $detail)))))
-(= (gslt:instances-text (LCons (Instance $sort $from $to $goals $_) $rest))
-   (gslt:instance-text $sort "~>" $from $to $goals $rest))
+     (article:frames $more (gslt:format "{}(focus-port {} {}{})\n" $body $head $index $detail))))
+
+(= (article:identity $kind $name $rule $readings)
+   (let $key (sha256 (repr $rule))
+     (gslt:format "({} {} {} {})\n" $kind (repr $name) (gslt:length $readings) (repr $key))))
 (= (article:locations $lang LNil $body $count $frames $claims)
-   (Compiled $count $frames (str:concat $body $claims)))
-(= (article:locations $lang (LCons (rewrite $name $types $ps $l $r $binding) $more) $body $count $frames $claims)
-   (let* (($rule (rewrite $name $types $ps $l $r $binding))
+   (Declarations $count $frames (str:concat $body $claims)))
+(= (article:locations $lang (LCons $rule $more) $body $count $frames $claims)
+   (let* (((rewrite $name $_ $_1 $_2 $_3 $_4) $rule)
           ((Readings $positions $instances) (gslt:rewrite-readings $lang $rule))
           ($absent (and (== $instances LNil) (== $positions LNil))))
      (case (gslt:bad-in (if $absent (gslt:missing-formation $rule) $instances))
-       (((some $bad) (gslt:refusal $bad))
+       (((some $bad) (gslt:diagnostic $bad))
         (none
-         (let* (($line (if (== $instances LNil) ""
-                           (gslt:format "(rewrite {}{})\n" (repr $name) (gslt:instances-text $instances))))
+         (let* (($line (if (== $instances LNil) "" (article:identity "step-site" $name $rule $instances)))
                 ($here (str:concat (article:frames $positions $body) $line)))
            (article:locations $lang $more $here (+ $count (if (== $instances LNil) 0 1))
                                (+ $frames (gslt:length $positions)) $claims)))))))
 
-(= (article:declarations (language $name $types $terms $equations $rules) $claims $count)
-   (let* (($lang (gslt:open-prepared-language (language $name $types $terms $equations $rules)))
-          ($body (article:signature $terms "(step one)\n(native-binder lam)\n")))
-     (gslt:finish-prepared-language $lang
-       (collapse
-         (case (gslt:transform-equation-schemas $lang LNil $equations $body)
-           (((Equations $prefix) (article:locations $lang $rules $prefix $count 0 $claims))
-            ($bad $bad)))))))
-
-(= (article:read $lang (gvalue $items $_ $_1 $_2 $_3) $observations)
-   (case (gslt:check-declarations $lang $items $observations)
-     (((CheckedJudgments $reading LNil $ports $goals LNil $rows $signature $families $numeric)
-       (let* (($modes (article:modes $numeric $ports))
-              ($clauses (article:clauses (gslt:declaration-bodies $rows) $goals))
-              ($claims (gslt:append $modes (gslt:append (article:families $families) $clauses))))
-         (case (gslt:bad-in $claims)
-           (((some $bad) (gslt:refusal $bad))
-            (none (article:declarations $reading
-                    (gslt:format "{}\n{}" (repr $signature) (gslt:inference-text $claims))
-                    (gslt:length $clauses)))))))
-      ((CheckedJudgments $_4 $formations $_5 $_6 $laws $_7 $_8 $_9 $_10)
-       (gslt:refused "the proof reader needs indexed conversion declarations" ($formations $laws)))
+(= (article:laws $lang LNil $rules $text $count $claims)
+   (article:locations $lang $rules $text $count 0 $claims))
+(= (article:laws $lang (LCons $rule $more) $rules $text $count $claims)
+   (case (gslt:law-readings $lang LNil $rule)
+     (((Alternatives $ordinary LNil)
+       (let* (((equation $name $_ $_1 $_2 $_3 $_4) $rule)
+              ($site (article:identity "law-site" $name $rule $ordinary)))
+         (article:laws $lang $more $rules (str:concat $text $site) $count $claims)))
       ($failure $failure))))
 
-(= (article:theory $lang $named) (article:read $lang $named LNil))
+(= (article:declarations (language $name $types $terms $equations $rules) $signature $ports $count $claims)
+   (let* (($lang (gslt:open-prepared-language (language $name $types $terms $equations $rules)))
+          ($body (article:signature $terms $signature $ports)))
+     (gslt:finish-prepared-language $lang
+       (collapse (article:laws $lang $equations $rules $body $count $claims)))))
+
+(= (article:table $lang (gvalue $items $_ $_1 $_2 $_3) $route)
+   (case (gslt:check-declarations $lang $items LNil)
+     (((CheckedJudgments $reading LNil $ports $goals LNil $rows $signature $_4 $_5)
+       (let* (((Sites $sites $keys) (article:sites (gslt:declaration-bodies $rows) $goals))
+              ($table (article:declarations $reading $signature $ports (gslt:length $rows) $sites)))
+         (if $route (RouteTable $table (gslt:list-to-tuple $keys)) $table)))
+      ((CheckedJudgments $_6 $formations $_7 $_8 $laws $_9 $_10 $_11 $_12)
+       (gslt:no-reading ($formations $laws)))
+      ($failure $failure))))
+
 (= (article:page $name $value)
    (case (gslt:transform-presentation $name $value ())
-     (((Presentation $lang $named) (article:theory $lang $named)) ($bad $bad))))
+     (((Presentation $lang $named) (article:table $lang $named False)) ($bad $bad))))
 
-(= (article:checker $name $value)
+; A layout tells the reader which parameters and child witnesses occur
+; in the proof constructor. The receiving Transform checks all premises.
+(= (article:layouts LNil LNil) LNil)
+(= (article:layouts (LCons (dinference $name $context $_ $_1) $more)
+                    (LCons (GoalClause $name $_2 (form (LCons $head (LCons $proof $_3))) $_4) $rest))
+   (let $row (form (LCons (token "proof-fields") (LCons (token $name)
+                   (LCons (form (article:parameters $context)) (LCons $head (LCons $proof LNil))))))
+     (LCons $row (article:layouts $more $rest))))
+
+(= (article:interface $lang $items)
+   (let $observations (gslt:proof-inputs check-proof (gslt:items-of-kind judgment $items))
+     (case (gslt:check-declarations $lang $items $observations)
+       (((CheckedJudgments $reading LNil $ports $goals LNil $rows $signature $_ $_1)
+         (let* (($prefix (article:signature (gslt:language-terms $lang) $signature $ports))
+                ($fields (article:layouts (gslt:declaration-bodies $rows) $goals)))
+           (Declarations 0 0 (str:concat $prefix (gslt:inference-text $fields)))))
+        ((CheckedJudgments $_2 $formations $_3 $_4 $laws $_5 $_6 $_7 $_8)
+         (gslt:no-reading ($formations $laws)))
+        ($bad $bad)))))
+
+(= (article:proof-interface $name $value)
    (case (scheme:elaborate $value)
      (((Ok $plain $_)
        (case (gslt:with-proofs $plain)
          (((Ok $page)
            (case (gslt:transform-presentation $name $page ())
-             (((Presentation $lang (gvalue $items $exports $origins $collections $bare))
-               (article:read $lang (gvalue $items $exports $origins $collections $bare)
-                 (gslt:proof-inputs (gslt:judgment-names (gslt:items-of-kind judgment $items)))))
+             (((Presentation $lang (gvalue $items $_1 $_2 $_3 $_4))
+               (article:interface $lang $items))
               ($bad $bad))))
-          ($bad (gslt:refusal $bad)))))
-      ($bad (gslt:refusal $bad)))))
+          ($bad (gslt:diagnostic $bad)))))
+      ($bad (gslt:diagnostic $bad)))))
 
 (= (article:load $project $path $entry $library)
    (case (gslt:read-theory-in $path $entry $library)

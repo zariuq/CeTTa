@@ -15,14 +15,14 @@
        (if (event:step $claim)
            (case (gslt:claim-check event $program $claim $profile "the event does not replay at its stage")
              (((Ok) (Ok (proof-graph (citations) $claim))) ($bad $bad)))
-           (gslt:refused "a proof occurrence needs a single step" $claim)))
+           (gslt:invalid "a proof occurrence needs a single step" $claim)))
       (none (event:read-plain $program $claim $profile)))))
 
 (= (event:read-plain $program $claim $profile)
    (case (gslt:run-stage-goal $program (read-proof $claim (citations)) $profile)
      ((((proof-reading (proof-graph $citations $root)) (proof checked (work $_)))
        (if (event:step $root) (Ok (proof-graph $citations $root))
-           (gslt:refused "a proof occurrence needs a single step" $root)))
+           (gslt:invalid "a proof occurrence needs a single step" $root)))
       ($other (gslt:replay-failure event $claim "the event does not replay at its stage" $other)))))
 
 (= (event:rows $program LNil $profile) (Ok LNil))
@@ -45,8 +45,8 @@
                  (((Ok $rows) (event:tables $rest $library $profile (LCons ($stage (Table $program $rows)) $seen)))
                   ($bad $bad))))
               ($bad $bad))))
-          ($duplicate (gslt:refused "repeated event table" $stage)))))
-      ($bad (gslt:refused "expected a stage and its proofs" $table)))))
+          ($duplicate (gslt:invalid "repeated event table" $stage)))))
+      ($bad (gslt:invalid "expected a stage and its proofs" $table)))))
 
 (= (event:proof identity $row $program $profile) (Ok $row))
 (= (event:proof (Action $map $before $after) (Row $claim $_) $program $profile)
@@ -60,7 +60,7 @@
 (= (event:proof (Route $start $tip $hops $library) (Row $claim $_) $program $profile)
    (case (ind:carry path $start $hops $claim $library $profile)
      (((Arrived $tip $path) (event:target $program $path $profile))
-      ((Arrived $other $_2) (gslt:refused "the event missed its destination" $other))
+      ((Arrived $other $_2) (gslt:invalid "the event missed its destination" $other))
       ($bad $bad))))
 
 (= (event:target $program $path $profile)
@@ -81,9 +81,9 @@
          (((Ok (Row $_2 $image))
            (if (gslt:alpha-eq $image $expected)
                (event:check $action $rows $program $target $indices $profile)
-               (gslt:refused "the receiving position has a different proof" $i)))
+               (gslt:invalid "the receiving position has a different proof" $i)))
           ($bad $bad))))
-      (none (gslt:refused "no such receiving position" $i)))))
+      (none (gslt:invalid "no such receiving position" $i)))))
 
 (= (event:action $from $to $map $library $profile)
    (if (ind:identity-map $from $to $map) identity
@@ -95,8 +95,8 @@
        (if (and (ind:naturals $indices) (== (gslt:length $rows) (gslt:length $indices)))
            (case (event:check $action $rows $program $target $indices $profile)
              (((Ok) (Ok (Arrow $from $to $indices))) ($bad $bad)))
-           (gslt:refused "expected one position per event" $from)))
-      ($bad (gslt:refused "an event table is missing" ($from $to))))))
+           (gslt:invalid "expected one position per event" $from)))
+      ($bad (gslt:invalid "an event table is missing" ($from $to))))))
 
 (= (event:generator $tables $from $hop $indices $library $profile)
    (case (gslt:route-arrow $from $hop $library)
@@ -115,8 +115,8 @@
                  (((Ok $f) (event:actions $tables $listing $rest $library $profile (LCons ($i $f) $seen)))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "expected a distinct generator index" $i)))
-      ($bad (gslt:refused "expected a generator and its action" $action)))))
+           (gslt:invalid "expected a distinct generator index" $i)))
+      ($bad (gslt:invalid "expected a generator and its action" $action)))))
 
 ; Every vector is total into the receiving table. Composition is
 ; lookup at each position, retaining duplicates and the original order.
@@ -130,13 +130,13 @@
    (case (gslt:lookup-type $actions $index)
      (((some (Arrow $stage $next $images))
        (event:follow $actions $next $word (event:compose $slots $images)))
-      ($bad (gslt:refused "missing or misplaced proof action" ($stage $index))))))
+      ($bad (gslt:invalid "missing or misplaced proof action" ($stage $index))))))
 
 (= (event:word $tables $actions $stage $word)
    (case (gslt:lookup-type $tables $stage)
      (((some (Table $_ $rows))
        (event:follow $actions $stage $word (gslt:range-from 0 (gslt:length $rows))))
-      (none (gslt:refused "missing source event table" $stage)))))
+      (none (gslt:invalid "missing source event table" $stage)))))
 
 ; Two selected legs must agree after each generating arrow. This
 ; includes arrows which identify two previously distinct occurrences.
@@ -146,7 +146,7 @@
      (((Ok $tip $slots)
        (case (event:legs $tables $actions $rest $words $tip)
          (((Ok $tail) (Ok (LCons ($stage $slots) $tail))) ($bad $bad))))
-      ((Ok $other $_) (gslt:refused "the event route misses the common stage" $other))
+      ((Ok $other $_) (gslt:invalid "the event route misses the common stage" $other))
       ($bad $bad))))
 
 (= (event:squares $actions $legs LNil) (Ok))
@@ -157,9 +157,9 @@
          (((Pair (some $direct) (some $after))
            (if (gslt:same $direct (event:compose $slots $after))
                (event:squares $actions $legs $rest)
-               (gslt:refused "a generator changes the receiving occurrence" $i)))
-          ($bad (gslt:refused "the proof action needs both legs" $i)))))
-      (none (gslt:refused "missing generator action" $i)))))
+               (gslt:invalid "a generator changes the receiving occurrence" $i)))
+          ($bad (gslt:invalid "the proof action needs both legs" $i)))))
+      (none (gslt:invalid "missing generator action" $i)))))
 
 ; A path equation holds at its declared codomain. A later merger
 ; cannot repair an earlier invalid law.
@@ -169,9 +169,9 @@
      (((Ok $b $positions)
        (case (event:word $tables $actions $a (gslt:receipt-fields word $right))
          (((Ok $b $positions) (event:laws $tables $actions $rest))
-          ((Ok $_ $_2) (gslt:refused "a path equation changes a proof occurrence" ($left $right)))
+          ((Ok $_ $_2) (gslt:invalid "a path equation changes a proof occurrence" ($left $right)))
           ($bad $bad))))
-      ((Ok $other $_3) (gslt:refused "the equation reaches a different stage" $other))
+      ((Ok $other $_3) (gslt:invalid "the equation reaches a different stage" $other))
       ($bad $bad))))
 
 ; A listing supplies only those equations cited in the index proof.
@@ -187,7 +187,7 @@
      ((((some (parallel $a $b $p $q)))
        (case (event:declared $supply $rest)
          (((Ok $tail) (Ok (LCons (parallel $a $b $p $q) $tail))) ($bad $bad))))
-      ($bad (gslt:refused "expected a unique path equation" $i)))))
+      ($bad (gslt:invalid "expected a unique path equation" $i)))))
 
 (= (event:presentation $scope $certificate)
    (case (Pair $scope $certificate)
@@ -215,7 +215,7 @@
      ((LNil
        (case (event:word $tables LNil $from LNil)
          (((Ok $to $indices) (Ok (Arrow $from $to $indices)))
-          ((Ok $_ $_2) (gslt:refused "the empty route must preserve proof positions" $from))
+          ((Ok $_ $_2) (gslt:invalid "the empty route must preserve proof positions" $from))
           ($bad $bad))))
       ($_3 (case (ind:proof-route $from $hops $library)
             (((Ok $start $rest)
@@ -234,14 +234,14 @@
              (case (event:images $tables $routes $tip $rest $more $library $profile)
                (((Ok $tail) (Ok (LCons ($stage $indices) $tail))) ($bad $bad))))
             ($bad $bad)))))
-      ($bad (gslt:refused "expected the next image leg" $stage)))))
+      ($bad (gslt:invalid "expected the next image leg" $stage)))))
 
 (= (event:arrivals cone $tables $actions $objects $tip $routes)
    (event:legs $tables $actions $objects (gslt:receipt-fields routes $routes) $tip))
 (= (event:arrivals (Images $via $images $library $profile) $tables $actions $objects $tip $_)
    (if (== (gslt:length $images) (gslt:length $objects))
        (event:images $tables $via $tip $objects $images $library $profile)
-       (gslt:refused "each source vertex needs a leg of proof positions" $objects)))
+       (gslt:invalid "each source vertex needs a leg of proof positions" $objects)))
 
 (= (event:cone $how $tables $actions $scope $objects $edges $tip $certificate)
    (case (event:presentation $scope $certificate)
@@ -254,7 +254,7 @@
                  (((Ok)
                    (case (gslt:lookup-type $tables $tip)
                      (((some (Table $_ $rows)) (CheckedEvents $base $tip $legs $rows))
-                      (none (gslt:refused "missing receiving table" $tip)))))
+                      (none (gslt:invalid "missing receiving table" $tip)))))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
@@ -282,8 +282,8 @@
          (((Cocone $_5 $tip $objects $edges $via)
            (if (gslt:same $objects (gslt:receipt-fields stages $stages))
                (Ok (Images $via $legs $library $profile) $tip $objects)
-               (gslt:refused "the source vertices changed while reading a map" $stages)))
-          ((Cocone $_6 $_7 $_8 $_9 $_10) (gslt:refused "the source generators changed while reading a map" $edges))
+               (gslt:invalid "the source vertices changed while reading a map" $stages)))
+          ((Cocone $_6 $_7 $_8 $_9 $_10) (gslt:invalid "the source generators changed while reading a map" $edges))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -305,7 +305,7 @@
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
-      ($bad (gslt:refused "expected the next image leg" $stage)))))
+      ($bad (gslt:invalid "expected the next image leg" $stage)))))
 
 ; All vectors were checked on the same tables. The middle object is
 ; the one selected by the first leg, even when its cone maps it on.
@@ -317,7 +317,7 @@
          (((Ok $tail)
            (Ok (LCons ($x (Arrow $x $z (event:compose $first $second))) $tail)))
           ($bad $bad))))
-      (none (gslt:refused "missing proof positions at the intermediate stage" $y)))))
+      (none (gslt:invalid "missing proof positions at the intermediate stage" $y)))))
 
 (= (event:continuations $tip LNil) LNil)
 (= (event:continuations $tip (LCons ($stage $slots) $rest))
@@ -356,10 +356,10 @@
                          (event:finish $map $tables $as $chosen $next
                            (event:continuations $tip $legsAtTip) $library $profile))
                         ($bad $bad)))
-                     (gslt:refused "each source vertex needs a leg of proof positions" $objects)))
+                     (gslt:invalid "each source vertex needs a leg of proof positions" $objects)))
                 ($bad $bad)))))
           ($bad $bad))))
-      ($bad (gslt:refused "expected representative legs and receiving actions" $bad)))))
+      ($bad (gslt:invalid "expected representative legs and receiving actions" $bad)))))
 
 ; Verify each factor before composing. A later merger cannot justify
 ; an earlier broken square. The same intermediate actions serve both.
@@ -385,7 +385,7 @@
            (Selected (event:units $legs) $as (event:continuations $tip $legs)
              (CheckedEvents $base $tip $legs $rows)))
           ($bad $bad))))
-      ($bad (gslt:refused "the proof positions must follow the given map" $plan)))))
+      ($bad (gslt:invalid "the proof positions must follow the given map" $plan)))))
 
 ; Read both families against one source and the same receiving diagram.
 ; The two target action lists are indexed by generator, so their order
@@ -397,9 +397,9 @@
          (((Selected $_3 $v $_4 (CheckedEvents $base $tip $ys $_5))
            (if (and (gslt:all-member $u $v) (gslt:all-member $v $u))
                (if (gslt:same $xs $ys) (CheckedEvents $base $tip $xs $rows)
-                   (gslt:refused "the maps choose different proof positions at this stage" $tip))
-               (gslt:refused "the receiving generator actions differ" $tip)))
-          ((Selected $_6 $_7 $_8 $_9) (gslt:refused "the receiving stages differ" $tip))
+                   (gslt:invalid "the maps choose different proof positions at this stage" $tip))
+               (gslt:invalid "the receiving generator actions differ" $tip)))
+          ((Selected $_6 $_7 $_8 $_9) (gslt:invalid "the receiving stages differ" $tip))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -414,7 +414,7 @@
 
 (= (event:read-input $how $diagram $tables $actions $library $work)
    (if (not (gslt:closed-data ($tables $actions)))
-       (gslt:refused "proof tables and positions must be ground" evidence)
+       (gslt:invalid "proof tables and positions must be ground" evidence)
        (case (Pair (ind:fields tables $tables) (ind:fields actions $actions))
          (((Pair (Ok $ts) (Ok $as))
            (case (gslt:stage-work $work)
@@ -424,7 +424,7 @@
                    (((Ok $data) (event:check-input $how $diagram $data $as $library $profile))
                     ($bad $bad)))))
               ($bad $bad))))
-          ($bad (gslt:refused "expected proof tables and generator actions" $bad))))))
+          ($bad (gslt:invalid "expected proof tables and generator actions" $bad))))))
 
 (= (gslt:check-transform-event-cone $diagram $tables $actions $library $work)
    (event:answer (event:read-input cone (gslt:given-data $diagram) (gslt:given-data $tables)
@@ -456,12 +456,12 @@
                  (((CheckedEvents $base $tip $actual $rows)
                    (if (gslt:same (gslt:list-to-tuple $images) (event:result $actual))
                        (CheckedEvents $base $tip $actual $rows)
-                       (gslt:refused "the identity must follow the cone on proof positions" $legs)))
+                       (gslt:invalid "the identity must follow the cone on proof positions" $legs)))
                   ($bad $bad)))
                (event:read-input (Along $map $images) (event:domain (ind:domain $map))
                  $tables $actions $library $work)))
           ($_ (event:read-input (Plan $map $legs) $map $tables $actions $library $work))))
-       (gslt:refused "expected one representative and its proof positions" $map)))
+       (gslt:invalid "expected one representative and its proof positions" $map)))
 
 ; A finite positive observation keeps the actual cone. Meeting at
 ; equal typed endpoints is weaker than choosing the same proof.
@@ -477,7 +477,7 @@
                  (and (gslt:same (ind:presentation (ind:domain $f)) (ind:presentation (ind:domain $g)))
                       (gslt:same (ind:codomain $f) (ind:codomain $g)))))
        (event:read-input (Compare $f $g $left $right) (ind:domain $f) $tables $actions $library $work)
-       (gslt:refused "proof maps must use the same source and receiving cone" ($f $g))))
+       (gslt:invalid "proof maps must use the same source and receiving cone" ($f $g))))
 
 (= (gslt:compare-transform-event-maps $f $g $tables $actions $left $right $library $work)
    (event:answer (event:agreement (gslt:given-data $f) (gslt:given-data $g) (gslt:given-data $tables)
@@ -487,10 +487,10 @@
    (case (Pair $tests $probe)
      (((Pair same-positions (compare-events $f $g $tables $actions $left $right))
        (event:agreement $f $g $tables $actions $left $right $library $work))
-      ((Pair same-positions $_) (gslt:refused "expected a comparison of proof maps" $probe))
+      ((Pair same-positions $_) (gslt:invalid "expected a comparison of proof maps" $probe))
       ((Pair $_2 (events $diagram $tables $actions)) (event:read-input cone $diagram $tables $actions $library $work))
       ((Pair $_3 (events $map $tables $actions $legs)) (event:read-map $map $tables $actions $legs $library $work))
-      ($bad (gslt:refused "expected an event presentation" $bad)))))
+      ($bad (gslt:invalid "expected an event presentation" $bad)))))
 
 (= (gslt:check-transform-event-map $map $tables $actions $legs $library $work)
    (event:answer (event:read-map (gslt:given-data $map) (gslt:given-data $tables)
@@ -556,7 +556,7 @@
 (= (gslt:search-transform-events $listing $questions $library $rounds)
    (if (and (gslt:closed-data $questions) (event:nonempty $questions))
        (gslt:stage-search $listing (event-tests $questions) $library $rounds)
-       (gslt:refused "expected at least one ground event comparison" $questions)))
+       (gslt:invalid "expected at least one ground event comparison" $questions)))
 
 (: gslt:check-transform-events (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-events $listing $questions $receipt $library $work)
@@ -572,13 +572,13 @@
                      (case (gslt:try-probe (event-tests $tests) $probe $library
                              (gslt:stage-allowance $budget $reading))
                        (((Hit $_3 $claim) (Ok $claim))
-                        ((Hit $_4 $other) (gslt:refused "the event positions changed" $other))
-                        (none (gslt:refused "the supplied events do not coincide here" $i))
+                        ((Hit $_4 $other) (gslt:invalid "the event positions changed" $other))
+                        (none (gslt:invalid "the supplied events do not coincide here" $i))
                         ($bad $bad)))))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "the event comparisons differ" $questions)))
-      (($asked $bad) (gslt:refused "expected a receipt for event comparisons" $bad))
+           (gslt:invalid "the event comparisons differ" $questions)))
+      (($asked $bad) (gslt:invalid "expected a receipt for event comparisons" $bad))
       ($bad $bad))))
 
 ; Each column pairs a pattern position (its index) with a subject
@@ -592,7 +592,7 @@
        (case (event:columns $slots)
          (((Ok $more) (Ok (LCons ($j (LCons $first $rest)) $more)))
           ($bad $bad))))
-      ($_ (gslt:refused "a match needs nonempty slots" $slot)))))
+      ($_ (gslt:invalid "a match needs nonempty slots" $slot)))))
 
 (= (event:permutation $slots)
    (case (event:columns $slots)
@@ -600,7 +600,7 @@
        (let $order (gslt:match-targets $columns)
          (if (and (ind:naturals $order) (gslt:permutation (gslt:range-from 0 (gslt:length $order)) $order))
              (Ok $columns)
-             (gslt:refused "the match does not permute the subject" $order))))
+             (gslt:invalid "the match does not permute the subject" $order))))
       ($bad $bad))))
 
 ; Check even the entries that the first hop erases.
@@ -613,7 +613,7 @@
            (case (event:read-match $program $rest $profile)
              (((Ok $tail) (Ok (LCons ($j (Row $claim $graph)) $tail))) ($bad $bad))))
           ($bad $bad))))
-      ($_ (gslt:refused "a source slot needs exactly one proof" $j)))))
+      ($_ (gslt:invalid "a source slot needs exactly one proof" $j)))))
 
 (= (event:at-pair $rows $pair)
    (case $pair
@@ -621,9 +621,9 @@
        (if (and (gslt:stage-search-natural $i) (gslt:stage-search-natural $j))
            (case (gslt:nth $rows $i)
              (((some ($j $row)) (Ok $row))
-              ($_ (gslt:refused "the source pair is absent" $pair))))
-           (gslt:refused "expected two source positions" $pair)))
-      ($_2 (gslt:refused "expected two source positions" $pair)))))
+              ($_ (gslt:invalid "the source pair is absent" $pair))))
+           (gslt:invalid "expected two source positions" $pair)))
+      ($_2 (gslt:invalid "expected two source positions" $pair)))))
 
 ; Compare the replayed graphs, including every child proof. Keep the
 ; submitted claim with its graph for replay at the next hop.
@@ -638,7 +638,7 @@
               ((some (Row $_ $expected))
                (if (gslt:alpha-eq $image $expected)
                    (event:fibre $action $program $rows $rest $profile $chosen)
-                   (gslt:refused "the selected proof images disagree at a shared slot" $pair))))))
+                   (gslt:invalid "the selected proof images disagree at a shared slot" $pair))))))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -687,9 +687,9 @@
        (case (ind:operator $syntax $op $profile)
          (((Ok (template $n $body))
            (let $uses (event:origins $n 0 $body)
-             (if (ind:naturals $uses) (Ok $uses) (gslt:refused "escaped template parameter" $name))))
+             (if (ind:naturals $uses) (Ok $uses) (gslt:invalid "escaped template parameter" $name))))
           ($bad $bad))))
-      (LNil (gslt:refused "expected a declared operator at this arity" ($name $n)))
+      (LNil (gslt:invalid "expected a declared operator at this arity" ($name $n)))
       ($_ (TransportPending operator-reading $name)))))
 
 ; Choose a receiving subject occurrence in the required fibre, then
@@ -718,7 +718,7 @@
        (((Pair (Ok $p) (Ok $q))
          (let $plans (collapse (event:assign $rows $p (event:number $q 0) LNil))
            (if (== $plans ())
-               (gslt:refused "no permutation preserves the parameter origins" ($left $right))
+               (gslt:invalid "no permutation preserves the parameter origins" ($left $right))
                (let $plan (superpose $plans) (Ok $plan)))))
         ((Pair (Ok $_3) $bad) $bad)
         ((Pair $bad $_4) $bad)))))
@@ -733,7 +733,7 @@
              (case (event:permutation $slots)
                (((Ok $columns) (event:match-hop $from $rows $hop (Columns $columns) $rest $lib $profile))
                 ($bad $bad))))
-            ($_2 (gslt:refused "expected a placement along a stage map" $next))))))))
+            ($_2 (gslt:invalid "expected a placement along a stage map" $next))))))))
 
 ; A hop can discard every row. It still owes the map of declarations
 ; and the image of the supplied relation environment.
@@ -774,5 +774,5 @@
            (case (gslt:stage-work $work)
              (((Ok $n $policy) (event:match-source $from $slots $hops $library (gslt:stage-profile $n $policy)))
               ($bad $bad))))
-          ($_ (gslt:refused "expected an initial match and a route of placements" $source))))
-       (gslt:refused "a match and its placements must be ground" evidence)))
+          ($_ (gslt:invalid "expected an initial match and a route of placements" $source))))
+       (gslt:invalid "a match and its placements must be ground" evidence)))

@@ -48,7 +48,7 @@ def main():
 ''')
     imported, compiled, duplicate = run(binary, driver).splitlines()
     assert imported == "true" and compiled == '(compiled "" 3 0)', compiled
-    assert duplicate.startswith('(gslt:refused "a join of declarations that collide" (collision (lbl rewrite "Pick@'), duplicate
+    assert duplicate.startswith('(gslt:invalid "a join of declarations that collide" (collision (lbl rewrite "Pick@'), duplicate
     declarations = program.read_text()
     assert declarations.count('(rewrite "@Shared" ') == 1
     names = re.findall(r'^\(rewrite "(@@Pick@\d+:rewrite)"', declarations, re.M)

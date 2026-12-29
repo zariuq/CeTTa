@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "a rest of a right side that cannot be spliced" (refusal restOfResult "Lose"))
+(tcalc:gslt-invalid "a rest of a right side that cannot be spliced" (reading restOfResult "Lose"))

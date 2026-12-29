@@ -14,6 +14,7 @@ static MgRunStatus item_status(const MgElab *e, int answer) {
     case -1: return MG_RUN_FAILURE;
     case -2: return MG_RUN_EXCEPTION;
     case -3: return MG_RUN_REFUSED;
+    case MG_ELAB_PENDING: return MG_RUN_PENDING;
     default: return mg_elab_interrupted(e) ? MG_RUN_INTERRUPTED : MG_RUN_RESOURCE;
     }
 }

@@ -205,6 +205,7 @@
 (= (gslt:share-computation $claim)
    (case $claim
      (((scope $sorts $body) (scope $sorts (gslt:share-computation $body)))
+      ((prove $_ $_1 $_2 $_3 (recorded $_4)) $claim)
       ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:share-witness $op $witness)))
       ($other
        (case (gslt:binder-form $claim)

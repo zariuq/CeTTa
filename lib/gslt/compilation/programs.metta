@@ -1,30 +1,34 @@
 ; ---- the compiled program ----
-; a refusal by its class (DemandRules.Refusal), with the reason and the name of the declaration
-(= (gslt:refusal-reason formation) "no collection formation for the declaration")
-(= (gslt:refusal-reason literalAmbiguity) "ambiguous collection literal")
-(= (gslt:refusal-reason premises) "premises of a shape the clauses do not read")
-(= (gslt:refusal-reason binderNames) "a right side with binder names")
-(= (gslt:refusal-reason restOfResult) "a rest of a right side that cannot be spliced")
-(= (gslt:refusal-reason contextualMatch) "a left-side variable needs contextual matching across binder depths")
-(= (gslt:refusal-reason declaredBinding) "a binding declaration the clauses do not read")
-(= (gslt:refusal-reason equationSort) "an equation neither of whose sides determines its sort")
-(= (gslt:refusal-reason equationUntyped) "an equation typed at no sort its sides determine")
-(= (gslt:refusal-reason equationUnbound) "an equation each typed orientation of which leaves a variable unbound")
-(= (gslt:refusal-reason unoriented) "a search by representatives with an equation no decreasing measure orients")
-(= (gslt:refusal-reason unjoinable) "a search by representatives with a critical pair of the oriented equations they do not join")
-(= (gslt:refusal-reason uncovered) "a search by representatives where a rule's step from an overlap reaches a class no step of its representative reaches")
-(= (gslt:refusal-reason unchecked) "a search by representatives whose checks did not run to an end")
-(= (gslt:refusal $class $name) (tcalc:gslt-refused (gslt:refusal-reason $class) (refusal $class $name)))
-; (tcalc:gslt-clauses CLAUSES) or (tcalc:gslt-refused CLASS DETAIL); each operation below takes the
+; Demand clauses have their own domain. Keep a request outside that domain
+; unevaluated. Only a source error or a failed strategy precondition has a diagnostic.
+(= (gslt:reading-reason formation) "no collection formation for the declaration")
+(= (gslt:reading-reason literalAmbiguity) "ambiguous collection literal")
+(= (gslt:reading-reason restOfResult) "a rest of a right side that cannot be spliced")
+(= (gslt:reading-reason declaredBinding) "a binding declaration the clauses do not read")
+(= (gslt:reading-reason equationUntyped) "an equation typed at no sort its sides determine")
+(= (gslt:reading-reason unoriented) "a search by representatives with an equation no decreasing measure orients")
+(= (gslt:reading-reason unjoinable) "a search by representatives with a critical pair of the oriented equations they do not join")
+(= (gslt:reading-reason uncovered) "a search by representatives where a rule's step from an overlap reaches a class no step of its representative reaches")
+(= (gslt:reading-diagnostic $class $name)
+   (if (gslt:member $class (LCons premises (LCons scopedPremises (LCons contextualMatch
+         (LCons binderNames (LCons equationUnbound (LCons equationSort (LCons unchecked LNil))))))))
+       (gslt:no-reading (reading $class $name))
+       (tcalc:gslt-invalid (gslt:reading-reason $class) (reading $class $name))))
+; (tcalc:gslt-clauses CLAUSES) or (tcalc:gslt-invalid CLASS DETAIL); each operation below takes the
 ; default policies, and its -with form a list of policies first, (typing T) and (search S)
-(= (tcalc:gslt-clauses $path $theory $supply) (tcalc:gslt-clauses-with LNil $path $theory $supply))
+(= (tcalc:gslt-clauses $path $theory $supply)
+   (gslt:reply-or-hold (gslt:demand-clauses LNil $path $theory $supply) tcalc:gslt-clauses
+     ($path $theory $supply)))
 (= (tcalc:gslt-clauses-with $policies $path $theory $supply)
+   (gslt:reply-or-hold (gslt:demand-clauses $policies $path $theory $supply) tcalc:gslt-clauses-with
+     ($policies $path $theory $supply)))
+(= (gslt:demand-clauses $policies $path $theory $supply)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (case (gslt:compile-language (gslt:resolve-policies $policies $lang) $lang $supply)
          (((Ok $clauses) (tcalc:gslt-clauses $clauses))
-          ((Refusal $class $name) (gslt:refusal $class $name)))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+          ((NoProjection $class $name) (gslt:reading-diagnostic $class $name)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
 ; the program text: the demand rules of the clauses and the rules of RUN (run, reach or none)
 ; a program that stops halts at the atom (found)
 (= (gslt:program-text $policies $clauses $run) (gslt:program-text-in $policies exhaustive $clauses $run))
@@ -41,21 +45,32 @@
               ($lines (gslt:rules-text-onto $all LNil)))
          (gslt:formatted "{}(space set)\n(step {})\n{}{}\n"
            ((gslt:policies-line $policies) (if (== $run run) one every) (gslt:halt-line $mode) (gslt:join-lines (gslt:reverse $lines))))))
-      ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key)))))
-(= (tcalc:gslt-text $path $theory $supply $run) (tcalc:gslt-text-with LNil $path $theory $supply $run))
+      ((Unmoded $key) (gslt:no-reading (mode $key))))))
+(= (tcalc:gslt-text $path $theory $supply $run)
+   (gslt:reply-or-hold (gslt:demand-text LNil $path $theory $supply $run) tcalc:gslt-text
+     ($path $theory $supply $run)))
 (= (tcalc:gslt-text-with $policies $path $theory $supply $run)
+   (gslt:reply-or-hold (gslt:demand-text $policies $path $theory $supply $run) tcalc:gslt-text-with
+     ($policies $path $theory $supply $run)))
+(= (gslt:demand-text $policies $path $theory $supply $run)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (let $resolved (gslt:resolve-policies $policies $lang)
          (case (gslt:compile-language $resolved $lang $supply)
            (((Ok $clauses) (gslt:program-text $resolved $clauses $run))
-            ((Refusal $class $name) (gslt:refusal $class $name))))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
-(= (tcalc:gslt-write $path $theory $supply $run $out) (tcalc:gslt-write-with LNil $path $theory $supply $run $out))
+            ((NoProjection $class $name) (gslt:reading-diagnostic $class $name))))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
+(= (tcalc:gslt-write $path $theory $supply $run $out)
+   (gslt:reply-or-hold (gslt:demand-write LNil $path $theory $supply $run $out) tcalc:gslt-write
+     ($path $theory $supply $run $out)))
 (= (tcalc:gslt-write-with $policies $path $theory $supply $run $out)
-   (let $text (tcalc:gslt-text-with $policies $path $theory $supply $run)
+   (gslt:reply-or-hold (gslt:demand-write $policies $path $theory $supply $run $out) tcalc:gslt-write-with
+     ($policies $path $theory $supply $run $out)))
+(= (gslt:demand-write $policies $path $theory $supply $run $out)
+   (let $text (gslt:demand-text $policies $path $theory $supply $run)
      (case $text
-       (((tcalc:gslt-refused $why $detail) $text)
+       (((tcalc:gslt-invalid $why $detail) $text)
+        ((gslt:no-reading $_) $text)
         ($s (let $w (fs:write $out $s) (tcalc:gslt-written $out)))))))
 
 ; a tcalc term read back as a term in the module's notation
@@ -83,7 +98,7 @@
                  (((some $type) (gslt:read-value $reader $lang $type $text))
                   (none (gslt:read-term $reader $lang $text))))
      (case $value
-       (((gslt:refused $why $bad) (tcalc:gslt-refused $why (field $name $i $bad)))
+       (((gslt:invalid $why $bad) (tcalc:gslt-invalid $why (field $name $i $bad)))
         ($v (case (gslt:fact-fields $reader $lang $known $name $arity (+ $i 1) $more)
               (((Ok $tail) (Ok (cell (gslt:encode $v) $tail))) ($bad $bad))))))))
 (= (gslt:fact-rows $reader $lang $known LNil) (Inputs $reader LNil))
@@ -100,7 +115,7 @@
    (let (language $n $types $terms $laws $rules) $lang
      (case (gslt:infer-signatures $terms (gslt:append $laws $rules))
        (((Ok $known) (gslt:fact-rows (gslt:pattern-reader) $lang $known (LCons $entry $rest)))
-        ((Err $why) (tcalc:gslt-refused "the arguments of a relation have no unique sort" $why))))))
+        ((Err $why) (tcalc:gslt-invalid "the arguments of a relation have no unique sort" $why))))))
 
 (= (gslt:repr-lines $forms) (ast:repr-lines $forms))
 ; A single target number names all its admissible readings. Distinct
@@ -110,7 +125,7 @@
      (gslt:place-term LNil (tbase $sort) (gslt:read-object-at $reader $lang (tbase $sort) $text))))))
 (= (gslt:write-readings $out $sort $groups $text)
    (if (gslt:member LNil $groups)
-       (gslt:refusal formation $sort)
+       (gslt:reading-diagnostic formation $sort)
        (let $written (fs:write $out $text) (tcalc:gslt-written $out))))
 (= (gslt:target-places $reader $lang $sort LNil) LNil)
 (= (gslt:target-places $reader $lang $sort (LCons $t $ts))
@@ -166,16 +181,20 @@
 (= (gslt:lines-text (LCons $l $ls)) (str:concat $l (str:concat "\n" (gslt:lines-text $ls))))
 ; A program whose run reaches every term within DEPTH moves of START, a term of SORT in module
 ; notation, with a marker (reached I) for each of TARGETS reached, (stepped) when a step fires,
-; and the facts of RELATIONS: (tcalc:gslt-written OUT) or the refusal.
+; and the facts of RELATIONS: (tcalc:gslt-written OUT) or a reading diagnostic.
 (= (tcalc:gslt-reach-write $path $theory $supply $sort $start $depth $targets $relations $out)
-   (gslt:reach-program-write LNil exhaustive $path $theory $supply $sort $start $depth $targets $relations $out))
+   (gslt:reply-or-hold (gslt:reach-program-write LNil exhaustive $path $theory $supply $sort $start $depth $targets $relations $out)
+     tcalc:gslt-reach-write ($path $theory $supply $sort $start $depth $targets $relations $out)))
 (= (tcalc:gslt-reach-write-with $policies $path $theory $supply $sort $start $depth $targets $relations $out)
-   (gslt:reach-program-write $policies exhaustive $path $theory $supply $sort $start $depth $targets $relations $out))
+   (gslt:reply-or-hold (gslt:reach-program-write $policies exhaustive $path $theory $supply $sort $start $depth $targets $relations $out)
+     tcalc:gslt-reach-write-with ($policies $path $theory $supply $sort $start $depth $targets $relations $out)))
 ; The same program as a query: its run stops once every target is reached.
 (= (tcalc:gslt-query-write $path $theory $supply $sort $start $depth $targets $relations $out)
-   (gslt:reach-program-write LNil stopping $path $theory $supply $sort $start $depth $targets $relations $out))
+   (gslt:reply-or-hold (gslt:reach-program-write LNil stopping $path $theory $supply $sort $start $depth $targets $relations $out)
+     tcalc:gslt-query-write ($path $theory $supply $sort $start $depth $targets $relations $out)))
 (= (tcalc:gslt-query-write-with $policies $path $theory $supply $sort $start $depth $targets $relations $out)
-   (gslt:reach-program-write $policies stopping $path $theory $supply $sort $start $depth $targets $relations $out))
+   (gslt:reply-or-hold (gslt:reach-program-write $policies stopping $path $theory $supply $sort $start $depth $targets $relations $out)
+     tcalc:gslt-query-write-with ($policies $path $theory $supply $sort $start $depth $targets $relations $out)))
 (= (gslt:reach-program-write $policies $mode $path $theory $supply $sort $start $depth $targets $relations $out)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
@@ -184,7 +203,8 @@
          (((Ok $clauses)
            (let $program (gslt:program-text-in $resolved $mode $clauses reach)
              (case $program
-               (((tcalc:gslt-refused $why $what) $program)
+               (((gslt:no-reading $_) $program)
+                ((tcalc:gslt-invalid $why $what) $program)
                 ($text
                   (case (gslt:inputs $lang $relations)
                     (((Inputs $reader $facts)
@@ -201,8 +221,8 @@
                                       (gslt:append $ranks (gslt:start-lines $search (gslt:numeral $depth) $starts $places)))))))))
                         (gslt:write-readings $out $sort (LCons $starts $groups) (str:concat $text $tail))))
                      ($invalid $invalid))))))))
-          ((Refusal $class $name) (gslt:refusal $class $name))))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+          ((NoProjection $class $name) (gslt:reading-diagnostic $class $name))))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
 ; A run owns one current term. If the spelling admits several starts,
 ; consuming one common atom selects exactly one of them for this run.
 (= (gslt:run-options $i LNil) LNil)
@@ -215,8 +235,12 @@
      (((LCons $x LNil) (LCons (repr (current $x)) LNil))
       ($many (LCons "(beginRun)" (gslt:run-options 1 $many))))))
 (= (tcalc:gslt-run-write $path $theory $supply $sort $start $relations $out)
-   (tcalc:gslt-run-write-with LNil $path $theory $supply $sort $start $relations $out))
+   (gslt:reply-or-hold (gslt:demand-run-write LNil $path $theory $supply $sort $start $relations $out) tcalc:gslt-run-write
+     ($path $theory $supply $sort $start $relations $out)))
 (= (tcalc:gslt-run-write-with $policies $path $theory $supply $sort $start $relations $out)
+   (gslt:reply-or-hold (gslt:demand-run-write $policies $path $theory $supply $sort $start $relations $out) tcalc:gslt-run-write-with
+     ($policies $path $theory $supply $sort $start $relations $out)))
+(= (gslt:demand-run-write $policies $path $theory $supply $sort $start $relations $out)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (let $resolved (gslt:resolve-policies $policies $lang)
@@ -224,7 +248,8 @@
          (((Ok $clauses)
            (let $program (gslt:program-text $resolved $clauses run)
              (case $program
-               (((tcalc:gslt-refused $why $what) $program)
+               (((gslt:no-reading $_) $program)
+                ((tcalc:gslt-invalid $why $what) $program)
                 ($text
                   (case (gslt:inputs $lang $relations)
                     (((Inputs $reader $facts)
@@ -232,11 +257,11 @@
                              ($lines (gslt:append (gslt:repr-lines $facts) (gslt:run-start $starts))))
                         (gslt:write-readings $out $sort (LCons $starts LNil) (str:concat $text (gslt:lines-text $lines)))))
                      ($invalid $invalid))))))))
-          ((Refusal $class $name) (gslt:refusal $class $name))))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+          ((NoProjection $class $name) (gslt:reading-diagnostic $class $name))))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
 ; A program asking whether TERM, in module notation, has SORT under the binder CONTEXT (a list of
 ; sorts, innermost first), under the typing policy: a marker (typed) once it has.
-; (tcalc:gslt-written OUT) or the refusal.
+; (tcalc:gslt-written OUT) or a reading diagnostic.
 (= (gslt:context-of-sorts LNil) nil)
 (= (gslt:context-of-sorts (LCons $s $ss)) (cell (tc $s) (gslt:context-of-sorts $ss)))
 (= (tcalc:gslt-type-write-with $policies $path $theory $context $term $sort $out)
@@ -244,7 +269,7 @@
      (((gslt:language $lang)
        (gslt:type-program $policies $lang $context
          (gslt:readings (gslt:pattern-reader) $lang (tbase $sort) $term) $sort $out))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))
 ; the same for a language given as a value and a term as a pattern
 (= (tcalc:gslt-type-write-language-with $given $lang $context $pattern $sort $out)
    (gslt:type-program $given $lang $context (LCons $pattern LNil) $sort $out))
@@ -266,11 +291,11 @@
                   ($text (gslt:formatted "{}(space set)\n(step every)\n{}\n" ((gslt:policies-line $policies) (gslt:join-lines (gslt:reverse $lines)))))
                   ($tail (gslt:lines-text $questions)))
              (gslt:write-readings $out $sort (LCons $patterns LNil) (str:concat $text $tail))))
-          ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key))))))
+          ((Unmoded $key) (tcalc:gslt-invalid "a clause that is not moded" $key))))))
 ; The place of a term of SORT, in module notation, at the empty binder context, as tcalc writes it.
 (= (tcalc:gslt-place-text $path $theory $sort $term)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (let $place (gslt:place-term LNil (tbase $sort) (gslt:read-object-at (gslt:pattern-reader) $lang (tbase $sort) $term))
          (repr $place)))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))

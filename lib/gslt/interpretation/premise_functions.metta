@@ -1,0 +1,105 @@
+; A premise under openings and assumptions denotes a function of its
+; local object variables and hypothesis proofs, in the order written.
+; During synthesis each such function is accessible through a private
+; fact carrying the enclosing rule's formal parameters. Its only user
+; must derive all the hypotheses in that very context. On readback,
+; replace the private application by ordinary higher-order application.
+
+(= (premise:edit $bound)
+   (SubstituteScope (gslt:conversion-variables $bound)))
+(= (premise:leaves $used $bound $given $order LNil $out) $out)
+(= (premise:leaves $used $bound $given $order (LCons $p $ps) $out)
+   (let $tail (premise:leaves $used $bound $given $order $ps $out)
+     (case $p
+       (((opening $hint $type $body)
+         (let* (($x (gslt:transform-name (some $hint) $used))
+                ($domain (gslt:edit-type (premise:edit $bound) 0 $type)))
+           (premise:leaves (LCons $x $used) (LCons ($x $domain) $bound) $given
+              (LCons object $order) $body $tail)))
+        ((assuming $hyp $body)
+         (let $need (gslt:edit-judgment-premise (premise:edit $bound) $hyp)
+           (premise:leaves $used $bound (LCons $need $given) (LCons evidence $order) $body $tail)))
+        ((judgment $_ $_1)
+         (let $goal (gslt:edit-judgment-premise (premise:edit $bound) $p)
+           (LCons (Leaf (gslt:reverse $bound) (gslt:reverse $given) (gslt:reverse $order) $goal) $tail)))
+        ($condition (LCons (Condition $condition) $tail))))))
+
+(= (premise:install $base $ctx $n LNil) (Install LNil LNil LNil))
+(= (premise:install $base $ctx $n (LCons (Leaf $xs $hs $order $goal) $more))
+   (let (Install $added $grants $methods) (premise:install $base $ctx (+ $n 1) $more)
+     (if (== $order LNil)
+         (Install $added (LCons $goal $grants) $methods)
+         (let* (($cap (gslt:format "{}use{}" $base $n))
+                ($call (gslt:format "{}at{}" $base $n))
+                ($relation (hyp:relation $cap (scheme:values $ctx) 0))
+                ($fact (judgment $cap (gslt:conversion-variables $ctx)))
+                ($params (gslt:append $ctx $xs))
+                ($rule (hyp:rule $call $params (LCons $fact $hs) $goal))
+                ($method (Abstract (gslt:length $ctx) $order)))
+           (Install (LCons $relation (LCons $rule $added))
+                    (LCons $fact $grants) (LCons ($call $method) $methods))))))
+
+(= (premise:ordinary LNil) True)
+(= (premise:ordinary (LCons $item $rest))
+   (case $item (((Leaf $_ $_1 $_2 $_3) (premise:ordinary $rest)) ($condition False))))
+
+(= (premise:program $lang (gvalue $items $exports $origins $collections $bare)
+                   (dinference $site $ctx $ps $goal) $leaves)
+   (let* (($prefix (hyp:prefix "Premise_" (hyp:labels $items)))
+          ((Install $decls $grants $methods) (premise:install $prefix $ctx 0 $leaves))
+          ($page (gvalue (gslt:append $items $decls) $exports $origins $collections $bare))
+          ($body (mapping:open LNil $ctx $grants $goal)))
+     (Synthesis (ScopedQuestion $lang $page $body) $page $methods
+       (gslt:length $ctx) (gslt:length $grants))))
+
+; The same object parameter can occur many times in one premise.
+; Distinct opening sites must designate different bound variables.
+(= (premise:local LNil $depth $seen) True)
+(= (premise:local (LCons $v $rest) $depth $seen)
+   (case (gslt:evidence-index $v)
+     (((some $i) (if (and (< $i $depth) (not (gslt:member $i $seen)))
+                     (premise:local $rest $depth (LCons $i $seen)) False))
+      (none False))))
+(= (premise:weave LNil LNil LNil) LNil)
+(= (premise:weave (LCons object $more) (LCons $x $xs) $hs)
+   (LCons $x (premise:weave $more $xs $hs)))
+(= (premise:weave (LCons evidence $more) $xs (LCons $h $hs))
+   (LCons $h (premise:weave $more $xs $hs)))
+
+(= (premise:invoke $depth (Parameter $base $width $order) $terms (LCons $fun $evidence))
+   (let* ((($_ $locals) (gslt:cut $width $terms))
+          ($inner (- $depth $base)))
+     (if (premise:local $locals $inner LNil)
+         (Ok (gslt:tagged @apply (LCons $fun (premise:weave $order $locals $evidence))))
+         (OutOfScope $locals))))
+
+(= (premise:rules $base $extra LNil) LNil)
+(= (premise:rules $base $extra (LCons (dinference $name $ctx $ps $goal) $rest))
+   (let* (($method (case (gslt:lookup-type $extra $name)
+                   (((some (Abstract $width $order)) (Parameter $base $width $order))
+                    (none (DeclaredInference 0 LNil 0 none none)))))
+          ($entry (Entry (dinference $name $ctx $ps $goal) $method)))
+     (LCons ($name $entry) (premise:rules $base $extra $rest))))
+
+(= (premise:interpret (gvalue $items $_ $_1 $_2 $_3) $extra $base $tree $profile)
+   (let* (($rules (gslt:items-of-kind inference $items))
+          ($sites (premise:rules $base $extra $rules))
+          ($action (Move (gslt:interp-empty) (hyp:prefix "site:" (hyp:labels $items)) $sites)))
+     (mapping:move $action 0 $tree $profile)))
+
+(= (premise:materialize $site (Synthesis $q $page $extra $n $m) $profile)
+   (case (question:discover $q $profile)
+     (((Found $p $_ $cost)
+       (case (question:read $q $p $site $profile)
+         (((Ok ($_1 $tree))
+           (case (proof:source $page)
+             (((Ok $all)
+               (case (premise:interpret $all $extra (+ $n $m) $tree $profile)
+                 (((Ok $fn) (Ok (RuleFunction $n $m $fn)))
+                  ((OutOfScope $_2) (gslt:bad "the target cannot derive the image of the rule" $site))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ((Exhausted $_3) (gslt:bad "the target cannot derive the image of the rule" $site))
+      ((Pending $_4) (TransportPending image $site))
+      ($bad $bad))))

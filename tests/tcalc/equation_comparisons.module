@@ -1,0 +1,53 @@
+Module EquationComparisons {
+  Theory Syntax() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      F . x:T |- "f" x : T;
+      G . x:T |- "g" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Lam . ^x.p:[T -> T] |- "lam" p : T;
+      App . f:T, x:T |- "app" f x : T;
+    }
+    Judgments { same(T, T); }
+    Inferences { Compare . x:T, y:T | [T] x == y |- same(x, y); }
+  }
+  Theory Orthogonal() {
+    Syntax()
+    Equations {
+      Left . x:T |- "F"(x) = x;
+      Right . x:T |- "G"(x) = x;
+      Apply . t:T -> T, a:T |- "App"("Lam"(^x.?t[x]), a) = ?t[a];
+    }
+  }
+  Theory Overlap() {
+    Syntax()
+    Equations {
+      One . x:T |- "F"(x) = "A";
+      Two . |- "F"("B") = "B";
+    }
+  }
+  Theory Below() {
+    Syntax()
+    Equations {
+      Outer . |- "G"("F"("B")) = "A";
+      Inner . x:T |- "F"(x) = x;
+    }
+  }
+  Theory Self() {
+    Syntax()
+    Equations { Over . x:T |- "F"("F"(x)) = "G"(x); }
+  }
+  Theory Aliased() {
+    Syntax()
+    Equations { Alias . x:T |- "Pair"(x, x) = "F"(x); }
+  }
+  Theory Conditional() {
+    Syntax()
+    Judgments { good(T); }
+    Inferences { Good . |- good("A"); }
+    Equations { When . x:T | good(x) |- "F"(x) = x; }
+  }
+  theory Orthogonal()
+}

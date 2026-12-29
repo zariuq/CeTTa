@@ -175,8 +175,10 @@
 ; A whole-language inference pass is optional and cannot change them.
 (= (gslt:language-of $name $value)
    (case (gslt:flatten-value by-sort $value)
-     (((Flat $types $terms $eqs $rws)
-       (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types)))
+     (((Flat $types $declared-terms $eqs $rws)
+       (let* (((gvalue $items $_ $_1 $_2 $_3) $value)
+              ($terms (ranked:signature $types $declared-terms $eqs $rws $items))
+              ($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types)))
               ($known (gslt:append $types $implicit))
               ($idx (gslt:index-terms $terms))
               ($declared (gslt:declared-types $known $value $eqs $rws)))
@@ -185,7 +187,7 @@
 ; the sorts of a language: its relations' signatures, then its equations' and rules' variables read with them
 (= (gslt:check $lang)
    (case (gslt:bad-in $lang)
-     (((some (gslt:bad $why $what)) (gslt:refused $why $what))
+     (((some (gslt:bad $why $what)) (gslt:invalid $why $what))
       (none
         (case $lang
           (((language $n $types $terms $eqs $rws)
@@ -196,15 +198,15 @@
                     (((Ok $eqs2)
                       (case (gslt:infer-decls $idx $rs $rws)
                         (((Ok $rws2) (gslt:language (language $n $types $terms $eqs2 $rws2)))
-                         ((Err $why) (gslt:refused "the variables of a rule have no unique sort" $why)))))
-                     ((Err $why) (gslt:refused "the variables of an equation have no unique sort" $why)))))
-                 ((Err $why) (gslt:refused "the arguments of a relation have no unique sort" $why))))))))))))
+                         ((Err $why) (gslt:invalid "the variables of a rule have no unique sort" $why)))))
+                     ((Err $why) (gslt:invalid "the variables of an equation have no unique sort" $why)))))
+                 ((Err $why) (gslt:invalid "the arguments of a relation have no unique sort" $why))))))))))))
 
 (= (gslt:grammar-path) (str:concat (system:runtime-root) "/langdef/parsers/module_v1.cf"))
 
 ; Process-local cache for the fixed module grammar, keyed by category, path,
 ; and exact file text. Any change to the grammar file invalidates the entry and
-; closes the previously pinned parser handle; refusals are never cached.
+; closes the previously pinned parser handle; failed readings are never cached.
 !(bind! &gslt-grammar-cache (new-space))
 
 (= (gslt:grammar-load-fresh $path $category $tag $reason)
@@ -215,8 +217,8 @@
                 ($syntax (gslt:module-syntax $grammar $start)))
            (case $syntax
              (((SyntaxGSLTAdmittedV1 $entry) (Ok $syntax (langdef:load-syntax-gslt-parser $syntax)))
-              ($refused (gslt:refused $reason (if (== $tag parser) $refused ($category $refused))))))))
-        ($failed (gslt:refused "the module grammar does not read" $failed))))))
+              ($issue (gslt:invalid $reason (if (== $tag parser) $issue ($category $issue))))))))
+        ($failed (gslt:invalid "the module grammar does not read" $failed))))))
 
 ; The entry of a category, and rule-texts for a page with its rules as texts
 (= (gslt:grammar-entry $category $document)
@@ -238,7 +240,7 @@
        (((Ok $syn $handle)
          (let $_stored (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
            (Cached $syn $handle)))
-        ($refused $refused)))))
+        ($issue $issue)))))
 
 (= (gslt:grammar-cached-at $path $category $tag $reason)
    (let $text (fs:read-text $path)
@@ -252,7 +254,7 @@
          (let $_ (gslt:grammar-evict $category)
            (case (gslt:grammar-load-fresh $path $category $tag $reason)
              (((Ok $syn $handle) (Uncached $handle))
-              ($refused $refused)))))))
+              ($issue $issue)))))))
 
 (= (gslt:grammar-cached $category $tag $reason)
    (gslt:grammar-cached-at (gslt:grammar-path) $category $tag $reason))
@@ -272,21 +274,21 @@
                   (Ok $document2)))
                ($failed (gslt:bad "the module grammar does not read" $failed))))))))))
 
-; the parser of the module format: (gslt:parser PARSER) or the refusal
+; the parser of the module format: (gslt:parser PARSER) or the diagnostic
 (= (gslt:module-parser)
-   (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+   (case (gslt:grammar-cached "ModuleFile" parser "the module grammar did not parse")
      (((Cached $syntax $_) (gslt:parser (langdef:load-syntax-gslt-parser $syntax)))
       ((Uncached $parser) (gslt:parser $parser))
-      ($refused $refused))))
+      ($issue $issue))))
 
 ; Claim terms and sort ascriptions use the corresponding entry of the
 ; module grammar, including its identifier alphabet.
 (= (gslt:pattern-reader) (gslt:category-reader "Pattern"))
 (= (gslt:category-reader $category)
-   (case (gslt:grammar-cached $category reader "the module grammar entry is refused")
+   (case (gslt:grammar-cached $category reader "the module grammar has no matching entry")
      (((Cached $syntax $_) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
       ((Uncached $parser) (gslt:reader $parser))
-      ($refused $refused))))
+      ($issue $issue))))
 (= (gslt:read-term $reader $lang $text)
    (case $reader
      (((gslt:reader $parser)
@@ -294,26 +296,40 @@
          (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
            (let $terms (gslt:language-terms $lang)
              (gslt:represent-term (gslt:language-term-index $lang) (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))
-          ($rejected (gslt:refused "the term does not parse" $text)))))
-      ($refused $refused))))
+          ($rejected (gslt:invalid "the term does not parse" $text)))))
+      ($issue $issue))))
 
 (= (gslt:read-at $reader $lang $type $text)
    (case (gslt:read-term $reader $lang $text)
-     (((gslt:refused $why $bad) (empty))
+     (((gslt:invalid $why $bad) (empty))
       ($p (gslt:rekind select (gslt:language-term-index $lang) (some $type) $p)))))
 (= (gslt:readings $reader $lang $type $text)
    (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
 
-; The tree of a module file, (Ok TREE) or the refusal. If the format does not read it, its rules
+; The tree of a module file, (Ok TREE) or the diagnostic. If the format does not read it, its rules
 ; may be in the notation of the page (written:page).
 ; A file that cannot be read gives an Error atom. HE ends every call that
-; holds a bare Error, so quote it inside the refusal.
+; holds a bare Error, so quote it inside the diagnostic.
 (= (gslt:page-tree $parser $path)
    (case (langdef:parse-authored-file $parser $path)
      (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (Ok $tree))
+      ((LangDef:AuthoredParseAccepted $_ $_1 $_2 $trees)
+       (gslt:bad "the module has multiple readings" ($path (size-atom $trees))))
       ((Error $operation $why)
        (gslt:bad "a module that does not parse" ($path (quote (Error $operation $why)))))
+      ((LangDef:AuthoredParseRejected $lang $key $hash 0 $expected)
+       (if (str:starts-with (str:trim (fs:read-text $path)) "(module:document")
+           (gslt:portable-input $path)
+           (written:page $path (LangDef:AuthoredParseRejected $lang $key $hash 0 $expected))))
       ($rejected (written:page $path $rejected)))))
+
+; Portable module values share the file extension. Their reader checks
+; the data envelope before we leave the theory request open.
+(= (gslt:portable-input $path)
+   (case (module:read-file ModulePortableV1 $path $path)
+     (((ModulePortableValueV1 $src $value) (gslt:portable-document $path (ModulePortableValueV1 $src $value)))
+      ((ModuleRefusedV1 $code $site $reason) (gslt:bad $reason ($path $code $site)))
+      ($other $other))))
 ; Where a module stops to be one, for its author: line and column, what stands there and what could
 (= (gslt:rejection $path $rejected)
    (case $rejected
@@ -329,7 +345,7 @@
      ; A long list of words says nothing to a reader.
      (note:at (note:line (gslt:length $lines)) (note:column (+ (str:char-length $last) 1)) (note:found (if (== $found "") the-end $found))
        (if (> (gslt:length $words) 12) (note:expected something else) (note:expected (gslt:list-to-tuple $words))))))
-; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal.
+; a module file parsed and decoded: (gslt:parsed MODULE) or the diagnostic.
 (= (gslt:parse-document-file $parser $path)
    (case (gslt:page-tree $parser $path) (((Ok $tree) (gslt:decode-document $tree)) ($bad $bad))))
 (= (gslt:parse-module-file $parser $path)
@@ -388,7 +404,7 @@
 
 ; The language of a .module file's selected theory. Imports are found beside
 ; the file or in the directories of LIBRARY.
-; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL).
+; (gslt:language LANGUAGE) or (gslt:invalid REASON DETAIL).
 ; Every consumer starts with the same application of the theory. Resolve
 ; sort parameters before names, so inherited occurrences and their
 ; typed declaration sites agree with a direct read of the source.
@@ -462,8 +478,8 @@
               ($language (gslt:language-of $name $named)))
          (case (gslt:bad-in $language)
            ((none (Ok (Presentation $language $named) $scope))
-            ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
-      ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+            ((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))))))
+      ((gslt:bad $reason $detail) (gslt:invalid $reason $detail))
       ($bad $bad))))
 
 ; A consumer of a single sort assignment needs the additional global
@@ -473,25 +489,32 @@
 
 (= (gslt:read-theory-with $parser $close $key $theory $library)
    (let* (($result (case (gslt:parse-document-file $parser $key)
-            (((gslt:parsed-document $module $blocks)
+            (((gslt:portable-document $file $document) (portable:theory $file $document $theory))
+             ((gslt:parsed-document $module $blocks)
               (case (gslt:elaborate-entry $parser $library $key $module $theory)
                 (((gslt:theory-value $name $value) (gslt:theory-document $name $value $blocks)) ($bad $bad))))
-             ((gslt:bad "a module that does not parse" ($p $place)) (gslt:refused "the module does not parse" $place))
+             ((gslt:bad "a module that does not parse" ($p $place))
+              (builder:read $key $theory $library (gslt:invalid "the module does not parse" $place)))
              ($bad $bad))))
           ($closed (if $close (langdef:close-authored-parser $parser) done)))
-     (case $result (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))
+     (case $result (((gslt:bad $reason $detail) (gslt:invalid $reason $detail)) ($answer $answer)))))
 
 (= (gslt:read-theory-in $path $theory $library)
+   (gslt:reply-or-hold (gslt:read-theory-file $path $theory $library) gslt:read-theory-in ($path $theory $library)))
+(= (gslt:read-theory-file $path $theory $library)
    (case (gslt:canonical-file $path)
-     ((none (gslt:refused "no module file" $path))
+     ((none (gslt:invalid "no module file" $path))
       ((some $key)
-       (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+       (case (gslt:grammar-cached "ModuleFile" parser "the module grammar did not parse")
          (((Cached $_ $pinned) (gslt:read-theory-with $pinned False $key $theory $library))
           ((Uncached $parser) (gslt:read-theory-with $parser True $key $theory $library))
-          ($refused $refused)))))))
-(= (gslt:read-document-in $path $theory $library) (gslt:read-document-in by-kind $path $theory $library))
+          ($issue $issue)))))))
+(= (gslt:read-document-in $path $theory $library)
+   (gslt:reply-or-hold (gslt:read-document-file by-kind $path $theory $library) gslt:read-document-in ($path $theory $library)))
 (= (gslt:read-document-in $reading $path $theory $library)
-   (case (gslt:read-theory-in $path $theory $library)
+   (gslt:reply-or-hold (gslt:read-document-file $reading $path $theory $library) gslt:read-document-in ($reading $path $theory $library)))
+(= (gslt:read-document-file $reading $path $theory $library)
+   (case (gslt:read-theory-file $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:read-presentation $name $value)
          (((Presentation $language $named)
@@ -499,9 +522,14 @@
              (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
-(= (gslt:read-module-in $path $theory $library) (gslt:read-module-in by-kind $path $theory $library))
+(= (gslt:read-module-in $path $theory $library)
+   (gslt:reply-or-hold (gslt:read-module-file by-kind $path $theory $library) gslt:read-module-in ($path $theory $library)))
 (= (gslt:read-module-in $reading $path $theory $library)
-   (case (gslt:read-document-in $reading $path $theory $library)
+   (gslt:reply-or-hold (gslt:read-module-file $reading $path $theory $library) gslt:read-module-in ($reading $path $theory $library)))
+(= (gslt:read-module-file $reading $path $theory $library)
+   (case (gslt:read-document-file $reading $path $theory $library)
      (((gslt:document $lang $blocks) (gslt:language $lang)) ($bad $bad))))
-(= (gslt:read-module-theory $path $theory) (gslt:read-module-in $path $theory LNil))
-(= (gslt:read-module $path) (gslt:read-module-theory $path ""))
+(= (gslt:read-module-theory $path $theory)
+   (gslt:reply-or-hold (gslt:read-module-file by-kind $path $theory LNil) gslt:read-module-theory ($path $theory)))
+(= (gslt:read-module $path)
+   (gslt:reply-or-hold (gslt:read-module-file by-kind $path "" LNil) gslt:read-module ($path)))

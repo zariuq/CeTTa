@@ -91,7 +91,7 @@ def main():
     assert imported == "true" and accepted == '(compiled "" 5 0)', accepted
     assert len(rejected) == len(alterations)
     for result, (_, _, _, expected) in zip(rejected, alterations):
-        assert result.startswith(f'(gslt:refused "{expected}"'), result
+        assert result.startswith(f'(gslt:invalid "{expected}"'), result
     assert "(lbl sort " in rejected[1] and "(lbl judgment " in rejected[2], rejected
 
     text = program.read_text()

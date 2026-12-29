@@ -72,9 +72,19 @@ static TcDecision unknown_rest(TcTerms *terms, const ProgramView *program, TcTer
      * reduction supplies it. Keep the splice at that exact occurrence. */
     if (rest_term(terms, term)) {
         TcTerm source = tc_item(terms, term, 1);
-        while (tc_binder_tag(terms, source) == TC_BINDER_APPLY && width(terms, source) > 1)
+        /* A scoped result slot can be filled by a later return. It is
+         * still a function of its enclosing binders. Never treat a bare
+         * unknown, a ground application or a wrong carrier as a tail. */
+        bool applied = false, bound = true;
+        while (tc_binder_tag(terms, source) == TC_BINDER_APPLY && width(terms, source) > 1) {
+            uint32_t n = width(terms, source);
+            if (n > 2) applied = true;
+            for (uint32_t i = 2; bound && i < n; ++i)
+                bound = tc_binder_tag(terms, tc_item(terms, source, i)) == TC_BINDER_INDEX;
             source = tc_item(terms, source, 1);
-        if (tc_binder_tag(terms, source) == TC_BINDER_INDEX) {
+        }
+        if (tc_binder_tag(terms, source) == TC_BINDER_INDEX ||
+            (applied && bound && tc_kind(terms, source) == TC_UNKNOWN)) {
             *unknown = true;
             return TC_DECIDED_ADMITTED;
         }
@@ -460,6 +470,13 @@ static bool firm(const TcTerms *terms, const ProgramView *program, TcTerm head) 
     if (head == program->cancellation.outer || tc_clause_sequence(terms, head) ||
         (kind != TC_STRING && tc_builtin_collection_kind(terms, head))) return false;
     return !tc_collection_law(program->collection, program->collections, head);
+}
+
+TcTerm tc_rigid_head(const TcTerms *terms, const ProgramView *program, TcTerm term) {
+    if (tc_binder_tag(terms, term) != TC_SYNTAX) return 0;
+    TcTerm head = width(terms, term) ? tc_item(terms, term, 0) : term;
+    if (head == terms->quote_head || head == terms->drop_head) return 0;
+    return firm(terms, program, head) ? head : 0;
 }
 
 /* Corresponding lambda bodies have the same bound index in scope. An
@@ -1294,6 +1311,10 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                 if (!tag) break;
                 uint32_t first = kind == TC_NOT_COLLECTION && tag == head ? 0 : 1;
                 items[children] = tag;
+                /* The head bypasses the child loop for collection and
+                 * tagged views. Its spelling still occupies port zero. */
+                if (style && first)
+                    labels[children] = tag == head ? tc_spell_child(terms, style, 0) : 0;
                 if (first == arity) {
                     result = pack(terms, items + children, arity, law);
                     if (!result) break;

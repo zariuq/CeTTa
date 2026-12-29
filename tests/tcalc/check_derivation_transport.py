@@ -99,7 +99,7 @@ def main():
     assert run(binary, "--lang", "tcalc", "--space-engine", "native", checked).startswith("(judgment-proof checked ")
     [composition] = [line for line in result if line.startswith("(composition ")]
     assert composition.startswith("(composition true (Transported ") and '("Const" ("IndexFamily"))' in composition, composition
-    assert any(line.startswith('(gslt:refused "the source derivation does not replay"') for line in result), result
+    assert any(line.startswith('(gslt:invalid "the source derivation does not replay"') for line in result), result
     assert any(line.startswith('(TransportPending source ') for line in result), result
     branches = images[1:3]
     assert all('(scope (sorts "Term") (lam (prove "Term"' in branch for branch in branches), branches

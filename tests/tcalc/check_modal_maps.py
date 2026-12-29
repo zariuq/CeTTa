@@ -81,7 +81,7 @@ def check_judgment_images(module, batch):
     assert '"Execute"' in display(guarded) and '(parents 1)' in display(guarded), guarded
     assert step[:3] == ("modal", "pending", "proper-step-image") and step[-1][-1] == "0", step
     assert box[:2] == ("modal", "yes") and box[-1] == ("coverage", "LNil"), box
-    assert wrong[0] == "gslt:refused" and wrong[-1] == '"Go"', wrong
+    assert wrong[0] == "gslt:invalid" and wrong[-1] == '"Go"', wrong
     receivers = [Query(point(dest, term), "(dia top)") for term, dest, _ in cases]
     receivers.append(Query(point("Quiet", '("Seed")'), "(box top)"))
     replay = [q.replay(p, 28000) for q, p in zip(receivers, (plain, equation, guarded, box), strict=True)]
@@ -129,7 +129,7 @@ def check_judgment_images(module, batch):
         checks.extend([good, wrong])
     results = batch("under-replay", checks)
     assert results[::2] == [("modal-checked", "yes")] * len(images), results
-    assert all(bad[0] == "gslt:refused" for bad in results[1::2]), results
+    assert all(bad[0] == "gslt:invalid" for bad in results[1::2]), results
     print("Premise scopes, renamed sorts and both binder positions replayed under the mapped step.")
 
 
@@ -225,7 +225,7 @@ def check_presentation_maps(module, batch):
     assert extended == retained, (extended, retained)
     assert moved == written == direct and back == source, (moved, written, direct, back)
     ok, wrong = batch("carrier-map-replay", [wrapped.replay(moved, 24000), other.replay(moved, 24000)])
-    assert ok == ("modal-checked", "yes") and wrong[0] == "gslt:refused", (ok, wrong)
+    assert ok == ("modal-checked", "yes") and wrong[0] == "gslt:invalid", (ok, wrong)
 
     def one(a):
         return f'(diagram (stages {a}) (arrows) (cone {a} (routes (word))))'
@@ -249,7 +249,7 @@ def check_presentation_maps(module, batch):
     for i, image in enumerate((first, second)):
         assert image[0] == "Arrived" and f'(choose {i})' in display(image[-1]), image
         assert display(image[-1][2]) == '("Group" ("A") ("A"))', image
-    assert forged[0] == "gslt:refused", forged
+    assert forged[0] == "gslt:invalid", forged
 
     print("Both projections and carrier actions agree under explicit and inferred syntax.")
 
@@ -469,7 +469,7 @@ def main():
         move("again", replace_one(source["again"], '"Again"', '"Missing"')),
         move("two", source["branch"]),
     ])
-    assert all(r[0] == "gslt:refused" for r in invalid), invalid
+    assert all(r[0] == "gslt:invalid" for r in invalid), invalid
     print(f"Moved {len(good)} modal answers. Kept {len(queries) - len(good)} pending and refused "
           f"{len(invalid)} changed proofs.")
 

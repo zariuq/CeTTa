@@ -11,7 +11,7 @@
         (recorded (gslt:compile-with-recorded-equality $page $theory LNil))))))
 (= (sorts:outcome $answer)
    (case $answer
-     (((Compiled $rules $frames $text) compiled) ((gslt:refused $why $where) refused) ($other $other))))
+     (((Compiled $rules $frames $text) compiled) ((gslt:invalid $why $where) refused) ($other $other))))
 (= (sorts:outcomes $way $theory)
    (gslt:tuple-list (collapse (let $answer (sorts:compile $way $theory) (sorts:outcome $answer)))))
 (= (sorts:wrong $expected $theory LNil) LNil)

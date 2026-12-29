@@ -57,22 +57,22 @@ class ProcessBoundary(unittest.TestCase):
             source, cetta = folder / 'export.ndjson', folder / 'cetta'
             source.write_text('{}\n')
             for answer, rc, expected in (
-                ('(Refused 1 End)', 1, 1),
-                ('(Refused 0 End)', 1, 2),
+                ('(Invalid 1 End)', 1, 1),
+                ('(Invalid 0 End)', 1, 2),
                 ('(Unproved 1 "thm" ("a"))', 2, 2),
                 ('(Verified 2)', 0, 2),
-                ('(Refused 1 End)', 0, 2),
-                ('(Refused 1 End)\n(Refused 1 End)', 1, 2),
+                ('(Invalid 1 End)', 0, 2),
+                ('(Invalid 1 End)\n(Invalid 1 End)', 1, 2),
             ):
                 for target in ('swi', 'cetta'):
                     for host in ('swi', 'cetta'):
                         exe = folder / 'run.sh' if host == 'swi' else cetta
                         command = 'cat "$2"' if host == 'swi' else 'echo "$*"'
-                        replay, code = ((answer, rc) if host == target else ('(Refused 1 End)', 1))
+                        replay, code = ((answer, rc) if host == target else ('(Invalid 1 End)', 1))
                         exe.write_text(
                             f"#!/bin/sh\nif {command} | grep -q 'check:main'; then\n"
                             f"  echo '{replay}'\n  exit {code}\nfi\n"
-                            "echo '(proof)'\necho '(Refused 1 End)'\nexit 1\n")
+                            "echo '(proof)'\necho '(Invalid 1 End)'\nexit 1\n")
                         exe.chmod(0o700)
                     result = subprocess.run(
                         ['sh', runner, '--runtime', 'both', '--petta-dir', folder, '--cetta', cetta, source],
@@ -183,20 +183,20 @@ class ExportVerdicts(unittest.TestCase):
                               '{"quot":{"kind":"ctor"}}\n{"quot":{"kind":"lift"}}\n'
                               '{"quot":{"kind":"ind"}}\n{"thm":{"name":7}}\n')
 
-            def refusal(position):
-                text = paths.refusal_line(source, 6, position)
+            def rejection(position):
+                text = paths.invalid_line(source, 6, position)
                 return subprocess.CompletedProcess([], 1, text + b'\n', b'')
 
-            with patch.object(paths, 'check', side_effect=[refusal(2), refusal(2)]):
-                self.assertEqual(paths.authored('checker', source, 1, folder, 10), 'refused')
+            with patch.object(paths, 'check', side_effect=[rejection(2), rejection(2)]):
+                self.assertEqual(paths.authored('checker', source, 1, folder, 10), 'invalid')
             for first, second in [(5, 5), (2, 5), (1, 1)]:
-                with patch.object(paths, 'check', side_effect=[refusal(first), refusal(second)]):
+                with patch.object(paths, 'check', side_effect=[rejection(first), rejection(second)]):
                     with self.assertRaises(ValueError):
                         paths.authored('checker', source, 1, folder, 10)
 
     def test_correct_label_required(self):
-        for result, good in [((0, b'(Verified 8)'), True), ((1, b'(Refused 0 End)'), False),
-                             ((1, b'(Refused 0 (InvalidUtf8 2))'), False), ((1, b'(Refused 1 "bad")'), False)]:
+        for result, good in [((0, b'(Verified 8)'), True), ((1, b'(Invalid 0 End)'), False),
+                             ((1, b'(Invalid 0 (InvalidUtf8 2))'), False), ((1, b'(Invalid 1 "bad")'), False)]:
             self.assertTrue(self.run_case(result, good=good)[0])
             self.assertFalse(self.run_case(result, good=not good)[0])
 
@@ -215,13 +215,13 @@ class ExportVerdicts(unittest.TestCase):
                 self.assertTrue(kernel.header_only(path))
 
     def test_either_requires_one_replayed_decision(self):
-        for result, expected in (((0, b'(Verified 3)'), True), ((1, b'(Refused 1 End)'), True),
+        for result, expected in (((0, b'(Verified 3)'), True), ((1, b'(Invalid 1 End)'), True),
                                  ((2, b'(Unproved 3 "thm" ("t"))'), False),
                                  ((3, b'(Failed (Resource memory))'), False), (None, False)):
             passed, log = self.run_case(result, good=None)
             self.assertEqual(passed, expected)
             self.assertIn('Either ', log)
-        self.assertFalse(self.run_case((0, b'(Verified 3)'), replay=(1, b'(Refused 1 End)'),
+        self.assertFalse(self.run_case((0, b'(Verified 3)'), replay=(1, b'(Invalid 1 End)'),
                                        good=None)[0])
 
     def test_arena_exit_needs_an_explicit_refusal(self):
@@ -231,8 +231,8 @@ class ExportVerdicts(unittest.TestCase):
                 group = folder / label
                 group.mkdir()
                 (group / 'question.ndjson').touch()
-            for flags in ([], ['--require-refusal']):
-                for negative in ('Unproved', 'Timeout', 'Resource', 'Error', 'Refused'):
+            for flags in ([], ['--require-rejection']):
+                for negative in ('Unproved', 'Timeout', 'Resource', 'Error', 'Invalid'):
                     def decision(_exe, path, _timeout, _work):
                         if path.parent.name == 'good':
                             return 'Verified', 'ok', None
@@ -240,7 +240,7 @@ class ExportVerdicts(unittest.TestCase):
                     args = ['check_lean_kernel.py', sys.executable, '--arena', str(folder), *flags]
                     with patch.object(sys, 'argv', args), patch.object(kernel, 'check_export', decision), \
                             redirect_stdout(StringIO()):
-                        self.assertEqual(kernel.main(), negative != 'Refused', (flags, negative))
+                        self.assertEqual(kernel.main(), negative != 'Invalid', (flags, negative))
 
     def test_arena_categories_and_allowances(self):
         with tempfile.TemporaryDirectory() as work:
@@ -265,7 +265,7 @@ class ExportVerdicts(unittest.TestCase):
             passed, log = self.run_case(search)
             self.assertFalse(passed)
             self.assertIn('OPEN ', log)
-            self.assertIn('Refused=0, Unproved=1', log)
+            self.assertIn('Invalid=0, Unproved=1', log)
             self.assertIn(f'{phase}=1', log)
             self.assertIn('0/1 explicit verdicts', log)
             self.assertFalse(self.run_case(search, good=True)[0])
@@ -273,7 +273,7 @@ class ExportVerdicts(unittest.TestCase):
     def test_exhaustion_on_either_side_fails(self):
         for fault in ((3, b'(Failed (Resource memory))'),
                       (3, b'(Failed (Evaluator "(resource_error stack)"))')):
-            for result, replay in ((fault, None), ((1, b'(Refused 1 End)'), fault)):
+            for result, replay in ((fault, None), ((1, b'(Invalid 1 End)'), fault)):
                 passed, log = self.run_case(result, replay=replay)
                 self.assertFalse(passed)
                 self.assertIn('Resource=1', log)
@@ -283,7 +283,7 @@ class ExportVerdicts(unittest.TestCase):
 
     def test_worker_failure_overrides_even_a_matching_verdict(self):
         fatal = b'\nERROR: Received fatal signal 11\nThread: 2 (gc)\n'
-        for status, good in [((0, b'(Verified 8)'), True), ((1, b'(Refused 1 End)'), False)]:
+        for status, good in [((0, b'(Verified 8)'), True), ((1, b'(Invalid 1 End)'), False)]:
             for pair in ((fatal, b''), (b'', fatal)):
                 passed, log = self.run_case(status, good=good, diagnostics=pair)
                 self.assertFalse(passed)
@@ -291,12 +291,12 @@ class ExportVerdicts(unittest.TestCase):
             self.assertTrue(self.run_case(status, good=good, diagnostics=(b'Warning: slow\n', b''))[0])
 
     def test_no_credit_for_timeout_error_or_disagreement(self):
-        for search in (None, (1, b'(Refused 0 (Unread "file" Error))'), (1, b'(Refused 0'),
-                       (1, b'(Refused 0 Undecided)'), (1, b'(Unproved 3 "thm" ("t"))'), (3, b'(Failed Undecided)')):
+        for search in (None, (1, b'(Invalid 0 (Unread "file" Error))'), (1, b'(Invalid 0'),
+                       (1, b'(Invalid 0 Undecided)'), (1, b'(Unproved 3 "thm" ("t"))'), (3, b'(Failed Undecided)')):
             self.assertFalse(self.run_case(search)[0])
-        for replay in ((2, b'(Refused 0 End)'), (1, b'(Refused 1 End)'), (1, b'other\n(Refused 0 End)')):
-            self.assertFalse(self.run_case((1, b'(Refused 0 End)'), replay=replay)[0])
-        self.assertFalse(self.run_case((2, b'(Unproved 3 "thm" ("t"))'), replay=(1, b'(Refused 3 End)'))[0])
+        for replay in ((2, b'(Invalid 0 End)'), (1, b'(Invalid 1 End)'), (1, b'other\n(Invalid 0 End)')):
+            self.assertFalse(self.run_case((1, b'(Invalid 0 End)'), replay=replay)[0])
+        self.assertFalse(self.run_case((2, b'(Unproved 3 "thm" ("t"))'), replay=(1, b'(Invalid 3 End)'))[0])
 
 
 if __name__ == '__main__':

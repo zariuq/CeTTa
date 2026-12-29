@@ -47,7 +47,7 @@ def compiler_entries(binary, work):
     for dialect in ("petta", "he"):
         result = run([binary, "--lang", dialect, "-e", script], 30)
         programs = [(int(r), int(f), json.loads(text, strict=False)) for r, f, text in pattern.findall(result)]
-        expected = [(1, 3, lam)] * 3 + [(4, 0, poll_text), (32, 0, scoped)]
+        expected = [(1, 3, lam)] * 3 + [(4, 0, poll_text), (34, 0, scoped)]
         assert programs == expected, (dialect, [(a, b) for a, b, text in programs], result[-240:])
     print("Both hosts agree with the command-line compiler on all ten calls")
 
@@ -211,7 +211,8 @@ def allocation(binary, command, work):
     renamed.write_text(page.read_text().replace("FreshAtom", "Provide"))
     assert compile_module(binary, work, renamed, "", destination=work / "renamed.tcalc") == program
     renamed.write_text(renamed.read_text().replace("Provide(world, _)", "Provide(_, world)"))
-    compile_module(binary, work, renamed, "", refusal="one given world")
+    compile_module(binary, work, renamed, "",
+                   invalid=("an issuer has one given world and one output", "Provide"))
 
     z = '("PZero")'
     public = f'("NQuote" {z})'
@@ -282,6 +283,44 @@ def poll(command, file, program):
     print("20 poll decisions agreed including leftover tasks and notices")
 
 
+def first_answers(binary, command, work):
+    """The first projection commits before the caller compares its answer."""
+    page = "tests/tcalc/computed_premises.module"
+    one = '("One")'
+    base = '("Base")'
+    arrow = f'("Arrow" {base} {base})'
+    for mode in ("Answers", "Hasty"):
+        program = compile_module(binary, work, page, "Kernel", strategy=mode)
+        # One has two types. The second can solve a later obligation
+        # only when the child's result has not already been committed.
+        wanted = [base, arrow] if mode == "Answers" else [base]
+        for question, expected in (
+                (f"type {one}", wanted),
+                (f'runs ("The" {one} {base})', [base]),
+                (f'runs ("The" {one} {arrow})', wanted[1:]),
+                (f'runs ("The" ("Fun" {base} (v. v)) {arrow})', [arrow])):
+            result = execute(command, work / "first.tcalc", program,
+                             f"(goal ({question} $y) (@ (answer $y)))")
+            assert ["finished", "true"] in result[-1] and ["cycle", "false"] in result[-1]
+            got = [row[1][1] for row in result if row[0] == "outcome" and row[1][0] == "answer"]
+            assert sorted(got) == sorted(trees(" ".join(expected))), (question, got, expected)
+    print("Both type choices, a committed child answer and a local assumption checked")
+
+
+def focus_library(binary):
+    # A client with a compiled image should need no compiler or file reader.
+    source = r'''!(import! &self (library tcalc_gslt_focus))
+(= (image) "(step one) (native-binder lam) (transform call (take (focus \"T\" (e. (go (@apply $x e))) $k)) (make (* (@apply $k $x))))")
+!(gslt:focus-successors (image) "T" (go value) "")
+!(gslt:focus-successors (image) "T" (stuck value) "")'''
+    for dialect in ("petta", "he"):
+        result = run([binary, "--lang", dialect, "--profile", "extended", "-e", source])
+        lines = [line.strip("[]") for line in result.splitlines()]
+        replies = [line for line in lines if line.startswith("(complete ")]
+        assert replies == ["(complete (LCons value LNil))", "(complete LNil)"], result[-300:]
+    print("Both hosts can run a compiled focus without the compiler")
+
+
 def admission(binary, command, work):
     module = work / "Guards.module"
     module.write_text('''Module Guards {
@@ -325,7 +364,15 @@ def admission(binary, command, work):
   }
   theory NoWitness()
 }''')
-    compile_module(binary, work, empty, "NoWitness", refusal="inhabited sort")
+    # The hidden y still needs a value of Empty. The source is valid,
+    # and its only request remains unanswered at that precise sort.
+    no_witness = compile_module(binary, work, empty, "NoWitness")
+    request = '(goal (ok ("a")) (@ (answer forged)))'
+    assert answers(command, file, no_witness, request, "inhabitant") == ([], 1)
+    inhabited = work / "WithWitness.module"
+    inhabited.write_text(empty.read_text().replace('a . |- "a" : A;', 'a . |- "a" : A; w . |- "w" : Empty;'))
+    witness = compile_module(binary, work, inhabited, "NoWitness")
+    assert answers(command, file, witness, '(goal (ok ("a")) (@ (answer yes)))', "inhabitant") == (["yes"], 0)
     print("Ordered premises, failed guard, reserved head and missing witness checked")
     bag = work / "Items.module"
     bag.write_text('''Module Items {
@@ -352,7 +399,8 @@ def negative_calls(binary, command, work):
     Types { T; }
     Terms { A . |- "a" : T; B . |- "b" : T; P . x:T, y:T |- "pair" x y : T; }
     Judgments { listed(T) -> (T); outside(T) -> (T); bound(T); free(T);
-      choose(T) -> (T); reaches(T); none(T); exists(T); forever(T); missing(T); }
+      choose(T) -> (T); reaches(T); none(T); exists(T); forever(T); missing(T);
+      grows(T); unbounded(T); }
     Inferences {
       First . |- listed((A), (B));
       Same . x:T |- listed((P x x), (A));
@@ -365,6 +413,8 @@ def negative_calls(binary, command, work):
       Exists . x:T | not none(x) |- exists(x);
       Forever . x:T | forever(x) |- forever(x);
       Missing . x:T | not forever(x) |- missing(x);
+      Grow . x:T | grows((P x (A))) |- grows(x);
+      Unbounded . x:T | not grows(x) |- unbounded(x);
     }
   }
   theory Negative()
@@ -374,9 +424,11 @@ def negative_calls(binary, command, work):
     # choose is called transitively, outside is never tried by a negative goal.
     helpers = {f[1].strip('"') for f in trees(program) if f[0] == "transform"}
     assert {s for s in helpers if s.startswith("search.ask.")} == {
-        "search.ask." + j for j in ("listed", "bound", "reaches", "none", "forever")}
-    assert {"search.offer.choose", "search.miss.Always"} <= helpers
-    assert helpers.isdisjoint({"search.offer.outside", "search.miss.Default"})
+        "search.ask." + j for j in ("listed", "bound", "reaches", "none", "forever", "grows")}
+    # Always receives a distinct formal in every field. Only Sometimes
+    # can fail here, even though both can be tried by the observer.
+    assert {"search.offer.choose", "search.miss.Sometimes"} <= helpers
+    assert helpers.isdisjoint({"search.miss.Always", "search.offer.outside", "search.miss.Default"})
     for data, absent in [('("A")', False), ('("B")', True), ('("P" ("A") ("A"))', False),
                          ('("P" ("A") ("B"))', True)]:
         goal = f'(goal (outside {data} $r) (@ (answer $r)))'
@@ -392,17 +444,23 @@ def negative_calls(binary, command, work):
         question = f'(goal ({name} ("{value}")) (@ (answer yes)))'
         assert answers(command, file, program, question, "failed") == (
             (["yes"], 0) if yes else ([], 1)), question
-    # An open argument and an unfinished search cannot justify negation.
-    for query in ['(goal (outside $v $r) (@ (answer $r)))',
-                  '(goal (missing ("A")) (@ (answer wrong)))']:
+    # A finite cyclic graph and a growing search both leave the
+    # premise unanswered. Only the former has been fully explored.
+    for query, finished, cycle in [
+        ('(goal (outside $v $r) (@ (answer $r)))', "true", "false"),
+        ('(goal (missing ("A")) (@ (answer wrong)))', "true", "true"),
+        ('(goal (unbounded ("A")) (@ (answer wrong)))', "false", "false"),
+    ]:
         state = execute(command, file, "(budget 3500)\n" + program, query)
         assert not any(a[0] == "answer" for k, *xs in state if k == "outcome" for a in xs)
-        if "missing" in query:
-            assert ["finished", "false"] in state[-1], state[-1]
-        else:
+        assert ["finished", finished] in state[-1] and ["cycle", cycle] in state[-1], state[-1]
+        if finished == "false":
+            assert ["work", "3500"] in state[-1], state[-1]
+        if "outside" in query:
             assert any(a[0] == "waiting" for k, *xs in state if k == "outcome" for a in xs), state
     module.write_text(module.read_text().replace("not forever(x)", "not missing(x)"))
-    compile_module(binary, work, module, "Negative", refusal="leads back")
+    compile_module(binary, work, module, "Negative",
+                   invalid=("a judgment after not leads back to the one that asks", ("Missing", "missing")))
     print("Negative calls checked on facts, branching, nesting, empty, open and cyclic questions")
 
 
@@ -450,8 +508,11 @@ def arithmetic_annotations(binary, command, work):
     nine = f'("Odd" ("Even" ("Even" {one})))'
     request = f'(goal (nine {one} $r) (@ (answer $r)))'
     assert answers(command, work / "run.tcalc", named, request, "goal") == (trees(nine), 0)
-    for strategy, diagnostic in [("TwoDigits", "zero, twice"), ("OneVariable", "stands once")]:
-        compile_module(binary, work, page, "Kernel", strategy=strategy, refusal=diagnostic)
+    for strategy, reason, detail in [
+        ("TwoDigits", "numbers are written with zero, twice a number and twice a number and one", 2),
+        ("OneVariable", "a variable stands once among the known arguments", "sum"),
+    ]:
+        compile_module(binary, work, page, "Kernel", strategy=strategy, invalid=(reason, detail))
     print("Arithmetic annotations preserve the program and the answer")
 
 
@@ -483,8 +544,8 @@ def compiled_claims(binary, command, work):
     for (_, _, claim, want), path in zip(cases, targets):
         assert path.is_file(), (claim, output)
         forms = trees(path.read_text())
-        assert all(t[0] in {"step", "native-binder", "transform", "goal", "focus", "visit", "await",
-                            "whenever"} for t in forms), (claim, forms[-1])
+        assert all(t[0] in {"step", "native-binder", "transform", "goal", "focus", "walk",
+                            "convert"} for t in forms), (claim, forms[-1])
         replies = trees(run([*command, path]))
         assert replies[-1][0] == "explored" and ["finished", "true"] in replies[-1], replies[-1]
         got = [atom[1] for kind, *atoms in replies if kind == "outcome"
@@ -547,13 +608,15 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     command = [args.standalone.resolve(strict=True)] if args.standalone else [binary, "--lang", "tcalc"]
     admission(binary, command, work)
+    focus_library(binary)
+    first_answers(binary, command, work)
     negative_calls(binary, command, work)
     compiled_claims(binary, command, work)
     arithmetic_annotations(binary, command, work)
     allocation(binary, command, work)
     free_names(binary, command, work)
     for check, page, entry, count in [
-        (scopes, "tests/tcalc/judgment_scopes.module", "JudgmentScopes", 32),
+        (scopes, "tests/tcalc/judgment_scopes.module", "JudgmentScopes", 34),
         (voting, "examples/Voting.module", "HonestVoting", 4),
         (secrets, "examples/Secrets.module", "SafeProtocol", 7),
         (lambdas, "tests/tcalc/modules/gslt/FullLambda.module", "FullLambda", 4),

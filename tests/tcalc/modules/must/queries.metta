@@ -52,3 +52,9 @@
 !(loop-watch any-value 1 "\"Try\"(\"Quiet\")")
 !(tcalc:cek-observe (observe (modality may) (target (value "\"Done\"")) (fuel 5000))
  (loop-module) "Cycles" LNil (strategy "Watch") "Term" "\"Try\"(\"Spin\")")
+
+; Physical observation sees the cycle between two presentations.
+!(tcalc:cek-must-emitted any-value 18000 "tests/tcalc/modules/must/Machine.module" "" LNil "Cek" "Atom" "\"B\"")
+!(tcalc:cek-must-emitted any-value 18000 "tests/tcalc/modules/must/Machine.module" "" LNil "Cek" "Atom" "\"Other\"")
+!(tcalc:cek-must-emitted any-value 2 "tests/tcalc/modules/must/Machine.module" "" LNil "Cek" "Atom" "\"B\"")
+!(tcalc:cek-must-emitted any-value 18000 "tests/tcalc/modules/must/Machine.module" "" LNil "Cek" "Atom" "\"Ready\"")

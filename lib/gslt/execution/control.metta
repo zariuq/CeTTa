@@ -1,5 +1,3 @@
-(= (control:refused $why $what) (tcalc:control-refused $why $what))
-
 ; ---- lists ----
 (= (control:remove-var $x LNil) LNil)
 (= (control:remove-var $x (LCons ($y $s) $rest))

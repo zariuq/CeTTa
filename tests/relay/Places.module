@@ -1,0 +1,23 @@
+Module Places {
+  Theory Rooms() {
+    Types { P; }
+    Terms {
+      Wall . |- "wall" : P;
+      Dark . a:P |- "dark" a : P;
+      Lit . a:P |- "lit" a : P;
+      Beside . a:P, b:P |- "beside" a b : P;
+      Room . ^x.p:[P -> P] |- "room" p : P;
+    }
+    Rewrites {
+      Light . a:P |- "Dark"(a) ~> "Lit"(a);
+      Left : if p ~> q then "Beside"(p, b) ~> "Beside"(q, b);
+      Right : if p ~> q then "Beside"(a, p) ~> "Beside"(a, q);
+      Under : if p ~> q then "Room"(^x.p) ~> "Room"(^x.q);
+    }
+  }
+  Theory Visible() {
+    Rooms()
+    Rewrites { Absorb . a:P |- "Beside"("Lit"(a), "Dark"(a)) ~> "Wall"; }
+  }
+  theory Rooms()
+}

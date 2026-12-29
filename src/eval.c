@@ -114635,12 +114635,14 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
          * and a profile may follow it. */
         const char *first_name =
             nargs >= 1 ? string_like_atom(expr_arg((*call), 0)) : NULL;
-        /* In extended PeTTa, user equations at this arity answer beside the
-         * space constructor. A non-name first operand (e.g. a number) cannot
-         * name a space kind, so the constructor declines silently and leaves
-         * the call to the user's equations. */
+        bool pathmap_named = first_name && strcmp(first_name, "pathmap") == 0;
+        bool pathmap_absent = nargs == 1u && pathmap_named &&
+            space_match_backend_unavailable_reason(SPACE_ENGINE_PATHMAP);
+        /* Extended PeTTa schedules user equations of this arity separately.
+         * A non-name operand or an absent constructor leaves the answer to
+         * those equations. */
         if (nargs >= 1 && language_id == CETTA_LANGUAGE_PETTA &&
-            active_profile_is_petta_extended() && !first_name) {
+            active_profile_is_petta_extended() && (!first_name || pathmap_absent)) {
             CettaExprLen minimum = 0u, maximum = 0u;
             bool has_exact = false;
             if (eval_rule_head_arity_bounds(
@@ -114682,16 +114684,9 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             if (!active_builtin_allowed("new-space-kind")) {
                 return METTA_DISPATCH_GENERIC;
             }
-            const char *kind_name = string_like_atom(expr_arg((*call), 0));
-            if (kind_name && strcmp(kind_name, "pathmap") == 0) {
+            const char *kind_name = first_name;
+            if (pathmap_named) {
                 backend_kind = SPACE_ENGINE_PATHMAP;
-                const char *reason = space_match_backend_unavailable_reason(backend_kind);
-                if (reason) {
-                    ai_publish_error(a, os,
-                        atom_error(a, (*call), atom_string(a, reason)),
-                        empty);
-                    return METTA_DISPATCH_HANDLED;
-                }
             } else if (kind_name && strcmp(kind_name, "mork") == 0) {
                 ai_publish_error(a, os,
                     atom_error(a, (*call),
@@ -114728,6 +114723,10 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                     empty);
                 return METTA_DISPATCH_HANDLED;
             }
+        }
+        if (pathmap_absent) {
+            outcome_set_add(os, (*call), empty);
+            return METTA_DISPATCH_HANDLED;
         }
         Arena *pa = eval_storage_arena(a);
         Space *ns = cetta_malloc(sizeof(Space));
@@ -115438,12 +115437,9 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 empty);
             return METTA_DISPATCH_HANDLED;
         }
-        const char *reason = space_match_backend_unavailable_reason(kind);
-        if (reason) {
+        if (space_match_backend_unavailable_reason(kind)) {
             result_set_free(&backend_rs);
-            ai_publish_error(a, os,
-                atom_error(a, (*call), atom_string(a, reason)),
-                empty);
+            outcome_set_add(os, (*call), empty);
             return METTA_DISPATCH_HANDLED;
         }
         if (!space_match_backend_try_set(target, kind)) {
@@ -128796,23 +128792,26 @@ static void eval_top_with_registry_core(
     if (cetta_session_allows_experiments(active_eval_session()) && expr &&
         expr->kind == ATOM_EXPR && expr->expr.len &&
         atom_is_symbol_id(expr->expr.elems[0], symbol_intern_cstr(g_symbols, "ai:experiment"))) {
-        CettaExperimentAdmission admission = expr->expr.len == 2u &&
-            expr->expr.elems[1]->kind == ATOM_SYMBOL
+        bool named = expr->expr.len == 2u && expr->expr.elems[1]->kind == ATOM_SYMBOL;
+        CettaExperimentAdmission admission = named
             ? cetta_session_enable_experiment(active_eval_session(),
                 atom_symbol_bytes(expr->expr.elems[1]))
             : CETTA_EXPERIMENT_UNKNOWN;
-        g_ai_failure_values =
-            (active_eval_session()->experiments & CETTA_EXPERIMENT_FAILURE_VALUES) != 0u;
-        bindings_structure_hooks_set(g_ai_failure_values
-            ? ai_binding_hooks(eval_current_language_id()) : NULL);
-        bool unavailable = admission == CETTA_EXPERIMENT_UNSUPPORTED_HOST;
-        bool conflict = admission == CETTA_EXPERIMENT_CONFLICT;
-        result_set_add(rs, admission == CETTA_EXPERIMENT_ENABLED ? atom_expr(a, NULL, 0u)
-            : atom_expr3(a, atom_symbol(a, "Error"), expr,
-                atom_expr2(a, atom_symbol(a, unavailable ? "Forbidden" : "Unsolvable"),
-                    atom_symbol(a, unavailable ? "ExperimentUnavailableInHost"
-                        : conflict ? "ExperimentsConflict"
-                        : "UnknownExperimentOrMalformedDeclaration"))));
+        if (admission == CETTA_EXPERIMENT_ENABLED) {
+            g_ai_failure_values =
+                (active_eval_session()->experiments & CETTA_EXPERIMENT_FAILURE_VALUES) != 0u;
+            bindings_structure_hooks_set(g_ai_failure_values
+                ? ai_binding_hooks(eval_current_language_id()) : NULL);
+            result_set_add(rs, atom_unit(a));
+        } else if (named && (admission == CETTA_EXPERIMENT_UNKNOWN ||
+                             admission == CETTA_EXPERIMENT_UNSUPPORTED_HOST)) {
+            result_set_add(rs, expr);
+        } else {
+            const char *reason = admission == CETTA_EXPERIMENT_CONFLICT
+                ? "ExperimentsConflict" : "UnknownExperimentOrMalformedDeclaration";
+            result_set_add(rs, atom_expr3(a, atom_symbol(a, "Error"), expr,
+                atom_expr2(a, atom_symbol(a, "Unsolvable"), atom_symbol(a, reason))));
+        }
         if (outcome) outcome->petta_raise_known = true;
         return;
     }

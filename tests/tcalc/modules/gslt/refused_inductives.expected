@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "the telescope repeats a name or shadows a family or constructor" ("Bad" "f"))
+(tcalc:gslt-invalid "the telescope repeats a name or shadows a family or constructor" ("Bad" "f"))

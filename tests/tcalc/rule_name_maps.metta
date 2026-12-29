@@ -47,7 +47,7 @@
 ; A map can fail for a reason that names what is missing.
 (= (maps:refused-by $reading $from $to $reason)
    (case (maps:check $reading $from $to)
-     (((gslt:refused $why $where)
+     (((gslt:invalid $why $where)
        (if (gslt:same $why $reason) (as-expected $from $to) (unexpected $from $to $why)))
       ($other (unexpected $from $to $other)))))
 

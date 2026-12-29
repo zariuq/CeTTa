@@ -3,26 +3,26 @@
 ; its first argument.
 ;
 ; A row of a table is (WHAT BEFORE RIGHT WRONG ...): after the entries BEFORE, which are right, comes one
-; more entry. RIGHT is accepted, and WRONG, which differs from it in one place, is refused, as by Dedukti
+; more entry. RIGHT is accepted, and WRONG, which differs from it in one place, is invalid, as by Dedukti
 ; (commit b828866). The modules that some rows need are in this directory.
 !(import! &self fs)
 !(import! &self str)
 !(import! &self system)
 !(import! &self "../../../lib/dk_session.metta")
 !(bind! &definition (new-state ""))
-!(let* (((cons $argument $_more) (system:args)) ($path (str:concat $argument "")) ($text (fs:read-text $path)))
+!(let* (((cons $argument $_more) (system:args)) ($path (str:concat $argument "")) ($text (checker:definition $path)))
    (change-state! &definition $text))
 (= (definition) (get-state &definition))
 
-; What is said of a text: (Accepted N), or (Refused I kernel), (Refused I reader) and (Undecided I) for its
+; What is said of a text: (Accepted N), or (Invalid I kernel), (Invalid I reader) and (Undecided I) for its
 ; entry I, counted from zero. The reader never asks something that is no term of the logic.
 (= (said $text) (let $definition (definition) (said-by $definition $text)))
 (= (said-by $definition $text)
    (let (Checked $verdict $_asked) (dk-session:check-by $definition (Text "File" $text))
      (case $verdict
-       (((Refused $_m $i (NotAdmitted $_what)) (Refused $i kernel))
-        ((Refused $_m $i (NotFormed $why)) (NotFormed $i $why))
-        ((Refused $_m $i $_why) (Refused $i reader))
+       (((Invalid $_m $i (NotAdmitted $_what)) (Invalid $i kernel))
+        ((Invalid $_m $i (NotFormed $why)) (NotFormed $i $why))
+        ((Invalid $_m $i $_why) (Invalid $i reader))
         ((Undecided $_m $i $_why) (Undecided $i))
         ($_ $verdict)))))
 (= (after $before $entry) (str:join " " ($before $entry)))
@@ -38,7 +38,7 @@
      ($what $n (== $a (Accepted $k)) $a $b)))
 (= (each $table)
    (let ($what $n $accepted $a $b) (both $table)
-     (if (and $accepted (== $b (Refused $n kernel))) right ($what $a $b))))
+     (if (and $accepted (== $b (Invalid $n kernel))) right ($what $a $b))))
 
 ; ---- Declarations.
 (= (some-types) "A : Type. B : Type. a : A. b : B. P : A -> Type. p : P a.")
@@ -91,17 +91,17 @@
        (2 ()))
 
 ; ---- That two terms are not the same, or that a term has not a type, is right if the question about it
-; is refused. The constant c has two rules, and it is equal to what each of them gives.
+; is invalid. The constant c has two rules, and it is equal to what each of them gives.
 (= (two-rules) "A : Type. B : Type. a : A. b : A. d : A. def c : A. [] c --> a. [] c --> b. P : A -> Type. p : P b.")
 (= (negations) (
    ("terms that differ" "#ASSERTNOT a == d." (Accepted 11))
-   ("terms that are the same" "#ASSERTNOT a == a." (Refused 10 kernel))
+   ("terms that are the same" "#ASSERTNOT a == a." (Invalid 10 kernel))
    ("a type that the term does not have" "#ASSERTNOT a : B." (Accepted 11))
-   ("a type that the term has" "#ASSERTNOT a : A." (Refused 10 kernel))
-   ("a term and what its first rule gives" "#ASSERTNOT c == a." (Refused 10 kernel))
-   ("a type that the term has by a rule" "#ASSERTNOT p : P c." (Refused 10 kernel))
+   ("a type that the term has" "#ASSERTNOT a : A." (Invalid 10 kernel))
+   ("a term and what its first rule gives" "#ASSERTNOT c == a." (Invalid 10 kernel))
+   ("a type that the term has by a rule" "#ASSERTNOT p : P c." (Invalid 10 kernel))
    ("a term and what no rule gives" "#ASSERTNOT c == d." (Accepted 11))
-   ("a term and what its second rule gives" "#ASSERTNOT c == b." (Refused 10 kernel))
+   ("a term and what its second rule gives" "#ASSERTNOT c == b." (Invalid 10 kernel))
    ("a type at another value" "#ASSERTNOT p : P d." (Accepted 11))))
 (= (each-negation $before $table)
    (let* ((($what $entry $verdict) (superpose $table)) ($text (after $before $entry)) ($said (said $text)))
@@ -119,19 +119,12 @@
        ((Undecided 10) (Undecided 10) (Accepted 11)))
 !(test (let* (($some (some-types)) ($text (after $some "#REQUIRE undecided."))) (said $text)) (Undecided 8))
 ; It is the definition that decides. If the inferences are taken out of it, then the entry is not accepted.
-(= (without-inferences $definition $names)
-   (case $names
-     ((() $definition)
-      ((cons $name $more)
-       (let* (($head (str:join "" ("\n(infer " $name " ")))
-              ((cons $before (cons $from ())) (str:split $head $definition))
-              ((cons $_inference $after) (str:split "\n" $from)) ($others (str:join "\n" (cons $before $after))))
-         (without-inferences $others $more))))))
+!(import! &self "../../proof_checkers/change.metta")
 (= (each-without $table)
    (let* ((($what $before $right $_wrong $names) (superpose $table)) ($whole (definition))
           ($definition (without-inferences $whole $names)) ($text (after $before $right))
           ($verdict (said-by $definition $text)))
-     (case $verdict (((Refused $_i kernel) right) ((Undecided $_i) right) ($_ ($what $verdict))))))
+     (case $verdict (((Invalid $_i kernel) right) ((Undecided $_i) right) ($_ ($what $verdict))))))
 !(test (let $table (conversions) (tally (collapse (each-without $table)))) (9 ()))
 
 ; ---- Rewrite rules. RIGHT keeps types, and WRONG does not.
@@ -249,7 +242,7 @@
 !(test (let* (($symbols (symbols)) ($table (sum-rules))) (tally (collapse (each-use $symbols $table)))) (17 ()))
 !(test (let* (($symbols (symbols)) ($table (
           ("sums that differ" "#ASSERTNOT o a b == o b b." (Accepted 13))
-          ("sums that are the same" "#ASSERTNOT o a b == o b a." (Refused 12 kernel)))))
+          ("sums that are the same" "#ASSERTNOT o a b == o b a." (Invalid 12 kernel)))))
          (tally (collapse (each-negation $symbols $table))))
        (2 ()))
 ; Each inference about sums is needed. A row has the inference, a rule, and what is not accepted without it.
@@ -281,7 +274,7 @@
 (= (from-outside $value)
    (str:join " " ((symbols) "[x, h] k (y => o x (h y)) --> o x (h d). S : T -> T -> Type. r : x : T -> S x x."
      "def c : x : T -> S (k (y : T => o x y)) (o x d) := x => r (o x" $value ").")))
-!(test ((said (from-outside "d")) (said (from-outside "x"))) ((Accepted 16) (Refused 15 kernel)))
+!(test ((said (from-outside "d")) (said (from-outside "x"))) ((Accepted 16) (Invalid 15 kernel)))
 ; Equations that are not found in the order in which Dedukti computes. They follow from the rules.
 (= (other-ways) (
    ("a rule with two results" "[x, y] f (o x y) --> x." "#ASSERT f (o a b) == b." "#ASSERT f (o a b) == d.")
@@ -345,7 +338,7 @@
 (= (each-name $table)
    (let* ((($what $before $right $wrong) (superpose $table)) ($good (after $before $right))
           ($bad (after $before $wrong)) ($a (said $good)) ($b (said $bad)))
-     (case ($a $b) ((((Accepted $_n) (Refused $_i reader)) right) ($_ ($what $a $b))))))
+     (case ($a $b) ((((Accepted $_n) (Invalid $_i reader)) right) ($_ ($what $a $b))))))
 !(test (let $table (names) (tally (collapse (each-name $table)))) (21 ()))
 ; A module that is not found says nothing about the file.
 !(test (let* (($some (some-types)) ($entries ("c : other.A."))) (tally (collapse (each-unread $some $entries)))) (1 ()))
@@ -376,12 +369,12 @@
 (= (each-why $table)
    (let* ((($text $why) (superpose $table)) ($definition (definition))
           ((Checked $verdict $_asked) (dk-session:check-by $definition (Text "File" $text))))
-     (if (== $verdict (Refused "File" 0 $why)) right ($text $verdict))))
+     (if (== $verdict (Invalid "File" 0 $why)) right ($text $verdict))))
 !(test (let $table (no-texts) (tally (collapse (each-why $table)))) (8 ()))
 ; Here ? stands for a byte that is no text in UTF-8. Behind it a column of its line is a byte.
 (= (texts-with-a-byte) (
-   ("A : Type.\n(; ? ;) #REQUIRE \"a" (Refused "File" 0 (NoParse 2 18 "unterminated string")))
-   ("A : Type. #PRINT \"?" (Refused "File" 0 (NoParse 1 18 "unterminated string")))
+   ("A : Type.\n(; ? ;) #REQUIRE \"a" (Invalid "File" 0 (NoParse 2 18 "unterminated string")))
+   ("A : Type. #PRINT \"?" (Invalid "File" 0 (NoParse 1 18 "unterminated string")))
    ("A : Type.\n#PRINT \"é?\"." (NotRead "File" 0 (NoText 2 10)))
    ("A : Type.\n#PRINT \"é\\\"?\"." (NotRead "File" 0 (NoText 2 12)))
    ("A : Type.\n#PRINT \"é\\\"\"." (Accepted 2))
@@ -395,7 +388,7 @@
 
 ; A command that only shows something says nothing of a term, but the term has to have a type.
 !(test (let* (($some (some-types)) ($text (after $some "#CHECK a : B. #EVAL a."))) (said $text)) (Accepted 8))
-!(test (let* (($some (some-types)) ($text (after $some "#EVAL a a."))) (said $text)) (Refused 6 kernel))
+!(test (let* (($some (some-types)) ($text (after $some "#EVAL a a."))) (said $text)) (Invalid 6 kernel))
 
 ; ---- A question that meets the budget is no verdict on the file. Both sides are the number 2^10, by
 ; other additions, and every one of its successors is computed.

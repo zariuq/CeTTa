@@ -21,7 +21,7 @@
 ;   (Verified N (Assuming NAMES))   the same, with these axioms, which are none of the library's
 ;   (Declined N (AxiomPolicy NAME)) the next axiom is well formed and excluded by the request
 ;   (Unproved N KIND NAME)          N declarations were accepted, and this one is not proved
-;   (Refused N LINE)                N declarations were accepted, and LINE is malformed or
+;   (Invalid N LINE)                N declarations were accepted, and LINE is malformed or
 ;                                   contradicts the admitted context. End marks an incomplete file.
 ; Only the first two say that something is verified, and they are said after the last line.
 (= (check:verdict $lines $source) (check:with-policy "open" $lines $source))
@@ -32,8 +32,8 @@
            (((cons $line $more)
              (case (collapse (check:header (check:decoded $line)))
                (((cons true ()) (if (== $more ()) (check:empty-export) (check:lines $policy $more 0 $source)))
-                ($_ (Refused 0 $line)))))
-            (() (Refused 0 End))))
+                ($_ (Invalid 0 $line)))))
+            (() (Invalid 0 End))))
          (Failed UnknownPolicy))))
 
 ; An exporter can select no declarations. Only a complete header
@@ -41,7 +41,7 @@
 ; The kernel must have no pending goal and no assumptions.
 (= (check:empty-export)
    (case (collapse (kernel:hear End))
-     (((cons (Assuming ()) ()) (Verified 0)) ($_ (Refused 0 End)))))
+     (((cons (Assuming ()) ()) (Verified 0)) ($_ (Invalid 0 End)))))
 
 (= (check:header $header)
    (let (JsonObject ((JsonPair "meta" (JsonObject $meta)))) $header
@@ -64,20 +64,20 @@
           ((cons $goal ())
            (case (collapse (check:proof $policy $goal $source))
              (((cons (Proved $rest) ()) (check:lines $policy $more (+ $n 1) $rest))
-              ((cons Refuted ()) (Refused $n $line))
+              ((cons Refuted ()) (Invalid $n $line))
               ((cons (Barred $c) ()) (Declined $n (AxiomPolicy (check:spelled $c))))
               ($_ (case (collapse (kernel:conflict $goal))
-                    (((cons true ()) (Refused $n $line))
+                    (((cons true ()) (Invalid $n $line))
                      ($_ (Unproved $n (check:kind $goal) (check:name $goal)))))))))
-          ($_ (Refused $n $line))))))))
+          ($_ (Invalid $n $line))))))))
 
 (= (check:end $n)
-   (if (== $n 0) (Refused 0 End)
+   (if (== $n 0) (Invalid 0 End)
        (case (collapse (kernel:hear End))
          (((cons (Assuming ()) ()) (Verified $n))
           ((cons (Assuming $cs) ())
            (let $names (check:spelled-all $cs) (Verified $n (Assuming $names))))
-          ($_ (Refused $n End))))))
+          ($_ (Invalid $n End))))))
 
 ; The source speaks until nothing is left to be proved.
 (= (check:proof $policy $goal $source)
@@ -212,7 +212,7 @@
      (Next $witness (Written $next))))
 
 ; The verdict on a file with witnesses that are written in another. If one of them cannot be
-; read to its end, then nothing of it is, and the verdict is (Refused 0 (Unread PATH WHY)).
+; read to its end, then nothing of it is, and the verdict is (Failed (Unread PATH WHY)).
 (= (check:replay $export $witnesses) (check:replay-with "open" $export $witnesses))
 (= (check:replay-with $policy $export $witnesses)
    (case (Pair (check:file $export) (check:file $witnesses))
@@ -220,8 +220,8 @@
        (let* (($_none (remove-atom &check:written (Line $_i $_text)))
               ($_all (check:write &check:written 0 $said)))
          (check:with-policy $policy $lines (Written 0))))
-      ((Pair (Lines $_lines) $unread) (Refused 0 $unread))
-      ((Pair $unread $_said) (Refused 0 $unread)))))
+      ((Pair (Lines $_lines) $unread) (Failed $unread))
+      ((Pair $unread $_said) (Failed $unread)))))
 (= (check:file $path)
    (case (fs:read-lines $path)
      (((Error $_call $why) (Unread $path $why)) ($lines (Lines $lines)))))
@@ -232,7 +232,7 @@
        (let $_line (add-atom $space (Line $i $line)) (check:write $space (+ $i 1) $more))))))
 
 ; The whole program: say the verdict on one line with control characters escaped, and leave with
-; 0 for verification, 1 for refusal and 2 for a policy decline or an open goal. If the evaluator
+; 0 for verification, 1 for invalid declarations and 2 for a policy decline or an open goal. If the evaluator
 ; stops at a fault, then there is no verdict on any part of the file: that is (Failed WHY), and the
 ; program leaves with 3.
 (= (check:main $export $witnesses) (check:main-with "open" $export $witnesses))
@@ -255,7 +255,7 @@
    (let* (($verdict (check:outcome $found))
           ($_said (println! (check:safe $verdict)))
           ($status (case $verdict
-                     (((Verified $_n) 0) ((Verified $_n $_assuming) 0) ((Refused $_n $_line) 1)
+                     (((Verified $_n) 0) ((Verified $_n $_assuming) 0) ((Invalid $_n $_line) 1)
                       ((Unproved $_n $_kind $_name) 2) ((Declined $_n $_why) 2) ($_ 3)))))
      (system:exit $status)))
 

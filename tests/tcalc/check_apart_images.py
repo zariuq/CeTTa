@@ -225,7 +225,7 @@ def main():
     )
     compiled = run(binary, driver).splitlines()
     assert compiled[1] == '(compiled "Source" 2 0)', compiled
-    assert compiled[-1].startswith('(gslt:refused "a claim has an undeclared sort"'), compiled
+    assert compiled[-1].startswith('(gslt:invalid "a claim has an undeclared sort"'), compiled
     program = (work / "source.tcalc").read_text()
     controls = [
         '(derive distinct ("A") ("B"))',
@@ -268,7 +268,7 @@ def main():
     assert len(observed) == 2, observed
     line = observed[-1]
     assert line.count("(Transported ") == 3, line
-    assert line.count('(gslt:refused "an image identifies terms required to be apart"') == 2, line
+    assert line.count('(gslt:invalid "an image identifies terms required to be apart"') == 2, line
     print("A non-injective map transports the retained pair and declines only the identified pair.")
     check_apart_obligations(binary, library, work)
 

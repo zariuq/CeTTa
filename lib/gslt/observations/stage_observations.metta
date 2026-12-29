@@ -13,7 +13,7 @@
           ($done (view:status $frames $direction)))
      (case (gslt:run-stage-goal $program $goal $profile)
        ((($witness ($done proved (work $_))) (Ok $witness))
-        ((($done refused (work $_2))) absent)
+        ((($done absent (work $_2))) absent)
         ((($done unfinished (work $_3))) (TransportPending observation $goal))
         ((($done undecided (work $_4))) (TransportPending observation (undecided $goal)))
         ($other (TransportPending outcome $other))))))
@@ -66,7 +66,7 @@
 (: view:verify (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
 (= (view:verify $frames $mode $lang $program $profile $sort $a $b $proof)
    (let* (((Pair $in $out) (gslt:path-sorts $sort))
-          ($bad (gslt:refused "the evidence has a different observation" $mode)))
+          ($bad (gslt:invalid "the evidence has a different observation" $mode)))
      (case $mode
        ((same (if (and (and (gslt:same $in $out) (== $proof reflexive)) (gslt:alpha-eq $a $b)) (Ok) $bad))
         (conversion (if (gslt:same $in $out) (view:read $frames $program $profile = $in $a $b $proof) $bad))
@@ -75,6 +75,11 @@
         (reach
          (case $proof
            ((reflexive (if (and (gslt:same $in $out) (gslt:alpha-eq $a $b)) (Ok) $bad))
+            ((through-step (recorded $steps))
+             (let $path (recorded $steps)
+               (case (view:read $frames $program $profile ~>* $sort $a $b $path)
+                 (((Ok) (if (movement:has-step $path) (Ok) $bad))
+                  ($other $other)))))
             ((through-step $type $mid $step $tail)
              (let* (($first (gslt:probe-path-sort $in $type))
                     ($last (gslt:probe-path-sort $type $out)))
@@ -95,17 +100,17 @@
 ; each point the complete set of target successors must be exactly the
 ; image of the source successors. Identification of points is allowed.
 (= (view:points $program $profile LNil $seen)
-   (if (== $seen LNil) (gslt:refused "a covering region needs a point" $seen)
+   (if (== $seen LNil) (gslt:invalid "a covering region needs a point" $seen)
        (Ok (gslt:reverse $seen))))
 (= (view:points $program $profile (LCons $point $rest) $seen)
    (case $point
      (((point $sort $term)
        (case (bs:form $program $profile $point)
          (((Ok $value)
-           (if (gslt:member $value $seen) (gslt:refused "a region repeats a point" $value)
+           (if (gslt:member $value $seen) (gslt:invalid "a region repeats a point" $value)
                (view:points $program $profile $rest (LCons $value $seen))))
           ($bad $bad))))
-      ($bad (gslt:refused "a region needs typed points" $bad)))))
+      ($bad (gslt:invalid "a region needs typed points" $bad)))))
 
 (= (view:advance $map $destination $profile LNil) (Ok LNil))
 (= (view:advance $map $destination $profile (LCons (point $sort $x) $rest))
@@ -144,11 +149,11 @@
        (if (gslt:all-member $ys $images)
            (Ok)
            (if $eq-free
-               (gslt:refused "a target successor at this image has no source lift" $y)
+               (gslt:invalid "a target successor at this image has no source lift" $y)
                (bs:eq-all-member $program $profile $ys $images
                  "a target successor at this image has no source lift" $y)))
        (if $eq-free
-           (gslt:refused "a source step does not map to a single target step" $x)
+           (gslt:invalid "a source step does not map to a single target step" $x)
            (case (bs:eq-all-member $program $profile $images $ys
                    "a source step does not map to a single target step" $x)
              (((Ok) (bs:eq-all-member $program $profile $ys $images
@@ -171,7 +176,7 @@
                 ($bad $bad))))
             ($bad $bad))))
         (pending (TransportPending outgoing $y))
-        ($bad (gslt:refused "the target successor listing failed" $y))))))
+        ($bad (gslt:invalid "the target successor listing failed" $y))))))
 
 (= (view:pointwise $frames (StageProgram $origin $data $text) $from $to $scope $tip $route $library $profile)
    (let $program (StageProgram $origin $data $text)
@@ -186,7 +191,7 @@
                              $to (view:zip $domain $targets) (gslt:reverse $source))
                        (((Ok $table) (Ok (closed-region $frames $profile $tip (gslt:list-to-tuple $table))))
                         ($bad $bad)))
-                     (gslt:refused "the covering route has a different destination" $stage)))
+                     (gslt:invalid "the covering route has a different destination" $stage)))
                 ($bad $bad))))
             ($bad $bad))))
         ($bad $bad)))))
@@ -241,13 +246,13 @@
                         (gslt:alpha-eq $cb $b))
                    (case (view:verify $frames $mode $lang $program $profile $type $ca $cb $proof)
                      (((Ok) (Ok $certificate)) ($bad $bad)))
-                   (gslt:refused "the evidence changes the position policy, observation or endpoints" $question)))
-              ($other (gslt:refused "the evidence changes the position policy, observation or endpoints" $question)))))
+                   (gslt:invalid "the evidence changes the position policy, observation or endpoints" $question)))
+              ($other (gslt:invalid "the evidence changes the position policy, observation or endpoints" $question)))))
           ($bad $bad))))
       ((cover $frames $reading $origin $points)
        (case (view:closed $frames $reading $origin $points $probe $library $n $profile)
          (((Ok $graph)
            (if (gslt:alpha-eq $graph $certificate) (Ok $graph)
-               (gslt:refused "the coverage evidence has different successors" $origin)))
+               (gslt:invalid "the coverage evidence has different successors" $origin)))
           ($bad $bad))))
       ($ordinary (ind:replay $question $probe $certificate $library $profile)))))

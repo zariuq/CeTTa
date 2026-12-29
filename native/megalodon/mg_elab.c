@@ -3237,12 +3237,19 @@ static int raised(MgElab *e, int kind) {
 }
 
 int mg_elab_item(MgElab *e, const MgSourceItem *item) {
+    if (e->pending_tactic)
+        return MG_ELAB_PENDING;
     e->lineno = item->end_line;
     e->charno = item->end_char;
     mge_conv_forget(e);
     int k = mge_try_run(e, item_body, (void *)item);
     chunks_free(&e->tmp);
-    return k == 0 ? 0 : raised(e, k);
+    if (k) return raised(e, k);
+    if (e->pending_tactic) {
+        mg_buf_reset(&e->err);
+        return MG_ELAB_PENDING;
+    }
+    return 0;
 }
 
 const char *mg_elab_error(const MgElab *e) {
@@ -3257,11 +3264,13 @@ MgStatus mg_elab_finish(MgElab *e, char *summary, size_t cap) {
     if (!e->admission || e->finished) {
         if (cap)
             summary[0] = '\0';
-        return MG_OK;
+        return e->pending_tactic ? MG_UNFINISHED : MG_OK;
     }
     e->finished = true;
     MgStatus st = mg_admission_finish(e->admission);
     e->admission = NULL;
+    if (st == MG_OK && e->pending_tactic)
+        st = MG_UNFINISHED;
     const MgImportReport *r = &e->report;
     snprintf(summary, cap,
              "(MegalodonKernel %s prims=%llu params=%llu defs=%llu axioms=%llu thms=%llu "

@@ -2815,6 +2815,10 @@ static bool op_check_document(const Call *c) {
         result = raise_kind(c, "MegalodonResource", "the verdict ledger is incomplete");
     } else if (j.run == MG_RUN_UNREADABLE) {
         result = raise_kind(c, "MegalodonSource", "cannot read the file");
+    } else if (j.run == MG_RUN_PENDING) {
+        /* The caller can retain the complete source request. In
+         * particular no prefix of the document grants a capability. */
+        result = j.fin == MG_UNFINISHED ? value(c, call_atom(c)) : outcome(c, j.fin, j.summary);
     } else {
         Arena *a = c->a;
         MgTheory *t = mg_elab_theory(j.e);

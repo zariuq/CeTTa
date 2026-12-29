@@ -39,10 +39,19 @@ requests directly to both programs, including an empty input.
 
   python3 tests/tcalc/check_transform_steps.py ./cetta WORK
 
-The file comparison and proof replay drivers described below still
-expect judgment declarations and proof commands. They need a way to
-supply file and library observations and to replay evidence from a
-space program. Direct requests alone establish no file coverage.
+The file readers use the same Transform program. They check its source
+labels against the declarations of the selected theory and all its
+imports. The complete prelude and the source form one request to runs.
+File lookups, library entries and word spellings are supplied as facts.
+The comparison uses a separate execution of the reference program.
+
+An ordinary comparison explores the outcomes and checks that exactly one
+closed answer describes the run. The guest drivers compare queries in
+order and count the occurrences of each result. The native choice record can
+be replayed against the same compiled program and request. --record keeps
+and replays every matched route. --probe selects just one witness and
+leaves the existence of other answers open. --compiled accepts an image
+before any question has been appended.
 
 PeTTa in a notation of its own
 ------------------------------
@@ -149,8 +158,9 @@ or require a profile, a library or a service supplied by their parent test.
 
 inputs.json identifies the exact sources, binary, compiled program and
 prelude. A derived result records what the definition did. It may include
-a failed assertion. The driver reports a refusal, a resource limit or a
-reader error separately and never asks a second evaluator to fill a gap.
+a failed assertion. The driver distinguishes a finished search without
+an answer, an incomplete search, a resource limit and a reader error.
+Only the selected guest program supplies the observations.
 
   python3 -B tests/tcalc/compare_definition_observations.py P OBSERVATIONS
 

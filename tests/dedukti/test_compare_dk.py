@@ -56,7 +56,7 @@ class Comparison(unittest.TestCase):
         success, error = '[SUCCESS] a.dk', '[ERROR CODE:506] bad arity'
         expected = ([], [], 506)
         self.assertEqual(reference_verdict(0, success), 'Accepted')
-        self.assertEqual(reference_verdict(255, error, expected), 'Refused')
+        self.assertEqual(reference_verdict(255, error, expected), 'Invalid')
         for status, log in ((0, ''), (255, ''), (-9, error), (255, success), (0, error),
                             (255, error + '\n' + error), (255, '[ERROR CODE:SYSTEM]')):
             self.assertEqual(reference_verdict(status, log), 'Error')
@@ -79,9 +79,9 @@ class Comparison(unittest.TestCase):
 
     def test_checked_line(self):
         name = Path('A.dk')
-        line = '("A.dk" (Checked (Refused "A" 3 "wrong") (asked 4)))'
-        self.assertEqual(derived_status(name, line, 1), 'Refused')
-        self.assertEqual(derived_status(name, line.replace('Refused', 'Undecided'), 2), 'Undecided')
+        line = '("A.dk" (Checked (Invalid "A" 3 "wrong") (asked 4)))'
+        self.assertEqual(derived_status(name, line, 1), 'Invalid')
+        self.assertEqual(derived_status(name, line.replace('Invalid', 'Undecided'), 2), 'Undecided')
         for message in ('', line[:-1], line + line, line.replace('A.dk', 'B.dk'),
                         line.replace('asked 4', 'asked -4'), line.replace('3 "wrong"', '3 one two'),
                         line.replace('"wrong"', '"wrong'), line.replace('Checked', '"Checked"')):

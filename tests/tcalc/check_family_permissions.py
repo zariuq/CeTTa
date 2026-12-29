@@ -136,7 +136,7 @@ def observations(evaluate):
     cases.append(("(sig:list (sig:q))", "(sig:box)"))
     rows = evaluate("scope", *(f"(sig:compare {p} {q})" for p, q in cases))
     for label, row in zip(cases, rows, strict=True):
-        assert row.startswith("(list (Ok ") and "(not-yet 1) (gslt:refused " in row, (label, row)
+        assert row.startswith("(list (Ok ") and "(not-yet 1) (gslt:invalid " in row, (label, row)
     found = evaluate("paths", *(f"(sig:find {p} (sig:path))" for p in offers))
     assert all(r.startswith("(found ") for r in found), found
     print("Genuine local receipts cannot confer step or coverage evidence on an open family.")
@@ -169,7 +169,7 @@ def continuations(evaluate):
                 f"(gslt:check-transform-cone {bad} LNil 14000)",
                 f"(sig:find (fixed {bad}) {impossible})")
             assert ok.startswith("(Ok ") and checked.startswith("(Ok (prove "), (ok, checked)
-            assert denied.startswith(("(gslt:refused ", "(TransportPending representative ")), denied
+            assert denied.startswith(("(gslt:invalid ", "(TransportPending representative ")), denied
             assert no == "(not-yet 1)", no
     print("Both named and omitted tips require compatible legs on chains and cospans.")
 
@@ -198,7 +198,7 @@ def images(evaluate):
     assert direct.startswith("(found ") and 'rewrite "Short"' in direct, direct
     assert moved.startswith("(found ") and moved.count('rewrite "Open"') >= 2, moved
     assert moved.count('rewrite "Close"') >= 2 and 'rewrite "Short"' not in moved, moved
-    assert all(row.startswith("(gslt:refused ") for row in [changed, denied]), (changed, denied)
+    assert all(row.startswith("(gslt:invalid ") for row in [changed, denied]), (changed, denied)
     print("The checked interpretation selects zero, one or two steps, including a non-shortest proof.")
 
 
@@ -219,7 +219,7 @@ def dependencies(evaluate):
     assert "(parents 2 1 4 3)" in twice and twice.count('rewrite "Act"') == 2, twice
     # x /= A is true of a rigid x. It fails after the substitution x := A.
     assert guessed == supplied == '(TransportPending rule-image "Step")', (guessed, supplied)
-    assert changed.startswith('(gslt:refused "the target does not replay'), changed
+    assert changed.startswith('(gslt:invalid "the target does not replay'), changed
     print("Schematic rule images retain judgment premises, typed contexts and ordered parent links.")
 
 

@@ -379,7 +379,7 @@ def main():
     assert '"Select"' in member and '(member-proof 0)' in member, member
     assert '"Select"' in compound_member and '(member-proof 1)' in compound_member, compound_member
     assert '"Expose"' in law and '(tuple ("Z"))' in law and '"Validate"' in law, law
-    assert denied.startswith('(gslt:refused "the target does not replay the image of the computation"'), denied
+    assert denied.startswith('(gslt:invalid "the target does not replay the image of the computation"'), denied
     # The two original ordinals select the same receiving set member.
     assert "(member-proof 0)" in other and "(member-proof 1)" in picked
     assert quotient == same_member and "(member-proof 0)" in quotient, (quotient, same_member)

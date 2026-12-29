@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "a left-side variable needs contextual matching across binder depths" (refusal contextualMatch "Across"))
+(tcalc:gslt-text "tests/tcalc/modules/gslt/refused_cross_depth_match.module" "" LNil reach)

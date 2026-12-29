@@ -556,7 +556,7 @@ def run_law_a_by_hand(binary: Path, work: Path, full: bool) -> SectionResult:
             res.carried += 1
         else:
             res.failures.append(f"law_a {k} not approved: {got.get(k, '<MISSING>')[:140]}")
-    if got.get("l2:bad_arity", "").startswith("(gslt:refused "):
+    if got.get("l2:bad_arity", "").startswith("(gslt:invalid "):
         res.carried += 1
     else:
         res.failures.append(f"law_a l2:bad_arity should refuse: {got.get('l2:bad_arity', '')[:120]}")
@@ -754,7 +754,7 @@ def run_law_b_conservative(binary: Path, work: Path) -> SectionResult:
     amb_msg = got.get("neg:same_amb", "")
     if (modal_sign(got.get("neg:bare_ok", "")) == "yes"
             and modal_sign(got.get("neg:ext_ok", "")) == "yes"
-            and amb_msg.startswith("(gslt:refused ")
+            and amb_msg.startswith("(gslt:invalid ")
             and "Group" in amb_msg and "More" in amb_msg):
         res.carried += 2
     else:

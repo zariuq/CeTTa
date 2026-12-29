@@ -8,9 +8,9 @@
 ;
 ; A session. Each operation gives true, or what is written behind it:
 ;   (checker:begin)                         a check begins: nothing is asked yet
-;   (checker:open DEFINITION ADDITIONS)     a new session with the text of the definition and a list of
-;                                           further texts of the calculus; (NoProgram WHY).
-;                                           (checker:definition PROGRAM) is the text of such a file
+;   (checker:open DEFINITION ADDITIONS)     a typed Transform session or (NoProgram WHY).
+;                                           (checker:definition PROGRAM) reads PROGRAM and its
+;                                           adjacent .signature of term constructors and ports.
 ;   (checker:own-text PATH)                 the text of a file that the checker itself needs. PATH begins
 ;                                           with /, or it is a place in the folder that has the lib and the
 ;                                           langdef of this cetta. (NoFile FILE WHY) if it cannot be read
@@ -23,7 +23,7 @@
 ;   (checker:release TABLE NUMBERS)         nothing mentions these entries of the table any more
 ; tcalc.metta says what tables, constructors, statements, derivations and questions are. What is not
 ; right ends in one of these ways, and only the first two of them say that it is wrong:
-;   (NotAdmitted WHAT)     the question is refused, or the derivation is none: there is no proof
+;   (NotAdmitted WHAT)     the search ended without a proof
 ;   (NotFormed WHY)        a part of it is no term of the logic
 ;   (NoProof WHAT END)     the search ended without a proof, and it does not show that there is none: it
 ;                          takes the first answer to some of its questions, and a second search, for every
@@ -86,7 +86,7 @@
 ; What a check answers is (Checked VERDICT (asked N) ...), with the number of the questions and proofs.
 ; The first word of the VERDICT gives the exit status:
 ;   Accepted           0   all that the file states is right
-;   Refused            1   something in it is wrong
+;   Invalid            1   something in it is wrong
 ;   Undecided, Limit   2   nothing is known: a search ended without a proof, or a question met a limit
 ;   NotRead            2   nothing is known: the file has something that is not read here
 ;   others             3   there is no verdict: the definition is no program, or the file cannot be read
@@ -118,21 +118,41 @@
 (= (checker:definition $program)
    (let* (($n (- (str:byte-length $program) 6))
           ($_name (change-state! &checker:beside (if (str:ends-with $program ".tcalc") (str:byte-slice $program 0 $n) $program))))
-     (case (fs:read-text $program) (((Error $_call $why) (NoProgram $why)) ($definition $definition)))))
+     (case (fs:read-text $program)
+       (((Error $_call $why) (NoProgram $why))
+        ($text (case (fs:read-text (str:concat $program ".signature"))
+                 (((Error $_path $problem) (NoProgram $problem))
+                  ($table (typed $text $table)))))))))
 (= (checker:own-path $path) (if (str:starts-with $path "/") $path (str:join "/" ((system:runtime-root) $path))))
 (= (checker:own-text $path)
    (let $file (checker:own-path $path)
      (case (fs:read-text $file) (((Error $_call $why) (NoFile $file $why)) ($text $text)))))
+; A Transform program handles requests. A separate table describes
+; external terms and ports, including declarations made by the reader.
+(= (checker:parts ()) (() ()))
+(= (checker:parts (cons $part $more))
+   (let ($code $data) (checker:parts $more)
+     (case $part
+       (((Declaration $signature $clauses) ((cons $clauses $code) (cons $signature $data)))
+        ($type ($code (cons $type $data)))))))
+(= (checker:configured (typed $body $table) $additions $budget)
+   (let* ((($code $data) (checker:parts $additions))
+          ($program (str:join "\n" (cons $body (append $code ($budget)))))
+          ($signature (str:join "\n" (cons $table $data))))
+     (typed $program $signature)))
 (= (checker:open $definition $additions)
    (case $definition
      (((NoProgram $_why) $definition)
-      ($_ (let* (($_entries (checker:empty &checker:entries (Entry $_n $_form))) ($most (get-state &checker:budget))
-                 ($more (get-state &checker:second-budget)) ($budget (repr (budget $most (again $more))))
-                 ($all (cons $definition (append $additions ($budget))))
-                 ($text (str:join "\n" $all)))
-            (case (tcalc:open $text "")
-              (((Error $_call $why) (NoProgram $why))
-               ($session (let $_open (change-state! &checker:session $session) true)))))))))
+      ((typed $_code $_data)
+       (let* (($_entries (checker:empty &checker:entries (Entry $_n $_form))) ($most (get-state &checker:budget))
+              ($more (get-state &checker:second-budget)) ($budget (repr (budget $most (again $more))))
+              ($program (checker:configured $definition $additions $budget)))
+         (case (tcalc:open $program "")
+           (((Error $_call $why) (NoProgram $why))
+            ($session (if (== (get-metatype $session) Grounded)
+                          (let $_open (change-state! &checker:session $session) true)
+                          (NoProgram (NotTaken $session))))))))
+      ($other (NoProgram "the logic needs a typed signature")))))
 (= (checker:empty $space $pattern) (let $_removed (collapse (remove-atom $space $pattern)) true))
 (= (checker:enter $table $first $entries)
    (let $s (get-state &checker:session) (checker:told terms (tcalc:terms $s $table $first $entries))))
@@ -175,17 +195,20 @@
              (let $_kept (checker:keep $entries $first)
                (case $answers ((() (Yes ())) ((cons $parts $_others) (Yes $parts))))))
             ((cons asked (cons $end $_more)) (checker:ended $what $end))
-            ((Error $_call $why) (checker:stopped $why))))) wrong))
+            ((Error $_call $why) (checker:stopped $why))
+            ($other (NotTaken $other))))) wrong))
 (= (checker:prove $what $label $derivation)
    (if (== (get-state &checker:wrong) none)
        (let* (($_n (checker:count)) ($s (get-state &checker:session)))
          (case (tcalc:lemma $s $label $derivation)
            (((lemma $_label checked) true) ((lemma $_label $end) (checker:ended $what $end))
-            ((Error $_call $why) (checker:stopped $why))))) wrong))
+            ((Error $_call $why) (checker:stopped $why))
+            ($other (NotTaken $other))))) wrong))
 (= (checker:ended $what $end)
    (case $end
-     ((refused (NotAdmitted $what)) (invalid (NotAdmitted $what)) (incomplete (Limited budget))
-      ($_ (NoProof $what $end)))))
+     ((empty (NotAdmitted $what)) (invalid (NotAdmitted $what)) (incomplete (Limited budget))
+      (undecided (NoProof $what undecided)) (needs-obligations (NoProof $what needs-obligations))
+      ($_ (NotTaken $end)))))
 (= (checker:keep $entries $n)
    (case $entries
      ((() true)
@@ -216,12 +239,14 @@
 (= (checker:store-parser $file $module $theory $category)
    (if (checker:by-transform)
        (case (checker:compiled-program $module $theory $category)
-         (((gslt:refused $why $what) (NotStored (gslt:refused $why $what)))
+         (((gslt:invalid $why $what) (NotStored (gslt:invalid $why $what)))
+          ((gslt:no-reading $declaration) (NotStored $declaration))
           ($program (let* (($name (checker:grammar-name $module $theory $category)) ($text (checker:named-program $name $program)))
                       (case (fs:write $file $text) (((Error $_call $why) (NotStored $why)) ($_written true)))))))
        (let $parser (checker:compiled-parser $module $theory $category)
          (case $parser
-           (((SyntaxGSLTRefusedV1 $_why $_what) (NotStored $parser))
+           (((SyntaxGSLTInvalidV1 $_why $_what) (NotStored $parser))
+            ((SyntaxGSLTIncompleteV1 $_limit $_detail) (NotStored $parser))
             ($_ (let* (($stored (langdef:freeze-parser $parser $file)) ($_closed (langdef:close-parser $parser)))
                   (case $stored (((ParserArtifactV1 $_digest $_size) true) ($why (NotStored $why)))))))))))
 (= (checker:stored-parser $file $module $theory $category)
@@ -250,13 +275,14 @@
        (let $program (checker:compiled-program $module $theory $category) (checker:reading $program))
        (let $syntax (checker:syntax $module $theory $category) (langdef:compile-parser $syntax auto))))
 (= (checker:named-program $name $program)
-   (let $digest (str:sha256 $program) (str:join "" ("; " $name " " $digest "\n" $program))))
+   (let $digest (str:sha256 $program) (str:join "" ("; chart 1 " $name " " $digest "\n" $program))))
 (= (checker:compiled-program $module $theory $category)
-   (let $syntax (checker:syntax $module $theory $category) (gslt:compile-texts $syntax)))
+   (let $syntax (checker:syntax $module $theory $category) (gslt:text-plan $syntax)))
 ; A session that reads texts. A text is one question to it.
 (= (checker:reading $program)
    (case $program
-     (((gslt:refused $why $what) $program)
+     (((gslt:invalid $why $what) $program)
+      ((gslt:no-reading $declaration) (NoProgram $declaration))
       ($_ (let* (($most (get-state &checker:budget)) ($budget (repr (budget $most))) ($text (str:join "\n" ($budget $program))))
             (case (tcalc:open $text "") (((Error $_call $why) (NoProgram $why)) ($session (checker:Reading $session)))))))))
 (= (checker:syntax $module $theory $category)
@@ -272,7 +298,7 @@
 (= (checker:parse $parser $text)
    (case $parser
      (((checker:Reading $session) (tcalc:read-text $session $text checker:token))
-      ((NoFile $_file $_why) $parser) ((NoProgram $_text) $parser) ((gslt:refused $_why $_what) $parser)
+      ((NoFile $_file $_why) $parser) ((NoProgram $_text) $parser) ((gslt:invalid $_why $_what) $parser)
       ($_ (case (langdef:parser-parse-text $parser $text)
             (((ParserFailureV1 $why)
               (case (str:split "invalid UTF-8 at byte offset " $why)
@@ -413,12 +439,12 @@
      (((Limited $name) (checker:at Limit $place $name)) ((NotRead $what) (checker:at NotRead $place $what))
       ((NoProof $_what $_end) (checker:at Undecided $place $why)) ((NotTaken $_text) (checker:at Undecided $place $why))
       (NoAnswer $why) ((NoAnswer $_line) $why) ((NoProgram $_text) $why) ((NoFile $_file $_text) $why)
-      ($_ (checker:at Refused $place $why)))))
+      ($_ (checker:at Invalid $place $why)))))
 (= (checker:at $word $place $what) (let $parts (append $place ($what)) (cons $word $parts)))
 (= (checker:status $checked)
    (case $checked
      (((cons Checked (cons (cons $word $_what) $_parts))
-       (case $word ((Accepted 0) (Refused 1) (Undecided 2) (Limit 2) (NotRead 2) ($_ 3))))
+       (case $word ((Accepted 0) (Invalid 1) (Undecided 2) (Limit 2) (NotRead 2) ($_ 3))))
       ($_ 3))))
 
 ; The command has two directives. (checker:options) takes the options from the arguments [OPTION VALUE]... PROGRAM FILE...
@@ -426,7 +452,7 @@
 ; can add equations for options of its own, and if there is a grammar of its files, one for --reader. An option can load a
 ; library, which serves only the directives behind this one.
 ; (checker:run USAGE CHECK) prints for each file a line (FILE CHECKED) with what (CHECK PROGRAM FILE) answers, and ends
-; with the status of the worst line. If the output cannot be written, cetta ends with 1 itself: this status is a refusal
+; with the status of the worst line. If the output cannot be written, cetta ends with 1 itself: this status is a negative verdict
 ; only if its line is there.
 !(bind! &checker:arguments (new-state wrong))
 (= (checker:options)
@@ -448,7 +474,7 @@
 (= (checker:usage $usage) (let $_said (system:write stderr (str:concat $usage "\n")) 3))
 ; Both integers must fit the Transform reader. The second pass
 ; can spend at most the unspent part of the first budget. Zero
-; disables that pass without changing how a refusal is justified.
+; disables that pass without changing how a negative verdict is justified.
 (= (checker:set-budget $cell $minimum $value)
    (if (and (not (== $value "")) (== (str:trim-chars "0123456789" "both" $value) ""))
        (let $n (str:string->number $value)

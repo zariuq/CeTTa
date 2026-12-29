@@ -141,11 +141,11 @@ def event_routes(binary, work, source):
 """.replace("MOD", json.dumps(str(source))))
     loaded, terms, early, later, wrong = run(binary, driver).splitlines()
     assert loaded == "true" and terms.startswith("(Ok (index-cone finite"), terms
-    assert early.startswith('(gslt:refused "a path equation changes a proof occurrence"'), early
+    assert early.startswith('(gslt:invalid "a path equation changes a proof occurrence"'), early
     [(status, (kind, _, _, legs))] = forms(later)
     assert (status, kind) == ("Ok", "event-cone"), later
     assert [row[2:] for row in legs[1:]] == [("0",), ("0",), ("0", "0"), ("0",)], later
-    assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
+    assert wrong.startswith('(gslt:invalid "the receiving position has a different proof"'), wrong
 
 
 def result_parameters(binary, work):
@@ -189,8 +189,8 @@ def result_parameters(binary, work):
         cited = "(premises " + " ".join(f"(inhabitant {v})" for v in values) + ")"
         assert line.startswith("(image ") and cited in line and "(proof checked " in line, (a, b, line)
     for (a, b), line in zip(refused, answers[len(moved):], strict=False):
-        assert line.startswith(("(TransportPending ", "(gslt:refused ")), (a, b, line)
-    assert answers[-1].startswith("(gslt:refused "), answers[-1]
+        assert line.startswith(("(TransportPending ", "(gslt:invalid ")), (a, b, line)
+    assert answers[-1].startswith("(gslt:invalid "), answers[-1]
 
 
 def citations(edge):
@@ -289,10 +289,10 @@ def main():
         elif mode == "two":
             wanted = (("premises", expected(mode)[0][2]),)
         assert citations(edge) == wanted, line
-    assert forms(answers[-8]) in [[("TransportPending",)], [("gslt:refused",)]], answers[-8]
+    assert forms(answers[-8]) in [[("TransportPending",)], [("gslt:invalid",)]], answers[-8]
     for line in answers[-7:-5]:
         [(reply,)] = forms(line)
-        assert reply[0] == "gslt:refused", line
+        assert reply[0] == "gslt:invalid", line
     [(unexpected,)] = forms(answers[-5])
     assert unexpected[0] == "gslt:bad", unexpected
     # The diagonal visits stages 0, 1, 0, 2 in the first four rounds.

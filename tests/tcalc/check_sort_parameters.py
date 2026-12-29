@@ -229,7 +229,7 @@ def controls(binary, compiler, examples, work):
     ok, *verdicts, accepted = run(binary, driver).splitlines()
     assert ok == "true" and len(verdicts) == len(reasons), (len(reasons), verdicts)
     for verdict, reason in zip(verdicts, reasons):
-        assert verdict.startswith(f'(gslt:refused "{reason}'), (reason, verdict[:300])
+        assert verdict.startswith(f'(gslt:invalid "{reason}'), (reason, verdict[:300])
     [(_, _, _, (_, claim, _))] = forms(accepted)
     verify(binary, program.read_text(), json.loads(claim), "First")
     return len(reasons) + alternatives(binary, compiler, examples, work)

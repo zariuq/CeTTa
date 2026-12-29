@@ -26,12 +26,14 @@ typedef enum {
     MG_RUN_UNREADABLE = 4,  /* a file could not be read */
     MG_RUN_RESOURCE = 5,    /* memory or stack ran out: no verdict */
     MG_RUN_INTERRUPTED = 6, /* the caller gave the run up (MgElabOptions) */
+    MG_RUN_PENDING = 7,     /* the original proof request remains open */
 } MgRunStatus;
 
 /* Evaluate the files in order, stopping at the first that does not go
  * through.  `message` receives what stopped it: Megalodon's syntax error
  * or failure text (one or two lines), the uncaught exception, the kernel's
- * refusal, what ran out, or the unreadable path. */
+ * refusal, what ran out, or the unreadable path. A pending tactic
+ * gives MG_RUN_PENDING with no error message. */
 MgRunStatus mg_run_files(MgElab *e, const MgRunFile *files, int count, char *message, size_t cap);
 
 #endif

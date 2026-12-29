@@ -19,7 +19,7 @@
                (gslt:sequence-prefix $advance
                  (GrowthPrefix (+ $rank 1) $next (LCons (StageAt $next $hop) $reverse)) $through $library))
               ($bad $bad))))
-          ($other (gslt:refused "a growth sequence needs one next hop at each rank" ($rank $other)))))))
+          ($other (gslt:invalid "a growth sequence needs one next hop at each rank" ($rank $other)))))))
 
 (= (gslt:sequence-hops LNil $route) $route)
 (= (gslt:sequence-hops (LCons (StageAt $stage $hop) $rest) $route)
@@ -50,7 +50,7 @@
              (gslt:sequence-endpoint $prefix (at $left $a $from))
              (gslt:sequence-endpoint $prefix (at $right $b $to))))
           ($bad $bad)))
-       (gslt:refused "sequence endpoints need natural stage ranks" ($left $right))))
+       (gslt:invalid "sequence endpoints need natural stage ranks" ($left $right))))
 
 (= (gslt:search-transform-sequence $advance $initial $left $right $library $rounds)
    (case (gslt:sequence-query $advance $initial $left $right $library)

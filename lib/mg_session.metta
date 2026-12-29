@@ -19,7 +19,7 @@
 ; proof that was checked. NAMES are the axioms of the document, and the theorems that it states without a
 ; proof, unless the label was there before. The verdict is
 ;   (Accepted N)           all N records are right
-;   (Refused LINE WHY)     the record on this line is wrong. WHY is (NotAdmitted (ProofOf NAME)), where the
+;   (Invalid LINE WHY)     the record on this line is wrong. WHY is (NotAdmitted (ProofOf NAME)), where the
 ;                          proof does not show the theorem, or (NotAdmitted (DeclaredTwice LABEL)), where this
 ;                          label had something else before, or (NotFormed WHY), where something is no term of
 ;                          the logic. Or it says what the reader has found

@@ -169,7 +169,7 @@
    (let $image (gslt:stage-receipt $map $computations $readings $goal)
      (case (gslt:bad-in $image)
        (((some (gslt:bad choice-order $choice)) (TransportPending choice-order $choice))
-        ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+        ((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
         (none
          (case (gslt:receipt-result (gslt:tuple-list (gslt:run-stage-goal $target (read-judgment $image) $profile)))
            ((((judgment-proof checked $claim)) (Transported $image))
@@ -187,7 +187,10 @@
       ($other (gslt:derivation-failure "the source derivation does not replay" $other)))))
 
 (= (gslt:transport-transform-proof (CompiledRoute $map $source $target) $written $profile)
-   (let $goal (gslt:given-data $written)
-     (if (or (== (car-atom $goal) derivation) (== (car-atom $goal) with-lemmas))
-         (gslt:transport-derivation $map $source $target $goal $profile)
-         (gslt:transport-computation $map $source $target $goal $profile))))
+   (case (gslt:given-data $written)
+     (((prove $s $x $op $y (recorded $word))
+       (route:recorded $map $source $target (prove $s $x $op $y) (recorded $word) $profile))
+      ((derivation (conclusion $claim) (by $p))
+       (route:derivation $map $source $target (derivation (conclusion $claim) (by $p)) $profile))
+      ((gslt:invalid $reason $detail) (gslt:invalid $reason $detail))
+      ($other (gslt:invalid "expected a recorded path or proof of a judgment" $other)))))

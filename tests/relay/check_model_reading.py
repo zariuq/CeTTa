@@ -1,6 +1,5 @@
 import argparse
 from itertools import count
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_sources
+from relay_theories import compile_views
 from check_contextual_checkers import judge
 
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
@@ -17,8 +16,11 @@ from transform_program import compile_module
 
 
 def run(binary, src):
-    p = subprocess.run([binary, "--lang", "relay", "--quiet", "-e", src],
-                       cwd=ROOT, capture_output=True, text=True, timeout=90, check=True)
+    with TemporaryDirectory() as work:
+        source = Path(work) / "model.metta"
+        source.write_text(src)
+        p = subprocess.run([binary, "--lang", "relay", "--quiet", source],
+                           cwd=ROOT, capture_output=True, text=True, timeout=90, check=True)
     if p.stderr:
         raise AssertionError(p.stderr[:500])
     return p.stdout.splitlines()
@@ -32,9 +34,9 @@ def check(binary, src, *expected):
 
 def transport(binary):
     path = Path("langdef/relay/ModelObservations.module")
-    code = compile_sources(binary, [("T", path, "Example")])["T"]
+    code = compile_views(binary, [("T", path, "Example")])["T"]
     top = f"""!(import! &self theory)
-!(bind! &code {json.dumps(code)})
+!(bind! &code {code})
 """
     worlds = '("Original") ("Image") ("Smaller")'
     push = '("Push" ("Image") ("Push" ("Original") ("Here")))'
@@ -45,7 +47,7 @@ def transport(binary):
     reflect = f'(reflect {pull} {worlds} ("A") ("B"))'
     uniform = f'(uniform {worlds} {ctx} {proof})'
     def dispatch(q):
-        return f'!(theory:dispatch T (quote {q}) 5000000 Check &code (quote {q}))\n'
+        return f'!(theory:inquire T &code (quote {q}) Check 5000000)\n'
 
     bad = [send.replace(push, pull), reflect.replace(pull, push),
            uniform.replace("x y", "x x"), send.replace(worlds, '("Original") ("Smaller") ("Image")')]
@@ -70,15 +72,15 @@ def transport(binary):
           *(["(Checked T)"] * 3 + ["(NotDerived T)"] * len(bad)))
     # Replay across processes with the goal independently supplied.
     receipt, = run(binary, top + f"""
-!(theory:article (theory:result T (quote {send})
-   (theory:run-command &code (quote (derive {send})) 5000000)))""")
-    if not receipt.startswith("[(derivation "):
+!(let (Evidence T $q $proof $fields)
+   (theory:inquire T &code (quote {send}) Explain 5000000) $proof)""")
+    if not receipt.startswith("[(ByProof T "):
         raise AssertionError(receipt)
     wrong = send[:-6] + '("A"))'
     check(binary, top + f"""
 !(bind! &proof (quote {receipt[1:-1]}))
-!(theory:inspect T &code (quote {send}) &proof 5000000 Check)
-!(theory:inspect T &code (quote {wrong}) &proof 5000000 Check)""",
+!(theory:review-in T &code (quote {send}) &proof 5000000 Check)
+!(theory:review-in T &code (quote {wrong}) &proof 5000000 Check)""",
           "(Checked T)", "(Rejected article)")
 
 

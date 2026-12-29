@@ -20,7 +20,7 @@
 (= (handed:declared $decl)
    (let $label (gslt:label $decl)
      (if (gslt:member $label (LCons "JTelescope" (LCons "JTelescopeOutputs" LNil))) LNil
-         (let* (($poly (gslt:member $label (LCons "JInputsPoly" (LCons "JOutputsPoly" (LCons "JStepPoly" (LCons "JEquationPoly" LNil))))))
+         (let* (($poly (gslt:member $label (LCons "JInputsPoly" (LCons "JOutputsPoly" (LCons "JStepPoly" (LCons "JPathPoly" (LCons "JEquationPoly" LNil)))))))
                 ($at (if $poly 2 1)) ($inputs (gslt:items (gslt:child $decl $at)))
                 ($outputs (if (gslt:member $label (LCons "JInputs" (LCons "JInputsPoly" LNil))) LNil (gslt:items (gslt:child $decl (+ $at 1))))))
            (handed:parts (gslt:append $inputs $outputs) 0)))))

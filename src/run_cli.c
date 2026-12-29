@@ -14,6 +14,8 @@ struct RunCli {
     uint64_t declared, opened, test_id;
     RunReportStopKind stop;
     bool failed, fault_detail_noted;
+    bool exit_requested;
+    int requested_exit;
     uint32_t fault_code;
     struct { uint64_t query_id; CettaErrorPresentation detail; } errors[4];
     size_t errors_len;
@@ -76,6 +78,11 @@ void run_cli_answers(RunCli *c,uint64_t count) {
 }
 void run_cli_observe_answers(RunCli *c, Atom *const *values, size_t count) {
     if (c) run_observation_answers(c->observation, values, count);
+}
+void run_cli_process_exit(RunCli *c, int code) {
+    if (!c || !c->observation) return;
+    c->exit_requested = true;
+    c->requested_exit = code;
 }
 void run_cli_query_stop(RunCli *c,RunReportStopKind stop) {
     if (!c) return;
@@ -154,6 +161,8 @@ static bool publish(RunCli *c,const char *path,const RunReportDocStatus *d,
 int run_cli_finish(RunCli *c,int dialect_exit,bool output_ok,
                    bool cleanup_ok,const char *path,bool strict) {
     if (!c) return dialect_exit;
+    if (c->exit_requested)
+        run_observation_process_exit(c->observation, c->requested_exit, output_ok, cleanup_ok);
     if (c->query) {
         if (c->stop==RUN_REPORT_STOP_OBSERVED_COMPLETE)
             c->stop=dialect_exit==2 ? RUN_REPORT_STOP_FAULT : RUN_REPORT_STOP_OBSERVED_INTERRUPTED;

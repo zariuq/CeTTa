@@ -173,8 +173,8 @@
 (= (grade:image (Grading $map $source $target $text $comparison $profile) $paths $mode $deps
       (rewrite $label $ctx $ps $lhs $rhs $binding))
    (let* (($guards (grade:premises $paths $deps $ps))
-          ((Comparison $prefix $_ $_2 $_3 $receivers) $comparison)
-          ($index (if (== $guards $ps) $comparison (Comparison $prefix False none $profile $receivers)))
+          ((Comparison $prefix $_ (Catalogue $received $_2) $_3 $receivers) $comparison)
+          ($index (if (== $guards $ps) $comparison (Comparison $prefix False (Catalogue $received none) $profile $receivers)))
           ($decl (drewrite (rewrite $label $ctx $guards $lhs $rhs $binding))))
      (let $image (gslt:guarded-declaration-image $mode $map (SourceReading $source LNil)
                   $target $text $index rewrite-premises $profile $label $decl)
@@ -414,9 +414,6 @@
                         ($bad $bad)))))
                 ($bad $bad))))))))
 
-(= (gslt:path-sorts $type)
-   (case $type (((sorts $a $b) (Pair $a $b)) ($other (Pair $type $type)))))
-
 ; An occurrence travels with its term image before the carrier is ordered.
 (= (gslt:guard-values $map (Carrier $head $args $binders) $profile)
    (let* (($depth (gslt:length $binders))
@@ -624,9 +621,6 @@
                 ($bad $bad))))
             ($bad $bad))))
         ($bad $bad)))))
-
-(= (gslt:probe-path-sort $left $right)
-   (if (gslt:same $left $right) $left (sorts $left $right)))
 
 ; Substituting a sort argument supplies its constructor term. As in
 ; tc_sort_value, the nullary form names the sort at an endpoint.
@@ -1141,8 +1135,8 @@
 ; caller supplied the check directly as the map argument.
 (= (gslt:transport-computation-in $kind (TransportPending $phase $at) $claim $before $after $profile)
    (TransportPending $phase $at))
-(= (gslt:transport-computation-in $kind (gslt:refused $why $where) $claim $before $after $profile)
-   (gslt:refused $why $where))
+(= (gslt:transport-computation-in $kind (gslt:invalid $why $where) $claim $before $after $profile)
+   (gslt:invalid $why $where))
 (= (gslt:transport-computation-in $kind
      (TheoryMapWitnesses (MapSource $map $source $inferences $boundary
                          (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
@@ -1151,17 +1145,18 @@
                          (gslt:relation-environment $target $target-relations))
      (case $premises
        (((Pair (Ok $before) (Ok $after))
-         (let $action (TheoryMapWitnesses (MapSource $map $before $inferences $boundary
-                         (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
-                         $after $observer $proofs)
-           (gslt:carry-computation-receipt $kind $map $laws $rules $before $after $action $claim $profile)))
+         (gslt:map-result (movement:send $map $laws $rules $before $after $claim $profile)))
         ((Pair (Ok $_) $bad) (gslt:map-result $bad))
         ((Pair $bad $_2) (gslt:map-result $bad))))))
 
 (= (gslt:relation-environment $program $relations)
    (if (== $relations relations) (Ok $program)
        (if (gslt:map-section relations $relations)
-           (gslt:with-relation-providers $program (gslt:receipt-fields relations $relations))
+           (let $declarations (gslt:receipt-fields relations $relations)
+             (case $program
+               (((StageActions $text $lang $page $rows)
+                 (gslt:with-providers (StageActions $text $lang $page $rows) $declarations))
+                ($source (gslt:with-relation-providers $source $declarations)))))
            (gslt:bad "a proof environment needs a relations atom" $relations))))
 
 ; Interpret each closed child once. A use requiring a single raw rewrite
@@ -1207,6 +1202,6 @@
          (((Ok $reading)
            (gslt:receive-movement $target $frames (gslt:close-rule-reading $reading) $profile
              "the target does not replay the image of the computation"))
-          ((gslt:bad $why $detail) (gslt:refused $why $detail))
+          ((gslt:bad $why $detail) (gslt:invalid $why $detail))
           ($other $other))))
       ($bad $bad))))

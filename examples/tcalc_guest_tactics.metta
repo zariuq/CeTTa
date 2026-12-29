@@ -8,7 +8,7 @@
               ($checked (tcalc:inspect $s CHECK ($p $ctx $goal))))
          (case $checked
            ((True $p)
-            ((tcalc:refused $why) (hotg-hyp $s $v $ctx $goal (+ $i 1) $count))
+            ((tcalc:invalid $why) (hotg-hyp $s $v $ctx $goal (+ $i 1) $count))
             ($other $other))))))
 
 (= (hotg-intros $s $v $ctx $goal $count)
@@ -28,7 +28,7 @@
        (let* (($x (tcalc:node $s DB ($i)))
               ($checked (tcalc:infer $v CHECK ($ctx $x $goal))))
          (case $checked
-           (((tcalc:refused $why) (dk-variable $s $v $ctx $goal (+ $i 1) $depth))
+           (((tcalc:invalid $why) (dk-variable $s $v $ctx $goal (+ $i 1) $depth))
             ($other $other))))))
 
 (= (dk-intros $s $v $ctx $goal $depth)

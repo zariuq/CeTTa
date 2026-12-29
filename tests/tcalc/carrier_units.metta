@@ -92,7 +92,7 @@
         ($other (unexpected $from $to $other))))))
 (= (units:refused $operators $from $to $reason)
    (case (units:map $operators $from $to)
-     (((gslt:refused $why $where) (if (== $why $reason) (as-expected $from $to) (unexpected $from $to $why)))
+     (((gslt:invalid $why $where) (if (== $why $reason) (as-expected $from $to) (unexpected $from $to $why)))
       ($other (unexpected $from $to $other)))))
 
 ; Two fields go to two members. Where one is the unit, it goes to none.

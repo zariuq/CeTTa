@@ -38,7 +38,9 @@ int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, 
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
 
-/* Pausable discovery on one closed contextual proof question. A reader
+/* Pausable discovery on one step-one Transform program or one closed
+ * contextual proof question. Transform discovery returns the same
+ * steps as shortest=answer,record=steps, one state per tick. A reader
  * can be copied without copying the term table. Readers of the same
  * search must be serialized except for release of different readers.
  * A tick may make progress without a claim. */
@@ -62,6 +64,9 @@ void tcalc_stream_close(TcalcProofStream *reader);
  * declares no judgments, brings its own questions, or does not hold. */
 typedef struct TcalcSession TcalcSession;
 TcalcSession *tcalc_session_open(const char *text, size_t length, const char *profile, FILE *out, FILE *err, int *status);
+TcalcSession *tcalc_session_open_typed(const char *text, size_t length, const char *signature, size_t size,
+                                       const char *profile, FILE *err, int *status);
+TcJudgmentSession *tcalc_session_tables(TcalcSession *session);
 TcJudgmentSession *tcalc_session_judgments(TcalcSession *session);
 /* One command as text, with its answer or its error written. */
 int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err);

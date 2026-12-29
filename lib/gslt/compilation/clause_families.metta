@@ -718,7 +718,7 @@
 ;              a constructor applied to variables, all at one argument position, every variable once,
 ;              the right side a term with no binder using each variable at most once and no deeper:
 ;              oriented toward the smaller side (each side first rewritten by nil).
-; Any other equation is refused for representatives, with the reason, and its steps stay moves.
+; Any other equation precludes representatives, with the reason, and its steps stay moves.
 (= (gslt:binder-sort $terms $b)
    (case (gslt:find-rule $b $terms)
      (((some (grule $l $c (LCons (pabs $o $n (tarrow $d (tbase $s))) LNil) $a $r)) (some ($d $s $c)))
@@ -835,23 +835,23 @@
 (= (gslt:no-repeats LNil) True)
 (= (gslt:no-repeats (LCons $x $xs)) (if (gslt:member $x $xs) False (gslt:no-repeats $xs)))
 ; the argument constraint of a left side: (Constraint POS (head M ARGNAMES)) (Constraint POS (equal G))
-; (Constraint none none) for variables only, or Refuse
+; (Constraint none none) for variables only, or complex
 (= (gslt:arg-constraint $a)
    (case $a
      (((fvar $x) free)
-      ((apply $m $args) (if (gslt:all-fvars $args) (head $m) (if (== (gslt:var-depths 0 $a) LNil) (equal $a) refuse)))
-      ($other (if (== (gslt:var-depths 0 $a) LNil) (equal $a) refuse)))))
+      ((apply $m $args) (if (gslt:all-fvars $args) (head $m) (if (== (gslt:var-depths 0 $a) LNil) (equal $a) complex)))
+      ($other (if (== (gslt:var-depths 0 $a) LNil) (equal $a) complex)))))
 (= (gslt:constraints $i LNil $acc) $acc)
 (= (gslt:constraints $i (LCons $a $as) $acc)
    (case (gslt:arg-constraint $a)
      ((free (gslt:constraints (+ $i 1) $as $acc))
-      (refuse refuse)
-      ($c (case $acc ((none (gslt:constraints (+ $i 1) $as (some ($i $c)))) ($two refuse)))))))
+      (complex complex)
+      ($c (case $acc ((none (gslt:constraints (+ $i 1) $as (some ($i $c)))) ($two complex)))))))
 (= (gslt:simple-left $l)
    (case $l
      (((apply $c $args)
        (if (gslt:no-repeats (gslt:names-of-depths (gslt:var-depths 0 $l)))
-           (case (gslt:constraints 0 $args none) ((refuse none) ($k (some ($c $k)))))
+           (case (gslt:constraints 0 $args none) ((complex none) ($k (some ($c $k)))))
            none))
       ($other none))))
 (= (gslt:orients $l $r)
@@ -890,7 +890,7 @@
 (= (gslt:schemas $terms (LCons $e $es)) (LCons (gslt:schema-of $terms $e) (gslt:schemas $terms $es)))
 (= (gslt:nils-of LNil) LNil)
 (= (gslt:nils-of (LCons $s $ss)) (case $s (((nil $b $u) (LCons ($b $u) (gslt:nils-of $ss))) ($other (gslt:nils-of $ss)))))
-; the pending equations, rewritten by nil and read as simple, or refused
+; the pending equations, rewritten by nil and read as simple, or kept as raw moves
 (= (gslt:resolve-pending $nils LNil) LNil)
 (= (gslt:resolve-pending $nils (LCons $s $ss))
    (LCons (case $s
@@ -918,8 +918,8 @@
          (gslt:named-schemas $eqs (gslt:resolve-pending (gslt:nils-of $first) $first)))))))
 ; a search by representatives (canonical, skip-internal, coverage) asks every equation oriented by
 ; the measure, every critical pair of the oriented equations joined, and every overlap of a rule
-; with an oriented equation covered (lib/tcalc_gslt.metta, gslt:representatives-refusal); raw and
-; raw-classes remain where it is refused
+; with an oriented equation covered (lib/tcalc_gslt.metta, gslt:representatives-obstruction); raw and
+; raw-classes remain where the orientation fails
 (= (gslt:by-representatives raw) False)
 (= (gslt:by-representatives raw-classes) False)
 (= (gslt:by-representatives canonical) True)

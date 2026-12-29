@@ -232,7 +232,7 @@ def public_controls(binary, scratch):
         assert headed(rows["right-alone"], "LangDef:AuthoredLexicalRefusedV1", 5)
         assert headed(rows["right-alone"][5], "ParserLexicalWitnessV1", 4)
         assert rows["repeated"] == rows["inspection"]
-        assert headed(rows["mixed-policy"], "SyntaxGSLTRefusedV1", 2)
+        assert headed(rows["mixed-policy"], "SyntaxGSLTInvalidV1", 2)
         assert rows["mixed-policy"][1] == Symbol("policy-mismatch")
         assert accepted_trees(rows["keyword-before"])[0][0] == "Word"
         assert accepted_trees(rows["keyword-after"]) == [("Keyword", ())]
@@ -257,7 +257,7 @@ def public_controls(binary, scratch):
         assert len(llist(shared_metadata)) == 1
         for name in ("join-parameter-conflict", "join-category-conflict"):
             value = rows[name]
-            assert headed(value, "SyntaxGSLTRefusedV1", 2)
+            assert headed(value, "SyntaxGSLTInvalidV1", 2)
             assert value[1] == Symbol("constructor-signature-conflict")
             witness = value[2]
             assert headed(witness, "SyntaxConflictWitnessV1", 2)

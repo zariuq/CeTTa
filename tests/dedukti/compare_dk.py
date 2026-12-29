@@ -80,7 +80,7 @@ def derived_status(name, output, status):
         case (Symbol('Accepted'), int(entries)) if status == 0 and entries >= 0:
             return 'Accepted'
         case (Symbol(label), StringLiteral(_), int(index), _) if index >= 0:
-            codes = {'Refused': 1, 'NotRead': 2, 'Undecided': 2, 'Limit': 2}
+            codes = {'Invalid': 1, 'NotRead': 2, 'Undecided': 2, 'Limit': 2}
             if status == codes.get(label):
                 return label
     return 'Error'
@@ -154,7 +154,7 @@ def reference_verdict(status, diagnostic, registration=None):
     if status == 0 and success and not codes:
         return 'Accepted' if registration is None or registration[2] is None else 'Error'
     if status == 255 and not success and len(codes) == 1:
-        return 'Refused' if registration is None or int(codes[0]) == registration[2] else 'Error'
+        return 'Invalid' if registration is None or int(codes[0]) == registration[2] else 'Error'
     return 'Error'
 
 
@@ -206,7 +206,7 @@ def compare(args, root, name, registration=None):
     if checksum != hashlib.sha256(source.read_bytes()).hexdigest():
         raise RuntimeError(f'input changed while checking {name}')
     output = result.stdout.decode('utf-8')
-    if reference == 'Refused':
+    if reference == 'Invalid':
         missing = same_missing_import(source, output, result.returncode, diagnostic)
         if missing is not None:
             record['same_missing_import'] = missing
@@ -282,7 +282,7 @@ def main():
         print(f'dk {stock}, derived {derived}, {count} files', file=sys.stderr)
     for name, count in sorted(same_missing.items()):
         print(f'Both report missing import {name} in {count} cases (no decision)', file=sys.stderr)
-    if any(a == 'Error' or b not in ('Accepted', 'Refused') for a, b in counts):
+    if any(a == 'Error' or b not in ('Accepted', 'Invalid') for a, b in counts):
         return 2
     return int(any(a != b for a, b in counts))
 

@@ -17,6 +17,11 @@ struct RunObservation {
     VarId *variables;
     size_t variable_count, variable_capacity;
     uint64_t query;
+    struct {
+        uint64_t query;
+        int code;
+        bool requested, output_ok, cleanup_ok;
+    } exit;
     pthread_mutex_t mutex;
     bool scope_entered, failed, values_complete, foreign_seen;
 };
@@ -247,6 +252,17 @@ void run_observation_answers(RunObservation *o, Atom *const *answers, size_t cou
     pthread_mutex_unlock(&o->mutex);
 }
 
+void run_observation_process_exit(RunObservation *o, int code, bool output_ok, bool cleanup_ok) {
+    if (!o) return;
+    pthread_mutex_lock(&o->mutex);
+    o->exit.query = o->query;
+    o->exit.code = code;
+    o->exit.requested = true;
+    o->exit.output_ok = output_ok;
+    o->exit.cleanup_ok = cleanup_ok;
+    pthread_mutex_unlock(&o->mutex);
+}
+
 void run_observation_query_end(RunObservation *o, RunReportStopKind stop,
                                bool output_ok, bool cleanup_ok) {
     if (!o) return;
@@ -266,9 +282,14 @@ bool run_observation_finish(RunObservation *o, const RunReportDocStatus *status,
     bool ok = !o->failed && !o->query;
     ok = fprintf(o->file, "{\"event\":\"final\",\"dialect_exit\":%d,\"contract_exit\":%u,"
         "\"queries_declared\":%"PRIu64",\"queries_unsettled\":%"PRIu64","
-        "\"values_complete\":%s,\"foreign_activity\":%s,\"framing_ok\":%s}\n",
+        "\"values_complete\":%s,\"foreign_activity\":%s,\"framing_ok\":%s",
         dialect_exit, status->exit_code, status->queries_declared, status->queries_unsettled,
         boolean(o->values_complete), boolean(o->foreign_seen), boolean(ok)) >= 0 && ok;
+    if (o->exit.requested)
+        ok = fprintf(o->file, ",\"process_exit\":{\"query\":%"PRIu64",\"code\":%d,"
+            "\"output_ok\":%s,\"cleanup_ok\":%s}", o->exit.query, o->exit.code,
+            boolean(o->exit.output_ok), boolean(o->exit.cleanup_ok)) >= 0 && ok;
+    if (fputs("}\n", o->file) == EOF) ok = false;
     if (fflush(o->file) || ferror(o->file)) ok = false;
     if (fclose(o->file)) ok = false;
     o->file = NULL;

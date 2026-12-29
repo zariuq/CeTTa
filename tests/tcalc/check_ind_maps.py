@@ -8,6 +8,8 @@ import re
 
 from check_contextual_gslt import refuses_calls, run
 from check_family_observers import run as check_family_observers
+from transform_program import trees
+from recorded_actions import boxed_bound, empty_path, mapped_copy, sequence
 
 
 HERE = Path(__file__).resolve().parent
@@ -260,10 +262,10 @@ def test_collection_actions(evaluate):
         triangle({"A": '"C"({"A"(), "B"()})'}, {"A": '"B"()'}, {"A": '"C"({"B"(), "B"()})'}),
         triangle({"A": '"C"({"A"(), "B"()})'}, {"A": '"B"()'}, {"A": '"C"({"B"()})'}),
     )
-    assert distinct.startswith('(gslt:refused "the two routes give different syntax actions"'), distinct
+    assert distinct.startswith('(gslt:invalid "the two routes give different syntax actions"'), distinct
     for result in (same, dropped, counted, collapsed):
         assert result.startswith("(Ok (syntax-action "), result
-    assert different.startswith('(gslt:refused "the two routes give different syntax actions"'), different
+    assert different.startswith('(gslt:invalid "the two routes give different syntax actions"'), different
     print("Substitution preserves bag multiplicity, set equality and collection actions along both routes.")
 
 
@@ -272,7 +274,7 @@ def test_open_diagrams(evaluate):
     results = evaluate("unbound-diagram",
                        "(gslt:check-transform-cone $diagram LNil 1000)",
                        "(gslt:inspect-transform-family (fixed $diagram) 0 LNil 1000)")
-    assert all(line.startswith("(gslt:refused ") for line in results), results
+    assert all(line.startswith("(gslt:invalid ") for line in results), results
 
 
 def test_cones(evaluate):
@@ -286,7 +288,7 @@ def test_cones(evaluate):
         "(gslt:check-transform-cone (ind-test:paths) LNil 1)",
     )
     for result in (malformed, missing, repeated, outside, wrong):
-        assert result.startswith("(gslt:refused "), result
+        assert result.startswith("(gslt:invalid "), result
     assert low.startswith("(TransportPending "), low
 
     # A finite set of inspected arrows of the infinite chain has a cone
@@ -306,7 +308,7 @@ def test_cones(evaluate):
         f"(gslt:check-transform-cone (diagram (stages (ind-test:r 0)) (arrows)) {located} LNil 5000)",
     )
     assert valid.startswith("(Ok (syntax-action finite "), valid
-    assert removed.startswith('(gslt:refused "the route word does not compose'), removed
+    assert removed.startswith('(gslt:invalid "the route word does not compose'), removed
 
     # Both legs land at stage 10. Only after one transition do their
     # images commute. The two legs must use the same continuation.
@@ -323,7 +325,7 @@ def test_cones(evaluate):
     )
     assert equal.startswith("(Ok (syntax-action finite (stage-at 1 "), equal
     for result in (wrong_binder, loop_bad):
-        assert result.startswith('(gslt:refused "the two routes give different syntax actions"'), result
+        assert result.startswith('(gslt:invalid "the two routes give different syntax actions"'), result
 
     # A constructor field of binding arity one is sampled under the
     # binder. The identity template preserves its body, unlike ^a.a.
@@ -333,18 +335,18 @@ def test_cones(evaluate):
         "(gslt:compare-transform-maps (ind-test:via-first) (ind-test:constant) LNil 6000)")
     assert telescope == "(lam (lam (@apply ^3 ^1 ^0)))", telescope
     assert kept.startswith("(Ok (same-syntax-action "), kept
-    assert discarded.startswith('(gslt:refused "the maps have different actions'), discarded
+    assert discarded.startswith('(gslt:invalid "the maps have different actions'), discarded
 
     exact, reversed_parameters = evaluate("telescope-order",
         r'(ind-test:slots "\"Twin\"(^a.^b.?f[a,b],x)")',
         r'(ind-test:slots "\"Twin\"(^a.^b.?f[b,a],x)")')
     assert exact.startswith("(Ok (same-syntax-action "), exact
-    assert reversed_parameters.startswith('(gslt:refused "the maps have different actions'), reversed_parameters
+    assert reversed_parameters.startswith('(gslt:invalid "the maps have different actions'), reversed_parameters
 
     # The self-map is idempotent. Its leg must coequalize the loop
     # with the identity, even though the stages have identical names.
     [merged] = evaluate("collapse", "(gslt:search-transform-image (ind-test:loop (word 0)) (ind-test:first) (ind-test:last) LNil (rounds 0 0 4000))")
-    assert merged.startswith("(found ") and '(witness))' in merged, merged
+    assert merged.startswith("(found ") and empty_path(merged), merged
     assert merged.count('("Ready" ^0)') == 3, merged
     [checked] = evaluate("collapse-read", f"(gslt:check-transform-image (ind-test:loop (word 0)) (ind-test:first) (ind-test:last) {merged} LNil 5000)")
     assert checked.startswith('(Ok (prove "Term"'), checked
@@ -358,28 +360,27 @@ def test_cones(evaluate):
         "(ind-test:mapped (ind-test:before) (ind-test:after) (ind-test:unused)) LNil 6000)",
     )
     assert same.startswith("(Ok (same-syntax-action (composite "), same
-    assert wrong_middle.startswith('(gslt:refused "the maps name different intermediate diagrams"'), wrong_middle
+    assert wrong_middle.startswith('(gslt:invalid "the maps name different intermediate diagrams"'), wrong_middle
     # The last map would identify the two disagreeing images of the first.
-    assert hidden.startswith('(gslt:refused "the two routes give different syntax actions"'), hidden
-    assert different_judgment.startswith('(gslt:refused "the maps have different actions'), different_judgment
+    assert hidden.startswith('(gslt:invalid "the two routes give different syntax actions"'), hidden
+    assert different_judgment.startswith('(gslt:invalid "the maps have different actions'), different_judgment
 
     # One source contraction becomes two target contractions under a binder.
     [path] = evaluate("path", "(gslt:search-transform-image (ind-test:paths) (ind-test:begin) (ind-test:ready) LNil (rounds 0 0 5000))")
-    assert re.findall(r'\(rewrite "([^"]+)"', path) == ["Open", "Arrive"], path
-    assert path.count("(at 0 0)") == 2, path
+    assert sequence(path, "Beneath", "Open", "stage.enter", "stage.move", "Beneath", "Arrive") == 1, path
     checked, wrong = evaluate(
         "path-read",
         f"(gslt:check-transform-image (ind-test:paths) (ind-test:begin) (ind-test:ready) {path} LNil 7000)",
         f"(gslt:check-transform-image (ind-test:paths) (ind-test:ready) (ind-test:begin) {path} LNil 7000)",
     )
     assert checked.startswith('(Ok (prove "Term"'), checked
-    assert wrong.startswith('(gslt:refused "the receipt belongs to different endpoints"'), wrong
+    assert wrong.startswith('(gslt:invalid "the receipt belongs to different endpoints"'), wrong
 
     # A checked call with repeated parents, changed sorts and judgment
     # heads, and a constructor realized by a two-step operator template.
     [proof] = evaluate("typed", "(gslt:derive-transform-image (ind-test:typed) (ind-test:question) LNil (rounds 0 0 15000))")
-    assert proof.startswith("(found ") and '("Bind" (lam ("Step" ("Step" ("Nil")))))' in proof, proof
-    assert re.search(r"\(parents (\d+) \1\)", proof), proof
+    assert proof.startswith("(found "), proof
+    mapped_copy(proof)
     evaluate.submit("image", "(gslt:check-transform-image (ind-test:paths) (ind-test:begin) (ind-test:ready) "
                     "$record LNil 7000)", path, '("Start" ^0)')
     evaluate.submit("typed", "(gslt:check-transform-image-derivation (ind-test:typed) (ind-test:question) "
@@ -397,8 +398,9 @@ def test_transport(evaluate):
         '(gslt:derive-transform-image (ind-test:one (ind-test:t "UnderBinder")) '
         '(ind-test:question) LNil (rounds 0 0 10000))',
     )
-    assert re.findall(r'\(rewrite "([^"]+)"', path) == ["Prepare"], path
-    assert '(parents 2 2)' in typed and typed.count('(inference ') == 3, typed
+    assert sequence(path, "Beneath", "Prepare") == 1, path
+    assert ('("proof:CopyPack" ("proof:PackTwice" ("proof:EvenZero")) '
+            '("proof:PackTwice" ("proof:EvenZero")))') in typed, typed
     local = path[path.index("(prove "):-1]
     between = "(between (ind-test:begin) (ind-test:ready))"
     mapped, copied, collapsed = evaluate(
@@ -408,10 +410,9 @@ def test_transport(evaluate):
         f"(gslt:transport-transform-at (ind-test:identify-path) {between} {local} LNil 10000)",
     )
     assert all(x.startswith("(found ") for x in (mapped, copied, collapsed)), (mapped, copied, collapsed)
-    assert re.findall(r'\(rewrite "([^"]+)"', mapped) == ["Open", "Arrive"], mapped
-    assert '(parents 4 4)' in copied and copied.count('(inference ') == 5, copied
-    assert '("Bind" (lam ("Step" ("Step" ("Nil")))))' in copied, copied
-    assert '(witness))' in collapsed and '(rewrite ' not in collapsed, collapsed
+    assert sequence(mapped, "Beneath", "Open", "stage.enter", "stage.move", "Beneath", "Arrive") == 1, mapped
+    mapped_copy(copied)
+    assert empty_path(collapsed), collapsed
 
     evaluate.submit("carried-path", "(gslt:transport-transform-image (ind-test:paths) $record LNil 10000)",
                     path, '("Start" ^0)')
@@ -419,15 +420,16 @@ def test_transport(evaluate):
                     local, '("Start" ^0)')
 
     # A derivable target cannot rescue a malformed proof sent to the map.
-    wrong = typed.replace("(parents 2 2)", "(parents 1 1)")
+    wrong = typed.replace('"proof:PackTwice"', '"proof:EvenTwice"', 1)
+    assert wrong != typed
     other = path.replace("probe-at 0 5000", "probe-at 0 (work 5000 (internal equational))")
     invalid, changed = evaluate(
         "replay-controls",
         f"(gslt:transport-transform-image (ind-test:typed) {wrong} LNil 15000)",
         f"(gslt:transport-transform-image (ind-test:paths) {other} LNil 10000)",
     )
-    assert invalid.startswith('(gslt:refused "the derivation does not establish'), invalid
-    assert changed.startswith('(gslt:refused "the probe and receiver use different'), changed
+    assert invalid.startswith("(gslt:invalid ") and "does not establish" in invalid, invalid
+    assert changed.startswith('(gslt:invalid "the probe and receiver use different'), changed
 
     # Two incomparable origins first reach Early. Its leg carries that
     # very proof through the sort export and replacement at Joined.
@@ -440,7 +442,7 @@ def test_transport(evaluate):
     [moved] = evaluate(
         "extend-branch", f"(gslt:transport-transform-image (ind-test:extend-fork) {branch} LNil 10000)"
     )
-    assert moved.startswith("(found ") and '(prove "Value"' in moved and '("Prepared" ^0)' in moved, moved
+    assert moved.startswith("(found ") and '(prove "Value"' in moved and boxed_bound(moved, "Prepared"), moved
     [replayed] = evaluate(
         "replay-extension",
         f"(gslt:check-transform-image (ind-test:extend-fork) (ind-test:begin) (ind-test:settled) {moved} LNil 12000)",
@@ -470,17 +472,17 @@ def test_transport(evaluate):
         f"(gslt:check-transform-family ind-test:different {between} {later} LNil 10000)",
     )
     assert valid.startswith('(Ok (prove "Term"'), valid
-    assert removed.startswith('(gslt:refused "the probe is absent'), removed
+    assert removed.startswith('(gslt:invalid "the probe is absent'), removed
     # Both maps offered at rank 1 are in the listing. Retain the one
     # actually used, including the empty image of a proper source step.
     identity = '(ind-test:one (ind-test:d "Right"))'
     evaluate.submit("carried-family", f"(gslt:transport-transform-family ind-test:pieces {between} $record {identity} "
                     "LNil 22000)", later, '("Start" ^0)')
     moved = transport_family(evaluate, "nonzero", "ind-test:pieces", between, later, identity)
-    assert "(probe-at 1 " in moved and "(instance 1 0 (then-map " in moved and "(witness)" in moved, moved
+    assert "(probe-at 1 " in moved and "(instance 1 0 (then-map " in moved and empty_path(moved), moved
     [absent] = evaluate("nonzero-unlisted",
         f"(gslt:transport-transform-family ind-test:different {between} {later} {identity} LNil 15000)")
-    assert absent.startswith('(gslt:refused "the probe is absent'), absent
+    assert absent.startswith('(gslt:invalid "the probe is absent'), absent
     print("Proof transport, branching diagrams, reindexing and search through effective presentations replayed.")
 
 def transport_family(evaluate, label, listing, question, receipt, after, *, receiving=None):
@@ -495,6 +497,25 @@ def transport_family(evaluate, label, listing, question, receipt, after, *, rece
     return image
 
 
+def receiving_proof(witness, caller, expected):
+    [record] = trees(witness)
+    tag, (kind, scope, assumptions, result), (by, (entry, proof)) = record[-1][-1]
+    assert (tag, kind, by, entry) == ("derivation", "sequent", "by", '"proof:Sequent_apply"')
+    assert scope == ["context", ["binding", caller, '"Nat"']]
+    assert len(assumptions) == 2 and assumptions[1][0].strip('"') == "nat"
+    assert result[0].strip('"') == "copyScoped" and result[1][0] == '"Bind"'
+    body = result[1][1][1]
+    for _ in range(expected):
+        assert body[0] == '"Step"', body
+        body = body[1]
+    assert body == caller
+    # The proof repeats a premise under two binders. Both instances
+    # must refer to the very same local assumption.
+    assert proof[0] == "lam" and proof[1][0] == "lam"
+    term = ['"proof:ScopeTerm"', ['"proof:NatStep"', ['"proof:NatStep"', "^0"]]]
+    assert proof[1][1] == ['"proof:CopyScope"', term, term], proof
+
+
 def test_family_transport(evaluate):
     # The body uses a hypothesis from the caller, including at a binder.
     stage = '(ind-test:t "UnderBinder")'
@@ -505,20 +526,19 @@ def test_family_transport(evaluate):
     question = f"(sequent-at {given} {goal})"
     [proof] = evaluate("caller-source",
         f"(gslt:search-transform-family {source} {question} LNil (rounds 0 0 16000))")
-    assert proof.startswith("(found ") and re.search(r"\(parents (\d+) \1\)", proof), proof
+    assert proof.startswith("(found ") and proof.count('"proof:PackTwice"') == 2, proof
     [listing] = evaluate("caller-listing", source)
     evaluate.submit("listing", f"(gslt:check-transform-family (parse $record) {question} {proof} LNil 24000)",
                     listing, '"UnderBinder"')
     moved = transport_family(evaluate, "caller-image", source, question, proof, "(ind-test:typed)")
-    assert '(binding @0 "Nat")' in moved and '("Bind" (lam ("Step" ("Step" @0))))' in moved, moved
-    assert moved.count("(assumption ") == 1 and re.search(r"\(parents (\d+) \1\)", moved), moved
+    receiving_proof(moved, "@0", 2)
     # Inventing a different proof of the same target cannot repair a
     # missing or misplaced citation in the submitted receipt.
-    wrong = re.sub(r"\(parents (\d+) \1\)", r"(parents 1 \1)", proof, count=1)
+    wrong = proof.replace('"proof:PackTwice"', '"proof:EvenTwice"', 1)
     assert proof != wrong
     [bad] = evaluate("caller-incorrect",
         f"(gslt:transport-transform-family {source} {question} {wrong} (ind-test:typed) LNil 22000)")
-    assert bad.startswith("(gslt:refused "), bad
+    assert bad.startswith("(gslt:invalid "), bad
 
     # The source telescope remains Even. The receiving variable has
     # another name and a derived operation occurs inside its assignment.
@@ -530,11 +550,10 @@ def test_family_transport(evaluate):
     assert bound.startswith("(found "), bound
     sent = transport_family(evaluate, "caller-assigned", source, asked, bound,
                             "(ind-test:typed)", receiving=receiving)
-    assert '("Bind" (lam ("Step" ("Step" ("Step" ("Step" @4))))))' in sent, sent
-    assert sent.count("(assumption ") == 1 and re.search(r"\(parents (\d+) \1\)", sent), sent
+    receiving_proof(sent, "@4", 4)
     [stale] = evaluate("caller-stale",
         f"(gslt:check-transform-family (postcompose {source} (ind-test:typed)) {asked} {sent} LNil 24000)")
-    assert stale.startswith('(gslt:refused "the family answer has a different question"'), stale
+    assert stale.startswith('(gslt:invalid "the family answer has a different question"'), stale
 
     # A path interpretation sends one step to two steps. The question
     # determines which of those observations the map must preserve.
@@ -548,7 +567,7 @@ def test_family_transport(evaluate):
         *(f"(gslt:search-transform-family {source} {q} LNil (rounds 0 0 16000))" for q in (query, step)))
     image = transport_family(evaluate, "views-images", source, query, full, "(ind-test:paths)")
     assert "(through-step " in image and image.count("(at-probe ") == 4, image
-    assert image.count('(rewrite "Open"') == image.count('(rewrite "Arrive"') == 2, image
+    assert image.count(' "Open")') == image.count(' "Arrive")') == 2, image
     [pending] = evaluate("views-wrong-shape",
         f"(gslt:transport-transform-family {source} {step} {edge} (ind-test:paths) LNil 22000)")
     assert pending.startswith("(TransportPending proper-step-image "), pending
@@ -578,7 +597,8 @@ def test_compatible_observation(evaluate):
     after = "(ind-test:paths)"
     image = transport_family(evaluate, "compatible-paths", source, query, full, after)
     assert image.count("(observed compatible ") == 4, image
-    assert image.count('(rewrite "Open" (at 0 0 0)') == image.count('(rewrite "Arrive" (at 0 0 0)') == 2, image
+    for label in ("Open", "Arrive"):
+        assert sequence(image, 'compatible.in."Next".0', "compatible.root", "Beneath", label) == 2, image
     [pending] = evaluate("compatible-split",
         f"(gslt:transport-transform-family {source} {step} {edge} {after} LNil 22000)")
     assert pending.startswith("(TransportPending proper-step-image "), pending
@@ -586,7 +606,8 @@ def test_compatible_observation(evaluate):
     # Under a change of stage number the selected single firing survives.
     renamed = '(ind-test:mapped (ind-test:d "Left") (stage-at 5 (ind-test:d "Left")) (ind-test:keep))'
     moved = transport_family(evaluate, "compatible-renumbered", source, step, edge, renamed)
-    assert "(observed compatible step " in moved and '(rewrite "Prepare" (at 0 0 0)' in moved, moved
+    assert "(observed compatible step " in moved and sequence(
+        moved, 'compatible.in."Next".0', "compatible.root", "Beneath", "Prepare") == 1, moved
 
 
 def test_representatives(evaluate):
@@ -602,10 +623,10 @@ def test_representatives(evaluate):
         "(ind-test:check 1)",
         "(ind-test:check 2)",
     )
-    assert shape.startswith('(gslt:refused "expected a stage with a file and theory"'), shape
-    assert ill_formed.startswith('(gslt:refused "expected a path or judgment'), ill_formed
+    assert shape.startswith('(gslt:invalid "expected a stage with a file and theory"'), shape
+    assert ill_formed.startswith('(gslt:invalid "expected a path or judgment'), ill_formed
     assert pending == "(not-yet 1)", pending
-    assert early.startswith('(gslt:refused "the two routes give different syntax actions"'), early
+    assert early.startswith('(gslt:invalid "the two routes give different syntax actions"'), early
     assert later.startswith("(candidate (supported "), later
     assert "(cone (stage-at 11 " in later and "(routes (word 0))" in later, later
 
@@ -632,11 +653,11 @@ def test_representatives(evaluate):
     read, moved, reorder, short = evaluate(
         "many-replay", replay(joint), replay(changed), replay(swapped), replay(missing))
     assert read.startswith("(Ok (together ") and read.count("(prove ") == 2, read
-    assert moved.startswith('(gslt:refused "the probe is absent'), moved
+    assert moved.startswith('(gslt:invalid "the probe is absent'), moved
     # These two representatives have identical hops. The final claim
     # still has to mention the actual endpoints of the selected goal.
-    assert reorder.startswith('(gslt:refused "the path has different endpoints'), reorder
-    assert short.startswith('(gslt:refused "expected one proof per goal'), short
+    assert reorder.startswith('(gslt:invalid "the path has different endpoints'), reorder
+    assert short.startswith('(gslt:invalid "expected one proof per goal'), short
     transferred = transport_family(evaluate, "joint-result", "(ind-test:chosen)",
                                    "(ind-test:joint-goals)", joint, "(ind-test:post)")
     assert transferred.count("(at-probe (probe (stage-at 12 ") == 2, transferred
@@ -644,8 +665,8 @@ def test_representatives(evaluate):
     question = "(judgment-at (ind-test:question))"
     [typed] = evaluate("supported-judgment",
         f"(gslt:search-transform-family (ind-test:typed-family) {question} LNil (rounds 0 0 15000))")
-    assert typed.startswith("(found ") and '("Bind" (lam ("Step" ("Step" ("Nil")))))' in typed, typed
-    assert re.search(r"\(parents (\d+) \1\)", typed), typed
+    assert typed.startswith("(found "), typed
+    mapped_copy(typed)
     [read] = evaluate("supported-judgment-replay",
         f"(gslt:check-transform-family (ind-test:typed-family) {question} {typed} LNil 20000)")
     assert read.startswith("(Ok "), read
@@ -663,12 +684,12 @@ def test_readings(evaluate):
         f"(gslt:check-transform-family (ind-test:once) (ind-test:ask) {proof} LNil (ind-test:unit 6000))",
         f"(gslt:check-transform-family (ind-test:once) (ind-test:ask) {proof} LNil 6000)")
     assert read.startswith('(Ok (prove "Term"'), read
-    assert different.startswith('(gslt:refused "the probe and receiver use different'), different
+    assert different.startswith('(gslt:invalid "the probe and receiver use different'), different
     [arrived] = evaluate("choice-transport",
         '(let (Ok $producer) (ind:plan (ind-test:once) LNil) '
         '(let (some $map) (gslt:stage-probes-at $producer 0) '
         '(gslt:transport-transform-at $map (between (ind-test:seed 1) (ind-test:seed 1)) '
-        '(prove "Term" ("Seed") ~>* ("Seed") (witness)) LNil (ind-test:unit 5000))))')
+        '(prove "Term" ("Seed") ~>* ("Seed") (recorded (steps (0 "stage.enter") (0 "stage.accept")))) LNil (ind-test:unit 5000))))')
     assert arrived.startswith("(found (probe-at 0 (work 5000 (internal equational)))"), arrived
     print("The stage selects its reading, and replay checks it.")
 
@@ -686,7 +707,7 @@ def test_agreement(evaluate):
         f"(gslt:check-transform-cone (ind-test:agree (ind-test:identify)) {later} LNil 8000)",
         f"(gslt:check-transform-cone (ind-test:agree (ind-test:unused)) {later} LNil 8000)")
     assert valid.startswith("(Ok (syntax-action (agrees-on "), valid
-    assert changed.startswith('(gslt:refused "the maps have different actions'), changed
+    assert changed.startswith('(gslt:invalid "the maps have different actions'), changed
     print("Every supported leg and both actions checked after a common continuation.")
 
 
@@ -706,8 +727,8 @@ def test_composition(evaluate):
         f"(gslt:transport-transform-image (ind-test:partial) {part} LNil 10000)",
     )
     assert result.startswith("(found ") and '(prove "Value"' in result, result
-    assert re.findall(r'\(rewrite "([^"]+)"', result) == ["Open", "Arrive"], result
-    assert '("Prepared" ^0)' in result and result.count("(at 0 0)") == 2, result
+    assert sequence(result, "Beneath", "Open", "stage.enter", "stage.move", "Beneath", "Arrive") == 1, result
+    assert boxed_bound(result, "Prepared"), result
     # The source fragment has legs for 3 and 4. A proof using stage 5
     # needs a representative there, even when both endpoint images agree.
     assert missing.startswith("(TransportPending representative (stage-at 5 "), missing

@@ -232,7 +232,7 @@ class Runner:
 
     def refuse(self, name, req, reason, record=None):
         [answer] = self.guest(name, req.command(record, self.modules))
-        assert answer[0] == "gslt:refused" and reason in answer[1], (name, display(answer)[:240])
+        assert answer[0] == "gslt:invalid" and reason in answer[1], (name, display(answer)[:240])
 
 
 def alter(record, before, after):
@@ -509,7 +509,7 @@ def divergence(run):
     direct = plan(boundary, phase(image(False, "front"), (0, 1, 2)), phase(last, (0, 3)))
     merged = Request("Declared", "Continue", direct, source)
     [answer] = run.guest("fork-merged", merged.command(path))
-    assert answer == ("gslt:refused", '"a phase starts outside its scheduled boundary"',
+    assert answer == ("gslt:invalid", '"a phase starts outside its scheduled boundary"',
                       ("1", '"T"', ('"Mid"', "^0"), '"T"', ('"Pair"', "^0", "^0"))), answer
     print("Both copies replayed independently. Concatenating their children failed at the join.", flush=True)
 

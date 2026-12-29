@@ -85,10 +85,10 @@ def main():
 ''')
     *passed, incomplete, unlisted, swapped, reading = run(cetta, replay).splitlines()[1:]
     assert passed == ["(Ok)"] * 5, passed
-    assert incomplete.startswith('(gslt:refused "a move has no matching reply"'), incomplete
-    assert unlisted.startswith('(gslt:refused "the probe is absent'), unlisted
-    assert swapped.startswith('(gslt:refused "the comparison belongs'), swapped
-    assert reading.startswith('(gslt:refused "the probe and receiver use different'), reading
+    assert incomplete.startswith('(gslt:invalid "a move has no matching reply"'), incomplete
+    assert unlisted.startswith('(gslt:invalid "the probe is absent'), unlisted
+    assert swapped.startswith('(gslt:invalid "the comparison belongs'), swapped
+    assert reading.startswith('(gslt:invalid "the probe and receiver use different'), reading
     print("Bisimulation replay checked both directions, sort-changing moves, cycles and incomplete observations.")
     check_growing(cetta, work, here)
     check_indexed(cetta, work, here)
@@ -126,9 +126,9 @@ def check_applied_sides(cetta, work, here):
     (hidden, found, forged, named, equal, moved, across, differ,
      kept, checked, same) = run(cetta, script).splitlines()[1:]
     assert hidden == equal == "none", (hidden, equal)
-    assert found.startswith("(Ok (prove") and '(rewrite "Go"' in found, found
-    assert moved.startswith("(Ok (prove") and '"Beta"' in moved and '(rewrite "Go"' in moved, moved
-    assert all(x.startswith('(gslt:refused "the proposed invariant') for x in (forged, named, across)), (forged, named, across)
+    assert found.startswith("(Ok (prove") and '"Go"' in found, found
+    assert moved.startswith("(Ok (prove") and '.reverse.0.Beta"' in moved and '"Go"' in moved, moved
+    assert all(x.startswith('(gslt:invalid "the proposed invariant') for x in (forged, named, across)), (forged, named, across)
     # Zero equals an opened term that can move, One does not.
     assert differ == "(not-yet 1)", differ
     assert kept == '(closed ((head "Hold" 1) (head "Open" 2)))' and checked == "(stage-path absent)", (kept, checked)
@@ -178,19 +178,40 @@ def check_result_parameters(cetta, work, here):
 ''')
     (chosen, named, stuck, can, must, differ, points, never, unlike, heads, empty, given, supplied,
      implicit, twice, unequal, function, constant, scoped, closed, escaped) = run(cetta, script).splitlines()[2:]
-    for line, value in ((chosen, '(inhabitant ("M"))'), (named, '(inhabitant ((Free "Name") "z"))'),
-                        (implicit, '(inhabitant ("Both" ("One") ("Send" ("M"))))'),
-                        (twice, '(inhabitant ("Send" ("M")))'), (constant, '(inhabitant (lam ("One")))'),
-                        (scoped, '(inhabitant (lam ("Send" ^0)))'), (closed, '(inhabitant ("One"))'),
-                        (supplied, '(inhabitant ((Free "Void") "v"))'), (function, "(inhabitant (lam ")):
-        assert line.startswith("(Ok (prove") and value in line, line
-    assert given.startswith("(Ok (prove") and '(rewrite "Take"' in given, given
+    # Inspect the values produced by replay rather than matching a
+    # value claimed inside a derivation tree. Include the intermediate
+    # M whose final endpoint alone would not reveal the chosen name.
+    cases = [
+        ("Guess", chosen, '("Send" ("M"))'),
+        ("Guess", named, '("Send" ((Free "Name") "z"))'),
+        ("Empty", given, '("Of" ((Free "Void") "v"))'),
+        ("Empty", supplied, '("Of" ((Free "Void") "v"))'),
+        ("Implicit", implicit, '("Hold" ("Both" ("One") ("Send" ("M"))))'),
+        ("Equal", twice, '("Both" ("Send" ("M")) ("Send" ("M")))'),
+        ("Function", function, '("New" (x. ("Both" ("Send" x) ("One"))))'),
+        ("Constant", constant, '("New" (x. ("One")))'),
+        ("Constant", scoped, '("New" (x. ("Send" x)))'),
+        ("Closed", closed, '("New" (x. ("One")))'),
+    ]
+    assert '"Take"' in given and '"Give"' in supplied, (given, supplied)
+    assert '"input.lambda"' in function and '"input.here"' in scoped, (function, scoped)
+    checks = []
+    for theory, line, _ in cases:
+        assert line.startswith("(Ok (prove") and "(recorded (steps " in line, (theory, line)
+        checks.append(f'!(gslt:inspect-stage-path (m "{theory}") {line[4:-1]} LNil 60000)')
+    script.write_text(script.read_text().split("!(path ", 1)[0] + "\n".join(checks) + "\n")
+    traces = run(cetta, script).splitlines()[2:]
+    for (_, _, wanted), trace in zip(cases, traces, strict=True):
+        assert trace.startswith('(Ok (path "Proc" ') and wanted in trace, trace
     assert stuck == "(stage-path absent)", stuck
     assert can.startswith("(modal yes ") and must.startswith("(modal no ") and "(counterexample " in must, (can, must)
     assert differ == unlike == "(not-yet 1)", (differ, unlike)
-    assert all(x.startswith("(gslt:refused ") for x in (points, heads)), (points, heads)
-    # The search cannot show that a sort is empty or that no value fits.
-    assert never == empty == unequal == escaped == "(stage-path pending)", (never, empty, unequal, escaped)
+    assert all(x.startswith("(gslt:invalid ") for x in (points, heads)), (points, heads)
+    # The closed signature contains no constructor of Void. With no
+    # supplied free value its grammar exhausts. The infinite Proc
+    # grammar must never turn a cut into that conclusion.
+    assert never == empty == "(stage-path absent)", (never, empty)
+    assert unequal == escaped == "(stage-path pending)", (unequal, escaped)
     print("Parameters that only a result names take every value of their sort.")
 
 
@@ -225,7 +246,7 @@ def check_separation(cetta, work, here):
     assert one == '(closed ((head "Start" 1)))', one
     assert two == '(closed ((head "Seed" 0) (head "Start" 1)))', two
     assert crossing == "none" and absent == "(stage-path absent)", (crossing, absent)
-    assert present.startswith("(Ok (prove") and '(reverse "Exit"' in present, present
+    assert present.startswith("(Ok (prove") and '.reverse.0.Exit"' in present, present
     assert first == "(not-yet 1)" and later.startswith("(found (probe-at 1 500)") and '"Choose"' in later, (first, later)
     script.write_text(prefix + f'''
 !(verify-at "Growing" {one})
@@ -242,7 +263,7 @@ def check_separation(cetta, work, here):
                   '(gslt:check-transform-separation (s "Growing" "Start") (s "Growing" "Ready") (at-one "Growing") $record LNil 100)',
                   one, '(head "Start" 1)')
     assert answers[:3] == ["(stage-path absent)"] * 3 and len(answers) == 8, answers
-    assert all(x.startswith('(gslt:refused "the proposed invariant') for x in answers[3:7]), answers
+    assert all(x.startswith('(gslt:invalid "the proposed invariant') for x in answers[3:7]), answers
     assert answers[7].startswith("(Ok (prove"), answers
     print("A local exclusion over an infinite graph survives replay and leaves later growth open.")
 
@@ -286,7 +307,7 @@ def check_indexed(cetta, work, here):
 ''')
     sequence, listed, changed = run(cetta, script).splitlines()[1:]
     assert sequence == listed == "(Ok)", (sequence, listed)
-    assert changed.startswith('(gslt:refused "the probe is absent'), changed
+    assert changed.startswith('(gslt:invalid "the probe is absent'), changed
     print("Sequence and generated routes agree on the first shared behavior and reject a changed index.")
 
 
@@ -335,9 +356,12 @@ def check_growing(cetta, work, here):
     assert image == '(point "Term" ("Begin" ("Box" (v. ("Box" (lam ^0))))))', image
     assert image_alt == '(point "Term" ("Begin" ("Box" (w. ("Box" (lam ^0))))))', image_alt
     assert image_alpha == "true", image_alpha
-    assert split.startswith('(gslt:refused "the map splits a behavior class"'), split
-    assert unknown.startswith('(gslt:refused "the image head depends on the payload"'), unknown
-    assert '~> ("Start" ("Box" (lam ("Box" (lam ^0)))))' in move and "(outgoing complete" in move, move
+    assert split.startswith('(gslt:invalid "the map splits a behavior class"'), split
+    assert unknown.startswith('(gslt:invalid "the image head depends on the payload"'), unknown
+    # The outer binder is introduced by Once. The inner binder arrived
+    # anonymously from the query and retains that spelling.
+    assert '~> ("Start" ("Box" (v. ("Box" (lam ^0)))))' in move and "(outgoing complete" in move, move
+    assert '"Once"' in move and "(recorded (steps " in move, move
     check_classes(cetta, script, setup)
 
     def replay(name, claim):
@@ -357,11 +381,11 @@ def check_growing(cetta, work, here):
     ]) + "\n")
     *passed, dropped, outside, duplicate, conditional, alias = run(cetta, script).splitlines()[1:]
     assert passed == ["(Ok)"] * 4, passed
-    assert dropped.startswith('(gslt:refused "a constructor move has no matching reply"'), dropped
-    assert outside.startswith('(gslt:refused "a constructor is outside'), outside
-    assert duplicate.startswith('(gslt:refused "a block needs distinct constructors"'), duplicate
+    assert dropped.startswith('(gslt:invalid "a constructor move has no matching reply"'), dropped
+    assert outside.startswith('(gslt:invalid "a constructor is outside'), outside
+    assert duplicate.startswith('(gslt:invalid "a block needs distinct constructors"'), duplicate
     for refused in (conditional, alias):
-        assert refused.startswith('(gslt:refused "the constructors do not determine the moves"'), refused
+        assert refused.startswith('(gslt:invalid "the constructors do not determine the moves"'), refused
     print("A three-constructor relation covers unbounded binder growth and replays after a typed interpretation.")
 
 

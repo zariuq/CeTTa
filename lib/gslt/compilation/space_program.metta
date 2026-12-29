@@ -226,11 +226,11 @@
           ($all (gslt:append $hbags $fbags)))
      (case $all
        ((LNil
-         (Err (SpaceRefused noBag none
+         (Err (SpaceShapeMismatch noBag none
                 "no space bag collection constructor found (expected a flattening HashBag of its own sort with a nullary unit, or a non-recursive flat HashBag)")))
         ((LCons $single LNil) (Ok $single))
         ((LCons $first (LCons $second $more))
-         (Err (SpaceRefused severalBags (space-program:bag-labels $all)
+         (Err (SpaceShapeMismatch severalBags (space-program:bag-labels $all)
                 "several space bag constructors are declared")))))))
 
 ; ---- walking taken members (Recognizer.walkMember / walkArgs) ----
@@ -253,7 +253,7 @@
       ((bvar $idx)
        (if $bound
            (Ok (LCons (OccIndex $expect) LNil))
-           (Err (SpaceRefused notReaction $rule
+           (Err (SpaceShapeMismatch notReaction $rule
                   "bound variable stands outside any binder in a reaction member"))))
       ((apply $c $args)
        (case $expect
@@ -262,27 +262,27 @@
              (((some (grule $l $cat $params $alg $rep))
                (if (== (Key $cat) (Key $s))
                    (if (== (Key $c) (Key $bag))
-                       (Err (SpaceRefused matchedInside ($rule $c)
+                       (Err (SpaceShapeMismatch matchedInside ($rule $c)
                               "a reaction member matches inside the space bag constructor"))
                        (case (space-program:walk-args $terms $bag $rule $c $bound $params $args)
                          (((Ok $inner) (Ok (LCons (OccFormer $c $s) $inner)))
                           ((Err $e) (Err $e)))))
-                   (Err (SpaceRefused notReaction $rule
+                   (Err (SpaceShapeMismatch notReaction $rule
                           "a constructor in a reaction member does not match its expected sort"))))
-              (none (Err (SpaceRefused notReaction $rule
+              (none (Err (SpaceShapeMismatch notReaction $rule
                            "a reaction member mentions an undeclared constructor"))))))
-          ($badExp (Err (SpaceRefused notReaction $rule
+          ($badExp (Err (SpaceShapeMismatch notReaction $rule
                           "a constructor application stands where a binder or collection is expected"))))))
       ((lambda $hint $body)
        (case $expect
          (((ExpBody $ty $s) (space-program:walk-member $terms $bag $rule $inside True (ExpSort $s) $body))
-          ($badExp (Err (SpaceRefused notReaction $rule
+          ($badExp (Err (SpaceShapeMismatch notReaction $rule
                           "a lambda abstraction stands where no abstraction is expected"))))))
       ((coll $kind $elems $rest)
-       (Err (SpaceRefused matchedInside ($rule $inside)
+       (Err (SpaceShapeMismatch matchedInside ($rule $inside)
               "a reaction member matches inside a collection other than the space bag")))
       ($other
-       (Err (SpaceRefused notReaction $rule
+       (Err (SpaceShapeMismatch notReaction $rule
               "a reaction member uses a pattern form outside the space-program class"))))))
 
 (= (space-program:walk-args $terms $bag $rule $c $bound LNil LNil) (Ok LNil))
@@ -294,9 +294,9 @@
          (((Err $e2) (Err $e2))
           ((Ok $more) (Ok (gslt:append $here $more)))))))))
 (= (space-program:walk-args $terms $bag $rule $c $bound LNil (LCons $a $as))
-   (Err (SpaceRefused notReaction $rule "constructor arity mismatch in a reaction member")))
+   (Err (SpaceShapeMismatch notReaction $rule "constructor arity mismatch in a reaction member")))
 (= (space-program:walk-args $terms $bag $rule $c $bound (LCons $p $ps) LNil)
-   (Err (SpaceRefused notReaction $rule "constructor arity mismatch in a reaction member")))
+   (Err (SpaceShapeMismatch notReaction $rule "constructor arity mismatch in a reaction member")))
 
 ; ---- rewrite classification and member validation ----
 
@@ -431,14 +431,14 @@
      (((Pair (SpaceBag flat $bs $es $bag $unit)
              (query $negative (LCons $world (LCons $pattern LNil))))
        (if (not (space-program:complete-input $bag $world $input))
-           (Err (SpaceRefused partialGuard $name "a membership guard must inspect the complete input bag"))
+           (Err (SpaceShapeMismatch partialGuard $name "a membership guard must inspect the complete input bag"))
            (if (space-program:negative-membership $items $bs $es $bag $negative)
                (case (space-program:absence-tests $items $spaceBag $name $input $more)
                  (((Ok $tests) (Ok (LCons $pattern $tests)))
                   ((Err $e) (Err $e))))
-               (Err (SpaceRefused notMembership ($name $negative)
+               (Err (SpaceShapeMismatch notMembership ($name $negative)
                       "a guard needs the negation of a single unconditional bag membership clause")))))
-      ($other (Err (SpaceRefused notReaction $name
+      ($other (Err (SpaceShapeMismatch notReaction $name
                      "only a whole input bag of a distinct sort can test membership"))))))
 
 (= (space-program:classify-rewrite $terms $spaceBag (rewrite $name $ctx $premises $left $right $bindings))
@@ -494,11 +494,11 @@
    (case $pat
      (((apply $c $args)
        (if (or (== (Key $c) (Key $bag)) (== (Key (some $c)) (Key $unit)))
-           (Err (SpaceRefused takesNonMember ($rule $c)
+           (Err (SpaceShapeMismatch takesNonMember ($rule $c)
                   "a reaction takes a member headed by the space bag or its unit"))
            (Ok unit)))
       ((fvar $x)
-       (Err (SpaceRefused takesUnknown ($rule $x)
+       (Err (SpaceShapeMismatch takesUnknown ($rule $x)
               "a reaction takes a bare unknown member")))
       ($other (Ok unit)))))
 
@@ -558,7 +558,7 @@
            (((Err $e2) (Err $e2))
             ((Ok $observed)
              (case (space-program:find-unbound $bound none (space-program:unknowns-of $observed))
-               (((some $x) (Err (SpaceRefused unboundGuard ($name $x)
+               (((some $x) (Err (SpaceShapeMismatch unboundGuard ($name $x)
                                "a membership test uses a name not supplied by a taken member")))
                 (none (Ok (WholeInput $rest $tests $observed)))))))))))))
 
@@ -567,15 +567,15 @@
      (case (space-program:classify-rewrite $terms $spaceBag (rewrite $name $ctx $premises $left $right $bindings))
        ((RWCongruence (Ok (ReadCong $name)))
         (RWOther
-         (Err (SpaceRefused notReaction $name
+         (Err (SpaceShapeMismatch notReaction $name
                 "expected a space reaction, a whole-bag membership test or the space bag congruence")))
         ((RWReaction $take $make $rest)
          (if (and (== (Key $rest) (Key none)) (not $congruent))
-             (Err (SpaceRefused rootWithoutCongruence $name
+             (Err (SpaceShapeMismatch rootWithoutCongruence $name
                     "single-member rewrite requires the space bag congruence rule"))
              (case (space-program:rest-read $take $make $rest)
                (((some $rname)
-                 (Err (SpaceRefused readsRest ($name $rname)
+                 (Err (SpaceShapeMismatch readsRest ($name $rname)
                         "a reaction member references the kept bag rest variable")))
                 (none
                  (case (space-program:member-occurrences $terms $elemSort $bag $unit $name $take)
@@ -585,7 +585,7 @@
                             ($madeNames (gslt:names-list $make)))
                        (case (space-program:find-unbound $bound $rest $madeNames)
                          (((some $missing)
-                           (Err (SpaceRefused unboundMade ($name $missing)
+                           (Err (SpaceShapeMismatch unboundMade ($name $missing)
                                   "a made member mentions an unknown not bound by any taken member")))
                           (none
                            (case (space-program:reaction-source $items $terms $spaceBag $name $take $make $rest $bound $premises)
@@ -644,13 +644,13 @@
 (= (space-program:read-equations $terms $bagSort $unit LNil) (Ok LNil))
 (= (space-program:read-equations $terms $bagSort $unit (LCons (equation $name $ctx $premises $left $right $bindings) $rest))
    (if (not (space-program:is-nil $premises))
-       (Err (SpaceRefused conditionalEquation $name
-              "conditional equations are not supported by space-program compilation"))
+       (Err (SpaceShapeMismatch conditionalEquation $name
+              "a conditional equation needs the scoped step relation"))
        (if (not (space-program:between-atoms $terms $bagSort $unit (equation $name $ctx $premises $left $right $bindings)))
-           (Err (SpaceRefused composes $name
+           (Err (SpaceShapeMismatch composes $name
                   "equation composes, uses the space bag unit, or substitutes on one side"))
            (case (space-program:equation-sort $terms (equation $name $ctx $premises $left $right $bindings))
-             ((none (Err (SpaceRefused unsorted $name
+             ((none (Err (SpaceShapeMismatch unsorted $name
                            "the sort of an equation cannot be read from its left side")))
               ((some $sort)
                (case (space-program:read-equations $terms $bagSort $unit $rest)
@@ -673,8 +673,8 @@
                        (if (and (== (Key $qcat) (Key $nameSort))
                            (and (== (Key $dcat) (Key $procSort))
                            (and (== (Key $darg) (Key $nameSort))
-                           (and (== (Key $procSort) (Key $elemSort))
-                           (and (not (== (Key $nameSort) (Key $elemSort)))
+                           (and (or (== $elemSort structural) (== (Key $procSort) (Key $elemSort)))
+                           (and (not (== (Key $nameSort) (Key $procSort)))
                                 (not (== (Key $nameSort) (Key $bagSort))))))))
                            (some (SpaceTwin $name $nameSort $procSort $q $d))
                            none))
@@ -731,7 +731,7 @@
 (= (space-program:check-principal-eq $elemSort $eqName $eqSort (LCons (Pair (SpaceReaction $rName $tk $mk $rs $cx) $occs) $rest))
    (if (or (space-program:has-former-of-sort $eqSort $occs)
            (and (== (Key $eqSort) (Key $elemSort)) (space-program:has-bare-take $tk)))
-       (Err (SpaceRefused notPrincipal ($eqName $rName)
+       (Err (SpaceShapeMismatch notPrincipal ($eqName $rName)
               "an equation acts on the sort of a constructor matched by a reaction (non-principal matching)"))
        (space-program:check-principal-eq $elemSort $eqName $eqSort $rest)))
 
@@ -744,7 +744,7 @@
 (= (space-program:check-no-twin-drop-one $eqName $drop LNil) (Ok unit))
 (= (space-program:check-no-twin-drop-one $eqName $drop (LCons (Pair (SpaceReaction $rName $tk $mk $rs $cx) $occs) $rest))
    (if (space-program:has-former-named $drop $occs)
-       (Err (SpaceRefused notPrincipal ($eqName $rName)
+       (Err (SpaceShapeMismatch notPrincipal ($eqName $rName)
               "a reaction matches the drop constructor of a twin retraction equation (non-principal matching)"))
        (space-program:check-no-twin-drop-one $eqName $drop $rest)))
 
@@ -776,7 +776,7 @@
 (= (space-program:check-shared-vars $terms $bagSort $eqSorts $rName $occs $allUnknowns (LCons $x $xs))
    (if (and (>= (space-program:count-name $x $allUnknowns) 2)
             (not (space-program:decided-occ $terms $bagSort $eqSorts $x $occs)))
-       (Err (SpaceRefused sharedUndecided ($rName $x)
+       (Err (SpaceShapeMismatch sharedUndecided ($rName $x)
               "a shared unknown stands under a binder or at a sort whose equality is not decided by the space-program theory"))
        (space-program:check-shared-vars $terms $bagSort $eqSorts $rName $occs $allUnknowns $xs)))
 
@@ -818,7 +818,7 @@
          (case (space-program:check-shared-vars $terms $bagSort $eqSorts $rName $occs $unknowns $unknowns)
            (((Err $e) (Err $e))
             ((Ok $u) (space-program:check-shared $terms $bagSort $eqSorts $rest)))))
-       (Err (SpaceRefused unstableGuard $rName
+       (Err (SpaceShapeMismatch unstableGuard $rName
               "an equation may change a representative used by a membership test"))))
 
 (= (space-program:strip-occs LNil) LNil)
@@ -843,7 +843,7 @@
 (= (space-program:recognize-with $lang $items)
    (let (language $lname $types $terms $equations $rewrites) $lang
      (if (space-program:is-nil $rewrites)
-         (Err (SpaceRefused noReactions none
+         (Err (SpaceShapeMismatch noReactions none
                 "presentation declares no rewrites (e.g. judgments-only or empty page)"))
          (case (space-program:select-bag $terms)
            (((Err $e) (Err $e))
@@ -852,14 +852,14 @@
                     ($congruent (space-program:any-congruence $terms $spaceBag $rewrites)))
                (case (space-program:other-collection $bagSort $bag $terms)
                  (((some $otherC)
-                   (Err (SpaceRefused otherCollection $otherC
+                   (Err (SpaceShapeMismatch otherCollection $otherC
                           "another constructor of the space bag sort is a collection or declares collection laws")))
                   (none
                    (case (space-program:read-rewrites $items $terms $spaceBag $congruent $rewrites)
                      (((Err $e2) (Err $e2))
                       ((Ok (Pair $reacts $congs))
                        (if (space-program:is-nil $reacts)
-                           (Err (SpaceRefused noReactions none
+                           (Err (SpaceShapeMismatch noReactions none
                                   "presentation declares no space reactions"))
                            (case (space-program:read-equations $terms $bagSort $unit $equations)
                              (((Err $e3) (Err $e3))
@@ -889,7 +889,7 @@
        (case (space-program:recognize-with $lang $items)
          (((Ok $shape) (SpaceAccepted $shape))
           ((Err $ref) $ref))))
-      ((gslt:refused $why $what) (SpaceRefused readError $what $why)))))
+      ((gslt:invalid $why $what) (SpaceShapeMismatch readError $what $why)))))
 
 ; ---- sort inhabitance check ----
 
@@ -945,7 +945,7 @@
      (((tbase $s)
        (if (gslt:member $s $inhabited)
            (space-program:check-ctx-sorts $inhabited $rName $rest)
-           (Err (SpaceRefused emptySort ($rName $s)
+           (Err (SpaceShapeMismatch emptySort ($rName $s)
                   "a sort required by a reaction has no closed term"))))
       ($other (space-program:check-ctx-sorts $inhabited $rName $rest)))))
 
@@ -955,17 +955,17 @@
 (= (space-program:twin-eq-names (LCons (SpaceTwin $eqName $ns $ps $q $d) $rest))
    (LCons $eqName (space-program:twin-eq-names $rest)))
 
-(= (space-program:check-supported-equations $twinNames LNil) (Ok unit))
-(= (space-program:check-supported-equations $twinNames (LCons (SpaceEq $eqName $eqSort) $rest))
+(= (space-program:check-direct-equations $twinNames LNil) (Ok unit))
+(= (space-program:check-direct-equations $twinNames (LCons (SpaceEq $eqName $eqSort) $rest))
    (if (gslt:member $eqName $twinNames)
-       (space-program:check-supported-equations $twinNames $rest)
-       (Err (SpaceRefused unsupportedEquation $eqName
-              "equation is neither a space bag law nor a twin retraction supported by plain multiset rules"))))
+       (space-program:check-direct-equations $twinNames $rest)
+       (Err (SpaceShapeMismatch generalEquation $eqName
+              "this equation requires conversion at a focus"))))
 
 (= (space-program:check-unique-twin-sorts $seen LNil) (Ok unit))
 (= (space-program:check-unique-twin-sorts $seen (LCons (SpaceTwin $eqName $ns $ps $q $d) $rest))
    (if (gslt:member $ns $seen)
-       (Err (SpaceRefused unsupportedEquation $eqName
+       (Err (SpaceShapeMismatch generalEquation $eqName
               "multiple twin retractions are declared for the same sort"))
        (space-program:check-unique-twin-sorts (LCons $ns $seen) $rest)))
 
@@ -1099,16 +1099,16 @@
 (= (space-program:capture $x $scope (SpaceTakes $places $known))
    (let $decisive (if (space-program:is-nil $scope) (some LNil) (place:decisive LNil $x $places))
      (case $decisive
-       ((none (Err (SpaceRefused notReaction $x "no binding site for a taken unknown")))
+       ((none (Err (SpaceShapeMismatch notReaction $x "no binding site for a taken unknown")))
         ((some $chosen)
          (let $deps (place:labels $chosen)
            (case (space-program:slots-at $x $deps $scope)
-             ((none (Err (SpaceRefused notReaction $x "missing binder argument in a take")))
+             ((none (Err (SpaceShapeMismatch notReaction $x "missing binder argument in a take")))
               ((some $slots)
                (if (== (gslt:dedup $slots) $slots)
                    (let $next (LCons ($x (SpaceCapture $deps $slots)) $known)
                      (Ok (Pair (space-program:applied-name $x $slots) (SpaceTakes $places $next))))
-                   (Err (SpaceRefused notReaction $x "a take repeats a binder argument"))))))))))))
+                   (Err (SpaceShapeMismatch notReaction $x "a take repeats a binder argument"))))))))))))
 
 (= (space-program:render-take-member $terms $twins $scope $frame $pat)
    (case $pat
@@ -1116,7 +1116,7 @@
       ((bvar $i)
        (case (space-program:bvar-primary $scope $i)
          (((some $bname) (Ok (Pair $bname $frame)))
-          (none (Err (SpaceRefused notReaction $i "unbound de Bruijn index in reaction take"))))))
+          (none (Err (SpaceShapeMismatch notReaction $i "unbound de Bruijn index in reaction take"))))))
       ((apply $c (LCons (bvar $i) LNil))
        (case (space-program:bvar-twin-for-drop $scope $c $i)
          (((some $twinVar) (Ok (Pair $twinVar $frame)))
@@ -1124,7 +1124,7 @@
       ((apply $c $args)
        (space-program:render-take-apply $terms $twins $scope $frame $c $args))
       ($other
-       (Err (SpaceRefused notReaction $pat "unsupported pattern inside reaction take"))))))
+       (Err (SpaceShapeMismatch notReaction $pat "the member pattern needs a focus"))))))
 
 (= (space-program:render-take-apply $terms $twins $scope $frame $c $args)
    (case (gslt:find-rule $c $terms)
@@ -1133,7 +1133,7 @@
          (((Err $e) (Err $e))
           ((Ok (Pair $argTexts $nextFrame))
            (Ok (Pair (space-program:constructor $c $argTexts) $nextFrame))))))
-      (none (Err (SpaceRefused notReaction $c "undeclared constructor in reaction take"))))))
+      (none (Err (SpaceShapeMismatch notReaction $c "undeclared constructor in reaction take"))))))
 
 (= (space-program:render-take-args $terms $twins $scope $frame LNil LNil) (Ok (Pair LNil $frame)))
 (= (space-program:render-take-args $terms $twins $scope $frame (LCons $param $params) (LCons $arg $args))
@@ -1158,9 +1158,9 @@
               ((Ok (Pair $restTexts $frame2))
                (Ok (Pair (LCons $argText $restTexts) $frame2))))))))))))
 (= (space-program:render-take-args $terms $twins $scope $frame LNil (LCons $a $as))
-   (Err (SpaceRefused notReaction $a "arity mismatch in reaction take")))
+   (Err (SpaceShapeMismatch notReaction $a "arity mismatch in reaction take")))
 (= (space-program:render-take-args $terms $twins $scope $frame (LCons $p $ps) LNil)
-   (Err (SpaceRefused notReaction $p "arity mismatch in reaction take")))
+   (Err (SpaceShapeMismatch notReaction $p "arity mismatch in reaction take")))
 
 (= (space-program:render-take-list $terms $twins $frame LNil) (Ok (Pair LNil $frame)))
 (= (space-program:render-take-list $terms $twins $frame (LCons $t $ts))
@@ -1596,7 +1596,7 @@
          (LCons (SpaceReaction $rn $tk $mk $rs $cx) $tail))))
 
 ; Split args of a receiver application into (Pair keyActuals absArg) around absIdx.
-(= (space-program:split-recv-args $absIdx $idx LNil) (Err (SpaceRefused nonCanonicalCode $absIdx "receiver arity shorter than binder index")))
+(= (space-program:split-recv-args $absIdx $idx LNil) (Err (SpaceShapeMismatch nonCanonicalCode $absIdx "receiver arity shorter than binder index")))
 (= (space-program:split-recv-args $absIdx $idx (LCons $a $as))
    (if (== $idx $absIdx)
        (Ok (Pair $as $a))
@@ -1610,9 +1610,9 @@
      (((Err $e) (Err $e))
       ((Ok $tail) (Ok (LCons ($k $v) $tail))))))
 (= (space-program:zip-key-env LNil (LCons $v $vs))
-   (Err (SpaceRefused nonCanonicalCode $v "receiver key arity mismatch")))
+   (Err (SpaceShapeMismatch nonCanonicalCode $v "receiver key arity mismatch")))
 (= (space-program:zip-key-env (LCons $k $ks) LNil)
-   (Err (SpaceRefused nonCanonicalCode $k "receiver key arity mismatch")))
+   (Err (SpaceShapeMismatch nonCanonicalCode $k "receiver key arity mismatch")))
 
 (= (space-program:payload-var-of (PayloadDirect $pv $ds)) $pv)
 (= (space-program:payload-var-of (PayloadQuote $pv $q $d)) $pv)
@@ -1628,12 +1628,12 @@
            (case (gslt:lookup-type $keyEnv $x)
              (((some $actual)
                (space-program:render-make-term-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $actual))
-              (none (Err (SpaceRefused notReaction $x "unbound key in await take pattern")))))))
+              (none (Err (SpaceShapeMismatch notReaction $x "unbound key in await take pattern")))))))
       ((apply $c $args)
        (case (space-program:render-await-take-list $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $keyEnv $payloadVar $qName $args)
          (((Err $e) (Err $e))
           ((Ok $argTexts) (Ok (space-program:constructor $c $argTexts))))))
-      ($other (Err (SpaceRefused notReaction $pat "unsupported form in await take pattern"))))))
+      ($other (Err (SpaceShapeMismatch notReaction $pat "the awaited member needs a focus"))))))
 
 (= (space-program:render-await-take-list $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $keyEnv $payloadVar $qName LNil) (Ok LNil))
 (= (space-program:render-await-take-list $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $keyEnv $payloadVar $qName (LCons $p $ps))
@@ -1649,14 +1649,14 @@
      (((subst (fvar $v) $arg)
        (if (== (Key $v) (Key $bodyVar))
            (space-program:render-make-term-with $terms $kind $bag $twins $mode $frame $innerScope $awaitSpecs $bodyPat)
-           (Err (SpaceRefused notReaction $v "unexpected substitution in await make"))))
+           (Err (SpaceShapeMismatch notReaction $v "unexpected substitution in await make"))))
       ((fvar $x)
        (if (== (Key $x) (Key $payloadVar))
            (Ok $qName)
            (case (gslt:lookup-type $keyEnv $x)
              (((some $actual)
                (space-program:render-make-term-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $actual))
-              (none (Err (SpaceRefused notReaction $x "unbound variable in await make")))))))
+              (none (Err (SpaceShapeMismatch notReaction $x "unbound variable in await make")))))))
       ((apply $c (LCons (coll bag $elems none) LNil))
        (if (== (Key $c) (Key $bag))
            (case (space-program:render-await-make-list $terms $kind $bag $twins $mode $frame $scope $innerScope $awaitSpecs $keyEnv $payloadVar $qName $bodyVar $bodyPat $elems)
@@ -1669,7 +1669,7 @@
        (case (space-program:render-await-make-list $terms $kind $bag $twins $mode $frame $scope $innerScope $awaitSpecs $keyEnv $payloadVar $qName $bodyVar $bodyPat $elems)
          (((Err $e) (Err $e))
           ((Ok $elemTexts) (Ok (space-program:render-bag-call $kind $bag $elemTexts))))))
-      ($other (Err (SpaceRefused notReaction $pat "unsupported form in await make"))))))
+      ($other (Err (SpaceShapeMismatch notReaction $pat "the result of the waiting rule needs a focus"))))))
 
 (= (space-program:render-await-make-apply $terms $kind $bag $twins $mode $frame $scope $innerScope $awaitSpecs $keyEnv $payloadVar $qName $bodyVar $bodyPat $c $args)
    (case (space-program:render-await-make-list $terms $kind $bag $twins $mode $frame $scope $innerScope $awaitSpecs $keyEnv $payloadVar $qName $bodyVar $bodyPat $args)
@@ -1710,7 +1710,7 @@
                                 ($clausesText (space-program:format-call "clauses" (LCons $takeClause (LCons $makeClause LNil))))
                                 ($absText (space-program:wrap-parens (str:concat $qName (str:concat ". " $clausesText)))))
                            (Ok (space-program:format-call "await" (LCons $absText LNil)))))))))))))))
-          ($nonLam (Err (SpaceRefused nonCanonicalCode $rc "receiver abstraction argument is not a canonical lambda")))))))))
+          ($nonLam (Err (SpaceShapeMismatch nonCanonicalCode $rc "receiver abstraction argument is not a canonical lambda")))))))))
 
 (= (space-program:render-make-term $terms $kind $bag $twins $mode $frame $scope $pat)
    (space-program:render-make-term-with $terms $kind $bag $twins $mode $frame $scope LNil $pat))
@@ -1724,11 +1724,11 @@
      ((none (Ok (space-program:var-token $x)))
       ((some (SpaceCapture $deps $taken))
        (case (space-program:slots-at $x $deps $scope)
-         ((none (Err (SpaceRefused notReaction $x "missing binder argument at a use")))
+         ((none (Err (SpaceShapeMismatch notReaction $x "missing binder argument at a use")))
           ((some $slots)
            (if (space-program:scopes-compatible $taken $slots)
                (Ok (space-program:applied-name $x $slots))
-               (Err (SpaceRefused notReaction $x
+               (Err (SpaceShapeMismatch notReaction $x
                       "a binder-dependent unknown is used under an incompatible binder scope"))))))))))
 
 (= (space-program:render-make-norm-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $pat)
@@ -1737,7 +1737,7 @@
       ((bvar $i)
        (case (space-program:bvar-primary $scope $i)
          (((some $bname) (Ok $bname))
-          (none (Err (SpaceRefused notReaction $i "unbound de Bruijn index in made member"))))))
+          (none (Err (SpaceShapeMismatch notReaction $i "unbound de Bruijn index in made member"))))))
       ((subst (fvar $p) $arg)
        (case (gslt:lookup-type $frame $p)
          (((some (SpaceCapture $deps (LCons $slot LNil)))
@@ -1748,7 +1748,7 @@
                  (Ok (space-program:format-call "@apply" (LCons $vtok $sargs))))))))
           ((some (SpaceCapture $deps LNil)) (Ok (space-program:var-token $p)))
           ($otherSlot
-           (Err (SpaceRefused notReaction $p
+           (Err (SpaceShapeMismatch notReaction $p
                   "substitution in a made member does not match a single abstraction unknown"))))))
       ((apply $c (LCons (bvar $i) LNil))
        (case (space-program:bvar-twin-for-drop $scope $c $i)
@@ -1761,7 +1761,7 @@
               ((Ok $elemTexts)
                (Ok (space-program:render-bag-call $kind $bag $elemTexts)))))
            (if (space-program:is-collection-carrier $terms $c)
-               (Err (SpaceRefused notReaction $c "non-space-bag collection literal inside made member"))
+               (Err (SpaceShapeMismatch notReaction $c "non-space-bag collection literal inside made member"))
                (space-program:render-make-apply-or-await $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $c (LCons (coll bag $elems none) LNil)))))
       ((apply $c $args)
        (space-program:render-make-apply-or-await $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $c $args))
@@ -1771,9 +1771,9 @@
           ((Ok $elemTexts)
            (Ok (space-program:render-bag-call $kind $bag $elemTexts))))))
       ((coll $k $elems (some $r))
-       (Err (SpaceRefused notReaction $r "collection rest splicing inside a made member is not supported")))
+       (Err (SpaceShapeMismatch notReaction $r "the result splices a collection remainder")))
       ($other
-       (Err (SpaceRefused notReaction $pat "unsupported term form in made member"))))))
+       (Err (SpaceShapeMismatch notReaction $pat "the constructed member needs a focus"))))))
 
 (= (space-program:render-make-apply-or-await $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $c $args)
    (case (space-program:find-await-spec $c $awaitSpecs)
@@ -1817,7 +1817,7 @@
        (case (space-program:render-make-args-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $params $args)
          (((Err $e) (Err $e))
           ((Ok $argTexts) (Ok (space-program:constructor $c $argTexts))))))
-      (none (Err (SpaceRefused notReaction $c "undeclared constructor in made member"))))))
+      (none (Err (SpaceShapeMismatch notReaction $c "undeclared constructor in made member"))))))
 
 (= (space-program:render-make-args-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs LNil LNil) (Ok LNil))
 (= (space-program:render-make-args-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs (LCons $param $params) (LCons $arg $args))
@@ -1833,7 +1833,7 @@
                  (((Err $e2) (Err $e2))
                   ((Ok $restTexts) (Ok (LCons $absText $restTexts)))))))))))
       ((Pair (psimple $pn (tcoll $k $elem)) (coll $ck $elems $rest))
-       (Err (SpaceRefused notReaction $pn "non-space-bag collection literal inside made member")))
+       (Err (SpaceShapeMismatch notReaction $pn "non-space-bag collection literal inside made member")))
       ($other
        (case (space-program:render-make-term-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs $arg)
          (((Err $e) (Err $e))
@@ -1842,9 +1842,9 @@
              (((Err $e2) (Err $e2))
               ((Ok $restTexts) (Ok (LCons $argText $restTexts))))))))))))
 (= (space-program:render-make-args-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs LNil (LCons $a $as))
-   (Err (SpaceRefused notReaction $a "arity mismatch in made member")))
+   (Err (SpaceShapeMismatch notReaction $a "arity mismatch in made member")))
 (= (space-program:render-make-args-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs (LCons $p $ps) LNil)
-   (Err (SpaceRefused notReaction $p "arity mismatch in made member")))
+   (Err (SpaceShapeMismatch notReaction $p "arity mismatch in made member")))
 
 (= (space-program:render-make-list-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs LNil) (Ok LNil))
 (= (space-program:render-make-list-with $terms $kind $bag $twins $mode $frame $scope $awaitSpecs (LCons $m $ms))
@@ -1968,16 +1968,16 @@
                 ($inhabited (space-program:inhabited-sorts $terms)))
            (case (space-program:only-composition $bag $terms)
              (((some $badC)
-               (SpaceRefused nonCompositionCollection $badC
+               (SpaceShapeMismatch nonCompositionCollection $badC
                  "a constructor other than the space bag takes a collection parameter"))
               (none
                (if (not (gslt:member $elemSort $inhabited))
-                   (SpaceRefused emptySort $elemSort
+                   (SpaceShapeMismatch emptySort $elemSort
                      "the space member sort has no closed term")
                    (case (space-program:check-reaction-sorts $inhabited $reactions)
                      (((Err $ref2) $ref2)
                       ((Ok $u1)
-                       (case (space-program:check-supported-equations (space-program:twin-eq-names $twins) $eqs)
+                       (case (space-program:check-direct-equations (space-program:twin-eq-names $twins) $eqs)
                          (((Err $ref3) $ref3)
                           ((Ok $u2)
                            (case (space-program:check-unique-twin-sorts LNil $twins)
@@ -2009,7 +2009,7 @@
 (= (space-program:compile-theory $mode $path $theory)
    (case (space-program:read-source $path $theory)
      (((SpaceReading $lang $items) (space-program:compile-declared $mode $lang $items))
-      ((gslt:refused $why $what) (SpaceRefused readError $what $why)))))
+      ((gslt:invalid $why $what) (SpaceShapeMismatch readError $what $why)))))
 
 (= (space-program:compile $path) (space-program:compile-theory reflective $path ""))
 
@@ -2031,7 +2031,7 @@
 
 (= (space-program:encode-term-with-mode $mode $reader $shape $lang $text)
    (case (gslt:read-term $reader $lang $text)
-     (((gslt:refused $why $what) (Err (SpaceRefused termParseError $what $why)))
+     (((gslt:invalid $why $what) (Err (SpaceShapeMismatch termParseError $what $why)))
       ($pat (space-program:encode-pattern-for $mode $shape $lang $pat)))))
 
 (= (space-program:encode-term-with $reader $shape $lang $text)
@@ -2074,5 +2074,5 @@
                               $text
                               (str:concat $text (str:concat (space-program:join-lines $atoms) "\n")))
                  (SpaceCompiled $shape $rules $body))))))
-          ($refused $refused))))
-      ((gslt:refused $why $what) (SpaceRefused readError $what $why)))))
+          ($mismatch $mismatch))))
+      ((gslt:invalid $why $what) (SpaceShapeMismatch readError $what $why)))))

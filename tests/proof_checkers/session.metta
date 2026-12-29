@@ -91,27 +91,52 @@
    (let* (($verdict (checker:verdict (12) $why)) ($checked (checker:checked $verdict ()))
           ($status (checker:status $checked)))
      ($status $verdict)))
-!(test (ended (NotAdmitted a)) (1 (Refused 12 (NotAdmitted a))))
+!(test (ended (NotAdmitted a)) (1 (Invalid 12 (NotAdmitted a))))
 !(test (ended (NoProof a undecided)) (2 (Undecided 12 (NoProof a undecided))))
 !(test (ended (NotTaken a)) (2 (Undecided 12 (NotTaken a))))
 !(test (ended (Limited budget)) (2 (Limit 12 budget)))
 !(test (ended (NotRead a)) (2 (NotRead 12 a)))
-; These say nothing about the file, so none of them is a refusal, whoever gives them on.
+!(test (case (checker:open "(step one)" ()) (((NoProgram $_) true) ($_other false))) true)
+!(test (checker:ended a undecided) (NoProof a undecided))
+!(test (checker:ended a incomplete) (Limited budget))
+!(test (checker:ended a (unknown b)) (NotTaken (unknown b)))
+; These outcomes say nothing about the contents of the file.
 !(test (ended NoAnswer) (3 NoAnswer))
 !(test (ended (NoAnswer 7)) (3 (NoAnswer 7)))
 !(test (ended (NoFile "a file" "is not there")) (3 (NoFile "a file" "is not there")))
 !(test (ended (NoProgram "is none")) (3 (NoProgram "is none")))
-; A limit that a session meets has a name: 2 to the power of 2 ^ 70 has more digits than a number can have.
-(= (powers)
-   (str:join "\n" ("(binary-digits (\"Zero\") \"Even\" \"Odd\")" "(mode power (in $a $b) (out $c))"
-                   "(infer power-zero --- (power $a (\"Zero\") (\"Odd\" (\"Zero\"))))"
-                   "(compute (power $a $b) (power $a $b))")))
+; A canonical binary 2^n has n+1 digits. Check this width through
+; the same kernel that computes the number. Failure to establish the
+; strict bound by itself is inconclusive, so also try its converse.
 (= (evens $n $x) (if (== $n 0) $x (evens (- $n 1) ("Even" $x))))
+(= (odds $n $x) (if (== $n 0) $x (odds (- $n 1) ("Odd" $x))))
+(= (two-power $bits $n)
+   (case (checker:ask-about width (smaller $n $bits))
+     (((Yes ()) (checker:ask-about "a power" (power ("Even" ("Odd" ("Zero"))) $n)))
+      ($_ (case (checker:ask-about capacity (previous $bits))
+            (((Yes ($last))
+              (case (checker:ask-about excess (smaller (of t $last) $n))
+                (((Yes ()) (Limited number)) ($_other (NoProof width undecided)))))
+             ($why $why)))))))
+(= (power-digits $i)
+   (case (checker:entry $i)
+     (((app "@tuple" $base) (let $name (checker:entry $base) ($name)))
+      ((app "@tuple" $digit $half)
+       (let* (($name (checker:entry $digit)) ($tail (power-digits $half))) ($name $tail))))))
+; A term table can hold floor((2^32 - 1)/64) words of 64 bits.
+(= (capacity) (evens 6 (odds 26 ("Zero"))))
 (= (power-of-two $exponent)
-   (let* (($_begun (checker:begin)) ($text (powers)) ($_open (checker:open $text ())))
-     (case (checker:ask-about "a power" (power ("Even" ("Odd" ("Zero"))) $exponent)) (((Yes $_parts) yes) ($why $why)))))
+   (case (two-power (capacity) $exponent) (((Yes ($_i)) yes) ($why $why))))
+!(test (let* (((cons $folder ()) (system:args)) ($path (str:join "/" ($folder "lean.tcalc")))
+              ($definition (checker:definition $path)) ($_begin (checker:begin)))
+         (checker:open $definition ())) true)
 !(test (let $n (evens 70 ("Odd" ("Zero"))) (power-of-two $n)) (Limited number))
 !(test (let $n (evens 7 ("Odd" ("Zero"))) (power-of-two $n)) yes)
+!(test (let $n (evens 7 ("Odd" ("Zero"))) (two-power $n $n)) (Limited number))
+!(test (let* (($n (evens 7 ("Odd" ("Zero")))) ($width ("Odd" (evens 6 ("Odd" ("Zero")))))
+              ((Yes ($id)) (two-power $width $n))) (power-digits $id))
+       (evens 128 ("Odd" ("Zero"))))
+!(test (checker:stopped "a number has more digits than one can have here") (Limited number))
 
 ; ---- Each file has its verdict, also if the check of it has no answer or two, and the files behind it are checked.
 (= (unsure $program $file) (case $file (("right" (checker:checked (Accepted 0) ())) ("twice" (superpose (1 2))))))

@@ -80,13 +80,19 @@
 
 (= (gslt:role-head $kind (Operation $head $element)) (repr $head))
 (= (gslt:role-head $kind (Structural $element)) (gslt:transform-type (tcoll $kind $element)))
-(= (gslt:transform-collection-head (formed $mode $annotations) $path $kind)
+(= (gslt:transform-collection-head (formed $mode $annotations) $scope $path $kind)
    (case (gslt:lookup-type $annotations $path)
-     (((some $role) (token (gslt:role-head $kind $role)))
+     (((some (Structural $element))
+       ; A sort index can refer to an earlier parameter of either a
+       ; constructor or a judgment. Keep its lexical scope until use.
+       (if (or (== $mode inference) (not (== (gslt:sort-names-in $element) LNil)))
+           (gslt:type-tree $scope (tcoll $kind $element))
+           (token (gslt:role-head $kind (Structural $element)))))
+      ((some $role) (token (gslt:role-head $kind $role)))
       (none (gslt:bad "missing collection formation" $path)))))
-(= (gslt:transform-collection-head object $path $kind) (token (repr $kind)))
-(= (gslt:transform-collection-head inference $path $kind) (token (repr $kind)))
-(= (gslt:transform-collection-head (schema $rule) $path $kind) (token (repr $kind)))
+(= (gslt:transform-collection-head object $scope $path $kind) (token (repr $kind)))
+(= (gslt:transform-collection-head inference $scope $path $kind) (token (repr $kind)))
+(= (gslt:transform-collection-head (schema $rule) $scope $path $kind) (token (repr $kind)))
 
 ; At an indexed operation a bracketed argument binds its own locals.
 ; Open that telescope in declaration order. An ordinary arrow field
@@ -165,7 +171,7 @@
          (LCons (gslt:transform-pattern $schema $side $scope $path $domain)
          (LCons (gslt:transform-binder $schema $side $scope $path (some $name) $result) LNil)))))
       ((coll $kind $elements $rest)
-       (form (LCons (gslt:transform-collection-head $schema $path $kind)
+       (form (LCons (gslt:transform-collection-head $schema $scope $path $kind)
          (gslt:append (gslt:transform-arguments $schema $side $scope $path 0 $elements)
            (gslt:transform-rest $schema $side $scope
                                 (gslt:append $path (LCons (gslt:length $elements) LNil)) $rest)))))

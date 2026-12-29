@@ -84,10 +84,11 @@ can change Save/Ref and conversion verdicts.
 Failure and publication
 -----------------------
 
-Calls return mm0:refused or mm0:error with an explicit status and reason.
-REFUSED denotes a completed failed check. MALFORMED, NOMEM, CAPACITY, LIMIT,
-INTERRUPTED and unsupported operations remain distinguishable. None of these
-resource or format outcomes is a theorem of logical negation.
+A completed failed check can return mm0:refused. Reader and resource
+errors use mm0:error. An MM0 specification outside the reader language
+leaves the check or load application intact. The file command prints
+(mm0:pending) and exits with status 2. None of these outcomes publishes
+a theory or entails logical negation.
 
 The default budget is unlimited. A configured step budget charges expression
 work, proof rows, conversion witnesses and admission traversal; interruption

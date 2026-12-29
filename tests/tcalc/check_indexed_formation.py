@@ -131,7 +131,7 @@ def check_declaration_domains(binary, work, library):
             if name == "shadow":
                 assert '(X_. (Pi X_ (X. (result ("BoxP" X_))))' in text
         else:
-            assert line.startswith("(gslt:refused ") and fault in line, (name, line)
+            assert line.startswith("(gslt:invalid ") and fault in line, (name, line)
 
 
 def main():

@@ -2,7 +2,7 @@
 # Permanent CeTTa regression suite for consent-gated Choice-Point runtime
 # discriminators over two incomparable authorized options competing for one
 # visit slot, plus expressly authorized tie policies (rotation, fair lottery,
-# urgency-with-consent) and strict refusal / rollback negative controls.
+# urgency-with-consent) and strict diagnostic / rollback negative controls.
 #
 #   sh tests/tcalc/modules/choice_point/run.sh CETTA [WORK]
 set -eu
@@ -110,10 +110,10 @@ run_prefix() {
 
 # 1a. Two willing, consenting people (Ari and Bea) and one afternoon slot:
 #     their outcome sets {ari} and {bea} are incomparable under powerset.
-#     Bare point selection (argmax) MUST be refused, leaving the slot intact
+#     Bare point selection (argmax) MUST be checked, leaving the slot intact
 #     and the visit log empty.
-run_prog "cp_incomparable_bare_argmax_refused_retains_slot" \
-  "(result (tcalc:resolve-refused \"point selection requires a totally ordered valuation\" (Pt powerset argmax)) ((slot afternoon)) ())" \
+run_prog "cp_incomparable_bare_argmax_invalid_retains_slot" \
+  "(result (tcalc:resolve-invalid \"point selection requires a totally ordered valuation\" (Pt powerset argmax)) ((slot afternoon)) ())" \
 "!(import! &self \"$resolve_lib\")
 !(bind! &slot (new-space))
 !(bind! &consent (new-space))
@@ -132,10 +132,10 @@ run_prog "cp_incomparable_bare_argmax_refused_retains_slot" \
 
 # 1b. Pure powerset collect-join returns both warranted options as the joint
 #     ideal {ari, bea} without spending the slot; attaching a live slot-taking
-#     plan to collect-join MUST be refused so the unattainable joint ideal
+#     plan to collect-join MUST be checked so the unattainable joint ideal
 #     cannot silently execute on a single slot.
-run_prog "cp_joint_ideal_pure_frontier_and_effect_refusal" \
-  "(result (resolved-join (Set (ari bea)) (visit-ari visit-bea)) (tcalc:resolve-refused \"non-empty effect plan refused under pure or lifted-aggregator resolver\" (Pt visit-ari collect-join speculative-commit)) ((slot afternoon)) ())" \
+run_prog "cp_joint_ideal_pure_frontier_and_invalid_effect" \
+  "(result (resolved-join (Set (ari bea)) (visit-ari visit-bea)) (tcalc:resolve-invalid \"non-empty effect plan conflicts with a pure or lifted-aggregator resolver\" (Pt visit-ari collect-join speculative-commit)) ((slot afternoon)) ())" \
 "!(import! &self \"$resolve_lib\")
 !(bind! &slot (new-space))
 !(bind! &log (new-space))
@@ -249,11 +249,11 @@ run_prog "cp_missing_tie_policy_blocks_both_retains_slot" \
 # 3. Expressly Authorized Tie Policy: Fair 50/50 Lottery (Stochastic Sampling)
 # ==============================================================================
 
-# 3a. Bare argmax on equal-weight stochastic options is REFUSED; an expressly
+# 3a. Bare argmax on equal-weight stochastic options is invalid; an expressly
 #     authorized 50/50 lottery via deterministic Gillespie (sample SEED) selects
 #     Ari on seed 2 and Bea on seed 1, consuming each afternoon slot once.
-run_prog "cp_authorized_fair_lottery_refuses_argmax_and_samples_both" \
-  "(result (tcalc:resolve-refused \"weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode\" (Pt stochastic argmax)) (resolved-sample visit-ari ari (Prob 0.5) ()) () ((visited ari (policy agreed-lottery))) (resolved-sample visit-bea bea (Prob 0.5) ()) () ((visited bea (policy agreed-lottery))))" \
+run_prog "cp_authorized_fair_lottery_rejects_argmax_and_samples_both" \
+  "(result (tcalc:resolve-invalid \"weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode\" (Pt stochastic argmax)) (resolved-sample visit-ari ari (Prob 0.5) ()) () ((visited ari (policy agreed-lottery))) (resolved-sample visit-bea bea (Prob 0.5) ()) () ((visited bea (policy agreed-lottery))))" \
 "!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
 !(bind! &slot1 (new-space))
 !(bind! &slot2 (new-space))
@@ -534,7 +534,7 @@ run_prog "cp_isolation_changes_selected_answer_and_world" \
 # 5d. Old grant -> withdrawal -> new grant (ABA staleness with explicit grant ID):
 #     Proposal captured against grant g1 remains stale after g1 is withdrawn and
 #     a fresh grant g2 is issued for the same recipient; firing the old g1 proposal
-#     refuses and retains the slot, while a fresh proposal on g2 commits.
+#     rejects and retains the slot, while a fresh proposal on g2 commits.
 run_prog "cp_aba_grant_withdrawal_regrant_stale_proposal" \
   "(result () ((slot afternoon)) ((tf:fired ((grant-live g2)))) (resolved visit-ari-g2 (visited-under g2) (Adjusted 1 raw 1 offset 0) ()) () ((visited ari g2)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")

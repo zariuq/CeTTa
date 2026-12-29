@@ -10,7 +10,7 @@
 (= (bs:images $from $to $profile (LCons ($x $y) $rest) $map $domain)
    (case (Pair (bs:form $from $profile $x) (bs:form $to $profile $y))
      (((Pair (Ok $a) (Ok $b))
-       (if (gslt:member $a $domain) (gslt:refused "the map repeats a source point" $a)
+       (if (gslt:member $a $domain) (gslt:invalid "the map repeats a source point" $a)
            (bs:images $from $to $profile $rest (LCons ($a $b) $map) (LCons $a $domain))))
       ((Pair (Ok $a) $bad) $bad)
       ((Pair $bad $other) $bad))))
@@ -21,9 +21,9 @@
      (((Ok $xs)
        (if (gslt:all-member $xs $domain)
            (bs:graph $program $profile $domain $rest (LCons ($x $xs) $table))
-           (gslt:refused "the map omits a successor" $x)))
+           (gslt:invalid "the map omits a successor" $x)))
       (pending (TransportPending outgoing $x))
-      ($bad (gslt:refused "the source point has no complete move listing" $x)))))
+      ($bad (gslt:invalid "the source point has no complete move listing" $x)))))
 
 (= (bs:entries $table LNil) LNil)
 (= (bs:entries $table (LCons (pair $x $y) $rest))
@@ -38,7 +38,7 @@
      (case (bs:compare $lang $target $profile $budget (pair $a $b))
        (((by-head $blocks) (bs:preserves $lang $target $profile $budget $map $rest))
         ((bisimulation $pairs) (bs:preserves $lang $target $profile $budget $map $rest))
-        (distinct (gslt:refused "the map splits a behavior class" (pair $x $y)))
+        (distinct (gslt:invalid "the map splits a behavior class" (pair $x $y)))
         ($other (TransportPending bisimulation (pair $a $b)))))))
 
 (= (bs:validate-images (StageProgram $stage $source $before)
@@ -69,7 +69,7 @@
                  (case (bs:preserves $lang $after $profile $budget $map $pairs)
                    (((Ok) (Ok $y)) ($bad $bad)))))
               ($bad $bad))))
-          (none (gslt:refused "the map omits the selected point" $x)))))
+          (none (gslt:invalid "the map omits the selected point" $x)))))
       ($bad $bad))))
 
 ; An interpretation acts on every term whose outer constructor belongs
@@ -83,7 +83,7 @@
        (case (bs:keys $terms $rest)
          (((Ok $keys) (Ok (LCons (heads:key $name $params) $keys)))
           ($bad $bad))))
-      (none (gslt:refused "the family names an unknown constructor" $name)))))
+      (none (gslt:invalid "the family names an unknown constructor" $name)))))
 
 (= (bs:head-images $terms $map LNil) (Ok LNil LNil))
 (= (bs:head-images $terms $map (LCons (head $f $arity) $rest))
@@ -107,8 +107,8 @@
                (((Ok $images $targets)
                  (Ok (LCons ((head $f $arity) (head $g $n)) $images) (LCons (head $g $n) $targets)))
                 ($bad $bad))))
-            ($other (gslt:refused "the image head depends on the payload" $f))))))
-      ($other (gslt:refused "expected an explicit behavior interpretation for replaced constructors" $f)))))
+            ($other (gslt:invalid "the image head depends on the payload" $f))))))
+      ($other (gslt:invalid "expected an explicit behavior interpretation for replaced constructors" $f)))))
 
 (= (bs:respects $images $target LNil) (Ok))
 (= (bs:respects $images $target (LCons (pair $x $y) $rest))
@@ -116,7 +116,7 @@
           ((some $b) (gslt:lookup-type $images $y)))
      (if (bs:related (pair $a $b) $target)
          (bs:respects $images $target $rest)
-         (gslt:refused "the map splits a behavior class" (pair $x $y)))))
+         (gslt:invalid "the map splits a behavior class" (pair $x $y)))))
 
 (= (bs:family $source $target $edit $names)
    (let $terms (gslt:language-terms $source)
@@ -130,9 +130,9 @@
                    (((Ok $values $other)
                      (case (bs:respects $images (bs:conclusions $values $other) (bs:conclusions $nodes $table))
                        (((Ok) (Ok $images)) ($bad $bad))))
-                    (none (gslt:refused "the image constructors need a finer observation" $targets)))))
+                    (none (gslt:invalid "the image constructors need a finer observation" $targets)))))
                 ($bad $bad))))
-            (none (gslt:refused "the source constructors need a finer observation" $keys)))))
+            (none (gslt:invalid "the source constructors need a finer observation" $keys)))))
         ($bad $bad)))))
 
 (= (bs:apply-family $dest $profile $map $images (point $sort $value))
@@ -141,9 +141,9 @@
        (case (gslt:carry-probe-point $map $sort $value $dest (gslt:route-profile $profile))
          (((Ok (StagePoint $program (Object $type) $term))
            (if (gslt:same (heads:outer (point $type $term)) $expected) (Ok (point $type $term))
-               (gslt:refused "the term image has an unexpected head" $term)))
+               (gslt:invalid "the term image has an unexpected head" $term)))
           ($bad $bad))))
-      (none (gslt:refused "the source family omits the selected point" (point $sort $value))))))
+      (none (gslt:invalid "the source family omits the selected point" (point $sort $value))))))
 
 (= (bs:validate-interpret $scope (StageProgram $stage (Presented $q $lang $named) $pg)
                           (StageProgram $dest (Presented $t $target $value) $pd) $names $written)
@@ -165,7 +165,7 @@
       ((on $names (interpret $types $ops $modes))
        (case (bs:validate-interpret $scope $from $to $names (interpret $types $ops $modes))
          (((Ok $_2 $_3) (Ok)) ($bad $bad))))
-      ($bad (gslt:refused "expected a behavior map of points or constructors" $bad)))))
+      ($bad (gslt:invalid "expected a behavior map of points or constructors" $bad)))))
 
 (= (bs:validate-hop $stage $hop $library $work)
    (case $hop
@@ -182,7 +182,7 @@
                 ((Pair (Ok $_ $_2) $bad) $bad)
                 ((Pair $bad $_3) $bad)))))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a behavior map of points or constructors" $bad)))))
+      ($bad (gslt:invalid "expected a behavior map of points or constructors" $bad)))))
 
 ; Check that an ordinary stage arrow preserves bisimilarity on every
 ; constructor of the source language via the head quotient.
@@ -255,7 +255,7 @@
        (case (bs:map-head-list $images $rest)
          (((Ok $more) (Ok (LCons $img $more)))
           ($bad $bad))))
-      (none (gslt:refused "a source constructor has no head image" $h)))))
+      (none (gslt:invalid "a source constructor has no head image" $h)))))
 
 (= (bs:check-head-cover $images $target-table LNil) (Ok))
 (= (bs:check-head-cover $images $target-table (LCons ($h $src-next) $rest))
@@ -266,22 +266,22 @@
            (if (gslt:all-member $img-next $dst-next)
                (if (gslt:all-member $dst-next $img-next)
                    (bs:check-head-cover $images $target-table $rest)
-                   (gslt:refused "a target successor at this image has no source lift" $img))
-               (gslt:refused "a source step does not map to a single target step" $h)))
-          (none (gslt:refused "the target head table omits the image" $img)))))
+                   (gslt:invalid "a target successor at this image has no source lift" $img))
+               (gslt:invalid "a source step does not map to a single target step" $h)))
+          (none (gslt:invalid "the target head table omits the image" $img)))))
       ((Pair (some $_) $bad) $bad)
-      ($bad (gslt:refused "a source constructor has no head image" $h)))))
+      ($bad (gslt:invalid "a source constructor has no head image" $h)))))
 
 (= (bs:probeable-reason $terms $lang $named $target $val)
    (if (== $terms LNil)
-       (gslt:refused "the source language declares no constructors" $lang)
+       (gslt:invalid "the source language declares no constructors" $lang)
        (if (not (bs:nullary-terms $terms))
-           (gslt:refused "the source signature has non-nullary constructors outside the finite head table" (bs:constructor-names $terms))
+           (gslt:invalid "the source signature has non-nullary constructors outside the finite head table" (bs:constructor-names $terms))
            (if (not (heads:signature $terms LNil))
-               (gslt:refused "a constructor table cover requires plain source constructors" (bs:constructor-names $terms))
+               (gslt:invalid "a constructor table cover requires plain source constructors" (bs:constructor-names $terms))
                (if (not (bs:closed-head-domain $lang $named))
-                   (gslt:refused "the source language is not a closed constructor-headed domain" (bs:constructor-names $terms))
-                   (gslt:refused "the target language is not a closed constructor-headed domain" (bs:constructor-names $terms)))))))
+                   (gslt:invalid "the source language is not a closed constructor-headed domain" (bs:constructor-names $terms))
+                   (gslt:invalid "the target language is not a closed constructor-headed domain" (bs:constructor-names $terms)))))))
 
 (= (bs:stage-cover-family $source $named $target $val $map $names)
    (let $terms (gslt:language-terms $source)
@@ -297,11 +297,11 @@
                              (case (heads:project $target $targets)
                                (((Ok $values $other)
                                  (bs:check-head-cover $images $other $table))
-                                (none (gslt:refused "the image constructors need a finer observation" $targets))))
-                             (gslt:refused "a covering arrow check requires nullary image constructors" $targets)))
+                                (none (gslt:invalid "the image constructors need a finer observation" $targets))))
+                             (gslt:invalid "a covering arrow check requires nullary image constructors" $targets)))
                         ($bad $bad))))
-                    (none (gslt:refused "the source constructors need a finer observation" $keys))))
-                 (gslt:refused "the selected source constructors include a non-nullary head" $keys)))
+                    (none (gslt:invalid "the source constructors need a finer observation" $keys))))
+                 (gslt:invalid "the selected source constructors include a non-nullary head" $keys)))
             ($bad $bad)))
          (bs:probeable-reason $terms $source $named $target $val))))
 
@@ -315,7 +315,7 @@
        (if (gslt:alpha-eq $t1 $t2) (Ok True)
            (case (gslt:run-stage-goal (bs:base-program $theory) (prove $s1 $t1 = $t2) $profile)
              ((($_ (proof proved (work $_2))) (Ok True))
-              (((proof refused (work $_3))) (Ok False))
+              (((proof absent (work $_3))) (Ok False))
               ($_4 (TransportPending comparison (point $s1 $t1))))))))
 
 (= (bs:eq-member-scan $theory $profile $pt LNil $miss) $miss)
@@ -333,7 +333,7 @@
 (= (bs:eq-all-member $theory $profile (LCons $x $xs) $ys $err $at)
    (case (bs:eq-member $theory $profile $x $ys)
      (((Ok True) (bs:eq-all-member $theory $profile $xs $ys $err $at))
-      ((Ok False) (gslt:refused $err $at))
+      ((Ok False) (gslt:invalid $err $at))
       ($pending $pending))))
 
 (= (bs:nullary-terms LNil) True)
@@ -358,7 +358,7 @@
                   "a target successor at this image has no source lift" $y))
           ($bad $bad))))
       (pending (TransportPending outgoing $y))
-      ($bad (gslt:refused "the target successor listing failed" $y)))))
+      ($bad (gslt:invalid "the target successor listing failed" $y)))))
 
 (= (bs:check-nullary-points $from $to $map $src-profile $dst-profile LNil) (Ok))
 (= (bs:check-nullary-points $from $to $map $src-profile $dst-profile
@@ -384,7 +384,7 @@
                           ($bad $bad)))))
                     ($bad $bad)))))
               (pending (TransportPending outgoing $x))
-              ($bad (gslt:refused "the source point has no complete move listing" $x)))))
+              ($bad (gslt:invalid "the source point has no complete move listing" $x)))))
           ($bad $bad))))))
 
 (= (bs:id-pairs LNil) True)
@@ -540,11 +540,6 @@
      (((item $_ $_2 (dinference $name $_3 $_4 $_5)) (some $name))
       ($_6 (bs:first-inference $rest)))))
 
-(= (bs:no-providers $stage)
-   (case (gslt:stage-specification $stage)
-     (((Ok $_ $_2 $rels) (== (bs:provider-fields $rels) (Ok LNil)))
-      ($_3 False))))
-
 (= (bs:missing-sort-body LNil $_) none)
 (= (bs:missing-sort-body (LCons (dsort $s $c) $rest) $target-sorts)
    (if (gslt:member (dsort $s $c) $target-sorts)
@@ -637,23 +632,23 @@
    (if (gslt:member (grule $g $s $ps $alg $repr) $source)
        (bs:check-plain-target-ctors $rest $source $plain-sorts)
        (if (not (== $alg none))
-           (gslt:refused "an added constructor must not declare a collection law or scheme" $g)
+           (gslt:invalid "an added constructor must not declare a collection law or scheme" $g)
            (case (gslt:rule-of $g $source)
              ((none
                (if (and (== (get-type $s) String)
                         (and (gslt:member $s $plain-sorts) (bs:plain-params-in $plain-sorts $ps)))
                    (bs:check-plain-target-ctors $rest $source $plain-sorts)
-                   (gslt:refused "an added constructor has an unsupported parameter or result sort" $g)))
-              ($_ (gslt:refused "an added constructor reuses a source constructor name" $g)))))))
+                   (TransportPending cover-added-telescope $g)))
+              ($_ (gslt:invalid "an added constructor reuses a source constructor name" $g)))))))
 
 (= (bs:check-plain-source-ctors LNil $_) (Ok))
 (= (bs:check-plain-source-ctors (LCons (grule $f $s $ps $alg $repr) $rest) $plain-sorts)
    (if (not (== $alg none))
-       (gslt:refused "a source constructor declares a collection law or scheme" $f)
+       (gslt:invalid "a source constructor declares a collection law or scheme" $f)
        (if (and (== (get-type $s) String)
                 (and (gslt:member $s $plain-sorts) (bs:plain-params-in $plain-sorts $ps)))
            (bs:check-plain-source-ctors $rest $plain-sorts)
-           (gslt:refused "a source constructor has an unsupported parameter or result sort" $f))))
+           (TransportPending cover-source-telescope $f))))
 
 ; Match Growth.grows rigid/eta/settled/looksAt/needsNew/follow on plain theories.
 (= (bs:bvar-spine $n $args)
@@ -914,13 +909,6 @@
 (= (bs:endpoint-settled $src-sorts $src-terms $dst-terms $ctx $known $pat)
    (bs:endpoint-settled-in (BareAdded $dst-terms) $src-sorts $src-terms $ctx $known $pat))
 
-(= (bs:first-nonflat-premise LNil) none)
-(= (bs:first-nonflat-premise (LCons $p $rest))
-   (case $p
-     (((step $_ $_2) (bs:first-nonflat-premise $rest))
-      ((path $_3 $_4) (bs:first-nonflat-premise $rest))
-      ($other (some $other)))))
-
 (= (bs:valid-added-binding $b)
    (case $b
      ((none True)
@@ -928,37 +916,39 @@
       ($_3 False))))
 
 (= (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known LNil)
-   (gslt:refused "an added rewrite rule does not require an added name on its left side or a premise result" $name))
+   (gslt:invalid "an added rewrite rule does not require an added name on its left side or a premise result" $name))
 (= (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known (LCons $p $rest))
    (case $p
      (((step $a $b)
        (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known))
       ((path $a $b)
        (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known))
-      ($other
-       (gslt:refused "an added rewrite rule has an unsupported premise before requiring an added name" ($name $other))))))
+      ; A non-occurrence test can remove a match. It produces no
+      ; bindings, so the set known to be old stays the same.
+      ((fresh $_ $_1)
+       (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known $rest))
+      ($other (TransportPending cover-added-premise ($name $other))))))
 
 (= (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known)
    (if (bs:endpoint-settled $src-sorts $src-terms $dst-terms $ctx $known $a)
        (let $end-looks (bs:pat-looks $dst-terms $b)
          (if (bs:looks-need-new $src-sorts $dst-sorts $src-terms $dst-terms $ctx $b $end-looks)
-             (case (bs:first-nonflat-premise $rest)
-               ((none (Ok))
-                ((some $bad-p)
-                 (gslt:refused "an added rewrite rule has an unsupported premise" ($name $bad-p)))))
+             ; One necessary premise is already impossible on the old
+             ; carrier. Every later premise can only restrict that case.
+             (Ok)
              (let (Looks $_ $end-vars) $end-looks
                (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx
                                 (gslt:append $end-vars $known) $rest))))
-       (gslt:refused "an added rewrite rule premise start is not determined by old names and matched variables" ($name $p))))
+       (gslt:invalid "an added rewrite rule premise start is not determined by old names and matched variables" ($name $p))))
 
 (= (bs:check-added-rule $src-sorts $dst-sorts $src-terms $dst-terms (rewrite $name $ctx $ps $lhs $rhs $binding))
    (if (not (bs:valid-added-binding $binding))
-       (gslt:refused "an added rewrite rule has an unsupported binding specification" $name)
+       (TransportPending cover-bindings $name)
        (let $lhs-looks (bs:pat-looks $dst-terms $lhs)
          (if (bs:looks-need-new $src-sorts $dst-sorts $src-terms $dst-terms $ctx $lhs $lhs-looks)
              (Ok)
              (if (not (== $binding none))
-                 (gslt:refused "an added rewrite rule with an old left side cannot use a binding specification" $name)
+                 (gslt:invalid "an added rewrite rule with an old left side cannot use a binding specification" $name)
                  (let (Looks $_ $lhs-vars) $lhs-looks
                    (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $lhs-vars $ps)))))))
 
@@ -976,8 +966,8 @@
            (case (bs:check-old-ctx $name $src-sorts $rest)
              (((Ok $more) (Ok (LCons $v $more)))
               ($bad $bad)))
-           (gslt:refused "a source rewrite rule has an unsupported context variable" ($name $v))))
-      ($other (gslt:refused "a source rewrite rule has an unsupported context entry" ($name $other))))))
+           (TransportPending cover-variable ($name $v))))
+      ($other (TransportPending cover-entry ($name $other))))))
 
 (= (bs:follow-source $bare $name $src-sorts $src-terms $ctx $known LNil) (Ok $known))
 (= (bs:follow-source $bare $name $src-sorts $src-terms $ctx $known (LCons $p $rest))
@@ -986,8 +976,11 @@
        (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known))
       ((path $a $b)
        (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known))
-      ($other
-       (gslt:refused "a source rewrite rule has an unsupported premise" ($name $other))))))
+      ((fresh $x $body)
+       (if (gslt:all-member (LCons $x (gslt:names $body)) $known)
+           (bs:follow-source $bare $name $src-sorts $src-terms $ctx $known $rest)
+           (TransportPending cover-scope ($name $p))))
+      ($other (TransportPending cover-source-premise ($name $other))))))
 
 (= (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known)
    (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $known $a)
@@ -996,12 +989,12 @@
               ($next (gslt:append $end-vars $known)))
          (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $next $b)
              (bs:follow-source $bare $name $src-sorts $src-terms $ctx $next $rest)
-             (gslt:refused "a source rewrite rule premise result is not supported by old constructors" ($name $p))))
-       (gslt:refused "a source rewrite rule premise start is not determined by matched variables" ($name $p))))
+             (gslt:invalid "a source rewrite rule premise result is not supported by old constructors" ($name $p))))
+       (gslt:invalid "a source rewrite rule premise start is not determined by matched variables" ($name $p))))
 
 (= (bs:check-source-rule-in $ttypes $src-sorts $src-terms $dst-terms (rewrite $name $ctx $ps $lhs $rhs $binding))
    (if (not (== $binding none))
-       (gslt:refused "a source rewrite rule uses a binding specification" $name)
+       (gslt:invalid "a source rewrite rule uses a binding specification" $name)
        (let $bare (BareSource $ttypes $name $dst-terms)
          (case (bs:check-old-ctx $name $src-sorts $ctx)
            (((Ok $cv)
@@ -1011,15 +1004,15 @@
                    (case (bs:follow-source $bare $name $src-sorts $src-terms $ctx $lv $ps)
                      (((Ok $bound)
                        (case (bs:first-missing-var $cv $bound)
-                         (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
+                         (((some $v) (gslt:invalid "a source rewrite rule has an unbound variable" ($name $v)))
                           (none
                            (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $bound $rhs)
                                (Ok)
                                (case (bs:first-missing-var (gslt:names $rhs) $bound)
-                                 (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
-                                  (none (gslt:refused "a source rewrite rule right side is not supported by old constructors and matched variables" $name)))))))))
+                                 (((some $v) (gslt:invalid "a source rewrite rule has an unbound variable" ($name $v)))
+                                  (none (gslt:invalid "a source rewrite rule right side is not supported by old constructors and matched variables" $name)))))))))
                       ($bad $bad)))
-                   (gslt:refused "a source rewrite rule left side uses an unsupported pattern" $name))))
+                   (TransportPending cover-left $name))))
             ($bad $bad))))))
 
 (= (bs:check-source-rule $src-sorts $src-terms $rule)
@@ -1034,65 +1027,65 @@
 (= (bs:check-rigid-rules LNil) (Ok))
 (= (bs:check-rigid-rules (LCons (rewrite $name $ctx $ps $lhs $rhs $binding) $rest))
    (if (not (== $binding none))
-       (gslt:refused "a source rewrite rule uses a binding specification" $name)
+       (gslt:invalid "a source rewrite rule uses a binding specification" $name)
        (case (Pair (bs:pattern-fvars rigid $lhs) (bs:pattern-fvars rigid $rhs))
          (((Pair (Ok $lv) (Ok $rv))
            (case (Pair (bs:ctx-vars rigid $ctx) (bs:step-premises-bound $lv $ps))
              (((Pair (Ok $cv) (Ok $from-ps))
                (let $bound (gslt:append $lv $from-ps)
                  (case (bs:first-missing-var $rv $bound)
-                   (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
+                   (((some $v) (gslt:invalid "a source rewrite rule has an unbound variable" ($name $v)))
                     (none
                      (case (bs:first-missing-var $cv $bound)
-                       (((some $v2) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v2)))
+                       (((some $v2) (gslt:invalid "a source rewrite rule has an unbound variable" ($name $v2)))
                         (none (bs:check-rigid-rules $rest)))))))))
               ((Pair (Ok $_) none)
-               (gslt:refused "a source rewrite rule has an unsupported premise" $name))
-              ($_2 (gslt:refused "a source rewrite rule has an unsupported context" $name)))))
-          ($_3 (gslt:refused "a source rewrite rule uses an unsupported pattern" $name))))))
+               (TransportPending cover-source-premise $name))
+              ($_2 (TransportPending cover-source-context $name)))))
+          ($_3 (TransportPending cover-source-pattern $name))))))
 
 (= (bs:check-rigid-eqs LNil) (Ok))
 (= (bs:check-rigid-eqs (LCons (equation $name $ctx $ps $lhs $rhs $binding) $rest))
    (if (not (== $binding none))
-       (gslt:refused "a source equation uses a binding specification" $name)
+       (gslt:invalid "a source equation uses a binding specification" $name)
        (if (not (== $ps LNil))
-           (gslt:refused "a source equation has premises" $name)
+           (gslt:invalid "a source equation has premises" $name)
            (case (Pair (bs:pattern-fvars rigid $lhs) (bs:pattern-fvars rigid $rhs))
              (((Pair (Ok $lv) (Ok $rv))
                (case (bs:ctx-vars rigid $ctx)
                  (((Ok $cv)
                    (case (bs:first-missing-var $lv $rv)
-                     (((some $v) (gslt:refused "a source equation has a variable missing from one side" ($name $v)))
+                     (((some $v) (gslt:invalid "a source equation has a variable missing from one side" ($name $v)))
                       (none
                        (case (bs:first-missing-var $rv $lv)
-                         (((some $v2) (gslt:refused "a source equation has a variable missing from one side" ($name $v2)))
+                         (((some $v2) (gslt:invalid "a source equation has a variable missing from one side" ($name $v2)))
                           (none
                            (case (bs:first-missing-var $cv $lv)
-                             (((some $v3) (gslt:refused "a source equation has a variable missing from one side" ($name $v3)))
+                             (((some $v3) (gslt:invalid "a source equation has a variable missing from one side" ($name $v3)))
                               (none (bs:check-rigid-eqs $rest)))))))))))
-                  ($_ (gslt:refused "a source equation has an unsupported context" $name)))))
-              ($_2 (gslt:refused "a source equation uses an unsupported pattern" $name)))))))
+                  ($_ (TransportPending cover-equation-context $name)))))
+              ($_2 (TransportPending cover-equation-pattern $name)))))))
 
 (= (bs:check-plain-growth $stage $stypes $ttypes $sitems $titems $src-sorts $dst-sorts $src-terms $dst-terms $seqs $srules $added-rules)
-   (if (and (not (== $added-rules LNil)) (not (bs:no-providers $stage)))
-       (gslt:refused "conservative growth with added rules does not support relation providers" $stage)
+   ; Providers agree at both ends. This criterion checks source
+   ; steps and paths only. No relation call can change their answers.
        (case $seqs
          (((LCons (equation $eq-name $_ $_2 $_3 $_4 $_5) $_6)
            (if (== $added-rules LNil)
-               (gslt:refused "conservative growth for non-rigid constructors requires an equation-free theory" $eq-name)
-               (gslt:refused "conservative growth with added rules requires an equation-free theory" $eq-name)))
+               (gslt:invalid "conservative growth for non-rigid constructors requires an equation-free theory" $eq-name)
+               (gslt:invalid "conservative growth with added rules requires an equation-free theory" $eq-name)))
           (LNil
            (case (bs:first-judgment $sitems)
-             (((some $jname) (gslt:refused "conservative growth does not support declared judgments" $jname))
+             (((some $jname) (TransportPending cover-judgment $jname))
               (none
                (case (bs:first-inference $sitems)
-                 (((some $iname) (gslt:refused "conservative growth does not support declared inferences" $iname))
+                 (((some $iname) (TransportPending cover-inference $iname))
                   (none
                    (case (bs:first-nonplain-sort $sitems)
-                     (((some $sname) (gslt:refused "conservative growth requires plain source sorts" $sname))
+                     (((some $sname) (gslt:invalid "conservative growth requires plain source sorts" $sname))
                       (none
                        (case (bs:first-nonplain-sort $titems)
-                         (((some $tname) (gslt:refused "conservative growth requires plain target sorts" $tname))
+                         (((some $tname) (gslt:invalid "conservative growth requires plain target sorts" $tname))
                           (none
                            (let* (($plain-src-sorts (bs:plain-sort-names (bs:sort-bodies $sitems)))
                                   ($plain-dst-sorts (bs:plain-sort-names (bs:sort-bodies $titems))))
@@ -1104,7 +1097,7 @@
                                        (((Ok) (bs:check-added-rules $src-sorts $dst-sorts $src-terms $dst-terms $added-rules))
                                         ($bad $bad))))
                                     ($bad $bad))))
-                                ($bad $bad)))))))))))))))))))))
+                                ($bad $bad))))))))))))))))))))
 
 (= (bs:inclusion-form $written)
    (case $written
@@ -1117,15 +1110,15 @@
      (Presented $_6 (language $_7 $ttypes $tterms $teqs $trules) (gvalue $titems $_8 $_9 $tcoll $_10))
      $work)
    (if (not (bs:inclusion-form $written))
-       (gslt:refused "a conservative cover requires an inclusion arrow that keeps every name" $written)
+       (gslt:invalid "a conservative cover requires an inclusion arrow that keeps every name" $written)
        (if (not (bs:inclusion-map $written $map))
-           (gslt:refused "the compiled arrow changes a source name or carrier representation" $map)
+           (gslt:invalid "the compiled arrow changes a source name or carrier representation" $map)
            (if (not (bs:same-providers $stage $dest))
-               (gslt:refused "the target stage changes the relation providers" ($stage $dest))
+               (gslt:invalid "the target stage changes the relation providers" ($stage $dest))
                (if (not (bs:same-reading $stage $dest $work))
-                   (gslt:refused "the target stage changes the observation reading" ($stage $dest))
+                   (gslt:invalid "the target stage changes the observation reading" ($stage $dest))
                    (if (not (gslt:same $scoll $tcoll))
-                       (gslt:refused "the target stage replaces a source constructor" $dest)
+                       (gslt:invalid "the target stage replaces a source constructor" $dest)
                        (let* (($src-terms (gslt:language-terms (language none $stypes $sterms $seqs $srules)))
                               ($dst-terms (gslt:language-terms (language none $ttypes $tterms $teqs $trules)))
                               ($src-sorts (gslt:language-types (language none $stypes $sterms $seqs $srules)))
@@ -1133,24 +1126,24 @@
                               ($sother (bs:other-bodies $sitems))
                               ($tother (bs:other-bodies $titems)))
                          (case (bs:missing-sort-body (bs:sort-bodies $sitems) (bs:sort-bodies $titems))
-                           (((some $sname) (gslt:refused "the target stage drops or changes a source sort" $sname))
+                           (((some $sname) (gslt:invalid "the target stage drops or changes a source sort" $sname))
                             (none
                              (case (bs:missing-term $src-terms $dst-terms)
-                               (((some $cname) (gslt:refused "the target stage drops or changes a source constructor" $cname))
+                               (((some $cname) (gslt:invalid "the target stage drops or changes a source constructor" $cname))
                                 (none
                                  (if (not (and (gslt:all-member $sother $tother) (gslt:all-member $tother $sother)))
-                                     (gslt:refused "the target stage changes judgments, inferences, or grammar declarations" $dest)
+                                     (gslt:invalid "the target stage changes judgments, inferences, or grammar declarations" $dest)
                                      (case (bs:missing-equation $seqs $teqs)
-                                       (((some $ename) (gslt:refused "the target stage drops or changes a source equation" $ename))
+                                       (((some $ename) (gslt:invalid "the target stage drops or changes a source equation" $ename))
                                         (none
                                          (case (bs:first-added-equation $teqs $seqs)
-                                           (((some $ename2) (gslt:refused "conservative growth cannot add an equation" $ename2))
+                                           (((some $ename2) (gslt:invalid "conservative growth cannot add an equation" $ename2))
                                             (none
                                              (case (bs:missing-rule $srules $trules)
-                                               (((some $rname) (gslt:refused "the target stage drops or changes a source rewrite rule" $rname))
+                                               (((some $rname) (gslt:invalid "the target stage drops or changes a source rewrite rule" $rname))
                                                 (none
                                                  (case (bs:missing-literal-scope (literal:scopes $stypes) (literal:scopes $ttypes))
-                                                   (((some $lkey) (gslt:refused "an added bare carrier changes the collection scope of a source rule" $lkey))
+                                                   (((some $lkey) (gslt:invalid "an added bare carrier changes the collection scope of a source rule" $lkey))
                                                     (none
                                                      (let $added-rules (bs:added-rules $trules $srules)
                                                        (if (and (== $added-rules LNil)
@@ -1159,16 +1152,16 @@
                                                            (if (and (== $added-rules LNil)
                                                                     (and (not (== $seqs LNil)) (bs:rigid-constructors $src-terms)))
                                                                (case (bs:first-judgment $sitems)
-                                                                 (((some $jname) (gslt:refused "conservative growth does not support declared judgments" $jname))
+                                                                 (((some $jname) (TransportPending cover-judgment $jname))
                                                                   (none
                                                                    (case (bs:first-inference $sitems)
-                                                                     (((some $iname) (gslt:refused "conservative growth does not support declared inferences" $iname))
+                                                                     (((some $iname) (TransportPending cover-inference $iname))
                                                                       (none
                                                                        (case (bs:first-nonplain-sort $sitems)
-                                                                         (((some $sn2) (gslt:refused "conservative growth requires plain source sorts" $sn2))
+                                                                         (((some $sn2) (gslt:invalid "conservative growth requires plain source sorts" $sn2))
                                                                           (none
                                                                            (case (bs:first-nonplain-sort $titems)
-                                                                             (((some $tn2) (gslt:refused "conservative growth requires plain target sorts" $tn2))
+                                                                             (((some $tn2) (gslt:invalid "conservative growth requires plain target sorts" $tn2))
                                                                               (none
                                                                                (case (bs:check-plain-target-ctors $dst-terms $src-terms (bs:plain-sort-names (bs:sort-bodies $titems)))
                                                                                  (((Ok)
@@ -1180,10 +1173,10 @@
                                                                  $src-sorts $dst-sorts $src-terms $dst-terms
                                                                  $seqs $srules $added-rules))))))))))))))))))))))))))))))
 
-(= (bs:prefer-cover-refusal $head-bad $cons-bad)
+(= (bs:cover-evidence $head-bad $cons-bad)
    (case $head-bad
-     (((gslt:refused "the image constructors need a finer observation" $_) $cons-bad)
-      ((gslt:refused "a covering arrow check requires nullary image constructors" $_2) $cons-bad)
+     (((gslt:invalid "the image constructors need a finer observation" $_) $cons-bad)
+      ((gslt:invalid "a covering arrow check requires nullary image constructors" $_2) $cons-bad)
       ($_3 $head-bad))))
 
 ; Probing all nullary constructors is exhaustive only when other
@@ -1240,7 +1233,7 @@
                                              (case (bs:conservative-cover $stage $dest $written $map
                                                      (Presented $q $lang $named) (Presented $t $target $val) $work)
                                                (((Ok) (Ok $dest))
-                                                ($cb (bs:prefer-cover-refusal $bad $cb))))))))
+                                                ($cb (bs:cover-evidence $bad $cb))))))))
                                        (case (bs:conservative-cover $stage $dest $written $map
                                                (Presented $q $lang $named) (Presented $t $target $val) $work)
                                          (((Ok) (Ok $dest)) ($bad $bad)))))
@@ -1269,7 +1262,7 @@
        (case (bs:validate-interpret $scope $from $to $names (interpret $types $ops $modes))
          (((Ok $edit $images) (bs:apply-family $to $profile $edit $images $x))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a behavior map of points or constructors" $bad)))))
+      ($bad (gslt:invalid "expected a behavior map of points or constructors" $bad)))))
 
 (= (bs:carry $scope $program $x LNil $library $profile $budget) (Arrive $program $x))
 (= (bs:carry $scope $program $x (LCons (to $dest $arrow) $rest) $library $profile $budget)
@@ -1286,7 +1279,7 @@
          (((Ok (StagePoint $program (Object $sort) $x) $scope)
            (bs:carry $scope $program (point $sort $x) (gslt:receipt-fields via $route) $library $profile $budget))
           ($bad $bad)))
-       (gslt:refused "expected a route of behavior maps" $route)))
+       (gslt:invalid "expected a route of behavior maps" $route)))
 
 (= (bs:goal $left $right (probe $common $first $second) $library $profile $budget)
    (case (Pair (bs:follow $left $first $library $profile $budget)
@@ -1294,7 +1287,7 @@
      (((Pair (Arrive (StageProgram $a (Presented $q $lang $named) $program) $x) (Arrive (StageProgram $b $dst $text) $y))
        (if (and (gslt:same ($a $b) ($common $common)) (gslt:same $program $text))
            (Compare $lang $program (pair $x $y))
-           (gslt:refused "the comparison needs one common stage" $common)))
+           (gslt:invalid "the comparison needs one common stage" $common)))
       ((Pair (Arrive $p $x) $bad) $bad)
       ((Pair $bad $other) $bad))))
 
@@ -1302,7 +1295,7 @@
    (Ok (gslt:reverse $seen)))
 (= (bs:edges (LCons (outgoing unfinished $work) LNil) $seen) pending)
 (= (bs:edges (LCons (outgoing undecided $work) LNil) $seen) pending)
-(= (bs:edges (LCons (outgoing refused $work) LNil) $seen) ill-formed)
+(= (bs:edges (LCons (outgoing invalid $work) LNil) $seen) ill-formed)
 (= (bs:edges (LCons (edge (prove $types $x ~> $y $w)) $rest) $seen)
    (bs:edges $rest (LCons (point (gslt:reached-sort $types) $y) $seen)))
 
@@ -1320,8 +1313,19 @@
          (gslt:run-stage-goal $program (compatible (outgoing $sort $term)) $profile))))
       ($program (gslt:tuple-list (gslt:run-stage-goal $program (outgoing $sort $term) $profile))))))
 
-(= (bs:moves $theory $profile $point)
-   (bs:edges (bs:outgoing $theory $profile $point) LNil))
+(= (bs:moves $theory $profile (point $sort $term))
+   (let* (($base (bs:base-program $theory))
+          ($frames (case $theory (((AllPlaces $_observer) compatible) ($plain declared)))))
+     (case $base
+       (((StageActions $source $lang $page $rows)
+         (case (stage:using $source $lang $page $profile)
+           (((Ok $body)
+             (let $program (if (== $frames compatible) (stage:at-places $lang $body) $body)
+               (case (stage:successors $program $rows $sort $term $profile)
+                 (((Vertices $points (complete $_work)) (Ok $points))
+                  ($open pending)))))
+            ($bad pending))))
+        ($text (bs:edges (bs:outgoing $theory $profile (point $sort $term)) LNil))))))
 
 (= (bs:inspect $program $profile (pair $x $y))
    (case (Pair (bs:moves $program $profile $x) (bs:moves $program $profile $y))
@@ -1407,9 +1411,9 @@
              (if (gslt:all-member $members $available)
                  (bs:expand $rest (gslt:filter-out $available $members)
                    (bs:cross $members $members $pairs))
-                 (gslt:refused "a constructor is outside the remaining family" $block))
-             (gslt:refused "a block needs distinct constructors" $block)))
-       (gslt:refused "expected a block of constructors" $block)))
+                 (gslt:invalid "a constructor is outside the remaining family" $block))
+             (gslt:invalid "a block needs distinct constructors" $block)))
+       (gslt:invalid "expected a block of constructors" $block)))
 
 ; A successful projection decides the local comparison. A failed
 ; projection leaves the ordinary search over concrete terms available.
@@ -1436,7 +1440,7 @@
 (= (bs:check-keys LNil $pairs) (Ok))
 (= (bs:check-keys (LCons $entry $rest) $pairs)
    (if (bs:stable $entry $pairs) (bs:check-keys $rest $pairs)
-       (gslt:refused "a constructor move has no matching reply" $entry)))
+       (gslt:invalid "a constructor move has no matching reply" $entry)))
 
 (= (bs:read $lang $program $profile $root $certificate)
    (case $certificate
@@ -1446,11 +1450,11 @@
            (case (bs:expand (gslt:tuple-list $relation) $nodes LNil)
              (((Ok $pairs)
                (if (bs:related $pair $pairs) (bs:check-keys (bs:entries $table $pairs) $pairs)
-                   (gslt:refused "the relation omits the compared constructors" $pair)))
+                   (gslt:invalid "the relation omits the compared constructors" $pair)))
               ($bad $bad))))
-          ($other (gslt:refused "the constructors do not determine the moves" $root)))))
+          ($other (gslt:invalid "the constructors do not determine the moves" $root)))))
       ((bisimulation $relation) (bs:replay $program $root $profile (gslt:tuple-list $relation)))
-      ($bad (gslt:refused "expected a behavior relation" $bad)))))
+      ($bad (gslt:invalid "expected a behavior relation" $bad)))))
 
 (= (bs:check-sequence $advance $rank $stage $through $library $work)
    (if (>= $rank $through) (Ok)
@@ -1459,7 +1463,7 @@
            (case (bs:validate-hop $stage $hop $library $work)
              (((Ok $next) (bs:check-sequence $advance (+ $rank 1) $next $through $library $work))
               ($bad $bad))))
-          ($other (gslt:refused "a growth sequence needs one next hop at each rank" ($rank $other)))))))
+          ($other (gslt:invalid "a growth sequence needs one next hop at each rank" ($rank $other)))))))
 
 (= (bs:check-arrow-list LNil $library $work) (Ok))
 (= (bs:check-arrow-list (LCons $entry $rest) $library $work)
@@ -1468,7 +1472,7 @@
        (case (bs:validate-hop $from $hop $library $work)
          (((Ok $_) (bs:check-arrow-list $rest $library $work))
           ($bad $bad))))
-      ($bad (gslt:refused "expected a behavior arrow" $bad)))))
+      ($bad (gslt:invalid "expected a behavior arrow" $bad)))))
 
 (= (bs:check-diagram $arrows $library $work)
    (if (gslt:finite-arrows $arrows)
@@ -1510,7 +1514,7 @@
                     ($bad $bad)))))
               ($bad $bad))))
           ($bad $bad)))
-       (gslt:refused "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
+       (gslt:invalid "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
 
 (= (gslt:try-probe (behavior $left $right) $probe $library $work)
    (let* (((Ok $budget $mode) (gslt:stage-work $work))
@@ -1528,13 +1532,13 @@
    (case (bs:inspect $program $profile $pair)
      (((Edges $p $xs $ys)
        (if (bs:stable (Edges $p $xs $ys) $pairs) (bs:check $program $profile $rest $pairs)
-           (gslt:refused "a move has no matching reply" $pair)))
+           (gslt:invalid "a move has no matching reply" $pair)))
       (pending (TransportPending bisimulation $pair))
-      ($bad (gslt:refused "expected a pair of well-formed points" $pair)))))
+      ($bad (gslt:invalid "expected a pair of well-formed points" $pair)))))
 
 (= (bs:replay $program $root $profile $pairs)
    (if (bs:related $root $pairs) (bs:check $program $profile $pairs $pairs)
-       (gslt:refused "the relation omits the compared pair" $root)))
+       (gslt:invalid "the relation omits the compared pair" $root)))
 
 (= (bs:receipt-index $receipt)
    (case $receipt
@@ -1565,5 +1569,5 @@
                       ($bad $bad))))
                   ($bad $bad))))
               ($bad $bad)))
-           (gslt:refused "the comparison belongs to different endpoints" (behavior $a $b))))
-      ($other (gslt:refused "expected a comparison receipt" $other)))))
+           (gslt:invalid "the comparison belongs to different endpoints" (behavior $a $b))))
+      ($other (gslt:invalid "expected a comparison receipt" $other)))))

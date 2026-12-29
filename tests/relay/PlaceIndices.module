@@ -1,0 +1,11 @@
+import "../tcalc/indexed_traversal.module" as Traversal
+Module PlaceIndices {
+  Theory Objects() {
+    Traversal.Universe()
+    Inductives {
+      N parameters () indices () : Type { Z () : N; }
+    }
+  }
+  Theory Lists() { Traversal.ListsOver(Objects()) }
+  theory Lists()
+}

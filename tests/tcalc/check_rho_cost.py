@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
+from itertools import combinations, permutations
+from transform_program import check_program, trees
 import json
 from pathlib import Path
 import subprocess
@@ -13,7 +16,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LIB_TRANSFORM = ROOT / "lib/tcalc_gslt_transform.metta"
+LIB_TRANSFORM = ROOT / "lib/tcalc_gslt_proofs.metta"
 RHO_COST_MODULE = ROOT / "tests/tcalc/modules/gslt/RhoCost.module"
 COST_RUN_DIR = ROOT / "tests/rhocalc_cost_run"
 COST_EXAMPLES_DIR = ROOT / "examples/rho/cost"
@@ -24,11 +27,10 @@ QUOTE_DROP_CASES = {
     "quote_drop_binds_bare_name.rho",
 }
 
-REFUSAL_UNBOUND_REST = (
+INVALID_UNBOUND_REST = (
     "a collection remainder in an inference must be bound by a conclusion input or a premise output"
 )
-REFUSAL_PROOF_REST = "a collection remainder cannot appear in a proof premise"
-REFUSAL_SORT_REST = "a collection remainder cannot appear in an unformed sort expression"
+INVALID_SORT_REST = "a collection remainder cannot appear in an unformed sort expression"
 
 
 def run_cmd(binary: Path, *args: object) -> subprocess.CompletedProcess[str]:
@@ -737,109 +739,135 @@ def decode_tcalc(expr: object, env: Tuple[str, ...] = ()) -> object:
 # Transform query & replay helpers
 # ---------------------------------------------------------------------------
 
-def run_tcalc_queries(
-    binary: Path, work: Path, tag: str, program: str, queries: Sequence[str], *, budget: Optional[int] = None
-) -> List[str]:
+def show_tree(term):
+    return "(" + " ".join(map(show_tree, term)) + ")" if isinstance(term, list) else term
+
+
+@dataclass(frozen=True)
+class Images:
+    construct: str
+    run: str
+    record: str
+    check: str
+
+
+@dataclass(frozen=True)
+class Claim:
+    judgment: str
+    fields: str
+    result: str
+    proof: str
+
+
+def run_transforms(binary, work, tag, image, question, budget=None):
     path = work / f"{tag}.tcalc"
-    path.write_text(program + "\n" + "\n".join(queries) + "\n", encoding="utf-8")
-    args: List[object] = ["--lang", "tcalc"]
-    if budget is not None:
-        args.extend(["--profile", f"budget={budget}"])
-    args.append(path)
-    return run_cmd(binary, *args).stdout.splitlines()
+    path.write_text(image + "\n" + question + "\n", encoding="utf-8")
+    profile = "outcomes=answer" + (f",budget={budget}" if budget is not None else "")
+    proc = run_cmd(binary, "--lang", "tcalc", "--profile", profile, path)
+    assert not proc.stderr, (tag, proc.stderr)
+    intro, *rows, log = trees(proc.stdout)
+    assert intro[0] == "interpretation" and log[0] == "explored", (tag, intro, log)
+    assert all(len(row) == 2 and row[0] == "outcome" and row[1][0] == "answer" for row in rows), rows
+    return [row[1][1:] for row in rows], ["finished", "true"] in log
 
 
-def extract_answers_and_derivations(lines: Sequence[str], judgment: str) -> Tuple[List[object], List[str], str]:
-    answers: List[object] = []
-    derivations: List[str] = []
-    status = ""
-    ans_prefix = f"(answer {judgment} "
-    q_prefix = f"(queried {judgment} "
-    for line in lines:
-        if line.startswith(ans_prefix):
-            [parsed] = parse_sexprs(line)
-            assert isinstance(parsed, list) and parsed[0] == "answer" and parsed[1] == judgment, line
-            payload = parsed[2]
-            assert isinstance(payload, list) and len(payload) == 2 and payload[0] == "arguments", line
-            answers.append(decode_tcalc(payload[1]))
-        elif line.startswith("(derivation "):
-            derivations.append(line)
-        elif line.startswith(q_prefix) and line.endswith(")"):
-            status = line[len(q_prefix):-1]
-    return answers, derivations, status
+def construct(binary, work, tag, program, fields):
+    # Closed construction is separate from matching an open judgment.
+    # No name equation is applied by the reference reader or the driver.
+    rows, complete = run_transforms(binary, work, f"{tag}-values", program.construct,
+                                    f"(assemble (values {fields}))")
+    assert complete and len(rows) == 1, (tag, rows)
+    [[(head, *values)]] = rows
+    assert head == "values", head
+    return " ".join(map(show_tree, values))
 
 
-def replay_derivation(binary: Path, work: Path, tag: str, program: str, derivation: str) -> None:
-    lines = run_tcalc_queries(binary, work, f"{tag}-replay", program, [f"(read-judgment {derivation})"])
-    assert lines and lines[-1].startswith("(judgment-proof checked "), (tag, lines)
+def visit(binary, work, tag, program, relation, *args, record=False, budget=None):
+    fields = construct(binary, work, tag, program, " ".join(map(encode_tcalc, args)))
+    reply = "$proof $value" if record else "$value"
+    call = f"(goal ({relation} {fields} {reply}) (@ (answer {reply})))"
+    rows, complete = run_transforms(binary, work, tag, program.record if record else program.run, call, budget)
+    answers, witnesses = [], []
+    for row in rows:
+        assert len(row) == 1 + record, row
+        answers.append(decode_tcalc(row[-1]))
+        if record:
+            witnesses.append(Claim(relation, fields, show_tree(row[-1]), show_tree(row[0])))
+    if not complete:
+        return answers, witnesses, "incomplete"
+    return answers, witnesses, "answered" if answers else "absent"
 
 
-def verify_forged_rejected(binary: Path, work: Path, tag: str, program: str, derivation: str, old: str, new: str) -> None:
-    assert old in derivation, (tag, old, derivation[:200])
-    forged = derivation.replace(old, new, 1)
-    assert forged != derivation
-    lines = run_tcalc_queries(binary, work, f"{tag}-forged", program, [f"(read-judgment {forged})"])
-    assert lines and lines[-1] == "(judgment-proof invalid)", (tag, lines)
+def replay_derivation(binary, work, tag, program, claim, *, valid=True):
+    request = f"(goal ({claim.judgment} {claim.proof} {claim.fields} {claim.result}) (@ (answer checked)))"
+    rows, complete = run_transforms(binary, work, f"{tag}-check", program.check, request)
+    assert complete and rows == ([["checked"]] if valid else []), (tag, claim, rows, complete)
 
 
-def step_to_quiescence(
-    binary: Path, work: Path, tag: str, program: str, initial: object, *, max_steps: int = 32
-) -> Tuple[int, object, List[str]]:
+def verify_forged_rejected(binary, work, tag, program, claim, old, new):
+    # Keep the source question fixed. Change proof and conclusion independently.
+    assert old in claim.result and old in claim.proof, claim
+    for part in ("proof", "result"):
+        changed = replace(claim, **{part: getattr(claim, part).replace(old, new, 1)})
+        assert changed != claim
+        replay_derivation(binary, work, f"{tag}-wrong-{part}", program, changed, valid=False)
+
+
+def step_to_quiescence(binary, work, tag, program, initial, *, max_steps=32):
     current = initial
-    receipts: List[str] = []
-    for step_idx in range(max_steps):
-        goal = f"(derive step {encode_tcalc(current)})"
-        lines = run_tcalc_queries(binary, work, f"{tag}-s{step_idx}", program, [goal])
-        answers, derivations, status = extract_answers_and_derivations(lines, "step")
-        if status == "refused":
-            assert not answers and not derivations, (tag, step_idx, lines)
-            return step_idx, current, receipts
-        assert status == "answered" and answers and len(answers) == len(derivations), (tag, step_idx, lines)
-        paired = sorted(zip(answers, derivations), key=lambda pair: ast_key(pair[0]))
-        chosen_ans, chosen_deriv = paired[0]
-        replay_derivation(binary, work, f"{tag}-s{step_idx}", program, chosen_deriv)
-        receipts.append(chosen_deriv)
-        current = chosen_ans
+    receipts = []
+    for i in range(max_steps):
+        name = f"{tag}-s{i}"
+        args = construct(binary, work, name, program, encode_tcalc(current))
+        [normalized] = trees(args)
+        current = decode_tcalc(normalized)
+        plain, _, status = visit(binary, work, name, program, "step", current)
+        answers, proofs, recorded = visit(binary, work, name + "-proof", program, "step", current, record=True)
+        assert status == recorded != "incomplete" and set(plain) == set(answers), (name, status, recorded)
+        if not plain:
+            return i, current, receipts
+        current, receipt = min(zip(answers, proofs, strict=True), key=lambda pair: ast_key(pair[0]))
+        replay_derivation(binary, work, name, program, receipt)
+        receipts.append(receipt)
     raise AssertionError(f"{tag} did not reach quiescence within {max_steps} steps")
 
 
-# ---------------------------------------------------------------------------
-# Section 1 & 2: Compilation (PeTTa == HE) and negative rest-in-inference checks
-# ---------------------------------------------------------------------------
-
-def compile_rho_cost(binary: Path, work: Path) -> str:
-    compiled: Dict[str, str] = {}
-    for lang in ("petta", "he"):
-        dest = work / f"RhoCost.{lang}.tcalc"
-        driver = work / f"compile-rhocost-{lang}.metta"
-        driver.write_text(
-            "\n".join([
-                f"!(import! &self {json.dumps(str(LIB_TRANSFORM))})",
-                f'''!(case (gslt:compile-transform {json.dumps(str(RHO_COST_MODULE))} "RhoCost" LNil)
+def compile_rho_cost(binary: Path, work: Path) -> Images:
+    projections = ["values", "transform", "recording", "with-proofs"]
+    compiled = []
+    for dialect in ("petta", "he"):
+        script = [f"!(import! &self {json.dumps(str(LIB_TRANSFORM))})"]
+        paths = []
+        for method in projections:
+            dest = work / f"RhoCost-{method}.{dialect}.tcalc"
+            dest.unlink(missing_ok=True)
+            paths.append(dest)
+            script.append(f'''!(case (gslt:compile-{method} {json.dumps(str(RHO_COST_MODULE))} "RhoCost" LNil)
    (((Compiled $rules $frames $text)
      (let $written (fs:write {json.dumps(str(dest))} $text) (compiled $rules $frames)))
-    ($err $err)))''',
-                "",
-            ]),
-            encoding="utf-8",
-        )
-        out = run_cmd(binary, "--lang", lang, driver).stdout.splitlines()
-        expected = "[(compiled 4 0)]" if lang == "he" else "(compiled 4 0)"
-        assert out[-1] == expected, (lang, out)
-        compiled[lang] = dest.read_text(encoding="utf-8")
-    assert compiled["petta"] == compiled["he"], "PeTTa and HE compiled RhoCost.module differently"
-    program = compiled["petta"]
-    rules = [line for line in program.splitlines() if line.startswith("(infer ")]
-    assert [r.split()[1] for r in rules] == ["CoverOne", "CoverStep", "CommWhole", "CommSplit"], rules
-    assert '(collection "SigMul" bag (rest (HashBag "Sig")) (sort "Sig") flatten)' in program, program
-    assert '(collection "PPar" bag (rest (HashBag "Proc")) (sort "Proc") flatten (unit ("PNil")))' in program, program
-    assert '(collection "CPar" bag (rest (HashBag "Term")) (sort "Term") flatten (unit ("CNil")))' in program, program
-    assert '(equation "QuoteDrop" ("NQuote" ("CDrop" $n)) = $n)' in program, program
-    assert '(object-signature (String "Sym"))' in program, program
+    ($err $err)))''')
+        driver = work / f"compile-rhocost-{dialect}.metta"
+        driver.write_text("\n".join(script) + "\n", encoding="utf-8")
+        proc = run_cmd(binary, "--profile", "extended", "--lang", dialect, driver)
+        assert not proc.stderr and all(dest.exists() for dest in paths), (dialect, proc.stderr, proc.stdout[:300])
+        images = [dest.read_text() for dest in paths]
+        for code, projection in zip(images, projections, strict=True):
+            check_program(code, RHO_COST_MODULE, projection)
+        compiled.append(Images(*images))
+    assert compiled[0] == compiled[1], "the two readers produced different Transform images"
+    program = compiled[0]
+    labels = [json.loads(f[1]) for f in trees(program.run) if f[0] == "transform"]
+    assert labels[2:6] == ["CoverOne", "CoverStep", "CommWhole", "CommSplit"], labels
+    assert '(normal-cancel ("NQuote" ("CDrop" $x)) $x)' in program.construct
+    for direction in ("forward", "reverse"):
+        assert any(label.endswith(f".{direction}.0.QuoteDrop") for label in labels)
+    for carrier, sort in [("SigMul", "Sig"), ("PPar", "Proc"), ("CPar", "Term")]:
+        marker = f'(collection "{carrier}" bag (rest (HashBag "{sort}")) flatten'
+        assert marker in program.run and marker in program.construct, marker
     return program
 
 
-def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
+def check_rest_bindings(binary: Path, work: Path) -> None:
     neg_mod = work / "InferenceRestChecks.module"
     neg_mod.write_text(
         """Module InferenceRestChecks {
@@ -942,26 +970,48 @@ def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
       Peel . x:T, r:HashBag(T) | give(x, "Bag"({"A"(), ...r})) |- f(x, "Bag"({...r}));
     }
   }
+  Theory MatchOnReturn() {
+    Base()
+    Rewrites { Deliver : "A"() ~> "Bag"({"B"(),"A"()}); }
+    Inferences {
+      Extract . x:T, rest:HashBag(T) | [T] x ~> "Bag"({"A"(), ...rest}) |- f(x, "Bag"({...rest}));
+    }
+  }
+  Theory MatchOnEquation() {
+    Base()
+    Inferences {
+      Extract . x:T, rest:HashBag(T) | [T] x == "Bag"({"A"(), ...rest}) |- f(x, "Bag"({...rest}));
+    }
+  }
+  Theory UnboundInProof() {
+    Base()
+    Inferences {
+      NoSource . x:T, rest:HashBag(T) | [T] "Bag"({...rest}) ~>* x |- f(x, x);
+    }
+  }
   theory UnboundOut()
 }
 """,
         encoding="utf-8",
     )
     cases = [
-        ("UnboundOut", REFUSAL_UNBOUND_REST, 0),
-        ("UnboundPremIn", REFUSAL_UNBOUND_REST, 0),
-        ("UnboundWith", REFUSAL_UNBOUND_REST, 0),
-        ("UnboundApart", REFUSAL_UNBOUND_REST, 0),
-        ("RestInProve", REFUSAL_PROOF_REST, 0),
-        ("BareUnboundOut", REFUSAL_UNBOUND_REST, 0),
-        ("BareUnboundPremIn", REFUSAL_UNBOUND_REST, 0),
-        ("BareUnboundWith", REFUSAL_UNBOUND_REST, 0),
-        ("BareUnboundApart", REFUSAL_UNBOUND_REST, 0),
-        ("BareInProveEq", REFUSAL_PROOF_REST, 0),
-        ("BareInProveStep", REFUSAL_PROOF_REST, 0),
-        ("BareInProvePath", REFUSAL_PROOF_REST, 0),
+        ("UnboundOut", INVALID_UNBOUND_REST, 0),
+        ("UnboundPremIn", INVALID_UNBOUND_REST, 0),
+        ("UnboundWith", INVALID_UNBOUND_REST, 0),
+        ("UnboundApart", INVALID_UNBOUND_REST, 0),
+        ("RestInProve", None, 1),
+        ("BareUnboundOut", INVALID_UNBOUND_REST, 0),
+        ("BareUnboundPremIn", INVALID_UNBOUND_REST, 0),
+        ("BareUnboundWith", INVALID_UNBOUND_REST, 0),
+        ("BareUnboundApart", INVALID_UNBOUND_REST, 0),
+        ("BareInProveEq", None, 1),
+        ("BareInProveStep", None, 1),
+        ("BareInProvePath", None, 1),
         ("BareBoundOut", None, 1),
         ("PremOutBindsRest", None, 2),
+        ("MatchOnReturn", None, 2),
+        ("MatchOnEquation", None, 1),
+        ("UnboundInProof", INVALID_UNBOUND_REST, 0),
     ]
     for lang in ("petta", "he"):
         driver = work / f"rest-checks-{lang}.metta"
@@ -971,7 +1021,7 @@ def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
             lines.append(
                 f'''!(case (gslt:compile-transform {json.dumps(str(neg_mod))} "{theory}" LNil)
    (((Compiled $r $f $t) (let $w (fs:write {json.dumps(str(dest))} $t) (compiled {theory} $r $f)))
-    ($e (refused {theory} $e))))'''
+    ($e (invalid {theory} $e))))'''
             )
         lines.append(
             '!(gslt:bad-in (gslt:transform-pattern inference right LNil LNil '
@@ -981,12 +1031,16 @@ def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
         all_replies = run_cmd(binary, "--lang", lang, driver).stdout.splitlines()[1:]
         assert len(all_replies) == len(cases) + 1, (lang, all_replies)
         replies, sort_rest_reply = all_replies[:-1], all_replies[-1]
-        for (theory, expected_refusal, expected_rules), reply in zip(cases, replies, strict=True):
+        for (theory, error, expected_rules), reply in zip(cases, replies, strict=True):
             bare = reply[1:-1] if lang == "he" and reply.startswith("[") and reply.endswith("]") else reply
-            if expected_refusal is None:
-                assert bare == f"(compiled {theory} {expected_rules} 0)", (lang, theory, bare)
+            if error is None:
+                text = (work / f"rest-{theory}.{lang}.tcalc").read_text()
+                check_program(text, neg_mod, theory)
+                labels = [json.loads(f[1]) for f in trees(text) if f[0] == "transform"]
+                assert bare == f"(compiled {theory} {len(labels)} 0)", (lang, theory, bare)
+                assert len(set(labels) & {"Give", "Peel", "Keep", "Bad", "Deliver", "Extract"}) == expected_rules, labels
             else:
-                assert bare == f'(refused {theory} (gslt:refused {json.dumps(expected_refusal)} "rest"))', (
+                assert bare == f'(invalid {theory} (gslt:invalid {json.dumps(error)} "rest"))', (
                     lang,
                     theory,
                     bare,
@@ -996,19 +1050,38 @@ def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
             if lang == "he" and sort_rest_reply.startswith("[") and sort_rest_reply.endswith("]")
             else sort_rest_reply
         )
-        assert sort_bare == f'(some (gslt:bad {json.dumps(REFUSAL_SORT_REST)} "r"))', (lang, sort_bare)
-    for theory, query_goal in (
-        ("PremOutBindsRest", '(derive f ("A"))'),
-        ("BareBoundOut", '(derive f ("Bag" ("A") ("B")))'),
-    ):
-        petta_prog = (work / f"rest-{theory}.petta.tcalc").read_text(encoding="utf-8")
-        he_prog = (work / f"rest-{theory}.he.tcalc").read_text(encoding="utf-8")
-        assert petta_prog == he_prog, theory
-        trace = run_tcalc_queries(binary, work, f"pos-{theory}", petta_prog, [query_goal])
-        assert any(line.startswith('(answer f (arguments ("B")) ') for line in trace), (theory, trace)
-        assert trace[-1] == "(queried f answered)", (theory, trace)
-        [deriv] = [line for line in trace if line.startswith("(derivation ")]
-        replay_derivation(binary, work, f"pos-{theory}", petta_prog, deriv)
+        assert sort_bare == f'(some (gslt:bad {json.dumps(INVALID_SORT_REST)} "r"))', (lang, sort_bare)
+    a, b, u, bag = '("A")', '("B")', '("U")', '("Bag" ("A") ("B"))'
+    for theory, pairs in {
+        "PremOutBindsRest": ((a, b), (b, None)),
+        "BareBoundOut": ((bag, b), (b, None)),
+        "RestInProve": ((a, b), (bag, None)),
+        "BareInProveEq": ((a, b), (bag, None)),
+        "BareInProveStep": ((a, None), (bag, None)),
+        "BareInProvePath": ((a, b), (bag, None)),
+        "MatchOnEquation": ((a, u), (bag, b), (b, None)),
+        "MatchOnReturn": ((a, b), (b, None)),
+    }.items():
+        code, he = ((work / f"rest-{theory}.{dialect}.tcalc").read_text() for dialect in ("petta", "he"))
+        assert code == he, theory
+        for n, (arg, want) in enumerate(pairs):
+            request = f"(goal (f {arg} $value) (@ (answer $value)))"
+            path = work / f"proof-{theory}-{n}.tcalc"
+            text = code + "\n" + request + "\n"
+            path.write_text(text)
+            def run(profile):
+                process = run_cmd(binary, "--lang", "tcalc", "--profile", profile, path)
+                assert not process.stderr, process.stderr
+                return trees(process.stdout)
+            *rows, log = run("outcomes=answer")
+            assert log[0] == "explored" and ["finished", "true"] in log, log
+            actual = [v for tag, *items in rows if tag == "outcome" for v in items if v[0] == "answer"]
+            assert actual == ([["answer", trees(want)[0]]] if want else []), (theory, arg, actual)
+            if want:
+                _, chose, trace, _ = run("first=answer,record=steps")
+                assert chose == ["selected", *actual] and trace[0] == "steps" and len(trace) > 1, trace
+                path.write_text(text + show_tree(trace) + "\n")
+                assert run("first=answer,replay=steps")[1:3] == [chose, ["checked", "steps"]]
 
 
 # ---------------------------------------------------------------------------
@@ -1016,7 +1089,7 @@ def check_rest_compiler_refusals(binary: Path, work: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def run_file_case(
-    binary: Path, work: Path, program: str, path: Path, *, is_quote_drop: bool
+    binary: Path, work: Path, program: Images, path: Path, *, is_quote_drop: bool
 ) -> Tuple[str, int, str, float]:
     t0 = time.monotonic()
     parse = parse_rho_cost if path.suffix == ".rho" else parse_mrho_cost
@@ -1029,20 +1102,9 @@ def run_file_case(
     steps, final_ast, receipts = step_to_quiescence(binary, work, path.stem, program, source_ast)
     dt_ms = (time.monotonic() - t0) * 1000.0
 
-    if not is_quote_drop:
-        assert final_ast == oracle_ast, (path.name, final_ast, oracle_ast)
-        return "PASS", steps, f"exact ({len(receipts)} receipts replayed)", dt_ms
-
-    if final_ast == oracle_ast:
-        return "PASS", steps, f"QuoteDrop active ({len(receipts)} receipts replayed)", dt_ms
-    # Record honest pre-cancellation behavior without hiding or faking QuoteDrop.
-    if path.name == "name_equivalence_quote_drop.rho":
-        assert steps == 0 and final_ast == source_ast, (path.name, steps, final_ast)
-    elif path.name == "name_equivalence_wrong_purse.rho":
-        assert steps == 0 and final_ast == source_ast, (path.name, steps, final_ast)
-    elif path.name == "quote_drop_binds_bare_name.rho":
-        assert steps == 1 and len(receipts) == 1, (path.name, steps, final_ast)
-    return "PENDING", steps, "waiting on cancellation in TcJudgments.value_laws", dt_ms
+    assert final_ast == oracle_ast, (path.name, final_ast, oracle_ast)
+    note = "QuoteDrop" if is_quote_drop else "exact"
+    return "PASS", steps, f"{note} ({len(receipts)} receipts replayed)", dt_ms
 
 
 def extract_metta_cost_terms(path: Path) -> List[Tuple[str, object]]:
@@ -1060,7 +1122,7 @@ def extract_metta_cost_terms(path: Path) -> List[Tuple[str, object]]:
     return found
 
 
-def check_metta_examples(binary: Path, work: Path, program: str) -> List[Tuple[str, str, int, str, float]]:
+def check_metta_examples(binary: Path, work: Path, program: Images) -> List[Tuple[str, str, int, str, float]]:
     rows: List[Tuple[str, str, int, str, float]] = []
 
     # 1. examples/rho/cost/budget_meter.metta
@@ -1082,17 +1144,12 @@ def check_metta_examples(binary: Path, work: Path, program: str) -> List[Tuple[s
     steps_h, final_h, receipts_h = step_to_quiescence(binary, work, "budget_handshake", program, handshake_term)
     assert steps_h == 1 and final_h == oracle_handshake, (steps_h, final_h, oracle_handshake)
 
-    trace_2 = run_tcalc_queries(binary, work, "budget_2cover", program, [f"(derive step {encode_tcalc(two_cover_term)})"])
-    ans_2, derivs_2, st_2 = extract_answers_and_derivations(trace_2, "step")
-    assert st_2 == "answered" and set(ans_2) == oracle_two_covers and len(ans_2) == 2 and len(derivs_2) == 2, (
-        st_2,
-        ans_2,
-        oracle_two_covers,
-    )
+    ans_2, derivs_2, st_2 = visit(binary, work, "budget_2cover", program, "step", two_cover_term, record=True)
+    assert st_2 == "answered" and set(ans_2) == oracle_two_covers and len(derivs_2) == len(ans_2) >= 2
     for idx, d in enumerate(derivs_2):
         replay_derivation(binary, work, f"budget_2cover_{idx}", program, d)
     dt_budget = (time.monotonic() - t0) * 1000.0
-    rows.append(("budget_meter.metta", "PASS", 2, "handshake + 2-cover frontier (3 receipts replayed)", dt_budget))
+    rows.append(("budget_meter.metta", "PASS", 2, f"handshake + 2-cover frontier ({1+len(derivs_2)} receipts replayed)", dt_budget))
 
     # 2. examples/rho/cost/notary_chain.metta
     notary_path = COST_EXAMPLES_DIR / "notary_chain.metta"
@@ -1119,113 +1176,81 @@ def check_metta_examples(binary: Path, work: Path, program: str) -> List[Tuple[s
 
 
 # ---------------------------------------------------------------------------
-# Section 4: Exact-cover combinatorics, refusals, replay & honest budgets
+# Section 4: Exact-cover combinatorics, absence, replay & honest budgets
 # ---------------------------------------------------------------------------
 
-def check_cover_suite(binary: Path, work: Path, program: str) -> List[Tuple[str, str, int, str, float]]:
-    rows: List[Tuple[str, str, int, str, float]] = []
+def check_cover_suite(binary: Path, work: Path, program: Images):
+    rows = []
     pay = NSig(SymSig("pay"))
 
-    def distinct_cover_query(n: int, k: int, *, mode: str = "query") -> str:
+    def cover(tag, purses, demand, **opts):
+        return visit(binary, work, tag, program, "cover", pay, mk_cpar(purses), demand, **opts)
+
+    def distinct(n, k, **opts):
         purses = [CPurse(pay, mk_stack([SymSig("coin"), SymSig(f"m{i}")])) for i in range(n)]
         demand = mk_sigmul([SymSig("coin")] * k)
-        return f"({mode} cover {encode_tcalc(pay)} {encode_tcalc(mk_cpar(purses))} {encode_tcalc(demand)})"
+        return cover(f"c{n}{k}", purses, demand, **opts)
 
-    # C(3, 2) nondeterminism: 3 distinct answers under query, 12 ordered derivations under derive
-    t0 = time.monotonic()
-    q_lines = run_tcalc_queries(binary, work, "c32_q", program, [distinct_cover_query(3, 2, mode="query")])
-    q_ans, _, q_st = extract_answers_and_derivations(q_lines, "cover")
-    assert q_st == "answered" and len(q_ans) == 3 and len(set(q_ans)) == 3, (q_st, len(q_ans))
-    d_lines = run_tcalc_queries(binary, work, "c32_d", program, [distinct_cover_query(3, 2, mode="derive")])
-    d_ans, derivs, d_st = extract_answers_and_derivations(d_lines, "cover")
-    assert d_st == "answered" and set(d_ans) == set(q_ans) and len(derivs) == len(d_ans) == 12, (
-        d_st,
-        len(set(d_ans)),
-        len(derivs),
-    )
-    by_answer: Dict[object, str] = {}
-    for a, d in zip(d_ans, derivs, strict=True):
-        by_answer.setdefault(a, d)
-    assert len(by_answer) == 3
-    for i, d in enumerate(by_answer.values()):
-        replay_derivation(binary, work, f"c32_{i}", program, d)
-    verify_forged_rejected(binary, work, "c32", program, derivs[0], '"m0"', '"forged"')
-    rows.append(("cover:C(3,2)", "PASS", 3, "3 distinct covers (12 derivations) + 3 replays + forged rejected", (time.monotonic() - t0) * 1000.0))
+    # Erasing identical demand-occurrence indices maps twelve selections
+    # onto six ordered purse pairs. Compare every fiber, and replay every
+    # distinct tree. A mere count would miss a repeated payer.
+    start = time.monotonic()
+    answers, _, status = distinct(3, 2)
+    assert status == "answered" and len(set(answers)) == len(answers) == 3
+    recorded, proofs, status = distinct(3, 2, record=True)
+    assert status == "answered" and set(recorded) == set(answers)
+    assert len(set(proofs)) == len(proofs) == len(recorded) == 6, (status, len(proofs))
+    expected = Counter((first, second) for first, second in permutations(range(3), 2)
+                       for _ in permutations(range(2), 2))
+    actual = Counter()
+    for i, receipt in enumerate(proofs):
+        [tree] = trees(receipt.proof)
+        assert tree[0] == '"proof:CoverStep"' and tree[-1][0] == '"proof:CoverOne"', tree
+        a, b = [decode_tcalc(node[3]).head.name for node in (tree, tree[-1])]
+        actual[int(a[1:]), int(b[1:])] += 1
+        replay_derivation(binary, work, f"c32-{i}", program, receipt)
+    assert Counter({pair: 2 * n for pair, n in actual.items()}) == expected, actual
+    verify_forged_rejected(binary, work, "c32", program, proofs[0], '"m0"', '"forged"')
+    rows.append(("cover:C(3,2)", "PASS", 3, "6 ordered proofs replayed, 3 results, 2 mutations",
+                 (time.monotonic() - start) * 1000))
 
-    # C(8, 4) = 70
-    t0 = time.monotonic()
-    lines = run_tcalc_queries(binary, work, "c84", program, [distinct_cover_query(8, 4)], budget=5_000_000)
-    ans, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "answered" and len(ans) == 70 and len(set(ans)) == 70, (st, len(ans))
-    rows.append(("cover:C(8,4)", "PASS", 70, "70 distinct covers (complete)", (time.monotonic() - t0) * 1000.0))
+    for n, k, budget in [(8, 4, 5_000_000), (10, 5, 30_000_000), (20, 10, 20_000)]:
+        start = time.monotonic()
+        answers, _, status = distinct(n, k, budget=budget)
+        if n == 20:
+            assert status == "incomplete", status
+            note = "work bound, no absence claim"
+        else:
+            assert status == "answered", (n, k, status)
+            # Reconstruct every residual multiset from the payer subset.
+            want = {mk_cpar([CPurse(pay, mk_stack(([] if i in chosen else [SymSig("coin")])
+                              + [SymSig(f"m{i}")])) for i in range(n)])
+                    for chosen in combinations(range(n), k)}
+            assert len(answers) == len(want) and set(answers) == want, (n, k, len(answers), len(want))
+            note = "all payer subsets"
+        rows.append((f"cover:C({n},{k})", "PASS", len(answers), note, (time.monotonic() - start) * 1000))
 
-    # C(10, 5) = 252
-    t0 = time.monotonic()
-    lines = run_tcalc_queries(binary, work, "c105", program, [distinct_cover_query(10, 5)], budget=30_000_000)
-    ans, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "answered" and len(ans) == 252 and len(set(ans)) == 252, (st, len(ans))
-    rows.append(("cover:C(10,5)", "PASS", 252, "252 distinct covers (complete)", (time.monotonic() - t0) * 1000.0))
+    def purse(*sigs):
+        return CPurse(pay, mk_stack(sigs))
 
-    # C(20, 10) honest budget ceiling (must report incomplete, never refused)
-    t0 = time.monotonic()
-    lines = run_tcalc_queries(binary, work, "c2010", program, [distinct_cover_query(20, 10)], budget=20_000)
-    _, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "incomplete", (st, lines[-5:])
-    rows.append(("cover:C(20,10)@20k", "PASS", 0, "honest incomplete (never misreported refused)", (time.monotonic() - t0) * 1000.0))
-
-    # Single-purse 2-deep refusal (a purse offers only its head token per reaction)
-    t0 = time.monotonic()
-    q = f"(query cover {encode_tcalc(pay)} {encode_tcalc(CPurse(pay, mk_stack([SymSig('a'), SymSig('b')])))} {encode_tcalc(mk_sigmul([SymSig('a'), SymSig('b')]))})"
-    lines = run_tcalc_queries(binary, work, "single_purse_2deep", program, [q])
-    ans, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "refused" and not ans, (st, ans)
-    rows.append(("cover:single_purse_2deep", "PASS", 0, "refused (one token per purse per reaction)", (time.monotonic() - t0) * 1000.0))
-
-    # Oversized token refusal (no change given)
-    t0 = time.monotonic()
-    q = f"(query cover {encode_tcalc(pay)} {encode_tcalc(CPurse(pay, mk_stack([mk_sigmul([SymSig('a'), SymSig('b')])])))} {encode_tcalc(SymSig('a'))})"
-    lines = run_tcalc_queries(binary, work, "oversized", program, [q])
-    ans, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "refused" and not ans, (st, ans)
-    rows.append(("cover:oversized", "PASS", 0, "refused (no change given)", (time.monotonic() - t0) * 1000.0))
-
-    # 3-way split hit + replay (1 distinct cover, 3 tabled first-choice derivations)
-    t0 = time.monotonic()
-    purses3 = mk_cpar([CPurse(pay, mk_stack([SymSig(s)])) for s in ("a", "b", "c")])
-    dem3 = mk_sigmul([SymSig("a"), SymSig("b"), SymSig("c")])
-    q3_lines = run_tcalc_queries(binary, work, "3way_hit_q", program, [f"(query cover {encode_tcalc(pay)} {encode_tcalc(purses3)} {encode_tcalc(dem3)})"])
-    q3_ans, _, q3_st = extract_answers_and_derivations(q3_lines, "cover")
-    expected3 = mk_cpar([CPurse(pay, SEmpty()) for _ in range(3)])
-    assert q3_st == "answered" and q3_ans == [expected3], (q3_st, q3_ans)
-    d3_lines = run_tcalc_queries(binary, work, "3way_hit_d", program, [f"(derive cover {encode_tcalc(pay)} {encode_tcalc(purses3)} {encode_tcalc(dem3)})"])
-    d3_ans, derivs3, d3_st = extract_answers_and_derivations(d3_lines, "cover")
-    assert d3_st == "answered" and set(d3_ans) == {expected3} and len(derivs3) == len(d3_ans) >= 1, (d3_st, len(derivs3))
-    for i, d in enumerate(derivs3):
-        replay_derivation(binary, work, f"3way_hit_{i}", program, d)
-    rows.append(("cover:3way_hit", "PASS", 1, f"1 cover ({len(derivs3)} derivations replayed)", (time.monotonic() - t0) * 1000.0))
-
-    # 3-way split miss
-    t0 = time.monotonic()
-    purses2 = mk_cpar([CPurse(pay, mk_stack([SymSig(s)])) for s in ("a", "b")])
-    lines = run_tcalc_queries(binary, work, "3way_miss", program, [f"(query cover {encode_tcalc(pay)} {encode_tcalc(purses2)} {encode_tcalc(dem3)})"])
-    ans, _, st = extract_answers_and_derivations(lines, "cover")
-    assert st == "refused" and not ans, (st, ans)
-    rows.append(("cover:3way_miss", "PASS", 0, "refused", (time.monotonic() - t0) * 1000.0))
-
-    # Compound+compound cover: demand a*b*c*d covered by two compound purses a*b and c*d
-    t0 = time.monotonic()
-    p_ab = CPurse(pay, mk_stack([mk_sigmul([SymSig("a"), SymSig("b")])]))
-    p_cd = CPurse(pay, mk_stack([mk_sigmul([SymSig("c"), SymSig("d")])]))
-    dem4 = mk_sigmul([SymSig("a"), SymSig("b"), SymSig("c"), SymSig("d")])
-    expected2 = mk_cpar([CPurse(pay, SEmpty()), CPurse(pay, SEmpty())])
-    q4_lines = run_tcalc_queries(binary, work, "comp_comp_q", program, [f"(query cover {encode_tcalc(pay)} {encode_tcalc(mk_cpar([p_ab, p_cd]))} {encode_tcalc(dem4)})"])
-    q4_ans, _, q4_st = extract_answers_and_derivations(q4_lines, "cover")
-    assert q4_st == "answered" and q4_ans == [expected2], (q4_st, q4_ans)
-    d4_lines = run_tcalc_queries(binary, work, "comp_comp_d", program, [f"(derive cover {encode_tcalc(pay)} {encode_tcalc(mk_cpar([p_ab, p_cd]))} {encode_tcalc(dem4)})"])
-    d4_ans, derivs4, d4_st = extract_answers_and_derivations(d4_lines, "cover")
-    assert d4_st == "answered" and set(d4_ans) == {expected2} and len(derivs4) >= 1, (d4_st, len(derivs4))
-    replay_derivation(binary, work, "comp_comp", program, derivs4[0])
-    rows.append(("cover:compound_2x2", "PASS", 1, "a*b*c*d by a*b + c*d + replay", (time.monotonic() - t0) * 1000.0))
+    a, b, c, d = map(SymSig, "abcd")
+    ab = mk_sigmul([a, b])
+    for tag, purses, demand, expected in (
+        ("single_purse_2deep", [purse(a, b)], ab, None),
+        ("oversized", [purse(ab)], a, None),
+        ("3way_miss", [purse(a), purse(b)], mk_sigmul([a, b, c]), None),
+        ("3way_hit", [purse(a), purse(b), purse(c)], mk_sigmul([a, b, c]), mk_cpar([purse()] * 3)),
+        ("compound_2x2", [purse(ab), purse(mk_sigmul([c, d]))], mk_sigmul([a, b, c, d]), mk_cpar([purse()] * 2))
+    ):
+        start = time.monotonic()
+        answers, _, status = cover(tag, purses, demand)
+        traced, proofs, recorded = cover(tag + "-record", purses, demand, record=True)
+        assert status == recorded == ("absent" if expected is None else "answered")
+        assert answers == ([] if expected is None else [expected]) and set(answers) == set(traced)
+        for i, receipt in enumerate(proofs):
+            replay_derivation(binary, work, f"{tag}-{i}", program, receipt)
+        rows.append(("cover:" + tag, "PASS", len(answers), f"{len(proofs)} proofs replayed",
+                     (time.monotonic() - start) * 1000))
 
     # Cross-partitioned 2x2 split step: endpoints signed (a*c) and (b*d) funded by purses (a*b) and (c*d)
     t0 = time.monotonic()
@@ -1255,7 +1280,7 @@ def main() -> None:
 
     t_start = time.monotonic()
     program = compile_rho_cost(binary, work)
-    check_rest_compiler_refusals(binary, work)
+    check_rest_bindings(binary, work)
 
     corpus_files = sorted(
         p for p in COST_RUN_DIR.iterdir() if p.suffix in (".rho", ".mrho")
@@ -1286,12 +1311,8 @@ def main() -> None:
         print(f"  {verdict:7s} {dt_ms:7.1f}ms  n={count:<4d} {name:48s} {note}")
 
     passed = sum(1 for _, v, _, _, _ in rows if v == "PASS")
-    pending = sum(1 for _, v, _, _, _ in rows if v == "PENDING")
-    total_s = time.monotonic() - t_start
-    print(
-        f"RhoCost 4-rule Transform suite passed ({passed} verified, {pending} QuoteDrop pending "
-        f"on TcJudgments.value_laws cancellation, PeTTa==HE, compiler refusals & proof replay OK in {total_s:.1f}s)."
-    )
+    assert passed == len(rows) and rows
+    print(f"RhoCost, both readers, {passed} cases checked and all results accounted for in {time.monotonic()-t_start:.1f}s.")
 
 
 if __name__ == "__main__":

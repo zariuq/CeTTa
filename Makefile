@@ -40564,19 +40564,7 @@ test-mork-basic-pathmap-guard: $(BIN)
 	@if [ "$(ENABLE_PATHMAP_SPACE)" = "1" ]; then \
 		echo "SKIP: mork/basic pathmap guards (pathmap lane enabled)"; \
 	else \
-		result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he \
-			-e '!(assertEqualToResult (new-space pathmap) ((Error (new-space pathmap) "generic pathmap-backed spaces require a bridge build (BUILD=mork or BUILD=main)")))' \
-			-e '!(bind! &h (new-space hash))' \
-			-e '!(assertEqualToResult (space-set-backend! &h pathmap) ((Error (space-set-backend! &h pathmap) "generic pathmap-backed spaces require a bridge build (BUILD=mork or BUILD=main)")))' \
-			2>&1); \
-		expected=$$'[()]\n[()]\n[()]'; \
-		if [ "$$result" = "$$expected" ]; then \
-			echo "PASS: mork/basic pathmap guards"; \
-		else \
-			echo "FAIL: mork/basic pathmap guards"; \
-			diff <(printf '%s\n' "$$expected") <(printf '%s\n' "$$result") | head -20; \
-			exit 1; \
-		fi; \
+		python3 -B tests/check_pathmap_absent.py "$(abspath $(BIN))"; \
 	fi
 
 test-pathmap-lane:
@@ -57071,6 +57059,7 @@ test-relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
 	@python3 -B tools/relay_guest_compiler.py --check
 	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_transform_proofs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_core_proofs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_contextual_checkers.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_typed_agreement.py --binary ./$(BIN)
@@ -57127,6 +57116,7 @@ test-relay-theories: all
 	@python3 -B tests/relay/check_displayed.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_demand_paths.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_guest.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_guest_readers.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)

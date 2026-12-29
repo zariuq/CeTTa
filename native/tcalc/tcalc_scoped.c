@@ -324,7 +324,7 @@ static bool matching_pattern(PatternCheck *check, TcTerm pattern) {
     return matches;
 }
 
-static bool allow_native_pattern(void) {
+bool tc_native_pattern_enabled(void) {
     static _Atomic int allow = -1;
     int v = atomic_load_explicit(&allow, memory_order_relaxed);
     if (v < 0) {
@@ -347,7 +347,7 @@ static TcScopedVerdict comparison_sides(TcTerms *terms, TcTerm *left, TcTerm *ri
     for (size_t i = 0; i < 2; ++i) {
         TcTerm term = *sides[i];
         if (!tc_has_binding(terms, term) ||
-            (terms->node[term].binder_flags & (TC_INFO_KNOWN | TC_INFO_HAS_APPLICATION)) == TC_INFO_KNOWN)
+            (tc_node_fast(terms, term)->binder_flags & (TC_INFO_KNOWN | TC_INFO_HAS_APPLICATION)) == TC_INFO_KNOWN)
             continue;
         if (!binder && !(binder = tc_binder_new(terms))) return TC_SCOPED_NO_MEMORY;
         status = tc_binder_compute(binder, term, fuel, sides[i]);
@@ -373,7 +373,7 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     }
     if (solve && unknowns && right && left && tc_has_binding(terms, left)) {
         /* Respect explicit comparison and strict kernel requests. */
-        if (allow_native_pattern() &&
+        if (tc_native_pattern_enabled() &&
             tc_binder_solve_pattern(terms, left, right, unknowns, values, fuel)) {
             *total = unknowns;
             return TC_SCOPED_ADMITTED;

@@ -708,7 +708,7 @@ def main():
         return ordinary(binary, args.runs)
     path = Path("examples/relay/RelayWorkshop.module")
     names = ("EchoService", "BumpService", "PlanBase", "FlagControl")
-    images = compile_sources(binary, [(name, path, name) for name in names])
+    images = compile_sources(binary, [(name, path, name) for name in names], projection="gslt:compile-transform")
     print("entries mode instructions:u RSS(KiB) seconds")
     for n in (1, 4):
         entries = {name: images[name] for name in names[:n]}

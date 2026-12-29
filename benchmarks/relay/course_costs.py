@@ -34,7 +34,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "relay"))
 from check_branch_questions import EXAMPLE
-from transport_support import ROOT, check, measure_cmd
+from transport_support import ROOT, S, check, measure_cmd, parse_row
 
 
 BASE_SOURCE = EXAMPLE.read_text().split("; --- SUMMARY ---", 1)[0]
@@ -123,7 +123,7 @@ def serialize_bytes(binary, source_with_expr):
 def proof_anatomy(binary):
     theory_lines = run_program(binary, "!(import! &self theory)\n!(theory:text ScopedEquations)\n")
     theory_text, = json.loads(theory_lines[-1])
-    rule_names = re.findall(r"(?m)^\(infer\s+([A-Za-z0-9_:-]+)", theory_text)
+    rule_names = re.findall(r"(?m)^\(rule-site\s+([A-Za-z0-9_:-]+)", theory_text)
     check(len(rule_names) > 200, f"unexpected ScopedEquations rule count: {len(rule_names)}")
 
     probes = (
@@ -134,46 +134,36 @@ def proof_anatomy(binary):
     rows = []
     for label, expr in probes:
         lines = run_program(binary, TREE + f"""
-!(let (Reviewed $k $c (Using $u $s $p)) {expr}
-   (let* (($hdr (car-atom (cdr-atom $p)))
-          ($rows (cdr-atom (cdr-atom $p)))
-          ($tags (unique-atom (map-atom $rows $r (car-atom $r))))
-          ($steps (map-atom $rows $r
-                    (if (== (car-atom $r) inference)
-                        (Step (index-atom $r 2) (cdr-atom (index-atom $r 4)))
-                        (Assump)))))
-     (Anatomy (car-atom $hdr) (size-atom $rows) $tags $steps)))
+!(import! &self article)
+(= (record-node $label $children)
+   (case $label (((Assumption $v) (Local)) ($actual (Node $actual $children)))))
+!(let* (((Reviewed $k $c (Using $u $s $p)) {expr})
+        ((ByProof $page ($head $term) $values) (theory:open-proof $p)))
+   (Anatomy (car-atom $p) (article:size $p) (article:input-fold $page $term record-node)))
 """)
-        raw = lines[-1]
-        m = re.match(r"^\[\(Anatomy terms (\d+) \(([^)]*)\) \((.*)\)\)\]$", raw)
-        check(m is not None, f"unexpected anatomy output for {label}: {raw[:160]}")
-        n_rows = int(m.group(1))
-        tags = set(m.group(2).split())
-        check(tags <= {"inference", "assumption"}, f"unexpected row tags in {label}: {tags}")
-        steps = re.findall(r"\(Step (\d+) \(([^)]*)\)\)|\(Assump\)", m.group(3))
-        check(len(steps) == n_rows, f"step parse count mismatch in {label}: {len(steps)} vs {n_rows}")
+        marker, kind, n_rows, tree = parse_row(lines[-1])
+        check(marker == S("Anatomy") and kind == S("QDag"), f"unexpected receipt in {label}")
+        rnames, parents = [], []
 
-        rnames = []
-        parents = []
-        for rid, ps in steps:
-            if rid:
-                idx = int(rid)
-                check(0 <= idx < len(rule_names), f"rule id out of range in {label}: {idx}")
-                rnames.append(rule_names[idx])
-                p_list = [int(x) for x in ps.split()] if ps.strip() else []
-                for p in p_list:
-                    check(1 <= p <= n_rows, f"parent index out of range in {label}: {p}")
-                parents.append(p_list)
+        def number(node):
+            if node == (S("Local"),):
+                op, children = "assumption", []
             else:
-                rnames.append("assumption")
-                parents.append([])
+                branch, rule, fields = node
+                check(branch == S("Node") and rule.text in rule_names, (label, node))
+                op, children = rule.text, [number(x) for x in fields]
+            rnames.append(op)
+            parents.append(children)
+            return len(rnames)
+
+        check(number(tree) == n_rows, f"occurrence count mismatch in {label}")
 
         ask_ids = [i for i, n in enumerate(rnames) if n == "AskClient"]
         check(len(ask_ids) == 1, f"expected unique AskClient in {label}, got {len(ask_ids)}")
         ask_idx = ask_ids[0]
         spine_ids = {i for i, n in enumerate(rnames) if n.startswith("Observe") or n == "ReadInputs"}
 
-        # Derivation rows are 1-indexed in parent links.
+        # Postorder numbers each use separately, even for a shared subproof.
         def ancestors(idx):
             seen, stack = set(), [idx]
             while stack:
@@ -314,7 +304,7 @@ def verify_comparability_and_refusals(binary, max_count):
                                    (Sigma s2 (Id (Sort 0) $A1 $B2)
                                      (Sigma s3 (Id (Sort 0) $A3 $B3) (Id (Sort 0) $A4 $B4)))))))
         ((Translation $mk $msl $msrc $mdst (Focused $_mpf)) $mbp1)
-        ($mbp1-tamper (quote (Translation $mk $msl $msrc $mdst (Focused (derivation bogus)))))
+        ($mbp1-tamper (quote (Translation $mk $msl $msrc $mdst (Focused (ByProof bogus)))))
         ($e1 (fold-app $h $pre1)) ($e2 (fold-app $h $pre2)) ($e3 (fold-app $h $pre3)) ($e4 (fold-app $h $pre4))
         ($mbq2 (quote (Has (Pair $e1 (Pair $e2 (Pair $e3 $e4)))
                            (Sigma s1 $B1 (Sigma s2 $B2 (Sigma s3 $B3 $B4))))))
@@ -324,7 +314,7 @@ def verify_comparability_and_refusals(binary, max_count):
         ($mbq2-cross (quote (Has (Pair $e1 (Pair $e2 (Pair $e3 $e4)))
                                  (Sigma s1 $B2 (Sigma s2 $B1 (Sigma s3 $B3 $B4))))))
         ((Translation $mk2 $msl2 $msrc2 $mdst2 (Focused $_mpf2)) $mbp2)
-        ($mbp2-tamper (quote (Translation $mk2 $msl2 $msrc2 $mdst2 (Focused (derivation bogus))))))
+        ($mbp2-tamper (quote (Translation $mk2 $msl2 $msrc2 $mdst2 (Focused (ByProof bogus))))))
    (SubjectRefusals
      (PreSubj    (interface:replay-course &m $h $pre4 $pp 2000000))
      (BrSubj     (interface:replay &m $bq-alt $bp 2000000))
@@ -358,8 +348,8 @@ def verify_comparability_and_refusals(binary, max_count):
             "(AltBadWit (Pending selection)) "
             "(AltGoodWit Derived) "
             "(Alias (Rejected question) True True) "
-            "(BundleS1 True (Rejected source) SourceRefused (Outside response)) "
-            "(BundleS2 True (Rejected source) SourceRefused (Outside response)))]"],
+            "(BundleS1 True (Rejected source) SourceRefused (Rejected article)) "
+            "(BundleS2 True (Rejected source) SourceRefused (Rejected article)))]"],
         "changed-subject and bundle refusal verification failed",
     )
 

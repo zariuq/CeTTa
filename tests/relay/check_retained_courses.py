@@ -65,7 +65,7 @@ def controls(binary):
 !(let* (((Retained Built $before $visit) (interface:retain-courses &old &qs 1200000))
         ((Readings $packet $first) $before)
         ((Reviewed $id $ask (Using $names $rows $proof)) $packet)
-        ($false (quote (Reviewed $id $ask (Using $names $rows (derivation bogus)))))
+        ($false (quote (Reviewed $id $ask (Using $names $rows (ByProof bogus)))))
         (($q) &qs)
         ($other (quote ((Ask (App (Ref fare) zero) ((Refl zero))))))
         ($twice (quote ($q $q)))
@@ -81,7 +81,7 @@ def controls(binary):
      (App $visit (Revise &same &qs 0))
      (App $visit (quote (Retained $id $ask $proof)))
      (App $visit (At &old (quote ((Ask (Ref fare) ($open))))))))
-""", "(Refusals ChangedSignature (Outside response) (Pending budget) (Outside packet) "
+""", "(Refusals ChangedSignature (Rejected article) (Pending budget) (Outside packet) "
           "Opened (Rejected question) (Rejected question) (Pending budget) "
           "(Outside revision) (Outside open))")
 

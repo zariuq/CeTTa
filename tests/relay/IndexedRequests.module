@@ -1,0 +1,34 @@
+Module IndexedRequests {
+  Theory Mark() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Z () : Nat;
+        S (n : Nat) : Nat;
+      }
+      Tag parameters () indices (n : Nat) : Type {
+        Mk (n : Nat) : Tag n;
+        Alt (n : Nat) : Tag n;
+      }
+    }
+    Operations { Bind (body : [i : Nat] Tag i) : Nat; }
+    Terms { token Flag {"ok"} ; }
+    Judgments {
+      tagged[n : Nat, v : Tag n, word : Flag];
+      mark[n : Nat] -> [v : Tag n];
+      covered[n : Nat, v : Tag n];
+      any[n : Nat, v : Tag n];
+      plain(Nat);
+      tagger[n : Nat] -> [f : [i : Nat] Tag i];
+      applied[f : [i : Nat] Tag i];
+    }
+    Inferences {
+      Tagged[n : Nat, v : Tag n, word : Flag] |- tagged(n, v, word);
+      Mark[n : Nat] |- mark(n, "Mk"(n));
+      Covered[n : Nat, v : Tag n] | mark(n, v) |- covered(n, v);
+      Any[n : Nat, v : Tag n] |- any(n, v);
+      Plain . n:Nat |- plain(n);
+      Tagger[n : Nat] |- tagger(n, ^j."Mk"(j));
+      Applied[f : [i : Nat] Tag i] |- applied(^j.?f[j]);
+    }
+  }
+}

@@ -71,7 +71,7 @@ def stuck_states(work, batch):
         qs = [Query(f'(at {stage} "Nat" {term})', '(box bot)', work=15000) for term in points]
         rows = batch(module.stem, [q.ask() for q in qs])
         assert [row[:2] for row in rows[:2]] == [("modal", "yes"), ("modal", "no")], rows
-        assert all(r[0] == "gslt:refused" for r in rows[2:]), rows
+        assert all(r[0] == "gslt:invalid" for r in rows[2:]), rows
 
 
 def generated_successors(work, batch):
@@ -149,7 +149,7 @@ def weighted(batch, partial, submit):
         '!(gslt:observe-transform-weight declared (start) 1 (weights ("Wait" -2)) top LNil 1000)',
     ])
     assert accepted == ("modal-checked", "yes"), accepted
-    assert all(proof[0] == "gslt:refused" for proof in rejected), rejected
+    assert all(proof[0] == "gslt:invalid" for proof in rejected), rejected
     # One published proof already suffices for the first question.
     witnessed, waiting, retry = batch("weighted-open", [
         f"!(gslt:observe-transform-weight declared (start) 1 unit top LNil {partial})",
@@ -246,7 +246,7 @@ def main():
     for name, (_, expected) in cases.items():
         result = answers[name]
         if expected == "refused":
-            assert result[0] == "gslt:refused", (name, result)
+            assert result[0] == "gslt:invalid", (name, result)
         else:
             assert result[:2] == ("modal", expected), (name, result)
     assert answers["witness"][3][0] == "witness"
@@ -302,7 +302,7 @@ def main():
         cases["cover"][0].replay(answers["unsealed"]),
     ]
     for row in batch("changed", forged):
-        assert row[0] == "gslt:refused", row
+        assert row[0] == "gslt:invalid", row
     cover_query = cases["cover"][0]
     retry, alternative = batch("coverage", [
         cover_query.replay(cover, partial), cover_query.replay(alternate)

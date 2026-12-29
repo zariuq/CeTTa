@@ -3,7 +3,7 @@ import json
 from subprocess import CompletedProcess
 import unittest
 
-from check_proof_documents import (MG_REPORTS, MG_THEOREMS, MG_VERDICTS, SIZES, expected_outcomes, full_coverage,
+from check_proof_documents import (MG_REPORTS, MG_THEOREMS, MG_VERDICTS, SIZES, expected_outcomes, matches_expectations,
                                    classify, lean_observation, same_judgments)
 
 
@@ -22,21 +22,24 @@ class Coverage(unittest.TestCase):
                 for i, name in enumerate(names):
                     expected = expected_outcomes(kernel, name, i < positives)
                     rows.append(dict(name=name, positive=i < positives, expected=expected, verdict=expected[0]))
-                self.assertTrue(full_coverage(kernel, rows, *totals))
-                self.assertFalse(full_coverage(kernel, rows[1:], *totals))
-                self.assertFalse(full_coverage(kernel, rows[:-1] + [rows[-2]], *totals))
-                for bad in ('decline', 'refuse', 'error', 'resource', 'timeout', 'mismatch'):
-                    self.assertFalse(full_coverage(kernel, [dict(rows[0], verdict=bad), *rows[1:]], *totals))
-                self.assertFalse(full_coverage(kernel, rows[:-1] + [dict(rows[-1], verdict='accept')], *totals))
+                self.assertTrue(matches_expectations(kernel, rows, *totals))
+                self.assertFalse(matches_expectations(kernel, rows[1:], *totals))
+                self.assertFalse(matches_expectations(kernel, rows[:-1] + [rows[-2]], *totals))
+                for bad in ('pending', 'decline', 'refuse', 'error', 'resource', 'timeout', 'mismatch'):
+                    self.assertFalse(matches_expectations(kernel, [dict(rows[0], verdict=bad), *rows[1:]], *totals))
+                self.assertFalse(matches_expectations(kernel, rows[:-1] + [dict(rows[-1], verdict='accept')], *totals))
                 if kernel == 'mg':
                     self.assertEqual({r['verdict'] for r in rows}, {'accept', 'conditional', 'refuse'})
                     for r in (dict(rows[0], verdict='conditional'), dict(rows[positives - 1], verdict='accept')):
-                        self.assertFalse(full_coverage(kernel, [r] + [x for x in rows if x['name'] != r['name']], *totals))
-                    self.assertFalse(full_coverage(kernel, rows, MG_THEOREMS - 1, MG_REPORTS))
-                    self.assertFalse(full_coverage(kernel, rows, MG_THEOREMS, '0' * 64))
+                        self.assertFalse(matches_expectations(kernel, [r] + [x for x in rows if x['name'] != r['name']], *totals))
+                    self.assertFalse(matches_expectations(kernel, rows, MG_THEOREMS - 1, MG_REPORTS))
+                    self.assertFalse(matches_expectations(kernel, rows, MG_THEOREMS, '0' * 64))
 
     def test_negative_classifications(self):
-        self.assertEqual(expected_outcomes('mm0', 'spec-input-output', False), ('decline',))
+        self.assertEqual(expected_outcomes('mm0', 'spec-input-output', False), ('pending',))
+        self.assertEqual(classify('mm0', CompletedProcess([], 2, b'(mm0:pending)\n', b'')), 'pending')
+        self.assertEqual(classify('mm0', CompletedProcess([], 2, b'', b'')), 'error')
+        self.assertEqual(classify('mm0', CompletedProcess([], 0, b'(mm0:pending)', b'')), 'error')
         self.assertEqual(expected_outcomes('mm0', 'hypothesis-missing', False), ('refuse',))
         self.assertEqual(expected_outcomes('hol', 'truncated', False), ('refuse',))
         self.assertEqual(expected_outcomes('mg', 'mml21/t48_ordinal3.mg', False), ('refuse',))

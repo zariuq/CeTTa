@@ -93,22 +93,17 @@
        (((Fields $forms) (syntax:layers (syntax:identity $name) $resets $forms))
         ($bad $bad)))))
 
-(= (syntax:known-keys $keys $resets)
-   (or (== $resets ())
-     (and (== (size-atom (unique-atom $resets)) (size-atom $resets))
-          (== (size-atom (unique-atom (union-atom $keys $resets)))
-              (size-atom (unique-atom $keys))))))
-
 (= (syntax:layers $name $resets $forms)
    (let* (($ops (filter-atom $forms $r (== (car-atom $r) result-sort)))
           ($args (filter-atom $forms $r (== (car-atom $r) congruence)))
           ($keys (map-atom $args $r
              (let* (($op (index-atom $r 1)) ($i (index-atom $r 2))) (quote ($op $i)))))
-          ($results (map-atom $ops (result-sort $op $s) $s))
+          ($lexical (map-atom (theory:tokens $forms) (Token $sort $dfa) $sort))
+          ($results (union-atom (map-atom $ops (result-sort $op $s) $s) $lexical))
           ($sorts (unique-atom (foldl-atom $args $results $seen $row
              (let (Body $locals $sort) (syntax:spine (index-atom $row 3))
                (union-atom $seen (cons-atom $sort $locals))))))
-          ($known (syntax:known-keys $keys $resets)))
+          ($known (theory:known-keys $keys $resets)))
      (if (not $known)
          (Outside resets)
        (let* (($header (filter-atom $forms $r
@@ -126,56 +121,29 @@
 (= (syntax:render $atom) (source:write metta (Source (Record $atom))))
 (= (syntax:lines $xs) (foldl-atom $xs "" $prior $x (str:concat $prior $x)))
 
-(= (syntax:modes $i $ty)
-   (format-args "(mode local{} (in $st $t) (out) (sorts \"FieldStage\" {}))\n(mode visit{} (in $st $t) (out) (sorts \"FieldStage\" {}))\n(mode root{} (in $t) (out) (sorts {}))\n"
-                ($i $ty $i $ty $i $ty)))
+; Formation checks each field at its declared type. Passing the empty
+; context at a reset hides inherited assumptions. Any lambda binders
+; belonging to the field are then opened by the shared formation rules.
+(= (syntax:input (Port $i $base $locals $sort $ty))
+   (format-args " (@apply $field{} e)" ($i)))
 
-(= (syntax:entries $i $ty)
-   (format-args "(infer Start{} (($t {})) (fresh ($st \"FieldStage\") (visit{} $st $t)) --- (root{} $t))\n(infer Read{} (($st \"FieldStage\") ($t {})) (local{} $st $t) --- (visit{} $st $t))\n"
-                ($i $ty $i $i $i $ty $i $i)))
+(= (syntax:visit-port (Port $i $base $locals $sort $ty) $next)
+   (let $context (if (== $base Reset) "(e. empty)" "$context")
+     (format-args "(@ (well {} (e. {}) $field{} {}))"
+       ($context (syntax:render $ty) $i $next))))
 
-; One fresh stage hides ambient locals. New binders at the port are
-; then introduced in that stage, so the body may still use them.
-(= (syntax:port $sorts (Port $i $base $locals $sort $ty))
-   (let* (($reset (== $base Reset))
-          ($stage (if $reset (format-args "$inner{}" ($i)) "$st"))
-          ($var (format-args "$a{}" ($i)))
-          ($formal (format-args " ({} {})" ($var (syntax:render $ty))))
-          ($js (range-atom 0 (size-atom $locals)))
-          ($bs (syntax:lines (map-atom $js $j (format-args " $b{}_{}" ($i $j)))))
-          ($xs (syntax:lines (map-atom $js $j (format-args " x{}_{}" ($i $j)))))
-          ($body (if (== $js ()) $var (format-args "(@apply {}{})" ($var $bs))))
-          ($pat (if (== $js ()) $var (format-args "(@apply {}{})" ($var $xs))))
-          ($visit (format-args "(visit{} {} {})" ((syntax:position $sorts $sort) $stage $body)))
-          ($under (foldl-atom (reverse $js) $visit $p $j
-             (let* (($s (index-atom $locals $j)) ($b (format-args "$b{}_{}" ($i $j))))
-               (format-args "(fresh ({} {}) (with (local{} {} {}) {}))"
-                  ($b (syntax:render $s) (syntax:position $sorts $s) $stage $b $p)))))
-          ($premise (if $reset (format-args "(fresh ({} \"FieldStage\") {})" ($stage $under)) $under))
-          ($arg (foldl-atom (reverse $js) $pat $p $j (format-args "(x{}_{}. {})" ($i $j $p)))))
-      (Part $formal (str:concat " " $premise) (str:concat " " $arg))))
-
-(= (syntax:column $parts $i)
-   (syntax:lines (map-atom $parts $part (index-atom $part $i))))
-
-(= (syntax:rule $sorts $j (Constructor $op $sort $fields))
-   (let $parts (map-atom $fields $f (syntax:port $sorts $f))
-     (format-args "(infer Node{} (($st \"FieldStage\"){}){} --- (visit{} $st ({}{})))\n"
-        ($j (syntax:column $parts 1) (syntax:column $parts 2)
-            (syntax:position $sorts $sort) (syntax:render $op) (syntax:column $parts 3)))))
+(= (syntax:rule $j (Constructor $op $sort $fields))
+   (let* (($args (str:join "" (map-atom $fields $f (syntax:input $f))))
+          ($ask (foldl-atom (reverse $fields) "$next" $more $port (syntax:visit-port $port $more))))
+     (format-args "(transform Node.{} (take (inspect $context (e. {}) (e. ({}{})) $next)) (make (* {})))\n"
+       ($j (syntax:render $sort) (syntax:render $op) $args $ask))))
 
 (= (syntax:compile (Signature $name $sorts $ctors $header))
-   (let* (($is (range-atom 0 (size-atom $sorts)))
-          ($js (range-atom 0 (size-atom $ctors)))
-          ($head (source:write metta (cons-atom Source (map-atom $header $h (quote (Record $h))))))
-          ($modes (syntax:lines (map-atom $is $i (syntax:modes $i (syntax:render (index-atom $sorts $i))))))
-          ($families (syntax:lines (map-atom $is $i (format-args "(family local{} local{})\n" ($i $i)))))
-          ($entry (syntax:lines (map-atom $is $i (syntax:entries $i (syntax:render (index-atom $sorts $i))))))
-          ($rules (syntax:lines (map-atom $js $j (syntax:rule $sorts $j (index-atom $ctors $j)))))
-          ($program (format-args "{}{}{}{}{}" ($head $modes $families $entry $rules)))
-          ($labels (foldl-atom (reverse $sorts) $ctors $labels $s
-                        (cons-atom (Root $s) (cons-atom (Variable $s) $labels)))))
-     (Scheme $name $sorts $labels $program)))
+   (let* (($ids (range-atom 0 (size-atom $ctors)))
+          ($rules (map-atom $ids $i (syntax:rule $i (index-atom $ctors $i))))
+          ($program (str:concat "(step one)\n(native-binder lam)\n"
+                      (str:concat (syntax:formation) (str:join "" $rules)))))
+     (Scheme $name $sorts $ctors $program)))
 
 (= (syntax:scheme $name $resets)
    (case (syntax:describe $name $resets)
@@ -200,8 +168,7 @@
        (((Scheme $n $sorts $labels $program)
          (let $i (syntax:position $sorts $sort)
            (if (< $i 0) (Outside sort)
-             (let $head (str:string->symbol (format-args "root{}" ($i)))
-               (quote (Entry $n $head $labels $program))))))
+             (quote (Entry $n $sort $labels $program)))))
         ($bad $bad))))
 
 ; A single prepared scheme can check all the input and output sorts of
@@ -211,6 +178,77 @@
      (case $scheme
        (((Scheme $n $sorts $labels $program)
           (Ready (fn request (syntax:verify $scheme request))))
+        ($bad $bad)))))
+
+(= (syntax:checked-words $scheme $owner $tokens $sort $term $budget)
+   (case (syntax:boundary $scheme $sort)
+     (((Entry $n $type $labels $program)
+       (let $text (str:concat $program (theory:word-rules $tokens $term))
+         (case (syntax:answer-at $owner $n $labels $text (quote ($type $term)) $budget Prove)
+           (((Admitted $proof) Ok)
+            ((NotDerived $who) (Rejected scope))
+            ($other $other)))))
+      ($other $other))))
+
+; Validate the finite scanner before opening the service. In each row
+; transitions are disjoint ordered ranges over Unicode scalar values.
+(= (syntax:below $x $size)
+   (if (theory:budget $x) (< $x $size) False))
+(= (syntax:scanner-row $size $row)
+   (if (not (== (get-metatype $row) Expression)) False
+     (if (== $row ()) False
+       (if (not (syntax:below (car-atom $row) 2)) False
+         (>= (foldl-atom (cdr-atom $row) 0 $lower $edge
+               (case $edge
+                 ((($lo $hi $next)
+                   (if (and (>= $lower 0) (and (syntax:below $next $size)
+                            (and (syntax:below $lo 1114112) (syntax:below $hi 1114112))))
+                       (if (and (>= $lo $lower) (<= $lo $hi)) (+ $hi 1) -1) -1))
+                  ($bad -1)))) 0)))))
+(= (syntax:scanner $table)
+   (if (not (== (get-metatype $table) Expression)) False
+     (if (< (size-atom $table) 3) False
+       (let* (($rows (cdr-atom (cdr-atom $table))) ($n (size-atom $rows)))
+         (and (== (car-atom $table) dfa)
+           (and (syntax:below (index-atom $table 1) $n)
+                (foldl-atom $rows True $ok $row (if $ok (syntax:scanner-row $n $row) False))))))))
+(= (syntax:scanners $tokens)
+   (if (not (== (get-metatype $tokens) Expression)) False
+     (let $keys (map-atom $tokens $item
+                   (case $item
+                     (((Token $sort $table)
+                       (if (and (syntax:text? $sort) (syntax:scanner $table)) $sort Invalid))
+                      ($bad Invalid))))
+       (and (not (syntax:member Invalid $keys)) (== (size-atom $keys) (size-atom (unique-atom $keys)))))))
+
+(= (syntax:describe (Vocabulary $rows) $resets $tokens)
+   (if (not (and (theory:closed (quote ($rows $tokens $resets))) (== (get-metatype $resets) Expression)))
+       (Outside declarations)
+       (case (syntax:source (Vocabulary $rows))
+         (((Fields $source)
+           (if (syntax:scanners $tokens)
+               (let* (($forms (cons-atom (cons-atom object-signature $tokens) $rows))
+                      ($key (syntax:identity (Vocabulary $forms))))
+                 (syntax:layers $key $resets $forms))
+               (Outside declarations)))
+          ($bad $bad)))))
+
+(= (syntax:checker $name $resets $tokens)
+   (let $prepared (syntax:describe $name $resets $tokens)
+     (case $prepared
+       (((Signature $n $sorts $ops $header)
+         (let* (($scheme (syntax:compile $prepared))
+                ($owner (theory:catalogue $header)))
+           (Ready (fn request
+             (case request
+               ((($kind $sort $t $budget)
+                 (case (theory:preflight $t $budget)
+                   ((Ok (case $kind
+                          ((For (syntax:checked-words $scheme $owner $tokens $sort (theory:lower $t) $budget))
+                           (Image (syntax:checked-words $scheme $owner $tokens $sort $t $budget))
+                           ($bad (Outside request)))))
+                    ($bad $bad))))
+                ($other (Outside request))))))))
         ($bad $bad)))))
 
 (= (syntax:verify $scheme $request)
@@ -284,13 +322,7 @@
    (case $ty
      (((Arrow $a $b)
        (if (syntax:valid-field $sorts (quote (congruence "port" 0 $ty (body $a))))
-         (let* (((Body $locals $sort) (syntax:spine $ty))
-                ((Part $formal $premise $arg)
-                  (syntax:port $sorts (Port 0 Reset $locals $sort $ty)))
-                ($text (format-args "(mode boundary (in $f) (out) (sorts {}))\n(infer Boundary ({}){} --- (boundary{}))\n"
-                          ((syntax:render $ty) $formal $premise $arg)))
-                ($all (str:concat $program $text)))
-           (quote (Entry $n boundary $labels $all)))
+         (quote (Entry $n $ty $labels $program))
          (Outside sort)))
       ($plain (syntax:choose (Scheme $n $sorts $labels $program) $ty)))))
 
@@ -337,57 +369,102 @@
            ($bad $bad))))
       ($bad (Outside request)))))
 
-(= (syntax:answer $n $labels $program $goal $budget $action)
-   (case $action
-     (((Replay $proof)
-       (if (theory:closed $proof)
-         (theory:inspect $n $program $goal $proof $budget Check) (Outside open)))
-      ($operation
-       (case (theory:result $n $goal
-               (theory:run-command $program (quote (derive $goal)) $budget))
-         (((Derived $name $claim $proof)
-            (case (theory:inspect $n $program $goal $proof $budget Check)
-              (((Checked $who)
-                (case $operation
-                  ((Prove (quote (Admitted $proof)))
-                   (Watch (syntax:watch-result $labels (syntax:reduce $labels $proof syntax:needs)))
-                   ((Fold $method) (Folded (syntax:reduce $labels $proof $method)))
-                   ($bad (Outside operation)))))
-               ($failure $failure))))
-          ($other $other)))))))
+; Pin the normalized subject and type. The receiver reconstructs the
+; checking program from the chosen vocabulary. The receipt controls
+; only which enabled matches to follow.
+(= (syntax:answer $n $labels $program $input $budget $action)
+   (syntax:answer-at (ConstructorTable $labels) $n $labels $program $input $budget $action))
+(= (syntax:answer-at $owner $n $labels $program ($type $term) $budget $action)
+   (case (theory:field-at $owner () $type $term)
+     ((Invalid (NotDerived $n))
+      ($subject
+        (let $request (quote (well (e. empty) (e. $type) (e. $term) (@ (answer formed))))
+          (case (theory:command-text $program $request)
+            (((Command $image)
+              (case $action
+                (((Replay $proof)
+                  (if (theory:closed $proof)
+                    (case $proof
+                      (((Traversal $s $x $steps)
+                        (if (and (== $s $type) (== $x $subject))
+                           (syntax:replay-steps $n $image $steps $budget) (Rejected article)))
+                       ($bad (Outside article))))
+                    (Outside open)))
+                 ($operation
+                  (case (theory:path-select $image "first" $budget)
+                    (((Selected formed $steps $work)
+                      (case (syntax:replay-steps $n $image $steps $budget)
+                        (((Checked $who)
+                          (case $operation
+                            ((Prove (quote (Admitted (Traversal $type $subject $steps))))
+                             (Watch (syntax:watch-result $labels (syntax:reduce $labels $steps syntax:needs)))
+                             ((Fold $method) (Folded (syntax:reduce $labels $steps $method)))
+                             ($bad (Outside operation)))))
+                         ($bad $bad))))
+                     ((Exhausted $w) (NotDerived $n))
+                     ((Interrupted $w) (Pending search))
+                     ($bad $bad)))))))
+             ($bad $bad))))))))
 
-; Bottom-up over the freshly discovered, replayed proof DAG. Each
-; hypothesis gets one result, but the premise vector still contains
-; one entry per field (even when two fields share a proof). Methods
-; are intended to be pure. The output is a value, not a certificate.
-(= (syntax:reduce $labels $article $method)
-   (article:walk $article syntax:step (Methods $labels $method)))
+(= (syntax:replay-steps $n $image $steps $budget)
+   (case (theory:path-check $image $steps $budget)
+     (((Replayed formed) (Checked $n))
+      ((Pending $why) (Pending $why))
+      ($bad (Rejected article)))))
 
-; A reset consumes a fresh stage name before its own binders.
-; Do not present that administrative name as a guest variable.
-(= (syntax:binders $ports $start)
-   (let (At $end $names)
-     (foldl-atom $ports (At $start ()) $state (Port $i $base $locals $sort $ty)
-       (let* (((At $next $prev) $state)
-              ($first (if (== $base Reset) (+ $next 1) $next))
-              ($last (+ $first (size-atom $locals)))
-              ($new (map-atom (range-atom $first $last) $j
-                     (str:string->symbol (format-args "@{}" ($j))))))
-         (At $last (union-atom $prev $new))))
-     $names))
+; Read only successfully replayed events. An actual lookup ending
+; at here records the variable it used through its there transitions.
+; Other events open fields or return a completed visit.
+(= (syntax:events $steps)
+   (let (Stream $n $items)
+     (foldl-atom (reverse (cdr-atom $steps)) (Stream 0 ()) $state ($choice $label)
+       (let (Stream $skip $tail) $state
+         (case $label
+           (("formation.here" (Stream 0 $tail))
+            ("formation.there" (Stream (+ 1 $skip) $tail))
+            ("formation.variable" (Stream 0 (cons-atom (ReadVariable $skip) $tail)))
+            ($other (case (str:split "." $label)
+              ((("Node" $j) (Stream 0 (cons-atom (ReadNode (str:string->number $j)) $tail)))
+               ($silent $state))))))))
+     $items))
 
-(= (syntax:step (Methods $labels $method) $row $args)
-   (if (== (car-atom $row) assumption) Local
-     (let $label (index-atom $labels (index-atom $row 2))
-       (case $label
-         (((Root $s) (car-atom $args))
-          ((Variable $s)
-           (let (arguments $st $x) (index-atom (index-atom $row 1) 2)
-             ($method (Variable $s $st $x) ())))
-          ((Constructor $name $s $ports)
-           (let* (((fresh $start $count) (index-atom $row 3))
-                  ($names (syntax:binders $ports $start)))
-             ($method (Constructor $name $s $ports $names) $args))))))))
+; These names belong only to the client of the fold. Object occurrences
+; have already been checked in their native lexical environment.
+(= (syntax:address $i) (str:string->symbol (format-args "@{}" ($i))))
+(= (syntax:locals $ports $stage $env $fresh)
+   (foldl-atom $ports (Scopes $fresh () ()) $prev (Port $i $base $locals $sort $ty)
+     (let* (((Scopes $next $names $more) $prev)
+            ($reset (== $base Reset))
+            ($at (if $reset (syntax:address $next) $stage))
+            ($start (if $reset (+ $next 1) $next))
+            ($ids (range-atom 0 (size-atom $locals)))
+            ($new (map-atom $ids $j (syntax:address (+ $start $j))))
+            ($ctx (foldl-atom $ids (if $reset () $env) $older $j
+               (cons-atom (Local (index-atom $locals $j) (index-atom $new $j)) $older))))
+       (Scopes (+ $start (size-atom $locals)) (union-atom $names $new)
+               (cons-atom (In $at $ctx) $more)))))
+
+(= (syntax:reduce $labels $steps $method)
+   (let (Visit () $n $value)
+        (syntax:walk $labels $method (syntax:events $steps) (syntax:address 0) () 1)
+      $value))
+
+(= (syntax:walk $labels $method $events $stage $env $next)
+   (let ($first $tail) (decons-atom $events)
+     (case $first
+       (((ReadVariable $index)
+         (let (Local $sort $name) (index-atom $env $index)
+           (Visit $tail $next ($method (Variable $sort $stage $name) ()))))
+        ((ReadNode $index)
+         (let* (((Constructor $name $s $ports) (index-atom $labels $index))
+                ((Scopes $after $names $scopes) (syntax:locals $ports $stage $env $next))
+                ((Visits $left $unused $kids)
+                  (foldl-atom (reverse $scopes) (Visits $tail $after ()) $prev (In $at $scope)
+                    (let* (((Visits $remaining $fresh $done) $prev)
+                           ((Visit $rest $next-free $answer)
+                              (syntax:walk $labels $method $remaining $at $scope $fresh)))
+                      (Visits $rest $next-free (cons-atom $answer $done))))))
+           (Visit $left $unused ($method (Constructor $name $s $ports $names) (reverse $kids)))))))))
 
 ; One unrestricted derivation records every position at which the
 ; child uses an inherited variable. A watch answers only scope changes
@@ -424,7 +501,7 @@
 
 (= (syntax:valid-resets $keys $resets)
    (if (and (theory:closed $resets) (== (get-metatype $resets) Expression))
-       (syntax:known-keys $keys $resets) False))
+       (theory:known-keys $keys $resets) False))
 
 (= (syntax:reconsider $keys $deps $resets)
    (if (not (syntax:valid-resets $keys $resets))

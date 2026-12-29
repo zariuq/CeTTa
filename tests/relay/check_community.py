@@ -11,10 +11,14 @@ from itertools import combinations, permutations, product
 from pathlib import Path
 import random
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 from check_minds import grown, judge, plain, reachable, read, same, write
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from relay_theories import compile_views
 
 
 class Relay:
@@ -1039,24 +1043,47 @@ def spelled(p):
 
 def paid_history(lib):
     """The receiver supplies the rule text and endpoints; no discovery during replay."""
-    program = '(mode step (in $x) (out $y)) (infer first --- (step a b)) (infer second --- (step b c))'
-    rules = f'(= (p) "{program}\\n")'
-    def hop(x, y, rule):
-        return f"(Hop {y} (derivation (inference (sequent 0 (arguments {x}) (arguments {y}) (context)) {rule} (fresh 0 0) (parents) (reads) (members))))"
-    ab, bc = hop("a", "b", 0), hop("b", "c", 1)
-    def query(hops, goal="c", budget=10000):
-        return f"(soup:cost-history (p) a {goal} ({hops}) {budget})"
+    source = """Module Costs {
+  Theory Cost() {
+    Types { State; }
+    Terms {
+      A . |- "a" : State; B . |- "b" : State;
+      C . |- "c" : State; D . |- "d" : State;
+    }
+    Judgments { step(State) -> (State); fee(State); }
+    Inferences {
+      First . |- step("A", "B");
+      Fee . |- fee("B");
+      Second . | fee("B") |- step("B", "C");
+    }
+  }
+}"""
+
+    def compile_cost(text):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "Costs.module"
+            path.write_text(text)
+            return '(= (p) ' + compile_views(lib.binary, [("Cost", path, "Cost")])["Cost"] + ')'
+
+    rules = compile_cost(source)
+    ab = '(Hop B (ByProof Cost (step ("proof:First")) (("A") ("B"))))'
+    bc = '(Hop C (ByProof Cost (step ("proof:Second" ("proof:Fee"))) (("B") ("C"))))'
+    def query(hops, goal="C", budget=10000):
+        return f"(soup:cost-history (p) A {goal} (quote ({hops})) {budget})"
+
     cases = [query(f"{ab} {bc}"), query(f"{bc} {ab}"), query(ab),
-             query(ab.replace("Hop b", "Hop c")), query(ab, "b", 0),
-             query(""), query("(Hop b $p)"), query("wrong")]
+             query(ab.replace("Hop B", "Hop C")), query(ab, "B", 0),
+             query(""), query("(Hop B $p)"), query("wrong"),
+             query(f"{ab} {bc}".replace('("proof:Fee")', '("proof:First")'))]
     result = lib.ask(rules, cases)
-    same("funded chain", result[0], ("History", ("Steps", 2), ("Inferences", 2),
-         (("Paid", "a", "b", ("instances", ("instance", 1, 0, ()))),
-          ("Paid", "b", "c", ("instances", ("instance", 1, 1, ()))))))
-    same("history refusals", result[1:], [("Rejected", "article"), ("Rejected", "Endpoint"),
+    same("funded chain", result[0], read("""(History (Steps 2) (Inferences 3)
+      ((Paid A B (Inferences (0)) (ProofFields (step ("proof:First")) (("A") ("B"))))
+       (Paid B C (Inferences (1 2)) (ProofFields (step ("proof:Second" ("proof:Fee"))) (("B") ("C"))))))"""))
+    same("history controls", result[1:], [("Rejected", "article"), ("Rejected", "Endpoint"),
          ("Rejected", "article"), ("Pending", "budget"), ("Rejected", "History"),
-         ("Outside", "open"), ("Rejected", "Hop")])
-    same("changed rules", lib.ask(rules.replace("a b", "a d"), [cases[0]]), [("Rejected", "article")])
+         ("Outside", "open"), ("Rejected", "Hop"), ("Rejected", "article")])
+    changed = compile_cost(source.replace('step("A", "B")', 'step("A", "D")'))
+    same("changed rules", lib.ask(changed, [cases[0]]), [("Rejected", "article")])
 
 
 def soups(lib, seeds):

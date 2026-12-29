@@ -135,7 +135,7 @@
 ; The static program of a module's language, its imports found beside it or in the directories of
 ; LIBRARY: (tcalc:gslt-static-written OUT SORTS ATOMS CONSTRUCTORS FORMED MISFORMED), the sorts, the
 ; sorts of atoms, the constructors, the applications asked to be well-formed and those asked to be
-; misformed; or the refusal.
+; misformed; or a reading diagnostic.
 (= (tcalc:gslt-static-write $path $theory $library $out) (tcalc:gslt-static-write-with LNil $path $theory $library $out))
 (= (tcalc:gslt-static-write-with $policies $path $theory $library $out)
    (case (gslt:read-module-in $path $theory $library)
@@ -156,5 +156,5 @@
                             (gslt:append (gslt:typed-lines wellformed 1 $formed) (gslt:typed-lines misformed 1 $misformed)))))))
                  (tcalc:gslt-static-written $out (gslt:length $types) (gslt:length $atoms) (gslt:length $terms)
                    (gslt:length $formed) (gslt:length $misformed)))))))
-          ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key)))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+          ((Unmoded $key) (tcalc:gslt-invalid "a clause that is not moded" $key)))))
+      ((gslt:invalid $why $what) (tcalc:gslt-invalid $why $what)))))

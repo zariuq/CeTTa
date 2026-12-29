@@ -82,40 +82,42 @@ def main():
         ("premature", "tcalc:return $f"), ("badCite", "tcalc:cite $f $p"), ("_last", "tcalc:cite $f $u"),
         ("retried", "tcalc:return $f"), ("value", "tcalc:inspect $s TERM ($retried)")
     ], "(result $ok $diff $isolated (tcalc:same $value $u) $bad $raw $alien $wrongGuest $unsealed $mut $after $premature $badCite)")
-    refusal = '(tcalc:refused "operand sort or session")'
-    shared_answer = (f'(result true false false true (tcalc:refused "APPLY") {refusal} {refusal} {refusal} {refusal} '
-                     '(tcalc:refused "operation requires the owning session") (tcalc:refused "CONST") '
-                     '(tcalc:refused "operand count") (tcalc:refused "unexpected frame operand"))')
+    invalid_operand = '(tcalc:invalid "operand sort or session")'
+    shared_answer = (f'(result true false false true (tcalc:invalid "APPLY") {invalid_operand} {invalid_operand} {invalid_operand} {invalid_operand} '
+                     '(tcalc:invalid "operation requires the owning session") (tcalc:invalid "CONST") '
+                     '(tcalc:invalid "operand count") (tcalc:invalid "unexpected frame operand"))')
     with tempfile.TemporaryDirectory() as work:
         dead = Path(work)/"disconnect"
         dead.write_text('#!/bin/sh\nprintf "READY 1\\n"\nread input\nexit 0\n')
         dead.chmod(0o700)
         for lang in args.language or ("petta", "he", "prime"):
+            check(binary, sealed, lang, query([("s", "dk:tcalc")], "(tcalc:node $s Unregistered ())"),
+                  "(tcalc:node (Sealed tcalc-guest) Unregistered ())")
             check(binary, sealed, lang, Path("examples/tcalc_dedukti.metta"),
                   "(dedukti-identity (has-type-A true) (result-register true) (premises true))")
             check(binary, sealed, lang, Path("examples/tcalc_dedukti_conversion.metta"),
-                  "(dedukti-rewrite (staged-only true) (converted true) (preserved-input true) (ordered-premises true) (second-install refused))")
+                  "(dedukti-rewrite (staged-only true) (converted true) (preserved-input true) (ordered-premises true) (second-install invalid))")
             check(binary, sealed, lang, Path("examples/tcalc_hotg.metta"),
                   "(hotg-universe-identity (checks true) (specialized-from true) (axiom-support ()))")
             check(binary, pinned, lang, Path("examples/tcalc_hotg_universe.metta"),
                   "(hotg-universe (checked true) (cited-grant true) (specialized-law true))")
             check(binary, sealed, lang, query([("s", "mg:tcalc")], f'(tcalc:inspect $s NAMED ("{GRANT}"))'),
-                  '(tcalc:refused "NAMED")')
+                  '(tcalc:invalid "NAMED")')
             check(binary, dict(pinned, TCALC_MG_MANIFEST_SHA256="0"*64), lang,
                   "!(import! &self tcalc)\n!(mg:tcalc)",
-                  '(tcalc:refused "initial guest theory")' if args.transport == "native" else
-                  '(tcalc:unavailable "cannot open Megalodon/HOTG")')
+                  '(tcalc:invalid "initial guest theory")' if args.transport == "native" else
+                  '(tcalc:interrupted "cannot open Megalodon/HOTG")')
             check(binary, sealed, lang, Path("examples/tcalc_hotg_theory.metta"),
                   "(checked-source (same-occurrence true) (parent true) (axiom-support ()) "
                   "(published true) (same-proposition true))", imports=2)
-            foreign = '(tcalc:refused "Megalodon theorem unavailable in this theory")'
-            separate = '(tcalc:refused "expected a view of the receiving Megalodon theory")'
+            foreign = '(tcalc:invalid "the theorem belongs to another Megalodon theory")'
+            separate = '(tcalc:invalid "expected a view of the receiving Megalodon theory")'
             check(binary, sealed, lang, Path("tests/tcalc/guest_theory_authority.metta"),
                   f"(authority {foreign} {separate} {foreign})", imports=2)
             check(binary, sealed, lang, shared, shared_answer)
             check(binary, dict(sealed, TCALC_DK_BIN=str(dead), TCALC_GUEST_TRANSPORT="worker"), lang,
                   query([("s", "dk:tcalc"), ("a", "tcalc:node $s EMPTY ()")], "(dropped $a (tcalc:node $s KIND ()))"),
-                  '(dropped (tcalc:unavailable "guest worker disconnected") (tcalc:unavailable "guest worker disconnected"))')
+                  '(dropped (tcalc:interrupted "guest worker disconnected") (tcalc:interrupted "guest worker disconnected"))')
             print(f"{lang}: guest sessions, mixed views, scope, sealed handles, declarations, rewrites and authority passed")
 
 

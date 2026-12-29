@@ -27,27 +27,13 @@
        (if $flatten " flatten" "") (gslt:unit-suffix $unit)))
 (= (gslt:unit-suffix none) "")
 (= (gslt:unit-suffix (some $label)) (gslt:format " (unit ({}))" (repr $label)))
-(= (gslt:declaration-line (ScopedLaw $name $instances))
-   (gslt:format "(equation {}{})\n" (repr $name) (gslt:instances-text $instances)))
 
-(= (gslt:instances-text LNil) "")
-(= (gslt:instances-text (LCons (EquationInstance $type $views $from $to $goals $schema) $rest))
-   (gslt:instance-text (gslt:transform-type $type) "=" $from $to $goals $rest))
-(= (gslt:instance-text $sort $relation $from $to $goals $rest)
-   (gslt:format " (at {} {} {} {}{}){}"
-       $sort (gslt:transform-text $from) $relation (gslt:transform-text $to)
-       (gslt:premise-suffix $goals) (gslt:instances-text $rest)))
-
-(= (gslt:premise-suffix LNil) "")
-(= (gslt:premise-suffix (LCons $goal $rest))
-   (gslt:format " {}"
-       (gslt:transform-text (form (LCons (token "when") (LCons $goal $rest))))))
-
+(= (gslt:binder-domain (tarrow $domain $codomain)) $domain)
+(= (gslt:binder-domain (tpi $name $domain $codomain)) $domain)
 (= (gslt:congruence-body $parameter $argument)
    (case $parameter
      (((psimple $name $type) "")
-      ($binder (let (tarrow $domain $codomain) $argument
-                 (gslt:format " (body {})" (gslt:transform-type $domain)))))))
+      ($binder (gslt:format " (body {})" (gslt:transform-type (gslt:binder-domain $argument)))))))
 
 (= (gslt:inference-text LNil) "")
 (= (gslt:inference-text (LCons $form $rest))

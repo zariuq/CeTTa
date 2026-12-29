@@ -40,7 +40,7 @@ def check_apartness(binary, work, source, library):
     ]))
     compiled = run(binary, driver).splitlines()
     assert compiled[1] == '(compiled "Points" 3 0)', compiled
-    assert compiled[2].startswith('(gslt:refused "a judgment argument has the wrong sort" '), compiled
+    assert compiled[2].startswith('(gslt:invalid "a judgment argument has the wrong sort" '), compiled
     equation = work / "points-equation.tcalc"
     equation.write_text(output.read_text() + '\n(prove "Point" ("Left") = ("Right"))\n')
     proof = run(binary, "--lang", "tcalc", equation)
@@ -82,7 +82,7 @@ def main():
     ]))
     compiled = run(binary, driver).splitlines()
     assert compiled[1:-1] == [f'(compiled "{theory}" {count} 0)' for theory, count in theories.items()], compiled
-    assert compiled[-1].startswith('(gslt:refused "a judgment argument has the wrong sort" '), compiled
+    assert compiled[-1].startswith('(gslt:invalid "a judgment argument has the wrong sort" '), compiled
 
     programs = {theory: (work / f"{theory}.tcalc").read_text() for theory in theories}
     for theory, count in theories.items():

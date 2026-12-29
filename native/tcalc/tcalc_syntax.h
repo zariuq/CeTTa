@@ -121,6 +121,10 @@ bool tc_policy_option_name(const char *text, size_t length);
  * runs out (error->line is then 0). */
 TcProgram *tc_read_program(TcTerms *terms, const char *text, size_t length,
                            TcDeclarations *declarations, TcSyntaxError *error);
+/* Only a session command can project its terminal states by head.
+ * A put form still supplies the enclosed atom as ordinary data. */
+TcProgram *tc_read_session_state(TcTerms *terms, const char *text, size_t length,
+                                 TcDeclarations *declarations, TcSyntaxError *error, TcTerm *projection);
 /* Compare declarations in one term arena, using alpha-normalized locals
  * for each contextual rule while retaining each occurrence and its label. */
 TcProgram *tc_read_program_for_rule_comparison(TcTerms *terms, const char *text, size_t length,
@@ -201,6 +205,12 @@ TcJudgmentSession *tc_judgment_session_open(TcJudgments *judgments, TcProgram *p
  * known until the next one. Without this call nothing is dropped. */
 void tc_session_drops_terms(TcJudgmentSession *session, size_t least);
 void tc_judgment_session_close(TcJudgmentSession *session);
+/* Typed term and line tables for a Transform program. The separate
+ * signature can declare constructors, ports and proof layouts only. */
+TcJudgmentSession *tc_transform_tables(TcProgram *executor, const TcInterpretation *how,
+                                        const char *text, size_t length, TcSyntaxError *error);
+void tc_transform_tables_free(TcJudgmentSession *tables);
+int tc_transform_ask(TcJudgmentSession *tables, TcText table, TcText question, FILE *out, TcSyntaxError *error);
 bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, TcText entries, uint64_t *next,
                       TcSyntaxError *error);
 /* The entries of this table with these numbers, (N ...), stand for nothing from

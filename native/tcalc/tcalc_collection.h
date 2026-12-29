@@ -38,6 +38,9 @@ bool tc_collection_has_form(const TcTerms *terms, const ProgramView *program, Tc
 /* Only a mismatch of rigid constructors proves that two loose terms
  * cannot unify. Applications and value laws may change the head. */
 bool tc_rigid_clash(const TcTerms *terms, const ProgramView *program, TcTerm a, TcTerm b);
+/* The constructor or literal that survives every instantiation of
+ * this position. Zero leaves the entire subterm to the matcher. */
+TcTerm tc_rigid_head(const TcTerms *terms, const ProgramView *program, TcTerm term);
 /* Whether such a collection in this term has an unknown, or with `bound` a name
  * or a bound index: then an instance of the term can need another form. */
 TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,

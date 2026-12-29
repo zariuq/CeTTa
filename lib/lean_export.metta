@@ -300,7 +300,7 @@
 
 ; Each question has the whole allowance.
 (= (lean:allow $budget $phase)
-   (let* (($_phase (change-state! &lean:phase $phase)) ($_refused (lean:recycle (&lean:refused))))
+   (let* (($_phase (change-state! &lean:phase $phase)) ($_tried (lean:recycle (&lean:tried))))
      (change-state! &lean:left $budget)))
 
 (= (lean:prove $budget $phase $v $t)

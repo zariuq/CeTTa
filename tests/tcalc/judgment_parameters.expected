@@ -1,0 +1,6 @@
+(invalid "WrongChild" "a judgment argument has the wrong sort" ((apply "Truth" LNil) (tbase "Point")))
+(invalid "Negative" "what is asked after not has no value there" ("Negative" "y"))
+(invalid "Missing" "an inference calls an undeclared judgment" "unknown")
+(invalid "Duplicate" "an inference declares a name twice" "Bad")
+(invalid "DuplicateIndex" "a telescope has distinct names" ("x" (note:rule (note:line 96) (note:column 18) "Repeat[x:Point, x:Point] |- q();")))
+(invalid "Reverse" "unknown constructor in a scheme" ((lbl inference "Bad") "y"))

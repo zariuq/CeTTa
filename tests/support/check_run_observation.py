@@ -75,6 +75,21 @@ def main():
         assert baseline.stdout == result.stdout and untouched.read_bytes() == b"keep this data"
         assert observed.read_observation(events)["final"]["contract_exit"] == 0
 
+        # A requested exit keeps the preceding observations, including
+        # the failing assertion's output. Its own frontier is unfinished.
+        source.write_text('!(+ 1 1)\n!(test (+ 1 1) 3)\n!(+ 40 2)\n')
+        baseline = subprocess.run([binary, "--lang", "petta", str(source)], capture_output=True, timeout=30)
+        exiting = subprocess.run([binary, "--lang", "petta", "--run-observation",
+                                  str(events), str(source)], capture_output=True, timeout=30)
+        assert baseline.returncode == exiting.returncode == 1 and baseline.stdout == exiting.stdout
+        run = observed.read_observation(events)
+        assert run["final"]["process_exit"] == dict(query=2, code=1, output_ok=True, cleanup_ok=True)
+        assert run["final"]["queries_unsettled"] == 1
+        assert run["queries"][1]["answers"] == [[["integer", "2"]]]
+        failed = run["queries"][2]
+        assert not failed["answers"] and not failed["terminal"]["output_ok"]
+        assert failed["effects"] == [(0, "is 2, should 3. ❌ \n".encode())]
+
         # A valid empty frontier is different from an interrupted frontier.
         source.write_text('(= (loop) (loop))\n!(loop)\n!(+ 40 2)\n')
         pending = subprocess.run([binary, "--lang", "petta", "--fuel", "50", "--run-observation",
@@ -82,6 +97,7 @@ def main():
         assert pending.returncode != 0
         run = observed.read_observation(events)
         assert run["final"]["contract_exit"] != 0 and run["final"]["queries_unsettled"] > 0
+        assert "process_exit" not in run["final"]
         try:
             observed.project(run, [(1, 1)])
             raise AssertionError("an interrupted frontier qualified as empty")

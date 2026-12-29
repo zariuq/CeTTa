@@ -54,7 +54,7 @@ def check_methods(binary, work, fixtures, opening, imports, notation, vector):
     driver.write_text("\n".join(code) + "\n")
     _, accepted, *rejected = run(binary, driver).splitlines()
     assert accepted == "(accepted 0)" and len(rejected) == 5, (accepted, rejected)
-    assert all(r == '(gslt:refused "the sorts in this equation do not fit, or a name in it has none" "AllFoldBody")'
+    assert all(r == '(gslt:invalid "the sorts in this equation do not fit, or a name in it has none" "AllFoldBody")'
                for r in rejected), rejected
     verify(program.read_text())
 
@@ -83,7 +83,7 @@ def check_map_notation(binary, work, library, fixture, imports, application, del
     for (name, original), answer in zip(programs.items(), matches, strict=True):
         assert answer.startswith(f'(same "{name}" true true '), answer
         assert original.read_bytes() == (work / (name + "-stage.tcalc")).read_bytes(), name
-    assert changed.startswith('(gslt:refused "a notation name needs a formal"'), changed
+    assert changed.startswith('(gslt:invalid "a notation name needs a formal"'), changed
     print("Three indexed stages and both sides of their maps match standalone compilation.")
 
 
@@ -125,10 +125,10 @@ def main():
     observed = run(binary, driver).splitlines()
     assert observed[1:4] == ['(compiled "Search" 4 2)', '(compiled "VectorTree" 4 2)',
                               '(compiled "Notation" 1 0)'], observed
-    assert observed[4].startswith('(gslt:refused "a notation name needs a formal"'), observed
-    assert observed[5].startswith('(gslt:refused "notation cannot replace a declared head"'), observed
-    assert observed[6].startswith('(gslt:refused ') and '"WrongAllFoldBody"' in observed[6], observed
-    assert observed[7].startswith('(gslt:refused "a join of declarations that collide"'), observed
+    assert observed[4].startswith('(gslt:invalid "a notation name needs a formal"'), observed
+    assert observed[5].startswith('(gslt:invalid "notation cannot replace a declared head"'), observed
+    assert observed[6].startswith('(gslt:invalid ') and '"WrongAllFoldBody"' in observed[6], observed
+    assert observed[7].startswith('(gslt:invalid "a join of declarations that collide"'), observed
 
     check_map_notation(binary, work, library, fixture, imports, application, delay, programs)
     search, vector, syntax = (programs[name].read_text() for name in programs)

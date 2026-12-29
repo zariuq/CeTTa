@@ -10,10 +10,11 @@
 #                                     needs METTAPEDIA_LEAN_ROOT
 #
 # The table names a program, its module and theory, and the Strategy block by which the module computes its judgments.
-# Without a strategy the program holds the inferences as they are written, and derivations are given to it.
+# The adjacent signature describes the ports and term constructors used by the file reader.
 PROOF_CHECKER_DIR ?= runtime/checkers
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanComputation.module Kernel Answers
+PROOF_CHECKER_SESSION_lean := lib/lean_session.module
 PROOF_CHECKER_megalodon := langdef/megalodon/MegalodonComputation.module Kernel Answers
 PROOF_CHECKER_dedukti := langdef/dedukti/DeduktiComputation.module Kernel Answers
 # Pattern diagnostics and function eta are separate extensions. The
@@ -31,10 +32,13 @@ PROOF_CHECKER_COMPILER := tools/compile_module.metta lib/lib_ast.metta langdef/p
 
 # A module imports only modules of its own directory.
 define proof_checker_rule
-$(PROOF_CHECKER_DIR)/$(1).tcalc: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(1))))*.module) $(PROOF_CHECKER_COMPILER) $(BIN)
+$(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR)/$(1).tcalc.signature &: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(1))))*.module) $(PROOF_CHECKER_SESSION_$(1)) $(PROOF_CHECKER_COMPILER) $(BIN)
 	@mkdir -p $(PROOF_CHECKER_DIR)
-	$(abspath $(BIN)) --no-results --lang petta tools/compile_module.metta $$@.part $(PROOF_CHECKER_$(1))
-	@mv $$@.part $$@
+	$(abspath $(BIN)) --no-results --lang petta tools/compile_module.metta \
+		--signature $(PROOF_CHECKER_DIR)/$(1).tcalc.signature.part $(addprefix --session ,$(PROOF_CHECKER_SESSION_$(1))) \
+		$(PROOF_CHECKER_DIR)/$(1).tcalc.part $(PROOF_CHECKER_$(1))
+	@mv $(PROOF_CHECKER_DIR)/$(1).tcalc.signature.part $(PROOF_CHECKER_DIR)/$(1).tcalc.signature
+	@mv $(PROOF_CHECKER_DIR)/$(1).tcalc.part $(PROOF_CHECKER_DIR)/$(1).tcalc
 endef
 $(foreach name,$(PROOF_CHECKERS) $(DEDUKTI_PROFILES),$(eval $(call proof_checker_rule,$(name))))
 
@@ -66,11 +70,12 @@ proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS) $(DEDUKTI_PRO
 dedukti-profiles: $(PROOF_CHECKER_DIR)/dedukti.tcalc $(DEDUKTI_PROFILE_PROGRAMS) \
 	$(PROOF_CHECKER_DIR)/dedukti.reader $(PROOF_CHECKER_DIR)/dedukti.parser
 SUITE_CORRECTNESS_GATES += test-proof-checkers test-proof-checker-session test-proof-checker-reading test-proof-checker-texts
-test-proof-checkers: $(PROOF_CHECKER_PROGRAMS)
+test-proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PROGRAMS:%=%.signature)
 	@sh tests/proof_checkers/run.sh "$(abspath $(BIN))" $(PROOF_CHECKER_DIR) $(PROOF_CHECKERS)
+	@python3 -B tests/proof_checkers/check_typed_sessions.py "$(abspath $(BIN))" "$(PROOF_CHECKER_DIR)"
 
 # What the commands share that check files.
-test-proof-checker-session: $(PROOF_CHECKER_PARSERS)
+test-proof-checker-session: $(PROOF_CHECKER_PARSERS) $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean.tcalc.signature
 	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/proof_checkers/session.metta \
 		"$(abspath $(PROOF_CHECKER_DIR))") || { printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
 	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of what the proof checkers share"

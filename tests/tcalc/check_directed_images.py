@@ -88,8 +88,8 @@ def main():
     assert len(readings) == 10 and readings[6] == "(alpha-equal true)", readings
     readings = readings[:6] + readings[7:]
     assert len(readings) == 9 and all(line.startswith("(Transported ") for line in readings[:-2]), readings
-    assert readings[-2:] == ['(gslt:refused "the target cannot derive a path for the rewrite" "Advance")',
-                             '(gslt:refused "the target cannot derive one step for the rewrite" "Compute")'], readings[-2:]
+    assert readings[-2:] == ['(gslt:invalid "the target cannot derive a path for the rewrite" "Advance")',
+                             '(gslt:invalid "the target cannot derive one step for the rewrite" "Compute")'], readings[-2:]
     root_image, path_image, scoped, hidden, hetero, twice, later = [
         line.removeprefix("(Transported ")[:-1] for line in readings[:-2]
     ]

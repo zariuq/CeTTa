@@ -443,14 +443,26 @@ static void capture_labels(TcTerms *terms, TcDisplayBindings *slots, TcTerm patt
                        tc_spell_child(terms, spelling, i), kind == TC_BINDER_LAMBDA ? &inner : scope);
 }
 
+/* A term can be reused with different binder names at each occurrence.
+ * Compare the name's arena offset and every child spelling. Equal text
+ * alone cannot identify a binder parameter of a shared call. */
+static bool same_spelling_ports(const TcTerms *terms, TcSpelling shape, const TcSpelling *children, uint32_t n) {
+    return shape && n == terms->labels[shape] &&
+           (!n || !memcmp(children, terms->labels + shape + 2, n * sizeof *children));
+}
+
 TcSpelling tc_spell_like(TcTerms *terms, TcTerm target, TcSpelling spelling,
-                                   const TcSpelling *children, uint32_t n) {
-    if (spelling && n == terms->labels[spelling] &&
-        !memcmp(children, terms->labels + spelling + 2, n * sizeof *children)) {
+                         const TcSpelling *children, uint32_t n) {
+    if (same_spelling_ports(terms, spelling, children, n)) {
         tc_remember_spelling(terms, target, spelling);
         return spelling;
     }
-    return spell_ports(terms, target, spelling_name(terms, spelling), NULL, 0, children, n);
+    uint32_t name = spelling_name(terms, spelling);
+    TcSpelling known = tc_spelling(terms, target);
+    if (known && known != spelling && spelling_name(terms, known) == name &&
+        same_spelling_ports(terms, known, children, n))
+        return known;
+    return spell_ports(terms, target, name, NULL, 0, children, n);
 }
 
 static TcNormEntry spelling_norm_for(const TcTerms *terms, TcTerm head) {
@@ -749,8 +761,9 @@ static TcTerm eval_apply_pending(TcTerms *terms, TcTerm fn, const DisplayArgs *a
 
 static TcTerm eval_origin_term(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, uint32_t level) {
     if (level == TC_RULE_DEPTH || !origin.term) return 0;
-    if (!args && !origin.scope && !origin.locals && tc_fixed_form(terms, origin.term))
-        return origin.term;
+    /* A closed, application-free subterm uses no entry of either
+     * surrounding substitution. Keep it shared even below a binder. */
+    if (!args && tc_fixed_form(terms, origin.term)) return origin.term;
     if (origin.locals && tc_kind(terms, origin.term) == TC_LOCAL) {
         uint32_t slot = tc_index(terms, origin.term);
         if (slot >= origin.locals->size) return 0;
@@ -822,7 +835,15 @@ static TcTerm eval_origin_term(TcTerms *terms, NameOrigin origin, const DisplayA
 static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, TcTerm result,
                                  uint32_t level) {
     if (level == TC_RULE_DEPTH || !tc_has_binding(terms, result)) return 0;
-    if (!args && !origin.scope && origin.term == result) return origin.spelling;
+    /* A suspended application may still contain state unknowns while
+     * using no binder from this substitution. In that case the same
+     * term keeps this occurrence's presentation. With a loose index,
+     * opening a binder can return an alpha-equivalent term written
+     * with different names, so equality of term numbers alone fails. */
+    if (!args && origin.term == result &&
+        (!origin.scope || tc_fixed_form(terms, result) ||
+         (!origin.locals && tc_indices_within(terms, result, 0))))
+        return origin.spelling;
     if (origin.locals && tc_kind(terms, origin.term) == TC_LOCAL) {
         uint32_t slot = tc_index(terms, origin.term);
         if (slot >= origin.locals->size) return 0;

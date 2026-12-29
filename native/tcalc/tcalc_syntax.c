@@ -2355,6 +2355,8 @@ static bool read_digits(Reader *r, TcTerms *terms, const Form *form, bool *made)
 
 #include "tcalc_judgments.inc"
 #include "tcalc_sessions.inc"
+#include "tcalc_typed.inc"
+#include "tcalc_certificates.inc"
 
 bool tc_policy_option_name(const char *text, size_t length) {
     static const char *const names[] = {
@@ -2415,7 +2417,8 @@ static bool initial_atom(Reader *r, TcTerms *t, TcProgram *p, Scope *atoms, cons
 }
 
 static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
-                               TcDeclarations *d, TcSyntaxError *error, bool compare_rules) {
+                               TcDeclarations *d, TcSyntaxError *error, bool compare_rules, bool metadata,
+                               TcTerm *projection) {
     memset(d, 0, sizeof *d);
     memset(error, 0, sizeof *error);
     tc_memory_reserve();
@@ -2429,6 +2432,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         uint32_t f;
         size_t first = tops;
         ok = read_form(&r, &f, true) && tc_push_u32(tc_memory_bytes, &top, &tops, &top_cap, f);
+        if (ok && metadata) ok = typed_declaration(&r, form_at(&r, f));
         if (ok && form_head(&r, form_at(&r, f), "tcalc")) {
             skip_space(&r);
             if (first || peek(&r) != -1) {
@@ -2457,7 +2461,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         bool proof_query = (form_head(&r, form, "derive") || form_head(&r, form, "query") ||
                             form_head(&r, form, "form-judgment")) && form->count > 1 &&
                            form_head(&r, item_of(&r, form, 1), "prove");
-        if (!d->judgments && (proof_query || (sectioned && command_form(&r, form)) || form_head(&r, form, "read-judgment") ||
+        if (!d->judgments && (metadata || proof_query || (sectioned && command_form(&r, form)) || form_head(&r, form, "read-judgment") ||
                               form_head(&r, form, "mode") || form_head(&r, form, "infer") ||
                               form_head(&r, form, "admit") || form_head(&r, form, "read-sequent") ||
                               form_head(&r, form, "host-rel") || form_head(&r, form, "lemma") ||
@@ -2470,7 +2474,8 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             }
         }
         if (ok && form_head(&r, form, "binary-digits")) ok = read_digits(&r, t, form, &digits_declared);
-        if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
+        if (ok && form_head(&r, form, metadata ? "ports" : "mode"))
+            ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
     }
     /* A judgment can precede its collection declaration. Its operands
@@ -2502,6 +2507,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     for (size_t k = 0; ok && d->judgments && k < tops; ++k) {
         const Form *form = form_at(&r, top[k]);
         if (form_head(&r, form, "family")) ok = judgment_family_decl(&r, d->judgments, form);
+        else if (metadata && form_head(&r, form, "clause")) ok = typed_proof_port(&r, d->judgments, form);
         else if (form_head(&r, form, "lemma") || form_head(&r, form, "parameter"))
             ok = judgment_read_lemma(&r, t, d->judgments, form, form_head(&r, form, "parameter"));
     }
@@ -2570,6 +2576,9 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         else if (head && (is_word(&r, head, "native-binder") || is_word(&r, head, "collection") ||
                           is_word(&r, head, "normal-cancel") || is_word(&r, head, "normal-carrier") ||
                           is_word(&r, head, "binary-digits"))) continue;
+        else if (metadata && head && is_word(&r, head, "confirmation"))
+            ok = once(&r, f, &d->judgments->confirmation);
+        else if (metadata && head && (is_word(&r, head, "ports") || is_word(&r, head, "clause"))) continue;
         else if (d->judgments && head &&
                  (is_word(&r, head, "mode") || is_word(&r, head, "compute") || is_word(&r, head, "family") ||
                   is_word(&r, head, "host-rel") || is_word(&r, head, "signature") ||
@@ -2600,6 +2609,16 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             const Form *w = word_arg(&r, f, "backend", &d->has_backend);
             ok = w && (tc_backend_from_name(w->text, w->length, &d->backend) ||
                        fail(&r, w->line, w->column, "a backend is c or x86-flat"));
+        } else if (projection && !sectioned && tops == 1 && f->count == 3 && head && is_word(&r, head, "observe")) {
+            const Form *name = item_of(&r, f, 1), *inputs = item_of(&r, f, 2);
+            ok = (name->kind == F_SYMBOL && inputs->kind == F_LIST) ||
+                 fail(&r, f->line, f->column, "expected (observe HEAD (ATOM ...))");
+            if (ok) {
+                *projection = tc_symbol(t, word_text(&r, name), name->length);
+                ok = *projection || no_memory(&r);
+            }
+            for (uint32_t j = 0; ok && j < inputs->count; ++j)
+                ok = initial_atom(&r, t, p, &atoms, item_of(&r, inputs, j));
         } else if (head && is_word(&r, head, "observe")) {
             const Form *w = word_arg(&r, f, "observe", &d->has_observe);
             ok = w && (tc_observe_from_name(w->text, w->length, &d->observe) ||
@@ -2757,10 +2776,57 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
 
 TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
                            TcDeclarations *d, TcSyntaxError *error) {
-    return read_program(t, text, length, d, error, false);
+    return read_program(t, text, length, d, error, false, false, NULL);
+}
+
+TcProgram *tc_read_session_state(TcTerms *t, const char *text, size_t length,
+                                 TcDeclarations *d, TcSyntaxError *error, TcTerm *projection) {
+    *projection = 0;
+    return read_program(t, text, length, d, error, false, false, projection);
 }
 
 TcProgram *tc_read_program_for_rule_comparison(TcTerms *t, const char *text, size_t length,
                                                TcDeclarations *d, TcSyntaxError *error) {
-    return read_program(t, text, length, d, error, true);
+    return read_program(t, text, length, d, error, true, false, NULL);
+}
+
+TcJudgmentSession *tc_transform_tables(TcProgram *executor, const TcInterpretation *how,
+                                        const char *text, size_t length, TcSyntaxError *error) {
+    TcDeclarations d;
+    TcProgram *catalog = read_program(tc_program_terms(executor), text, length, &d, error, false, true, NULL);
+    if (!catalog) return NULL;
+    TcJudgmentSession *tables = NULL;
+    int status = 0;
+    if (d.judgments && d.judgments->nmodes && d.judgments->check_formation) {
+        tables = calloc(1, sizeof *tables);
+        if (tables) {
+            tables->program = d.judgments;
+            tables->declared = d.judgments->contexts;
+            tables->store = catalog;
+            tables->executor = executor;
+            tables->how = *how;
+            tables->display.initial = catalog;
+            tables->checks = true;
+            tables->proofs = d.judgments->proofs;
+            session_look(tables);
+            tables = session_attach(tables, &status);
+        }
+    } else {
+        error->line = error->column = 1;
+        snprintf(error->message, sizeof error->message, "a typed session needs judgment ports");
+    }
+    if (!tables) {
+        tc_program_free(catalog);
+        tc_judgments_free(d.judgments);
+    }
+    return tables;
+}
+
+void tc_transform_tables_free(TcJudgmentSession *tables) {
+    if (!tables) return;
+    TcProgram *catalog = tables->store;
+    TcJudgments *ports = tables->program;
+    tc_judgment_session_close(tables);
+    tc_judgments_free(ports);
+    tc_program_free(catalog);
 }

@@ -4,9 +4,9 @@
 import argparse
 import json
 from pathlib import Path
-import re
 
 from check_contextual_gslt import run
+from transform_program import trees
 
 
 def main():
@@ -36,7 +36,7 @@ def main():
      (gslt:transport-transform-proof $direct $source "")))
 !(gslt:compile-transform-route (route-test) "" "Independent" LNil)
 !(case (gslt:compile-transform-route (route-test) "" "Shared" LNil)
-   (((CompiledRoute $map $before $after) (same-stage (== $before $after)))
+   (((CompiledRoute $map $before $after) (same-stage (== (gslt:action-code $before) (gslt:action-code $after))))
     ($other $other)))
 !(gslt:compile-transform-route (route-test) "" "Colliding" LNil)
 (= (collection-case $key (CompiledRoute $map $before $after) $left $right)
@@ -47,7 +47,9 @@ def main():
          (((Transported $claim)
            (case (gslt:run-stage-goal $after (read-proof $claim) "")
              ((((proof-reading $expanded) (proof checked (work $checked)))
-               (collection-witness $key $witness (Transported $expanded)))
+               (let (prove $s $x $op $y $new) $expanded
+                 (collection-witness $key (prove "Term" $left ~> $right $witness) (Transported $expanded)
+                   (gslt:run-stage-goal $after (check-proof (prove $s $x $op $y $witness)) ""))))
               ($bad (no-target-witness $key $bad)))))
           ($bad (no-target-witness $key $bad)))))
       ($other (no-source-witness $key $other)))))
@@ -74,64 +76,105 @@ def main():
   ("CheckTape" ("Tape" ("Tag" ("A")) ("Tag" ("B")) ("Tag" ("A")))) ("Ok"))
 !(collection-case quantified-empty (first-route) ("Check" ("SetData")) ("Ok"))
 !(let* (((CompiledRoute $map $before $after) (first-route))
-         ($source (format-args "{{}}(collection-members \\"PickMember\\" (sorts (HashSet \\"Term\\") \\"Term\\"))\\n" ($before)))
-         ($target (format-args "{{}}(collection-members \\"PickMember\\" (sorts (HashSet \\"Expr\\") \\"Expr\\"))\\n" ($after)))
+         ((Ok $source) (gslt:with-providers $before
+                           (LCons (collection-members "PickMember" (sorts (HashSet "Term") "Term")) LNil)))
+         ((Ok $target) (gslt:with-providers $after
+                           (LCons (collection-members "PickMember" (sorts (HashSet "Expr") "Expr")) LNil)))
          ($left ("Choose" ("SetData" ("B") ("A"))))
          (($witness (proof proved (work $w))) (gslt:run-stage-goal $source (prove "Term" $left ~> ("B")) ""))
-         ($read (gslt:run-stage-goal $source (read-proof "Term" $left ~> ("B") $witness) ""))
-         ((($tag $from $to $expanded) $status) $read))
+         ($read (gslt:run-stage-goal $source (read-proof (prove "Term" $left ~> ("B") $witness)) ""))
+         (((proof-reading $expanded) $status) $read))
    (member-results $witness $read
      (gslt:transport-transform-proof (CompiledRoute $map $source $target)
        (prove "Term" $left ~> ("B") $witness) "")
-     (gslt:run-stage-goal $source (read-proof "Term" $left ~> ("A") $witness) "")
-     (gslt:run-stage-goal $source (prove "Term" $left ~> ("B") $expanded) "")))
+     (gslt:run-stage-goal $source (read-proof (prove "Term" $left ~> ("A") $witness)) "")
+     (gslt:run-stage-goal $source (check-proof (prove "Term" $left ~> ("B") $expanded)) "")))
 ''')
     output = run(binary, driver).splitlines()
-    [line] = [line for line in output if line.startswith("(stage-results ")]
-    assert '"Local" (at 2 0)' in line and '"Local" (at 0 0)' in line, line
-    assert '(prove "Expr" ("Frame" (lam ("Request" ^0)) ((Free "Token") "mark ?37") ((Free "Token") "Term"))' in line, line
-    assert '(scope (sorts "Expr" "Expr") (lam (lam (step "Expr" ("Start" ^0) ("Finish" ^0)' in line, line
-    assert line.count('(Transported (prove "Core"') == 2, line
-    assert line.count('"Local" (at 1 0)') == 2, line
-    first, second = line.split(' (Transported (prove "Core"', 1)[1].split(' (Transported (prove "Core"', 1)
-    assert first + ")" == second, line
-    assert any(line.startswith('(gslt:refused "the target theory lost a source declaration\'s origin" ') for line in output), output
-    assert "(same-stage true)" in output, output
-    assert any(line.startswith('(gslt:refused "a join of declarations that collide" ') for line in output), output
-    for kind in ("bag", "set", "opened"):
-        [evidence] = [line for line in output if line.startswith(f"(collection-witness {kind} ")]
-        assert '(Transported (prove "Expr"' in evidence, evidence
-        if kind == "bag":
-            [chosen] = re.findall(r'\(at \(cut ([01]) 2\)\)', evidence)
-            assert f'(at (cut 0 {2 + int(chosen)}))' in evidence, evidence
-        if kind == "set":
-            assert '(at (cut (keep 0) 1))' in evidence and '(at (cut 0 (keep 2)))' in evidence, evidence
-        if kind == "opened":
-            assert '(at 2 0 2 0 (cut 0 1))' in evidence and '(at 0 0 0 0 (cut 0 2))' in evidence, evidence
-    for kind in ("quantified", "quantified-under", "quantified-nested", "quantified-returned",
-                 "quantified-vector", "quantified-empty"):
-        [evidence] = [line for line in output if line.startswith(f"(collection-witness {kind} ")]
-        source, target = evidence.split(' (Transported (prove "Expr"', 1)
-        source_order = re.findall(r'\(step "Term" \("Tag" (\(["AB]+\)|\^0)\)', source)
-        target_order = re.findall(r'\(step "Expr" \("Tag" (\(["BZ]+\)|\^0)\)', target)
-        if kind == "quantified-vector":
-            assert source_order == ['("A")', '("B")', '("A")'], evidence
-            assert target_order == ['("Z")', '("B")', '("Z")'], evidence
-        elif kind == "quantified-empty":
-            assert "(each-proof)" in source and "(each-at " in target, evidence
+    cases = trees("\n".join(output))
+    assert len(cases) == 15 and cases[0] == "true", cases
+    _, stage, lost, shared, colliding, *collections, member = cases
+    tag, initial, middle, through, direct = stage
+    assert tag == "stage-results" and through == direct and direct[0] == "Transported", stage
+    final = direct[1]
+    header, marker = [[["Free", '"Token"'], name] for name in ('"Term"', '"mark ?37"')]
+
+    def word(claim):
+        assert len(claim) == 6 and claim[0] == "prove" and claim[3] == "~>", claim
+        tag, rows = claim[-1]
+        assert tag == "recorded" and rows[0] == "steps" and len(rows) > 1, claim
+        return [(int(i), json.loads(name)) for i, name in rows[1:]]
+
+    def labels(claim):
+        return [name for _, name in word(claim)]
+
+    for position, head in [(2, '"Request"'), (4, '"Reply"')]:
+        body = ["lam", [head, "^0"]]
+        assert initial[1] == '"Term"' and initial[position] == ['"Box"', header, marker, body], initial
+        assert middle[1] == '"Expr"' and middle[position] == ['"Frame"', body, marker, header], middle
+        assert final[1] == '"Core"' and final[position] == ['"Packet"', marker, body, header], final
+    for claim in (initial, middle, final):
+        assert labels(claim)[2:5] == ["Body", "Local", "Base"], claim
+    assert lost[:2] == ["gslt:invalid", json.dumps("the target theory lost a source declaration's origin")], lost
+    assert shared == ["same-stage", "true"], shared
+    assert colliding[:2] == ["gslt:invalid", '"a join of declarations that collide"'], colliding
+
+    def rejected(check):
+        [row] = check
+        assert row[:2] == ["proof", "invalid-witness"], check
+
+    cuts = {"bag": ("BagPart", "JoinBag"), "set": ("SetPart", "JoinSet"), "opened": ("BagPart", "JoinTagged")}
+    visits = {"quantified": 2, "quantified-under": 3, "quantified-nested": 4,
+              "quantified-returned": 2, "quantified-vector": 3, "quantified-empty": 0}
+    assert sorted(row[1] for row in collections) == sorted([*cuts, *visits]), collections
+    for tag, key, source, (result, target), old in collections:
+        assert tag == "collection-witness" and result == "Transported", (tag, result)
+        assert source[1] == '"Term"' and target[1] == '"Expr"', key
+        path = labels(target)
+        assert labels(source) == path, key
+        if key in cuts:
+            site, action = cuts[key]
+            i = path.index(site)
+            assert path[i+1] == action, path
+            assert word(source)[i] != word(target)[i], key
+            rejected(old)
+            if key == "opened":
+                assert path[2:i] == ["Body", "Body"], path
+                opened = target[2][1][1][1][1]
+                assert opened == ['"PoolBag"', ['"Z"'], ['"Tag"', "^1"], ['"Tag"', "^0"]], opened
+                assert target[4][1][1][1][1] == ['"PoolBag"', ['"Combined"'], ['"Tag"', "^0"]]
+            else:
+                copies = 2 if key == "bag" else 1
+                assert target[2][1:] == [['"Z"']] * copies + [['"B"'], ['"C"']], target
+                assert target[4][1:] == [['"Z"'], ['"C"'], ['"Combined"']], target
+            continue
+        assert path.count("Visit") == path.count("reading.each.witness") == visits[key], path
+        assert path.count("reading.each.empty") == (3 if key == "quantified-nested" else 1), path
+        data = target[2][1]
+        if key == "quantified-vector":
+            assert data == ['"Tape"', ['"Tag"', ['"Z"']], ['"Tag"', ['"B"']], ['"Tag"', ['"Z"']]], data
+            assert path.count("reading.each.vector") == 3, path
+            continue
+        if key == "quantified-returned":
+            assert "Release" in path and data[0] == '"Harvest"', target
+            data = data[1]
+        if key == "quantified-under":
+            assert data[0] == "lam" and data[1][2] == ['"Tag"', "^0"], data
+            data = data[1]
+        assert data[0] == '"SetData"', data
+        if visits[key]:
+            assert data[1] == ['"Tag"', ['"B"']] and data[-1] == ['"Tag"', ['"Z"']], data
         else:
-            assert source_order.index('("A")') < source_order.index('("B")'), evidence
-            assert target_order.index('("B")') < target_order.index('("Z")'), evidence
-            if kind == "quantified-under":
-                assert '^0' in source_order and '^0' in target_order, evidence
-            if kind == "quantified-nested":
-                assert len(source_order) == len(target_order) == 4, evidence
-            if kind == "quantified-returned":
-                assert '"Release" (at' in source and '"Release" (at' in target, evidence
-    [membership] = [line for line in output if line.startswith("(member-results ")]
-    assert '(member-proof 1)' in membership and '(member-at ((HashSet "Term") ("A") ("B")) 1)' in membership, membership
-    assert '(Transported (prove "Expr"' in membership and '(member-proof 0)' in membership, membership
-    assert membership.count('(proof invalid-witness ') == 2, membership
+            assert len(data) == 1, data
+
+    tag, witness, ((read, source), ok), (moved, target), forged, nested = member
+    assert tag == "member-results" and read == "proof-reading" and source[-1] == witness, member
+    assert ok[:2] == ["proof", "checked"] and moved == "Transported", member
+    assert source[4] == target[4] == ['"B"'] and target[1] == '"Expr"', member
+    assert (1, "stage.provider.0.member") in word(source), source
+    assert (0, "stage.provider.0.member") in word(target), target
+    rejected(forged)
+    rejected(nested)
     print("Authored changes transport scoped witnesses, collection cuts, and ordered premise citations.")
 
 

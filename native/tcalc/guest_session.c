@@ -123,8 +123,8 @@ static Atom *message(Arena *a, const char *tag, const char *reason) {
     Atom *fields[] = {atom_symbol(a,tag),atom_string(a,reason)};
     return atom_expr(a,fields,2);
 }
-static Atom *refused(Arena *a, const char *reason) { return message(a,"tcalc:refused",reason); }
-static Atom *unavailable(Arena *a) { return message(a,"tcalc:unavailable","guest worker disconnected"); }
+static Atom *invalid_call(Arena *a, const char *reason) { return message(a,"tcalc:invalid",reason); }
+static Atom *interrupted(Arena *a) { return message(a,"tcalc:interrupted","guest worker disconnected"); }
 static Atom *resource(Arena *a) { return message(a,"tcalc:incomplete","allocation or guest resource limit"); }
 
 static void session_drop(Session *s) {
@@ -204,14 +204,14 @@ Atom *tcalc_guest_attach_mg(Arena *a, struct MgTheory *theory) {
     if (status == TCG_OK) return opened(a, s);
     session_drop(s);
     if (status == TCG_INCOMPLETE) return resource(a);
-    if (status == TCG_REFUSED) return refused(a, "Megalodon theory");
-    return message(a, "tcalc:unavailable", "Megalodon theory unavailable");
+    if (status == TCG_REFUSED) return invalid_call(a, "Megalodon theory");
+    return message(a, "tcalc:interrupted", "Megalodon provider did not open the theory");
 }
 
 Atom *tcalc_guest_cite_mg(Arena *a, Atom *origin, struct MgThm *theorem) {
     Value *v = get(origin);
     if (!v || !control(v->slot.kind) || v->session->provider != mg_live_guest_provider())
-        return refused(a, "expected a view of the receiving Megalodon theory");
+        return invalid_call(a, "expected a view of the receiving Megalodon theory");
     Session *s = v->session;
     pthread_mutex_lock(&s->lock);
     Atom *out = NULL;
@@ -223,8 +223,8 @@ Atom *tcalc_guest_cite_mg(Arena *a, Atom *origin, struct MgThm *theorem) {
     pthread_mutex_unlock(&s->lock);
     if (status == TCG_OK) return out;
     if (status == TCG_INCOMPLETE) return resource(a);
-    if (status == TCG_REFUSED) return refused(a, "Megalodon theorem unavailable in this theory");
-    return message(a, "tcalc:unavailable", "Megalodon session unavailable");
+    if (status == TCG_REFUSED) return invalid_call(a, "the theorem belongs to another Megalodon theory");
+    return message(a, "tcalc:interrupted", "Megalodon session closed");
 }
 
 TcGuestStatus tcalc_guest_export_mg(Atom *proof, struct MgThm **theorem) {
@@ -243,7 +243,7 @@ static Atom *open_session(Arena *a, Guest guest) {
     const char *transport = getenv("TCALC_GUEST_TRANSPORT");
     bool legacy = transport && !strcmp(transport,"worker");
     if (transport && *transport && !legacy && strcmp(transport,"native"))
-        return refused(a,"unknown guest transport");
+        return invalid_call(a,"unknown guest transport");
     Session *s = new_session(guest);
     if (!s) return resource(a);
     TcGuestStatus status = TCG_UNAVAILABLE;
@@ -270,8 +270,8 @@ static Atom *open_session(Arena *a, Guest guest) {
     if (status != TCG_OK) {
         session_drop(s);
         if (status == TCG_INCOMPLETE) return resource(a);
-        if (status == TCG_REFUSED) return refused(a,"initial guest theory");
-        return message(a,"tcalc:unavailable",guest == HOTG ? "cannot open Megalodon/HOTG" : "cannot open Dedukti");
+        if (status == TCG_REFUSED) return invalid_call(a,"initial guest theory");
+        return message(a,"tcalc:interrupted",guest == HOTG ? "cannot open Megalodon/HOTG" : "cannot open Dedukti");
     }
     return opened(a, s);
 }
@@ -342,11 +342,11 @@ static char *token(char **cursor) {
 static Atom *bad_reply(Arena *a, Session *s) {
     if (!s->provider) {
         proof_worker_close(&s->worker,true);
-        return unavailable(a);
+        return interrupted(a);
     }
     if (s->owner) s->provider->close(s->owner);
     s->owner = NULL;
-    return message(a,"tcalc:unavailable","guest session closed");
+    return message(a,"tcalc:interrupted","guest session closed");
 }
 
 static bool decode_name(char *text, TcGuestValue *v) {
@@ -561,11 +561,11 @@ static Atom *worker_call(Arena *a, Session *s, const Operation *op,
     bool received = written && proof_worker_exchange(&s->worker,text,bytes);
     free(text);
     if (!written) return resource(a);
-    if (!received) return unavailable(a);
+    if (!received) return interrupted(a);
     char *cursor=s->worker.line;
     char *status=token(&cursor);
     if (!status) return bad_reply(a,s);
-    if (!strcmp(status,"REFUSED")) return refused(a,op->name);
+    if (!strcmp(status,"REFUSED")) return invalid_call(a,op->name);
     if (!strcmp(status,"LIMIT")) return resource(a);
     if (strcmp(status,"OK")) return bad_reply(a,s);
     size_t count=cursor ? 1 : 0;
@@ -608,12 +608,12 @@ static bool prepare_inputs(Session *s, const Operation *op, Atom **atoms, const 
 /* All three views cross this boundary at a completed guest operation. */
 static Atom *exchange(Arena *a, Session *s, const Operation *op, Atom **atoms,
                       const Slot *slots, size_t n) {
-    if (!arity(op,n)) return refused(a,"operand count");
+    if (!arity(op,n)) return invalid_call(a,"operand count");
     TcGuestValue local[4];
     TcGuestValue *inputs = n <= sizeof local/sizeof *local ? local : calloc(n,sizeof *inputs);
     if (!inputs) return resource(a);
     Atom *out = NULL;
-    if (!prepare_inputs(s,op,atoms,slots,inputs,n)) out=refused(a,"operand sort or session");
+    if (!prepare_inputs(s,op,atoms,slots,inputs,n)) out=invalid_call(a,"operand sort or session");
     Atom *reserved = NULL;
     if (!out && (handle_kind(op->output) || op->output == RULE_LIST)) {
         reserved=reserve_handles(a,s,op->output,n);
@@ -627,7 +627,7 @@ static Atom *exchange(Arena *a, Session *s, const Operation *op, Atom **atoms,
             if (status==TCG_OK && (fields.fields || !fields.count)) {
                 ReplyReader r={.fields=fields.fields,.remaining=fields.count};
                 out=decode_reply(a,s,op,&r,reserved);
-            } else if (status==TCG_REFUSED) out=refused(a,op->name);
+            } else if (status==TCG_REFUSED) out=invalid_call(a,op->name);
             else if (status==TCG_INCOMPLETE) out=resource(a);
             else out=bad_reply(a,s);
         }
@@ -639,9 +639,9 @@ static Atom *exchange(Arena *a, Session *s, const Operation *op, Atom **atoms,
 static Atom *indirect(Arena *a, Session *s, const Operation *op, const Slot *bank,
                       size_t size, const uint32_t *positions, size_t count) {
     Slot values[4];
-    if (count > sizeof values/sizeof *values || !arity(op,count)) return refused(a,"inference arity");
+    if (count > sizeof values/sizeof *values || !arity(op,count)) return invalid_call(a,"inference arity");
     for (size_t i=0; i<count; ++i) {
-        if (positions[i] >= size) return refused(a,"unbound input register");
+        if (positions[i] >= size) return invalid_call(a,"unbound input register");
         values[i] = bank[positions[i]];
     }
     return exchange(a,s,op,NULL,values,count);
@@ -658,18 +658,18 @@ static bool need_register(Value *v, uint32_t index) {
 
 static Atom *flat_operation(Arena *a, Value *v, const char *verb, Atom **args, uint32_t n) {
     uint32_t reg;
-    if (v->slot.kind != FLAT || n < 2 || !number(args[1],&reg)) return refused(a,"expected flat view and register");
+    if (v->slot.kind != FLAT || n < 2 || !number(args[1],&reg)) return invalid_call(a,"expected flat view and register");
     if (!strcmp(verb,"reg_get") && n == 2) {
-        if (reg >= v->register_count) return refused(a,"unbound register");
+        if (reg >= v->register_count) return invalid_call(a,"unbound register");
         Slot value = v->registers[reg];
         if (value.kind == NUMBER) return atom_int(a,value.id);
         Atom *out = box(a,v->session,value);
         return out ? out : resource(a);
     }
-    if (reg > v->register_count) return refused(a,"allocate registers consecutively");
+    if (reg > v->register_count) return invalid_call(a,"allocate registers consecutively");
     if (!strcmp(verb,"reg_set") && n == 3) {
         Slot value = argument(v->session,args[2]);
-        if (value.kind == NO_VALUE) return refused(a,"expected local handle or unsigned index");
+        if (value.kind == NO_VALUE) return invalid_call(a,"expected local handle or unsigned index");
         if (!need_register(v,reg)) return resource(a);
         v->registers[reg] = value;
         if (reg == v->register_count) ++v->register_count;
@@ -679,9 +679,10 @@ static Atom *flat_operation(Arena *a, Value *v, const char *verb, Atom **args, u
         const Operation *op = lookup(v->session->guest,TCG_INFER,word(args[2]));
         uint32_t positions[4];
         size_t count = args[3]->expr.len;
-        if (!op || count > sizeof positions/sizeof *positions || !arity(op,count)) return refused(a,"flat inference or arity");
+        if (!op) return word(args[2]) ? NULL : invalid_call(a,"expected an inference name");
+        if (count > sizeof positions/sizeof *positions || !arity(op,count)) return invalid_call(a,"flat inference or arity");
         for (size_t i=0; i<count; ++i)
-            if (!number(args[3]->expr.elems[i],&positions[i])) return refused(a,"expected register number");
+            if (!number(args[3]->expr.elems[i],&positions[i])) return invalid_call(a,"expected register number");
         if (!need_register(v,reg)) return resource(a);
         Atom *out = indirect(a,v->session,op,v->registers,v->register_count,positions,count);
         Value *completed = get(out);
@@ -691,7 +692,7 @@ static Atom *flat_operation(Arena *a, Value *v, const char *verb, Atom **args, u
         }
         return out;
     }
-    return refused(a,"invalid register operation");
+    return invalid_call(a,"invalid register operation");
 }
 
 /* A nested call reserves its position in the parent's ordered argument list.
@@ -723,9 +724,9 @@ static bool cite(Frame *f, Slot input) {
 }
 
 static Atom *return_frame(Arena *a, Value *v) {
-    if (!v->depth) return refused(a,"no pending frame");
+    if (!v->depth) return invalid_call(a,"no pending frame");
     Frame *f = &v->stack[v->depth-1];
-    if (!can_return(v)) return refused(a,"parent cannot accept this judgment");
+    if (!can_return(v)) return invalid_call(a,"parent cannot accept this judgment");
     Atom *out = exchange(a,v->session,f->operation,NULL,f->inputs,f->count);
     Value *completed = get(out);
     if (completed) {
@@ -736,33 +737,33 @@ static Atom *return_frame(Arena *a, Value *v) {
 }
 
 static Atom *frame_operation(Arena *a, Value *v, const char *verb, Atom **args, uint32_t n) {
-    if (v->slot.kind != FRAMES) return refused(a,"expected frame view");
+    if (v->slot.kind != FRAMES) return invalid_call(a,"expected frame view");
     if (!strcmp(verb,"begin") && n == 2) {
         const Operation *op = lookup(v->session->guest,TCG_INFER,word(args[1]));
-        if (!op) return refused(a,"unknown inference");
+        if (!op) return word(args[1]) ? NULL : invalid_call(a,"expected an inference name");
         if (v->depth && port(v->stack[v->depth-1].operation,v->stack[v->depth-1].count) != PROOF)
-            return refused(a,"parent expects another operand sort");
+            return invalid_call(a,"parent expects another operand sort");
         return push_frame(v,op) ? atom_bool(a,true) : resource(a);
     }
-    if (!v->depth) return refused(a,"no pending frame");
+    if (!v->depth) return invalid_call(a,"no pending frame");
     if (!strcmp(verb,"cite") && n == 2) {
-        if (!cite(&v->stack[v->depth-1],argument(v->session,args[1]))) return refused(a,"unexpected frame operand");
+        if (!cite(&v->stack[v->depth-1],argument(v->session,args[1]))) return invalid_call(a,"unexpected frame operand");
         return atom_bool(a,true);
     }
     if (!strcmp(verb,"return") && n == 1) return return_frame(a,v);
     if (!strcmp(verb,"cancel") && n == 1) { --v->depth; return atom_bool(a,true); }
-    return refused(a,"invalid frame operation");
+    return invalid_call(a,"invalid frame operation");
 }
 
 static Atom *invoke(Arena *a, Value *v, const Operation *op, Atom *args) {
     size_t n = args->expr.len;
-    if (!arity(op,n)) return refused(a,"operand count");
+    if (!arity(op,n)) return invalid_call(a,"operand count");
     if (op->action != TCG_INFER || v->slot.kind == ROOT || v->slot.kind == DAG)
         return exchange(a,v->session,op,args->expr.elems,NULL,n);
     if (v->slot.kind == FLAT) {
         Slot bank[4];
         uint32_t positions[4];
-        if (n > sizeof bank/sizeof *bank) return refused(a,"inference arity");
+        if (n > sizeof bank/sizeof *bank) return invalid_call(a,"inference arity");
         for (size_t i=0; i<n; ++i) {
             bank[i] = argument(v->session,args->expr.elems[i]);
             positions[i] = (uint32_t)i;
@@ -774,7 +775,7 @@ static Atom *invoke(Arena *a, Value *v, const Operation *op, Atom *args) {
     for (size_t i=0; i<n; ++i) {
         if (!cite(&v->stack[saved],argument(v->session,args->expr.elems[i]))) {
             v->depth = saved;
-            return refused(a,"unexpected frame operand");
+            return invalid_call(a,"unexpected frame operand");
         }
     }
     Atom *out = return_frame(a,v);
@@ -788,32 +789,32 @@ static Atom *call(Arena *a, Value *v, const char *verb, Atom **args, uint32_t n)
         return atom_bool(a,other && (v == other || (v->session == other->session &&
             !control(v->slot.kind) && v->slot.kind == other->slot.kind && v->slot.id == other->slot.id)));
     }
-    if (!control(v->slot.kind)) return refused(a,"expected a guest session or view");
-    if (v->session->provider && !v->session->owner) return message(a,"tcalc:unavailable","guest session closed");
-    if (!v->session->provider && !v->session->worker.input) return unavailable(a);
+    if (!control(v->slot.kind)) return invalid_call(a,"expected a guest session or view");
+    if (v->session->provider && !v->session->owner) return message(a,"tcalc:interrupted","guest session closed");
+    if (!v->session->provider && !v->session->worker.input) return interrupted(a);
     if (!strcmp(verb,"view") && n == 2) {
         const char *style = word(args[1]);
-        if (!style) return refused(a,"expected dag, flat or frames");
+        if (!style) return invalid_call(a,"expected dag, flat or frames");
         Kind kind;
         if (!strcmp(style,"dag")) kind=DAG;
         else if (!strcmp(style,"flat")) kind=FLAT;
         else if (!strcmp(style,"frames")) kind=FRAMES;
-        else return refused(a,"expected dag, flat or frames");
+        else return invalid_call(a,"expected dag, flat or frames");
         Atom *out = box(a,v->session,(Slot){kind,0});
         return out ? out : resource(a);
     }
     if (!strncmp(verb,"reg_",4)) return flat_operation(a,v,verb,args,n);
     if (!strcmp(verb,"begin") || !strcmp(verb,"cite") || !strcmp(verb,"return") || !strcmp(verb,"cancel"))
         return frame_operation(a,v,verb,args,n);
-    if (n != 3 || !args[2] || args[2]->kind != ATOM_EXPR) return refused(a,"expected operation and operands");
+    if (n != 3 || !args[2] || args[2]->kind != ATOM_EXPR) return invalid_call(a,"expected operation and operands");
     Action action;
     if (!strcmp(verb,"node")) action=TCG_BUILD;
     else if (!strcmp(verb,"infer")) action=TCG_INFER;
     else if (!strcmp(verb,"inspect")) action=TCG_INSPECT;
     else if (!strcmp(verb,"declare") && v->slot.kind == ROOT) action=TCG_DECLARE;
-    else return refused(a,"operation requires the owning session");
+    else return invalid_call(a,"operation requires the owning session");
     const Operation *op = lookup(v->session->guest,action,word(args[1]));
-    if (!op) return refused(a,"unknown operation for this guest");
+    if (!op) return word(args[1]) ? NULL : invalid_call(a,"expected an operation name");
     return invoke(a,v,op,args[2]);
 }
 
@@ -822,10 +823,10 @@ Atom *tcalc_guest_call(Arena *a, const char *verb, Atom **args, uint32_t n) {
         const char *name = word(args[0]);
         if (name && !strcmp(name,"hotg")) return open_session(a,HOTG);
         if (name && !strcmp(name,"dedukti")) return open_session(a,DEDUKTI);
-        return refused(a,"unknown Tcalc guest");
+        return name ? NULL : invalid_call(a,"expected a guest name");
     }
     Value *v = n ? get(args[0]) : NULL;
-    if (!v) return refused(a,"expected a sealed Tcalc guest handle");
+    if (!v) return invalid_call(a,"expected a sealed Tcalc guest handle");
     pthread_mutex_lock(&v->session->lock);
     Atom *out = call(a,v,verb,args,n);
     pthread_mutex_unlock(&v->session->lock);

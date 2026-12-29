@@ -1,7 +1,6 @@
 """A chain of parallel proofs before a rejected term, then an admissible route."""
 import argparse
 import json
-import subprocess
 from pathlib import Path
 from statistics import median
 
@@ -32,7 +31,7 @@ def language(n, separate):
 """ + terms + "\n }\n Rewrites {\n" + "\n".join(rules) + "\n }\n} }"
 
 
-def workload(n, mode, code, separate):
+def workload(n, mode, separate):
     # Same closed program, services, endpoints and independent conclusion replay.
     # An existential observer may stop at the first admitted route. A listing
     # retains every derivation, even ones sharing all their intermediate terms.
@@ -52,10 +51,9 @@ def workload(n, mode, code, separate):
         else:
             query = query.replace("DEPTH", str(n + 1))
     else:
-        query = """!(let* (($code IMAGE)
-        ($rows (theory:run-command $code (quote (derivations "T" ("Q0") ~>* ("Paper"))) 60000))
-        ($candidates (filter-atom $rows $r (== (car-atom $r) reached)))
-        ($result (foldl-atom $candidates None $prior (reached (prove $s $x $rel $y $w))
+        query = """!(let* (((Proposals $candidates complete $work)
+                 (ask (quote (Proof List "T" Q0 ~>* Paper 60000))))
+        ($result (foldl-atom $candidates None $prior $w
            (if (== $prior None)
              (case (read $w)
                (((Checked $id) (Found $w $id))
@@ -64,7 +62,7 @@ def workload(n, mode, code, separate):
              $prior)))
         ((Found $proof $key) $result))
    (Found (== COUNT (size-atom $candidates)) (== (read $proof) (Checked $key))))"""
-        query = query.replace("COUNT", str((n if separate else 2 ** n) + 1)).replace("IMAGE", json.dumps(code))
+        query = query.replace("COUNT", str((n if separate else 2 ** n) + 1))
     return common + query, "[()]\n" * 4 + "[(Found True True)]\n"
 
 
@@ -80,15 +78,9 @@ def main():
     binary = args.binary.resolve(strict=True)
     print("depth candidates mode instructions:u peak_KiB")
     for n in args.depths:
-        # Supply the enumeration client its raw image at no compile cost.
-        # Both measured processes still load one receiver from source.
-        compile_guest = f"""!(import! &self guest)
-!(let (Compiled $rules $n $text) (guest:compile {json.dumps(language(n, args.separate))} "Core") $text)"""
-        p = subprocess.run([binary, "--quiet", "--lang", "relay", "-e", compile_guest],
-                           text=True, capture_output=True, timeout=60, check=True)
-        code, = json.loads(p.stdout, strict=False)
+        # Both procedures use the selected guest's own recorded paths.
         for mode in ("list", "learn"):
-            src, expected = workload(n, mode, code, args.separate)
+            src, expected = workload(n, mode, args.separate)
             rows = [measure(binary, src, expected) for _ in range(args.runs)]
             print(n, (n if args.separate else 2 ** n) + 1, mode, *map(median, zip(*rows)), flush=True)
 

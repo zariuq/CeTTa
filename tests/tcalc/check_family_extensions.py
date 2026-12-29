@@ -135,7 +135,7 @@ def cases():
         '((HashBag "T") ("A") ("Z") ("Z")) ((HashSet "T") ("A") ("Z")) (ImageData HashBag)))')
     for src, dst in (("Empty", "Any"), ("Syn", "Open"), ("Regional", "Synonym"), ("Scoped", "Inhabited"),
                      ("ExtraStep", "EnabledStep"), ("ExtraLaw", "EnabledLaw"), ("OpenTarget", "NewTarget")):
-        yield f"{src}-global", f'(ext:cover "{src}" "{dst}")', "(gslt:refused "
+        yield f"{src}-global", f'(ext:cover "{src}" "{dst}")', "(gslt:invalid "
     for src, dst in (("Unary", "Unary"), ("Start", "Unary")):
         yield f"{src}-unary", f'(ext:cover "{src}" "{dst}")', "(Ok)"
     for theory, result in (("Syn", "yes"), ("Open", "no")):
@@ -170,7 +170,7 @@ def cases():
     yield "both-carriers", r'(ext:bag (operators ("A" "\"B\"()")))', "(Ok "
     # Par with one member is that member, so it cannot always be Zero.
     yield "lost-law", r'(ext:bag (operators ("A" "\"B\"()") ("Par" "\"Zero\"()")))', (
-        '(gslt:refused "an operation image loses a law of its collection" "Par")')
+        '(gslt:invalid "an operation image loses a law of its collection" "Par")')
 
 
 def check_splices(binary):

@@ -360,6 +360,33 @@
        (LCons ($o $items) (gslt:rewrite-notation $origin $notation $rest))))
 (= (gslt:respell (Notation $marked $sites $written $order) $origin $notation)
    (Notation $marked $sites (gslt:rewrite-notation $origin $notation $written) $order))
+
+; A positional replacement gives the source position of each target
+; field. Validate the entire permutation before indexing. Reuse the
+; named replacement so that all binder, type and algebra checks apply.
+(= (gslt:operand-numbers $i LNil) LNil)
+(= (gslt:operand-numbers $i (LCons $p $ps))
+   (LCons $i (gslt:operand-numbers (+ $i 1) $ps)))
+(= (gslt:field-named $name (psimple $_ $t)) (psimple $name $t))
+(= (gslt:field-named $name (pabs $binder $_ $t)) (pabs $binder $name $t))
+(= (gslt:field-named $name (pmulti $binders $_ $t)) (pmulti $binders $name $t))
+(= (gslt:fields-at $names LNil LNil) LNil)
+(= (gslt:fields-at $names (LCons $i $is) (LCons $p $ps))
+   (LCons (gslt:field-named (gslt:at $names $i) $p) (gslt:fields-at $names $is $ps)))
+(= (gslt:apply-replacement (gvalue $i $e $o $b $d)
+       (replacementAt $old $sort $slots (grule $l $c $ps $a $r) $notation))
+   (case (gslt:find-term-item $old $i)
+     (((some (item $_ $_1 (dterm (grule $_2 $result $source $_3 $_4))))
+       (if (not (== $sort $result))
+           (gslt:bad "a replacement names the wrong source sort" ($old $sort $result))
+           (if (and (== (gslt:length $ps) (gslt:length $slots))
+                    (gslt:permutation (gslt:operand-numbers 0 $source) $slots))
+               (let $params (gslt:fields-at (gslt:param-names $source) $slots $ps)
+                 (gslt:apply-replacement (gvalue $i $e $o $b $d)
+                   (replacement $old (grule $l $c $params $a $r) $notation)))
+               (gslt:bad "a replacement needs a permutation of all source positions" ($old $slots)))))
+      (none (gslt:bad "a replacement of a constructor the theory does not declare" $old)))))
+
 (= (gslt:apply-replacement (gvalue $i $e $o $b $d) (replacement $old $new $notation))
    (case (gslt:find-term-item $old $i)
      (((some (item $origin $lab (dterm $oldRule)))

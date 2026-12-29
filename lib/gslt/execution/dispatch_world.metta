@@ -1,10 +1,22 @@
 (= (tcalc:dispatch-world-load $path $theory $library)
-   (tcalc:dispatch-world-load $path $theory $library
+   (gslt:reply-or-hold (execution:dispatch-world-load $path $theory $library)
+     tcalc:dispatch-world-load ($path $theory $library)))
+(= (execution:dispatch-world-load $path $theory $library)
+   (execution:dispatch-world-load $path $theory $library
      (dispatch-interface
        (guard "Guard" "GuardOf" "Proceed" "Skip" "Suspend")
        (trial "Trial" "LiveTrial" "PrivateTrial" "Miss" "Hit"))))
 
 (= (tcalc:dispatch-world-load $path $theory $library
+     (dispatch-interface (guard $guard-sort $guard-op $yes $no $pending)
+                         (trial $trial-sort $live-op $private-op $miss $hit)))
+   (gslt:reply-or-hold (execution:dispatch-world-load $path $theory $library
+     (dispatch-interface (guard $guard-sort $guard-op $yes $no $pending)
+                         (trial $trial-sort $live-op $private-op $miss $hit)))
+     tcalc:dispatch-world-load ($path $theory $library
+     (dispatch-interface (guard $guard-sort $guard-op $yes $no $pending)
+                         (trial $trial-sort $live-op $private-op $miss $hit)))))
+(= (execution:dispatch-world-load $path $theory $library
      (dispatch-interface (guard $guard-sort $guard-op $yes $no $pending)
                          (trial $trial-sort $live-op $private-op $miss $hit)))
    (dispatch-world:install $path $theory $library
@@ -22,7 +34,7 @@
                (((tcalc:cek-generated $_lang $_control $_names $_count)
                  (DispatchWorldProgram $language (cek:rule-names $rules) $compiled $interface))
                 ($bad $bad)))))
-          ($bad (tcalc:dispatch-world-refused equations $bad)))))
+          ($bad (gslt:no-reading (equations $bad))))))
       ($bad $bad))))
 
 (= (tcalc:dispatch-world-capture $space)
@@ -32,7 +44,7 @@
          (if (tc-control:current $caps)
            (case $worlds
              ((($value) (DispatchWorldCapture $space $caps $value))
-              ($many (tcalc:dispatch-world-refused world $many))))
+              ($many (tcalc:dispatch-world-invalid world $many))))
            TCalc:Stale)))
       ($bad $bad))))
 
@@ -46,7 +58,7 @@
                $capture $mode $arm $saved $reply (DispatchGuestPlan $done $rules $count)
                (OccFrontier all (LCons $start LNil)) LNil))
             ($bad $bad)))
-         (tcalc:dispatch-world-refused service $term))))
+         (tcalc:dispatch-world-invalid service $term))))
 
 (= (dispatch-world:advance-guest $guest $frontiers $work)
    (case $guest
@@ -101,13 +113,13 @@
        (if (== $head $miss)
          (dispatch-world:prepare $capture (if (== $mode immediate) (write $next) keep)
            (dispatch-declined $arm))
-         (tcalc:dispatch-world-refused trial-reply (tcalc:answers $items exhausted))))
+         (tcalc:dispatch-world-fault trial-reply (tcalc:answers $items exhausted))))
       ((LCons (ap $head (cell $answer (cell $next nil))) LNil)
        (if (== $head $hit)
          (dispatch-world:prepare $capture (if (== $mode preview) keep (write $next))
            (dispatched $arm $answer))
-         (tcalc:dispatch-world-refused trial-reply (tcalc:answers $items exhausted))))
-      ($other (tcalc:dispatch-world-refused trial-replies $items)))))
+         (tcalc:dispatch-world-fault trial-reply (tcalc:answers $items exhausted))))
+      ($other (tcalc:dispatch-world-fault trial-replies $items)))))
 
 (= (dispatch-world:guard $program (dispatch-interface (guard $sort $op $yes $no $pending) $trial)
                         $capture $mode $arm $saved $frontiers $work)
@@ -125,8 +137,8 @@
            (dispatch-world:prepare $capture keep (dispatch-declined $arm))
            (if (== $head $pending)
              (dispatch-world:prepare $capture keep (dispatch-suspended $arm))
-             (tcalc:dispatch-world-refused guard-reply $head)))))
-      ($other (tcalc:dispatch-world-refused guard-replies $items)))))
+             (tcalc:dispatch-world-fault guard-reply $head)))))
+      ($other (tcalc:dispatch-world-fault guard-replies $items)))))
 
 (= (tcalc:dispatch-world-arm $program $capture $mode $arm $budget)
    (let $result (dispatch-world:arm $program $capture $mode $arm $budget no-epoch)
@@ -148,7 +160,7 @@
               ($bad $bad)))
            TCalc:Stale))
         ($bad $bad)))
-     (tcalc:dispatch-world-refused mode $mode)))
+     (tcalc:dispatch-world-invalid mode $mode)))
 
 (= (dispatch-world:resume-publication (DispatchWorldWork $space $next $work) $budget)
    (let $result (tcalc:resume-work $work $budget)

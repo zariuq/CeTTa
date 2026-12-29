@@ -107,9 +107,9 @@ def main():
     assert '"Begin"' in renaming and renaming.count("(stage-at 1 ") == 2, renaming
     assert all(f'(head "{x}" ' in eq for x in ("Start", "Ready", "Seed")), eq
     assert no == merged == opaque == both == "none", (no, merged, opaque, both)
-    assert open_list.startswith('(gslt:refused "a separation needs a finite list'), open_list
+    assert open_list.startswith('(gslt:invalid "a separation needs a finite list'), open_list
     assert short.startswith("(TransportPending "), short
-    assert mismatch.startswith('(gslt:refused "the compiled map has different'), mismatch
+    assert mismatch.startswith('(gslt:invalid "the compiled map has different'), mismatch
 
     # Delete one required image on each side. The receipt alone does not say
     # what the stages or generators are. The receiver supplies them again.
@@ -136,7 +136,7 @@ def main():
 !(gslt:check-transform-diagram-separation (arrows) (begin) (ready) (separation (from) (to)) LNil 1000)
 ''')
     assert len(checks) == 11 and checks[:5] == ["(paths absent)"] * 5, checks
-    assert all(line.startswith('(gslt:refused "the proposed regions') for line in checks[5:]), checks
+    assert all(line.startswith('(gslt:invalid "the proposed regions') for line in checks[5:]), checks
 
     # The same arrows support ordinary positive search. A new rewrite can
     # reach the goal, or the two images can already agree at a later stage.

@@ -116,9 +116,9 @@
    (case $p
      (((fvar $name) (if (== $expected unsorted) LNil (LCons (occ $name $bound $expected) LNil)))
       ((apply $label $args)
-       (case (gslt:find-rule $label $terms)
-         (((some $rule) (gslt:argument-occurrences $terms $bound $args (gslt:occurrence-params $rule $args)))
-          (none (case (if (== $label invoke) (gslt:explicit-subst $p) none)
+       (case (gslt:rules-at-rank $terms $label $args)
+         (((LCons $rule $_) (gslt:argument-occurrences $terms $bound $args (gslt:occurrence-params $rule $args)))
+          (LNil (case (if (== $label invoke) (gslt:explicit-subst $p) none)
                   (((subst $body $value) (gslt:occurrences $terms $bound $expected (subst $body $value)))
                    ($_ (if (gslt:has-indexed $terms) (gslt:operand-occurrences $terms $bound $args) LNil))))))))
       ((lambda $o $body)

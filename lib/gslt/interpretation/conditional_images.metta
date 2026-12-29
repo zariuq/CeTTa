@@ -110,7 +110,8 @@
           ($tail (gslt:guard-emitted-frames $target $program $rest)))
      (case (gslt:context-readings $target $rule)
        (((Readings (LCons $frame LNil) LNil)
-         (case (gslt:focus-context $target $name $frame)
+         (case (gslt:focus-context (inhabitant:constant-sorts (gslt:language-terms $target) LNil)
+                   (if (stage:with-laws $program) "redex" "focus") $target $name $frame equational)
            (((gslt:bad $_ $_2) $tail)
             ($line (if (gslt:guard-port-emitted $program $line) (LCons $frame $tail) $tail)))))
         ($other $tail)))))
@@ -122,8 +123,8 @@
      (((psimple $name $type)
        (if (== $kind rewrite)
            (gslt:context-port $frames $head $i)
-           (gslt:guard-port-emitted $program
-             (gslt:transform-congruence-ports LNil $head $i (LCons $field LNil) ""))))
+           (and (stage:with-laws $program)
+                (price:has $program (gslt:format "in.{}.{}" (repr $head) $i)))))
       ($other False))))
 
 ; All differences must be occurrences of the very same inner pair.

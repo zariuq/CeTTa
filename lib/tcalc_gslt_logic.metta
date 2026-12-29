@@ -4,15 +4,15 @@
 ;
 ;   !(import! &self "lib/tcalc_gslt_logic.metta")
 ;   !(tcalc:logic-check PATH THEORY LIBRARY DECLARATION)
-;       ; (tcalc:logic-checked CLAUSE-COUNT MODES), or a refusal
+;       ; (tcalc:logic-checked CLAUSE-COUNT MODES), or a diagnostic
 ;   !(tcalc:logic-query PATH THEORY LIBRARY DECLARATION GOALS)
 ;       ; (logic-proved ((VAR VALUE) ...)) | (logic-no) | (logic-floundered REMAINING)
-;       ; | (logic-unknown fuel) | refusal
+;       ; | (logic-unknown fuel) | diagnostic
 ;   !(tcalc:logic-query-all PATH THEORY LIBRARY DECLARATION GOALS)
 ;       ; (logic-all STATUS (ANSWER ...)) where STATUS is complete | floundered | unknown-fuel
 ;   !(tcalc:logic-resolve POLICY ARMS)
 ;       ; (dispatched NAME ANSWER WITNESS) | (dispatch-pending NAME floundered|unknown)
-;       ; | (dispatch-exhausted LAST) | refusal
+;       ; | (dispatch-exhausted LAST) | diagnostic
 ;
 ; Declaration syntax:
 ;   (logic

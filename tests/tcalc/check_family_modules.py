@@ -173,7 +173,7 @@ def unreadable_files(binary, work):
         _, *rows = proc.stdout.splitlines()
         wanted = [(reason, cause) for cause in files.values() for reason in reasons]
         for (reason, cause), row in zip(wanted, rows, strict=True):
-            assert row.lstrip("[").startswith(f'(gslt:refused "{reason}" ') and any(msg in row for msg in cause), (dialect, row)
+            assert row.lstrip("[").startswith(f'(gslt:invalid "{reason}" ') and any(msg in row for msg in cause), (dialect, row)
 
 
 def run(binary, work):
@@ -213,7 +213,7 @@ def run(binary, work):
     [unqualified] = queries("unqualified", [
         '(let (Ok (fixed $d) $_) (gslt:read-family "tests/tcalc/equivalent_routes.module" '
         '"Routes" "path") (gslt:check-transform-cone $d LNil 18000))'])
-    assert unqualified.startswith('(gslt:refused "the two routes give different syntax actions"'), unqualified
+    assert unqualified.startswith('(gslt:invalid "the two routes give different syntax actions"'), unqualified
 
     connected, missing = queries("binding-equations", [
         ask("tests/tcalc/binding_equations.module", "Bind", name, unit=24000)
@@ -308,7 +308,7 @@ def run(binary, work):
     valid, stale = queries("table-replay", [
         f'(gslt:check-family "{ROWS}" "Permissions" "{what}" {receipt} LNil 18000)'
         for what in ("before", "after")])
-    assert valid.startswith("(Ok ") and stale.startswith("(gslt:refused "), (valid, stale)
+    assert valid.startswith("(Ok ") and stale.startswith("(gslt:invalid "), (valid, stale)
 
     def change(file, name, old, new):
         original = (ROOT / file).read_text()
@@ -357,7 +357,7 @@ def run(binary, work):
         *(ask(file, "Delayed", "static") for file in broken), ask(sibling, "F", "join", 3)])
     reasons = [reason for _, _, reason in invalid] + ["expected a judgment name"]
     for result, reason in zip(rejected, reasons, strict=True):
-        assert result.startswith(f'(gslt:refused "{reason}"'), (reason, result)
+        assert result.startswith(f'(gslt:invalid "{reason}"'), (reason, result)
 
     # Resolve relative to the containing file even when the caller uses
     # an absolute path. The provider belongs to the external stage.
@@ -384,7 +384,7 @@ def run(binary, work):
     broken = [change(INDEXED, name, old, new) for name, old, new, _ in malformed]
     results = queries("ill-formed", [ask(p, "Chain", "join", 1) for p in broken])
     for result, (name, _, _, cause) in zip(results, malformed, strict=True):
-        assert result.startswith(f'(gslt:refused "{cause}"'), (name, result)
+        assert result.startswith(f'(gslt:invalid "{cause}"'), (name, result)
 
     # A finite miss does not distinguish an invalid square from lack of a
     # proof. Check the maps themselves for a precise negative control.
@@ -482,7 +482,7 @@ def run(binary, work):
         f'(gslt:check-family "{INDEXED}" "{family}" "{question}" {proof} LNil 15000)'
         for family, question, proof in [("Pair", "open", receipt), ("Pair", "open", forged),
                                         ("Erase", "path", receipt)]])
-    assert good == premise and bad.startswith("(gslt:refused ") and different.startswith("(gslt:refused "), (
+    assert good == premise and bad.startswith("(gslt:invalid ") and different.startswith("(gslt:invalid "), (
         good, bad, different)
 
     prelude = (ROOT / "examples/tcalc_two_visits.metta").read_text().split("!(tv:check", 1)[0]

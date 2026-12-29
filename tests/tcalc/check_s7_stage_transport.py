@@ -79,8 +79,8 @@ def replay_outcomes(binary, work, stages, goal, certificate):
     pending = ("TransportPending",) * 4 + ("pending", "TransportPending", "TransportPending")
     for answer, expected in zip(answers, [
         pending,
-        ("gslt:refused",) * 3 + ("absent", "Ok", "Decision", "Ok"),
-        ("Transported", "Ok", "Ok", "Ok", "Ok", "Decision", "gslt:refused"),
+        ("gslt:invalid",) * 3 + ("absent", "Ok", "Decision", "Ok"),
+        ("Transported", "Ok", "Ok", "Ok", "Ok", "Decision", "gslt:invalid"),
         pending,
     ], strict=True):
         [(tag, *results)] = forms(answer)

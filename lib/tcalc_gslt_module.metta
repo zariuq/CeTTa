@@ -1,7 +1,7 @@
 ; The module algebra of the .module format, as MeTTapedia elaborates a module (ModuleSource.Elaborate):
 ; a theory is a value, its declarations in order, each with its origin (the instance that introduced
 ; it and its name there); applying a theory makes a fresh instance, a join identifies the entries of
-; one origin and refuses one origin declared two ways or one label naming two origins; Exports
+; one origin and rejects one origin declared two ways or one label naming two origins; Exports
 ; declare or rename a sort, Replacements re-spell a constructor, keeping its origin, with every
 ; reference following; imports name the theories of other module files.  The language of a value
 ; protects shared collection carriers and declares the algebra of a binary operation a collection

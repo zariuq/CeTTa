@@ -116,6 +116,7 @@ typedef struct {
   uint16_t bflags;       /* its binder forms (BF_*), filled in from the first binder, application, text
                             marker or named tuple on */
   uint32_t binders;      /* full reach in this table, even when node.loose_bvar saturates */
+  uint32_t height;       /* scoped pattern checker hoSize, saturated at UINT32_MAX */
 } term_record;
 
 struct tr_ctx {
@@ -478,6 +479,10 @@ static bool record(tr_ctx *c, tr_term t, tr_kind kind, uint64_t val, uint32_t na
     nd.flags = application_flags(c, nargs, args);
   /* a number is closed, and its half is not read before somebody looks at it */
   const bool number = nargs && args[nargs - 1] >= TC_HALF;
+  /* hoSize of an application is one plus the height of the list
+   * of its arguments. The cons cells put child k at depth k+2.
+   * Each child is already recorded, even in a shared subterm. */
+  uint64_t height = 1;
   for (uint32_t k = number ? nargs : 0; k < nargs; k++) {
     const term_record *child = REC(c, args[k]);
     const tr_node *a = &child->node;
@@ -486,12 +491,16 @@ static bool record(tr_ctx *c, tr_term t, tr_kind kind, uint64_t val, uint32_t na
     nd.maxname = umax(nd.maxname, a->maxname);
     nd.maxlocal = umax(nd.maxlocal, a->maxlocal);
     binders = umax(binders, child->binders);
+    uint64_t depth = kind == TR_LAM ? 1u : (uint64_t)k + 2;
+    if ((kind == TR_LAM || kind == TR_APP) && child->height + depth > height)
+      height = child->height + depth;
   }
   if (kind == TR_LAM && binders && binders != UINT32_MAX) --binders;
   nd.loose_bvar = binders >= UINT16_MAX ? UINT16_MAX : (uint16_t)binders;
   nd.flags = number ? TR_FLAG_NUMBER : nd.flags & (uint8_t)~TR_FLAG_NUMBER;
   c->place[t] = (uint32_t)c->nread;
-  c->read[c->nread++] = (term_record){.node = nd, .term = t, .binders = binders};
+  c->read[c->nread++] = (term_record){.node = nd, .term = t, .binders = binders,
+                                       .height = height > UINT32_MAX ? UINT32_MAX : (uint32_t)height};
   c->recorded += 1 + (uint64_t)nargs;
 #if TCALC_HAVE_X86
   if (c->nodes) {
@@ -5519,33 +5528,10 @@ static bool pc_has_text(const tr_ctx *c, tr_term t) {
   return (BFL(c, t) & BF_TEXT) != 0;
 }
 
-/* The steps writing out needs to reach every part of the term (hoSize); memo: term -> size + 1. */
-static uint32_t pc_size(const tr_ctx *c, tr_term t, u64map *memo) {
-  size_t j = u64map_find(memo, (uint64_t)t + 1);
-  if (j != SIZE_MAX) return memo->val[j];
-  const tr_node *nd = ND(c, t);
-  uint64_t out;
-  if (nd->kind == TR_LAM) out = (uint64_t)pc_size(c, ARG(c, t, 0), memo) + 1;
-  else if (nd->kind == TR_APP && !(nd->flags & TR_FLAG_NUMBER)) {
-    uint64_t list = 0;
-    for (uint32_t i = nd->nargs; i-- > 0;) {
-      uint64_t a = pc_size(c, ARG(c, t, i), memo);
-      list = (a > list ? a : list) + 1;
-    }
-    out = list + 1;
-  } else out = 1;
-  if (out > PC_FUEL + 1) out = PC_FUEL + 1;
-  u64map_put(memo, (uint64_t)t + 1, (uint32_t)out);
-  return (uint32_t)out;
-}
-
 /* A term the check reads: nothing left to perform, no text, within the check's steps. */
 static bool pc_shape(const tr_ctx *c, tr_term t) {
   if (!pc_is_normal(c, t) || pc_has_text(c, t)) return false;
-  u64map memo = {0};
-  bool ok = pc_size(c, t, &memo) <= PC_FUEL;
-  u64map_free(&memo);
-  return ok;
+  return REC(c, t)->height <= PC_FUEL;
 }
 
 /* The value w applied to the arguments of t leaves nothing to perform: it is neither a function nor

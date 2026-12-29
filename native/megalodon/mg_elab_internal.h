@@ -288,6 +288,7 @@ struct MgElab {
     bool admitted;             /* prooffun raises AdmittedPf */
     bool admit_used, aby_used; /* why: an admit, an aby */
     bool unchecked_proof;
+    bool pending_tactic;      /* stop before consuming the rest of the proof */
     bool exhausted_proof;      /* why: the theorem's work budget ran out */
     /* typed megaauto's constants and knowns, recognized by identity as
      * they are declared (megalodon.ml megaauto_set_item and

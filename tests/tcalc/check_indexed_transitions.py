@@ -128,7 +128,7 @@ def judgment_fields(run):
     calls = [compile_theory(MODULES / "IndexedTransitions.module", theory, run.work / (theory + ".tcalc"))
              for theory, _ in controls]
     for (_, label), refusal in zip(controls, run.guest("wrong-fields", *calls), strict=True):
-        assert refusal[0] == "gslt:refused" and refusal[2] == json.dumps(label), refusal
+        assert refusal[0] == "gslt:invalid" and refusal[2] == json.dumps(label), refusal
 
 
 def grouped(run):
@@ -152,7 +152,7 @@ def grouped(run):
     assert run.native("Direct", "", f"(canonical {DOUBLE} {nested})")[-1][:2] == ("canonical", "checked")
     declined = compile_theory(MODULES / "IndexedTransitions.module", "DependsOnMember", run.work / "local.tcalc")
     [result] = run.guest("group-local", declined)
-    assert result[0] == "gslt:refused" and "independent of the block" in result[1] and result[2] == '"ReadLocal"'
+    assert result[0] == "gslt:invalid" and "independent of the block" in result[1] and result[2] == '"ReadLocal"'
 
 
 def ambient(run):

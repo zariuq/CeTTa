@@ -155,6 +155,8 @@ ERename . ExportRow ::= Ident "=>" Ident ";" ;
 terminator ExportRow "" ;
 
 RRow . Replacement ::= Ident "=>" TermDecl ;
+RPermute . Replacement ::= "[" [Integer] "]" PriorityName "." Ident "=>" TermDecl ;
+separator Integer "," ;
 terminator Replacement "" ;
 
 -- Constructors: Label . context |- syntax : Category ;
@@ -246,6 +248,16 @@ TCoercions . TermDecl ::= "coercions" Ident Integer ";" ;
 TLayout . TermDecl ::= "layout" [String] ";" ;
 TLayoutStop . TermDecl ::= "layout" "stop" [String] ";" ;
 TLayoutTop . TermDecl ::= "layout" "toplevel" ";" ;
+-- Layout and lexical directives share ordinary identifiers. The reader
+-- checks each directive in place, keeping its spelling free for terms.
+TLayoutIndent . TermDecl ::= "layout" Ident Ident Ident Ident ";" ;
+TLayoutBracket . TermDecl ::= "layout" Ident String String ";" ;
+TLayoutContinue . TermDecl ::= "layout" Ident String ";" ;
+TInterpolation . TermDecl ::= Ident Ident Ident Ident String String String ";" ;
+TInterpolationOption . TermDecl ::= Ident String String ";" ;
+TSoftEnds . TermDecl ::= Ident String Ident String ";" ;
+TSoftBefore . TermDecl ::= Ident String Ident Ident ";" ;
+-- A plain soft word already has the shape of one quoted priority name.
 -- The order of the operators of a notation, the tightest first. A group says from which side it repeats:
 --   priorities left Mul, Div > left Add, Sub > right Arrow;
 -- A constructor that begins with a word and ends with a part, like \x. t, reaches as far as it can and needs no place there.
@@ -362,6 +374,8 @@ JOutputs . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "->" "(" [JudgmentSort]
 JOutputsPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "->" "(" [JudgmentSort] ")" ;
 JStep . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "~>" "(" [JudgmentSort] ")" ;
 JStepPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "~>" "(" [JudgmentSort] ")" ;
+JPath . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "~>*" "(" [JudgmentSort] ")" ;
+JPathPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "~>*" "(" [JudgmentSort] ")" ;
 JEquation . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "==" "(" [JudgmentSort] ")" ;
 JEquationPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "==" "(" [JudgmentSort] ")" ;
 JTelescope . JudgmentDecl ::= Ident "[" [OperationParam] "]" ;

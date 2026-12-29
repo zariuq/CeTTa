@@ -3,7 +3,7 @@
 !(import! &self "../../proof_checkers/commands.metta")
 !(test (command "check_dedukti.metta" (PROGRAM "first.dk" "turn.dk"))
        (1 ("(\"first.dk\" (Checked (Accepted 3) (asked 3)))"
-           "(\"turn.dk\" (Checked (Refused \"round\" 0 (Circle \"turn\")) (asked 0)))" "")))
+           "(\"turn.dk\" (Checked (Invalid \"round\" 0 (Circle \"turn\")) (asked 0)))" "")))
 ; There is one line for a file, and it has only printable characters, whatever the names are.
 !(test (case (command "check_dedukti.metta" (PROGRAM "a\r\n\x1b[2Kb.dk"))
          (((3 ($line "")) (str:is-all-in print $line)) ($other $other)))

@@ -19,20 +19,20 @@ CASES = {
     "Dependent": ("A : Type. P : A -> Type. thm pick (x : A) (y : P x) : P x := y. "
                   "#ASSERT pick : x : A -> P x -> P x.", "accept"),
     "Shadow": ("A : Type. B : Type. thm last (x : A) (x : B) : B := x.", "accept"),
-    "WrongShadow": ("A : Type. B : Type. thm last (x : A) (x : B) : A := x.", "refuse"),
+    "WrongShadow": ("A : Type. B : Type. thm last (x : A) (x : B) : A := x.", "invalid"),
     "Implicit": ("A : Type. thm id : A -> A := x => x. def copy := id. #ASSERT copy == id.", "accept"),
     "Comment": ("A (; (; nested ;) ignored : Type. ;) : Type. {|x(;y|} : A. #ASSERT {|x(;y|} : A.", "accept"),
     "OpenComment": ("A : Type. (; (; closed only once ;)", "parse"),
-    "MissingImport": ("require Missing. A : Type.", "refuse"),
-    "PrivateImport": ("require Base. #ASSERT Base.secret : Base.A.", "refuse"),
+    "MissingImport": ("require Missing. A : Type.", "invalid"),
+    "PrivateImport": ("require Base. #ASSERT Base.secret : Base.A.", "invalid"),
     "RuleGroup": ("A : Type. a : A. b : A. def f : A -> A. "
                   "[] f a --> a [] f b --> a. #ASSERT f b == a.", "accept"),
     "RuleOrder": ("A : Type. a : A. B : A -> Type. pair : y : A -> B y -> A. "
                   "def choose : y : A -> B y -> A. [v : B u,u : A] choose u v --> pair u v. "
                   "b : B a. #ASSERT choose a b == pair a b.", "accept"),
-    "WrongRule": ("A : Type. a : A. B : Type. b : B. def f : A -> A. [x] f x --> b.", "refuse"),
-    "BadAssertion": ("A : Type. a : A. b : A. #ASSERT a == b.", "refuse"),
-    "BadNegativeEquality": ("A : Type. a : A. #ASSERTNOT missing == a.", "refuse"),
+    "WrongRule": ("A : Type. a : A. B : Type. b : B. def f : A -> A. [x] f x --> b.", "invalid"),
+    "BadAssertion": ("A : Type. a : A. b : A. #ASSERT a == b.", "invalid"),
+    "BadNegativeEquality": ("A : Type. a : A. #ASSERTNOT missing == a.", "invalid"),
     "FalseCheck": ("A : Type. B : Type. a : A. #CHECK a : B. #ASSERT a : A.", "accept"),
     "NamedConstraint": ("A : Type. P : A -> Type. a : A. p : P a. def keep : x : A -> P x -> P x. "
                         "[x] keep x p --> p. #ASSERT keep a p == p.", "accept"),
@@ -42,12 +42,12 @@ CASES = {
     "TwoJokers": ("A : Type. a : A. b : A. def pick : A -> A -> A. [] pick _ _ --> ?_2. "
                   "#ASSERT pick a b == b. #ASSERTNOT pick a b == a.", "accept"),
     "LexicalUnderNegation": ("A : Type. #ASSERTNOT é.x : A.", "parse"),
-    "BetaPattern": ("A : Type. def f : A -> A. [x] f ((z => z) x) --> x.", "refuse"),
+    "BetaPattern": ("A : Type. def f : A -> A. [x] f ((z => z) x) --> x.", "invalid"),
     "Malformed": ("def no : := Type.", "parse"),
     # What a rewrite rule may state: its head, and what its patterns determine.
-    "ConstructorHead": ("A : Type. a : A. s : A -> A. [x] s x --> a.", "refuse"),
-    "LooseVariable": ("A : Type. def f : A -> A. [x, y] f x --> y.", "refuse"),
-    "WrongAnnotation": ("A : Type. B : Type. def f : A -> A. [x : B] f x --> x.", "refuse"),
+    "ConstructorHead": ("A : Type. a : A. s : A -> A. [x] s x --> a.", "invalid"),
+    "LooseVariable": ("A : Type. def f : A -> A. [x, y] f x --> y.", "invalid"),
+    "WrongAnnotation": ("A : Type. B : Type. def f : A -> A. [x : B] f x --> x.", "invalid"),
     "RepeatedVariable": ("A : Type. a : A. b : A. def id : A -> A := x : A => x. def f : A -> A -> A. "
                          "[x] f x x --> x. #ASSERT f (id a) a == a. #ASSERTNOT f a b == a.", "accept"),
     "ConstructorFamily": ("A : Type. a : A. F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
@@ -55,17 +55,17 @@ CASES = {
     "InjectiveFamily": ("A : Type. a : A. injective F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
                         "def via : x : A -> F x -> Q x. [x] via x p --> q. #ASSERT via a p == q.", "accept"),
     "DefinableFamily": ("A : Type. a : A. def F : A -> Type. Q : A -> Type. p : F a. q : Q a. "
-                        "def via : x : A -> F x -> Q x. [x] via x p --> q.", "refuse"),
+                        "def via : x : A -> F x -> Q x. [x] via x p --> q.", "invalid"),
     # A pattern that no typed term matches still says nothing about the type of the right side.
     "ImpossiblePattern": ("Nat : Type. Z : Nat. S : Nat -> Nat. Vec : Nat -> Type. v : Vec Z. A : Type. B : Type. "
-                          "b : B. def f : Nat -> Vec (S Z) -> A. [n] f n v --> b.", "refuse"),
+                          "b : B. def f : Nat -> Vec (S Z) -> A. [n] f n v --> b.", "invalid"),
     "CyclicPattern": ("Nat : Type. S : Nat -> Nat. Eq : Nat -> Nat -> Type. r : n : Nat -> Eq n (S n). A : Type. "
-                      "B : Type. b : B. def f : n : Nat -> Eq n n -> A. [n] f n (r n) --> b.", "refuse"),
+                      "B : Type. b : B. def f : n : Nat -> Eq n n -> A. [n] f n (r n) --> b.", "invalid"),
     # Declarations.
-    "SortAsValue": ("def k := Type.", "refuse"),
-    "LargeProduct": ("id : (A : Type -> A -> A).", "refuse"),
-    "OpaqueTheorem": ("A : Type. a : A. thm t : A := a. #ASSERT t == a.", "refuse"),
-    "DeclaredTwice": ("A : Type. A : Type.", "refuse"),
+    "SortAsValue": ("def k := Type.", "invalid"),
+    "LargeProduct": ("id : (A : Type -> A -> A).", "invalid"),
+    "OpaqueTheorem": ("A : Type. a : A. thm t : A := a. #ASSERT t == a.", "invalid"),
+    "DeclaredTwice": ("A : Type. A : Type.", "invalid"),
     "UnnamedParameter": ("A : Type. f (_ : A) : Type.", "accept"),
     "InjectiveValue": ("A : Type. B : Type. injective F : A -> Type := x : A => B.", "parse"),
     "TwoKeywords": ("A : Type. a : A. def thm c : A := a.", "parse"),
@@ -76,13 +76,13 @@ CASES = {
                "#ASSERT times four eight == times two (times two (times two (times two two))). "
                "#ASSERTNOT times four eight == times eight eight.", "accept"),
     "SameDomain": ("A : Type. def B : Type := A. #ASSERT (x : A => x) == (x : B => x).", "accept"),
-    "OtherDomain": ("A : Type. B : Type. #ASSERT (x : A => x) == (x : B => x).", "refuse"),
+    "OtherDomain": ("A : Type. B : Type. #ASSERT (x : A => x) == (x : B => x).", "invalid"),
     "OtherDomainDenied": ("A : Type. B : Type. #ASSERTNOT (x : A => x) == (x : B => x).", "accept"),
-    "UntypedFunction": ("A : Type. #ASSERT (x => x) == (y => y).", "refuse"),
-    "UnknownInCheck": ("A : Type. a : A. #CHECK missing == a.", "refuse"),
+    "UntypedFunction": ("A : Type. #ASSERT (x => x) == (y => y).", "invalid"),
+    "UnknownInCheck": ("A : Type. a : A. #CHECK missing == a.", "invalid"),
     # Names. A late #NAME changes nothing.
     "BrokenName": ("{|bad\nname|} : Type.", "parse"),
-    "QuotedName": ("foo : Type. x : {|foo|}.", "refuse"),
+    "QuotedName": ("foo : Type. x : {|foo|}.", "invalid"),
     "LateName": ("A : Type. #NAME Other. a : LateName.A. #ASSERT a : A.", "accept"),
 }
 # The calculus of constructions, where a product over all types is a type.
@@ -90,7 +90,7 @@ CONSTRUCTIONS = {
     "LargeProduct": (CASES["LargeProduct"][0], "accept"),
     "Polymorphic": ("def id : (A : Type -> A -> A) := A : Type => x : A => x. B : Type. b : B. "
                     "#ASSERT id B b == b.", "accept"),
-    "WrongPolymorphic": ("def id : (A : Type -> A -> A) := A : Type => x : A => A.", "refuse"),
+    "WrongPolymorphic": ("def id : (A : Type -> A -> A) := A : Type => x : A => A.", "invalid"),
 }
 
 
@@ -124,7 +124,7 @@ def tests(tmp, stock, profile, cases):
 PRELUDE = '''!(import! &self (library dk_source))
 (= (verdict $x) (case $x (
   ((dk:module $s $p) accept) ((dk:checked $p) accept)
-  ((dk:stopped $i (tcalc:refused $why)) refuse)
+  ((dk:stopped $i (tcalc:invalid $why)) invalid)
   ((dk:stopped $i (tcalc:incomplete $why)) incomplete)
   ((dk:parse-failed $why) parse) ($other (unexpected $other)))))
 (= (across $parser $path)
@@ -181,6 +181,8 @@ def ask(cetta, tmp, env, dialect, cases, *others):
             f"(= (dk:load-file $parser {json.dumps(str(tmp / (name + '.dk')))}) "
             f"(dk:load-text $parser {json.dumps(name)} {json.dumps(text + chr(10), ensure_ascii=False)}))\n"
             for name, (text, _) in cases.items())
+        # Relay exposes the published guest wire labels.
+        source = source.replace("tcalc:invalid", "tcalc:refused")
         source = source.replace("!(import! &self (library dk_source))",
                                 "!(import-as! &self dk_source dk)\n!(import! &self langdef)\n"
                                 "!(import! &self tcalc)\n!(import! &self tcalc (dk:tcalc))\n" + supplied)
@@ -205,8 +207,8 @@ def main():
                 source += ("\nc : A.\n#ASSERT append Z nil Z nil == nil.\n"
                            "#ASSERT append (S Z) (cons Z c nil) Z nil == cons Z c nil.\n")
             cases[name] = (source, "accept")
-    controls = ["(shared true true true true)", "(state accept refuse incomplete true accept accept incomplete accept)",
-                '(typed true (tcalc:refused "INFER"))']
+    controls = ["(shared true true true true)", "(state accept invalid incomplete true accept accept incomplete accept)",
+                '(typed true (tcalc:invalid "INFER"))']
     for profile, chosen in ("lf", cases), ("cc", CONSTRUCTIONS):
         with tempfile.TemporaryDirectory(prefix="cetta-dk-source-") as directory:
             tmp = Path(directory)
@@ -215,7 +217,10 @@ def main():
             expected = [verdict for _, verdict in chosen.values()] + (controls if profile == "lf" else [])
             for dialect in args.language or ["he", "petta", "prime"]:
                 answer, errors = ask(args.cetta.resolve(), tmp, env, dialect, chosen, *(others if profile == "lf" else []))
-                if answer != "(observations " + " ".join(expected) + ")":
+                wire = "(observations " + " ".join(expected) + ")"
+                if dialect == "relay":
+                    wire = wire.replace("tcalc:invalid", "tcalc:refused")
+                if answer != wire:
                     raise AssertionError(f"{profile} {dialect}: {answer}\n{errors[-800:]}")
                 print(f"{profile} {dialect}: {len(chosen)} source verdicts agree with stock" +
                       (", view reuse, rollback, budget and sort controls passed" if profile == "lf" else ""))

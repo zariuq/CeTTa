@@ -918,25 +918,32 @@ static inline bool information(TcBinder *binder, TcTerm term, TermInfo *out) {
 }
 
 /* Keep the temporary summary workspace off the common query path. */
-static __attribute__((noinline)) TcDecision closed_unknown(TcTerms *terms, TcTerm term) {
+static __attribute__((noinline)) TcDecision closed_unknown(TcTerms *terms, TcTerm term, unsigned excluded, unsigned *flags) {
     TcBinder binder = local_binder(terms);
     TermInfo info;
     TcDecision status = compute_info(&binder, term, &info);
     free(binder.info_frames);
     if (status != TC_DECIDED_ADMITTED) return status;
-    return info.loose || (info.flags & (HAS_LOCAL_NAME | HAS_BUILDER)) ?
+    *flags = info.flags;
+    return info.loose || (info.flags & excluded) ?
+        TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
+}
+
+static TcDecision closed_frame(TcTerms *terms, TcTerm term, unsigned excluded, unsigned *flags) {
+    if (!term || term >= tc_total_nodes(terms)) return TC_DECIDED_DECLINED;
+    const TcNode *node = tc_node_fast(terms, term);
+    if (!(node->binder_flags & INFO_KNOWN)) return closed_unknown(terms, term, excluded, flags);
+    *flags = node->binder_flags;
+    return node->loose || (node->binder_flags & (RANGE_HIGH | excluded)) ?
         TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
 }
 
 /* A dependent sort may bind indices of its own. Only loose indices
  * and references to a private opening prevent its use at the root. */
 TcDecision tc_locally_closed(TcTerms *terms, TcTerm term) {
-    if (!term || term >= tc_total_nodes(terms) || !tc_node_fast(terms, term)->ground)
-        return TC_DECIDED_DECLINED;
-    const TcNode *node = tc_node_fast(terms, term);
-    if (!(node->binder_flags & INFO_KNOWN)) return closed_unknown(terms, term);
-    return node->loose || (node->binder_flags & (RANGE_HIGH | HAS_LOCAL_NAME | HAS_BUILDER)) ?
-        TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
+    unsigned flags;
+    if (!tc_ground(terms, term)) return TC_DECIDED_DECLINED;
+    return closed_frame(terms, term, HAS_LOCAL_NAME | HAS_BUILDER, &flags);
 }
 
 bool tc_indices_within(TcTerms *terms, TcTerm term, uint64_t binders) {
@@ -2710,19 +2717,33 @@ TcDecision tc_binder_compute(TcBinder *binder, TcTerm term, uint64_t *remaining,
 bool tc_fixed_form(TcTerms *terms, TcTerm term) {
     if (!tc_has_binding(terms, term)) return tc_ground(terms, term);
     return tc_locally_closed(terms, term) == TC_DECIDED_ADMITTED &&
-        !(terms->node[term].binder_flags & HAS_APPLICATION);
+        !(tc_node_fast(terms, term)->binder_flags & HAS_APPLICATION);
 }
 
-TcDecision tc_closed_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining) {
-    TcDecision status = tc_locally_closed(terms, term);
+static TcDecision frame_result(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining, unsigned excluded) {
+    /* A state unknown is a leaf of the current substitution. Its
+     * arguments may be open in a surrounding lambda. Leave that spine
+     * intact, just as for a rigid variable, until it has a value. */
+    unsigned flags;
+    TcDecision status = closed_frame(terms, term, excluded, &flags);
     if (status != TC_DECIDED_ADMITTED) return status;
     *value = term;
-    if (!(terms->node[term].binder_flags & HAS_APPLICATION)) return status;
+    if (!(flags & HAS_APPLICATION)) return TC_DECIDED_ADMITTED;
     TcBinder *binder = tc_binder_new(terms);
     if (!binder) return TC_DECIDED_NO_MEMORY;
     status = tc_binder_compute(binder, term, remaining, value);
     tc_binder_free(binder);
     return status;
+}
+
+TcDecision tc_frame_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining) {
+    unsigned excluded = tc_rigid_names(terms) ? HAS_BUILDER : HAS_LOCAL_NAME | HAS_BUILDER;
+    return frame_result(terms, term, value, remaining, excluded);
+}
+
+TcDecision tc_closed_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining) {
+    if (!tc_ground(terms, term)) return TC_DECIDED_DECLINED;
+    return frame_result(terms, term, value, remaining, HAS_LOCAL_NAME | HAS_BUILDER);
 }
 
 TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count) {

@@ -94,8 +94,8 @@ def main():
             changed = claim.replace("(at 0)", "(at 1)", 1)
             _, rejected = query(binary, work, "receiving-wrong-place", target, f'(read-proof {changed})')
             assert rejected[-1].startswith("(proof invalid-witness "), rejected
-    assert outputs[-2].startswith('(gslt:refused "the source computation does not replay"'), outputs[-2]
-    assert outputs[-1] == '(gslt:refused "the target cannot derive the image of the equation" "Unfold")', outputs
+    assert outputs[-2].startswith('(gslt:invalid "the source computation does not replay"'), outputs[-2]
+    assert outputs[-1] == '(gslt:invalid "the target cannot derive the image of the equation" "Unfold")', outputs
     print("Equation images replay through copying, erasure, symmetry, and native binder scope.")
 
 

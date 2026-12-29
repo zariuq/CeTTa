@@ -1,0 +1,55 @@
+Module ObservedCommands {
+  Theory Tested() {
+    Types { T; Bit; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Stop . |- "stop" : T;
+      Enter . x:T |- "enter" x : T;
+      Off . |- "off" : Bit;
+      On . |- "on" : Bit;
+    }
+    Judgments {
+      permit(T); next(T) -> (T); reaches(T); clear(T); stuck(T); guarded(T);
+      guess() -> (Bit); impossible(); stop();
+      short(T) ~> (T); path(T) ~>* (T); stranded(T); reachable(T);
+    }
+    Inferences {
+      Yes . |- permit("B");
+      One . x:T, y:T | [T] x ~> y |- next(x, y);
+      Later . x:T | [T] x ~>* "C" |- reaches(x);
+      Clear . x:T | not reaches(x) |- clear(x);
+      Stuck . x:T | not next(x) |- stuck(x);
+      Guarded . x:T | not permit(x), [T] x ~> "B" |- guarded(x);
+      Choice . v:Bit |- guess(v);
+      No . | not guess() |- impossible();
+      Done . | not impossible() |- stop();
+      Nowhere . x:T | not short(x) |- stranded(x);
+      Reached . x:T | path(x, "C") |- reachable(x);
+    }
+    Rewrites {
+      AB . |- "A" ~> "B";
+      BC . |- "B" ~> "C";
+      EnterIf . x:T | permit(x) |- "Enter"(x) ~> "A";
+    }
+  }
+  Theory Same() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; }
+    Equations { AB . |- "A" = "B"; }
+    Judgments { same(T, T); far(T, T); is(T) == (T); }
+    Inferences {
+      ByEq . x:T, y:T | [T] x == y |- same(x, y);
+      Separate . x:T, y:T | not same(x, y) |- far(x, y);
+    }
+  }
+  Theory Cyclic(base:Tested) {
+    base
+    Rewrites { Loop . |- "C" ~> "A"; }
+    Judgments { outside(T); missing(T); }
+    Inferences { Outside . x:T | [T] x ~>* "Stop" |- outside(x); Missing . x:T | not outside(x) |- missing(x); }
+  }
+  Theory Looping() { Cyclic(Tested()) }
+  theory Tested()
+}

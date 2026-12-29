@@ -1,4 +1,18 @@
-; ---- refusals: every construct the reading does not have, with its reason ----
+; A malformed declaration names both the violated condition and the
+; offending source data. A term with no applicable equation stays a term.
+(= (gslt:diagnostic $answer)
+   (case $answer (((gslt:bad $why $what) (gslt:invalid $why $what)) ($other $other))))
+
+; Construct the original application as data in either host. This case is
+; reserved for a well-formed input belonging to another interpretation.
+; Only the result is evaluated. A leading symbol such as first in
+; the argument tuple may itself name a host operation.
+(: gslt:reply-or-hold (-> %Undefined% Atom Atom %Undefined%))
+(= (gslt:reply-or-hold $result $head $arguments)
+   (case $result
+     (((gslt:no-reading $_) (cons-atom $head $arguments))
+      ($other $other))))
+
 (= (gslt:bad-in $t)
    (case $t
      (((gslt:bad $why $what) (some (gslt:bad $why $what)))
@@ -6,9 +20,9 @@
         (if (== (get-metatype $t) Expression)
             (gslt:bad-in-items $t)
             none)))))
-; What is wrong at several places is one refusal. A single place is told as it is.
+; Report every issue in source order. Keep a single diagnosis as written.
 (= (gslt:all-bad $wrong)
-   (case $wrong (((LCons $one LNil) $one) ($more (gslt:bad "several clauses are refused" (gslt:reasons $more))))))
+   (case $wrong (((LCons $one LNil) $one) ($more (gslt:bad "several clauses are invalid" (gslt:reasons $more))))))
 (= (gslt:reasons LNil) LNil)
 (= (gslt:reasons (LCons $bad $rest))
    (let $more (gslt:reasons $rest) (LCons (case $bad (((gslt:bad $why $what) ($why $what)) ($other $other))) $more)))

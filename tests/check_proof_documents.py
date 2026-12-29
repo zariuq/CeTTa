@@ -111,8 +111,8 @@ def classify(kernel, p):
         if kernel == 'hol':
             return 'accept' if p.stdout.strip().isdigit() else 'error'
         return 'accept' if re.fullmatch(rb'\(mm0:verified \d+ \d+ \d+\)\s*', p.stdout) else 'error'
-    if kernel == 'mm0' and p.returncode == 2 and p.stderr.startswith(b'(mm0:declined '):
-        return 'decline'
+    if kernel == 'mm0' and p.returncode == 2 and not p.stderr and p.stdout.strip() == b'(mm0:pending)':
+        return 'pending'
     if p.stderr.startswith(f'({kernel}:resource '.encode()):
         return 'resource'
     if p.returncode == 1 and p.stderr.startswith(f'({kernel}:refused '.encode()):
@@ -128,13 +128,13 @@ def expected_outcomes(kernel, name, positive):
     if positive:
         return ('accept',)
     if kernel == 'mm0' and name in MM0_UNSUPPORTED:
-        return ('decline',)
+        return ('pending',)
     # Each pinned negative has a concrete refusal in the supported fragment.
     # Unsupported syntax and incomplete search have separate controls.
     return ('refuse',)
 
 
-def full_coverage(kernel, records, theorems, reports):
+def matches_expectations(kernel, records, theorems, reports):
     size, positives = SIZES[kernel]
     return (len(records) == size and len({r['name'] for r in records}) == size
             and sum(r['positive'] for r in records) == positives
@@ -205,11 +205,12 @@ def summarize(kernel, records, theorems):
     reports = digest((r['name'], r['observation']) for r in records)
     matched = counts['positive', 'accept'] + counts['positive', 'conditional']
     positives = sum(r['positive'] for r in records)
-    ok = full_coverage(kernel, records, theorems, reports)
+    ok = matches_expectations(kernel, records, theorems, reports)
     if kernel == 'mg' and reports != MG_REPORTS:
         print('mg reports changed. --same-as shows where they differ from an earlier --json.', file=sys.stderr)
     print(kernel, f'{matched}/{positives}', sorted(counts.items()), *([theorems, 'theorems'] if kernel == 'mg' else []),
-          'PASS' if ok else 'FAIL', flush=True)
+          ('MATCHED EXPECTATIONS' if any(r['verdict'] == 'pending' for r in records)
+           else 'PASS') if ok else 'FAIL', flush=True)
     return ok
 
 

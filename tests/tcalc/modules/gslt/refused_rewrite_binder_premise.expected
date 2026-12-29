@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Exchange"))
+(tcalc:gslt-text "tests/tcalc/modules/gslt/refused_rewrite_binder_premise.module" "" LNil reach)
