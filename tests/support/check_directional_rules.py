@@ -107,8 +107,8 @@ for reference in (False, True):
     check("petta", only, ["(partial sk (a))", "(two)", "()"], reference=reference)
     check("petta", only, ["(sk a)", "((sk a b))", "((sk $x b))"],
           reference=reference, profile=None)
-    # A translated caller keeps the program selected at expansion.
-    # Later direct calls use the live rules.
+    # A new call sees the rule as it stands when the call is reached.
+    # Direct calls and calls in a translated body agree.
     for marker in ("=", "=%"):
         check("petta", f"({marker} (expand-d $x) (quote (expanded $x)))\n"
               "!(add-translator-rule! expand-d)\n(= (drive $x) (expand-d $x))\n"
@@ -116,8 +116,8 @@ for reference in (False, True):
               f"!(remove-atom &self ({marker} (expand-d $x) $v))\n!(drive a)\n"
               f"!(collapse (add-atom &self ({marker} (expand-d $x) (quote (new $x)))))\n"
               "!(drive a)\n!(expand-d a)",
-              ["true", "(expanded a)", "(expanded a)", "true", "(expanded a)",
-               "(true)", "(expanded a)", "(new a)"], reference=reference)
+              ["true", "(expanded a)", "(expanded a)", "true", "(expand-d a)",
+               "(true)", "(new a)", "(new a)"], reference=reference)
 
     # HE admits equations whose operator is itself a term. PeTTa's function
     # application convention is different, so this is an HE-specific client.

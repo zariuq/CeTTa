@@ -39,7 +39,8 @@ typedef enum {
 
 typedef enum {
     PETTA_TRANSLATOR_EXPANDED = 0,
-    /* The rule's rows are not all ordinary equations of a named head. */
+    /* The rule's rows are not all equations, ordinary or directional, of a
+     * named head. */
     PETTA_TRANSLATOR_DECLINED_ROWS,
     /* Several signatures, or a guarded parameter. */
     PETTA_TRANSLATOR_DECLINED_SIGNATURE,

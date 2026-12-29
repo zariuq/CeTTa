@@ -424,7 +424,8 @@ static PettaTranslatorOutcome expand_select(
     for (size_t row = 0u; row < row_len; row++) {
         Atom *source = rows[row];
         if (!source || source->kind != ATOM_EXPR || source->expr.len != 3u ||
-            !atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.equals))
+            (!atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.equals) &&
+             !atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.equals_percent)))
             return PETTA_TRANSLATOR_DECLINED_ROWS;
         Atom *lhs = source->expr.elems[1];
         if (!lhs || lhs->kind != ATOM_EXPR || lhs->expr.len != call->expr.len)
