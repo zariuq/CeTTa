@@ -143,7 +143,7 @@ $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(c
 # These controls require both the native checker and the derived one.
 # Check the verdict, refusal site and assumptions through both readers.
 .PHONY: test-lean-kernel-controls
-test-all: test-lean-kernel-controls
+SUITE_CORRECTNESS_GATES += test-lean-kernel-controls
 test-lean-kernel-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean.reader $(BIN)
 	@set -eu; cd tests/lean/kernel_controls; \
 	out=$$("$(abspath $(BIN))" --no-results --lang petta kernel_controls.metta \
@@ -170,7 +170,7 @@ test-lean-kernel-controls-mm0: $(BIN)
 # The same single-bit changes in the inductive block reader and in an
 # independently replayed proof file. A native comparison is optional.
 .PHONY: test-lean-recursion-flags
-test-all: test-lean-recursion-flags
+SUITE_CORRECTNESS_GATES += test-lean-recursion-flags
 test-lean-recursion-flags: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/check_recursion_flags.py "$(abspath $(BIN))" "$<"
 
@@ -181,12 +181,12 @@ test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" $(PROOF_CHECKER_DIR)/lean.tcalc
 
 .PHONY: test-dedukti-profiles
-test-all: test-dedukti-profiles
+SUITE_CORRECTNESS_GATES += test-dedukti-profiles
 test-dedukti-profiles: dedukti-profiles
 	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
 
 .PHONY: test-dedukti-comparison
-test-all: test-dedukti-comparison
+SUITE_CORRECTNESS_GATES += test-dedukti-comparison
 test-dedukti-comparison:
 	@python3 -B tests/dedukti/test_compare_dk.py
 

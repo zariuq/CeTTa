@@ -7361,12 +7361,13 @@ $(SPACE_SOURCE_TEST): tests/test_space_source.c src/space_source.h src/relationa
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 .PHONY: test-space-source
-test-all: test-space-source
+SUITE_CORRECTNESS_GATES += test-space-source
 
 # The same visible Lam data must survive closure capture, invocation and
 # collection. The PeTTa answers were also checked on the Prolog host.
 .PHONY: test-place-data
-test-all test-petta-search-machine test-he-shared-execution: test-place-data
+SUITE_CORRECTNESS_GATES += test-place-data
+test-petta-search-machine test-he-shared-execution: test-place-data
 test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expected \
 		tests/he/place_data.metta tests/he/place_data.expected \
 		tests/petta/lambda_places_v1.metta tests/petta/lambda_places_v1.expected \
@@ -7396,7 +7397,8 @@ test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expe
 	echo 'PASS: object-language binders remain data under local bindings and escaped closures'
 
 .PHONY: test-binding-substitution
-test-he-shared-execution test-all: test-binding-substitution
+SUITE_CORRECTNESS_GATES += test-binding-substitution
+test-he-shared-execution: test-binding-substitution
 test-binding-substitution: $(BIN) tests/support/check_binding_substitution.py
 	@python3 tests/support/check_binding_substitution.py ./$(BIN)
 
@@ -7539,7 +7541,8 @@ test-producer-schedule: $(PRODUCER_SCHEDULE_TEST_BIN)
 	@$(PRODUCER_SCHEDULE_TEST_BIN)
 
 .PHONY: test-condition-graph
-test-prolog test-all: test-condition-graph
+SUITE_CORRECTNESS_GATES += test-condition-graph
+test-prolog: test-condition-graph
 test-condition-graph: $(CONDITION_GRAPH_TEST_BIN)
 	@$(CONDITION_GRAPH_TEST_BIN)
 
@@ -7612,7 +7615,8 @@ $(MAM_DECIMAL_TEST): tests/test_mam_decimal.c native/mam/cetta_mam_decimal.h nat
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-decimal
-test-all test-lean-kernel test-tcalc-core test-parser-word-grounding-v1: test-mam-decimal
+SUITE_CORRECTNESS_GATES += test-mam-decimal
+test-lean-kernel test-tcalc-core test-parser-word-grounding-v1: test-mam-decimal
 test-mam-decimal: $(MAM_DECIMAL_TEST)
 	@$(MAM_DECIMAL_TEST)
 
@@ -7623,7 +7627,8 @@ $(MAM_PACKED_TEST): tests/test_mam_packed_prefix.c native/mam/cetta_mam_bit_rank
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-packed-prefix
-test-all test-lean-kernel test-tcalc-core: test-mam-packed-prefix
+SUITE_CORRECTNESS_GATES += test-mam-packed-prefix
+test-lean-kernel test-tcalc-core: test-mam-packed-prefix
 test-mam-packed-prefix: $(MAM_PACKED_TEST)
 	@$(MAM_PACKED_TEST)
 
@@ -7634,7 +7639,8 @@ $(MAM_ROW_TEST): tests/test_mam_row_index.c native/mam/cetta_mam_byte_names.h na
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-row-index
-test-all test-tcalc-core: test-mam-row-index
+SUITE_CORRECTNESS_GATES += test-mam-row-index
+test-tcalc-core: test-mam-row-index
 test-mam-row-index: $(MAM_ROW_TEST)
 	@$(MAM_ROW_TEST)
 
@@ -7644,7 +7650,8 @@ $(MAM_JOINT_TEST): tests/test_mam_joint_choices.c native/mam/cetta_mam_joint_cho
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-joint-choices
-test-all test-tcalc-core: test-mam-joint-choices
+SUITE_CORRECTNESS_GATES += test-mam-joint-choices
+test-tcalc-core: test-mam-joint-choices
 test-mam-joint-choices: $(MAM_JOINT_TEST)
 	@$(MAM_JOINT_TEST)
 
@@ -7654,7 +7661,7 @@ $(MAM_OCCURRENCES_TEST): tests/support/test_mam_occurrences.c native/mam/cetta_m
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-occurrences
-test-all: test-mam-occurrences
+SUITE_CORRECTNESS_GATES += test-mam-occurrences
 test-mam-occurrences: $(MAM_OCCURRENCES_TEST)
 	@$(MAM_OCCURRENCES_TEST)
 
@@ -7665,7 +7672,7 @@ $(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-place-env
-test-all: test-mam-place-env
+SUITE_CORRECTNESS_GATES += test-mam-place-env
 test-mam-place-env: $(MAM_PLACE_ENV_TEST)
 	@$(MAM_PLACE_ENV_TEST)
 
@@ -33996,7 +34003,7 @@ SUITE_CORRECTNESS_GATES += test-priority-order-laws
 # as it takes, and no atom they only unify with; in each kind of space, with
 # duplicates and with atoms that hold variables.
 .PHONY: test-transform-search
-test-all: test-transform-search
+SUITE_CORRECTNESS_GATES += test-transform-search
 test-transform-search: $(BIN) tests/support/check_transform_search.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_search.py "$(CETTA_SCRIPT_BIN)" --carriers
 

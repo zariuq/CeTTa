@@ -41,7 +41,7 @@ $(GSLT_MODULE_DIR)/client: tests/gslt/client.c $(GSLT_MODULE_LIB)
 	$(CC) $(CFLAGS) -Inative/gslt $^ -Wl,--gc-sections -o $@
 
 .PHONY: test-gslt-reader test-gslt-syntax test-gslt-client test-gslt-observations
-test-all: test-gslt-reader test-gslt-observations
+SUITE_CORRECTNESS_GATES += test-gslt-reader test-gslt-observations
 test-gslt-client: $(GSLT_MODULE_DIR)/client
 	$<
 

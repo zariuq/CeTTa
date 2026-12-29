@@ -28,7 +28,7 @@ $(OSLF_LIB) runtime/liboslf.a:
 # bridge prerequisites. The ordinary host link takes each input once.
 OBJ += $(OSLF_LIB) $(GSLT_MODULE_LIB)
 BRIDGE_DEPS += $(OSLF_LIB) $(GSLT_MODULE_LIB)
-test-all: test-oslf
+SUITE_CORRECTNESS_GATES += test-oslf
 .PHONY: oslf bench-oslf bench-oslf-reader test-oslf test-oslf-client test-oslf-corpus test-oslf-host test-oslf-sanitized
 oslf: runtime/oslf
 bench-oslf: $(BIN) runtime/oslf benchmarks/oslf/evidence_scale.metta
