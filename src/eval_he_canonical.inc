@@ -3199,11 +3199,22 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         }
         frame->phase = 2u;
     }
+    /* A raised failure is the answer of the control that waited for the value;
+     * one that was caught is data, bound as any other value below. */
+    if (eval_failure_values() && ai_outcome_raised(source) &&
+        (frame->control.operation == CETTA_CONTROL_SEQUENCE ||
+         frame->control.operation == CETTA_CONTROL_BRANCH ||
+         head == g_builtin_syms.let_star)) {
+        frame->index++;
+        outcome_set_add_prefixed_outcome(a, &frame->paths, source,
+            &frame->env, frame->preserve_bindings);
+        return;
+    }
     if (head == g_builtin_syms.let_star) {
         frame->index++;
         if (atom_is_legacy_empty_sentinel(value))
             return;
-        if (frame->has_functions) {
+        if (!eval_failure_values() && frame->has_functions) {
             Bindings empty;
             bindings_init(&empty);
             outcome_set_add(&frame->paths, value, &empty);
@@ -3489,14 +3500,6 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             if (match)
                 break;
         }
-        return;
-    }
-    if (eval_failure_values() && ai_outcome_raised(source) &&
-        (frame->control.operation == CETTA_CONTROL_SEQUENCE ||
-         frame->control.operation == CETTA_CONTROL_BRANCH)) {
-        frame->index++;
-        outcome_set_add_prefixed_outcome(a, &frame->paths, source,
-            &frame->env, frame->preserve_bindings);
         return;
     }
     if (head == g_builtin_syms.assert_text) {

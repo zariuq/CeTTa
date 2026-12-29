@@ -36375,6 +36375,15 @@ static bool petta_let_star_identity(const Atom *bindings, const Atom *body,
         var_id_eq(last->expr.elems[pattern_child]->var_id, body->var_id);
 }
 
+/* Whether a let*'s pairs are bound as HE binds them
+ * (petta_push_he_sequence_binding).  That a pattern is literal does not say so:
+ * Prime's is literal too, and under failure values each value meets its pattern
+ * as a binding pattern. */
+static bool petta_machine_binds_pairs_as_he(const PettaMachineImpl *machine) {
+    return machine->host.he_argument_formals != NULL &&
+        !machine->host.failure_values;
+}
+
 /* HE `let` / `let*` binds each pair by evaluating the producer into a fresh
  * destination, returning any error before pattern matching or later steps
  * (eager_argument_faults), then unifying the literal pattern (never evaluating
@@ -36613,7 +36622,7 @@ static bool petta_push_activation_let_star(
             return false;
         }
         Atom *pattern_source = binding->expr.elems[pattern_child];
-        if (machine->host.literal_binding_patterns) {
+        if (petta_machine_binds_pairs_as_he(machine)) {
             if (!petta_push_he_sequence_binding(
                     machine, goal, pattern_source, pattern_plan,
                     binding->expr.elems[producer_child], producer_plan,
@@ -48368,7 +48377,7 @@ translated:
                 petta_plan_child(
                     petta_plan_child(plan, bindings_child),
                     index - 1u);
-            if (machine->host.literal_binding_patterns) {
+            if (petta_machine_binds_pairs_as_he(machine)) {
                 if (!petta_push_he_sequence_binding(
                         machine, goal,
                         binding->expr.elems[0], petta_plan_child(binding_plan, 0u),
