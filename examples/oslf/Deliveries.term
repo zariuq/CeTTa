@@ -1,0 +1,9 @@
+{
+  "Queued"("East","Letter",^letter."Seal"(^key."Pair"(letter,key))),
+  "Queued"("West","Letter",^post."Seal"(^seal."Pair"(post,seal))),
+  "Queued"("North","Letter",^n.n),
+  "Queued"("South","Letter",^s.s),
+  "Queued"("Up","Letter",^u.u),
+  "Queued"("Down","Letter",^d.d),
+  "Free","Request"("East"),"Request"("West")
+}

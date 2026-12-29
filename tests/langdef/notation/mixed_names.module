@@ -54,6 +54,6 @@ Module MixedNames {
       OwnFact . n:Name |- sent(n, new «n». m meets «n»);
     }
   }
-  -- The format reads a variable in this rule, the notation a constant.
+  -- A name that nothing declares is the constant that is written like it.
   Theory Undeclared() { Calculus() Rewrites { Free . |- "Hold"(stop) ~> stop; } }
 }

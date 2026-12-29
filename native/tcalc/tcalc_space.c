@@ -1168,7 +1168,8 @@ void cetta_tcalc_note_stored_atoms(uint64_t atoms) {
 }
 
 static int run_space_file(const char *path, const char *profile, const char *version,
-                          const char *syntax, SpaceEngine engine, bool automatic) {
+                          const char *syntax, SpaceEngine engine, bool automatic,
+                          const TcalcPlanner *planner) {
     /* The run's symbols: the space's terms name theirs (its variables are
      * made by id, and need no table of their own). */
     SymbolTable symbols;
@@ -1181,7 +1182,8 @@ static int run_space_file(const char *path, const char *profile, const char *ver
     SpEnv env = {.engine = engine};
     TcalcExplorer explorer = {.runs = sp_runs, .explore = sp_explore,
         .judgments = sp_judgments, .report_free = sp_report_free, .env = &env, .automatic = automatic};
-    int status = cetta_tcalc_run_file_with(path, profile, version, syntax, &explorer);
+    const TcalcRunOptions options = {.planner = planner, .fallback = &explorer};
+    int status = cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
     if (own_symbols) {
         g_symbols = NULL;
         symbol_table_free(&symbols);
@@ -1191,10 +1193,24 @@ static int run_space_file(const char *path, const char *profile, const char *ver
 
 int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
                                const char *syntax, SpaceEngine engine) {
-    return run_space_file(path, profile, version, syntax, engine, false);
+    return run_space_file(path, profile, version, syntax, engine, false, NULL);
 }
 
 int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
                                  const char *syntax) {
-    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true);
+    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true, NULL);
+}
+
+int cetta_tcalc_default_run_file_planned(const char *path, const char *profile,
+                                         const char *version, const char *syntax,
+                                         uint32_t workers, bool (*interrupted)(void),
+                                         const TcalcPlanner *planner) {
+    /* A declined plan follows the same store and command dispatcher the
+     * caller would have used in the absence of a planner. */
+    if (workers > 1) {
+        const TcalcRunOptions options = {.planner = planner, .workers = workers,
+                                         .interrupted = interrupted};
+        return cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
+    }
+    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true, planner);
 }

@@ -1,0 +1,20 @@
+Module Outcomes {
+  Theory Coins {
+    Types { Coin; Side; Event; }
+    Terms {
+      Coin ::= "Flip";
+      Side ::= "Heads" | "Tails";
+      Event ::= "Observe" | "Seen" | "Outcome";
+      Record . Event ::= "record" Side;
+      Toss . Event ::= "toss" Coin;
+    }
+    Rewrites {
+      Front: Flip ~> Heads;
+      Back: Flip ~> Tails;
+      Saw: if Flip ~> result then Observe ~> Seen;
+      RecordFace: if c ~> r then (Toss c) ~> (Record r);
+      Either: if Flip ~> face then Outcome ~> face;
+    }
+  }
+  theory Coins
+}

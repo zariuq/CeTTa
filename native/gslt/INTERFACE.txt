@@ -1,0 +1,166 @@
+Reading a module
+================
+
+    make BUILD=core gslt
+    make BUILD=core test-gslt-syntax
+    make BUILD=core test-gslt-reader test-gslt-observations
+
+The first target builds runtime/gslt-build/<configuration>/libgslt.a.
+The second runs two C clients. The third compares the compiler and
+the observer in HE and PeTTa. A client of native/gslt/gslt.h can read
+a theory and inspect its typed ports without linking an evaluator,
+the Transform solver or OSLF.
+
+    CettaGslt *g = cetta_gslt_open("tests/gslt/Dispatch.module", "Gate",
+                                   (CettaGsltReading){0}, stderr);
+    if (!g) return 1;
+    fputs(cetta_gslt_program(g), stdout);
+    cetta_gslt_close(g);
+
+Use an empty or null selection for the file's entry. The source loader
+resolves relative imports against the file declaring the import.
+Alternatively, cetta_gslt_open_sources takes a nonempty array of
+CettaGsltSource values. Give each a logical name, bytes and byte count.
+The first source selects the root. All imports must resolve inside
+that catalog. Absolute names, paths outside it, duplicate normalized
+names and cycles are refused. Input buffers can be released on return.
+
+The language owns the program text and constructor descriptions.
+cetta_gslt_constructor returns the label, result sort and arity at a
+zero-based index. cetta_gslt_port gives the field's name, body sort,
+binder count, domain sorts and optional binder names. Read domains
+from the outermost to the innermost. The name of an anonymous binder
+can be null. The program and descriptors are borrowed. Keep the handle
+alive through their last use. See tests/gslt/client.c.
+
+A C client that already has a unique tree can use parse.h and
+lowering.h directly. Call cetta_gslt_declared_program with the grammar,
+an arena, the tree and the entry name. The program and its separate
+rule and frame counts are available on success. A false result leaves
+the tree available to another reader. The client in tests/gslt/parse.c
+exercises this path using only libgslt.a.
+
+An observer can acquire a reference with cetta_oslf_from_gslt.
+Allocation and reflective delivery are selected when the presentation
+is built. The Transform text alone does not encode every observation.
+Keep the presentation to recover structural equations, scoped labels,
+carrier identities and predecessor coverage.
+
+Syntax and elaboration
+----------------------
+
+The grammar is langdef/parsers/module_v1.cf. At build time embed.py
+reads the identifier and comment declarations in
+lib/gslt/syntax/identifiers.metta and the quoted tokens in
+langdef/bnf/bnfc_lexical_policy_v1.metta as data. It adapts them to
+Cesta's byte lexer. Both compilers use the premise operators listed in
+lib/gslt/compilation/judgments.metta to quote conflicting judgment
+names. The standalone reader checks the UTF-8 input and
+asks for a unique tree. It runs no MeTTa code.
+
+In the host, cetta_parser.c accepts tokens from the current authored
+scanner. It checks the grammar source and productions before using
+the same Cesta parser. The host can project the unique tree with the
+original spelling, locations and token values. A different grammar
+or ambiguous parse stays with the general recognizer. An input in a
+page's own notation uses the authored notation reader on that snapshot.
+
+For a plain compile request, gslt:compile-transform can take a native
+program directly from this tree. The request must select a theory by
+name in a self-contained file, with no supplied notation or observations.
+It can emit multiple typed readings of one rewrite. For example, the
+Mail theory in examples/oslf/Deliveries.module has two rewrites. Each
+can apply to a Store or a HashBag(Item). A named application fixes its
+carrier. At literal roots both sides use the same carrier, and only the
+named carrier has its declared algebra. A step under one unconstrained
+slot contributes a context frame. Rules and frames are counted separately.
+
+The declared program keeps equations and their conditions. A law
+can be read in both directions. A name on only one side may need an
+inhabitant before a test can use it. A relation in the program states
+a requirement on its provider. Equations add no transition to the
+rule count. See tests/tcalc/guarded_equations.module.
+
+The observer selects the carrier of its subject. Its Transform program
+can therefore differ from the program with all declared formations.
+A conversion condition cannot justify unconditional simplification.
+The observer needs a reading of the equations that covers the relevant
+representatives, and open relations need data to settle their queries.
+Some formation choices and substitutions outside the nearest binder
+still need the general compiler.
+A declined projection supplies the very same tree to the general compiler.
+A decline confers no authority to erase a declaration.
+
+The native reader handles typed constructors, compact grammar lines,
+ordered abstractions, theory arguments, shared declarations, sort
+exports, rules, judgments, scopes and selected structural laws. A
+family declaration can precede the ordinary entry. Its own queries
+remain separate. Formation associates a sort with an indexed judgment
+whose first two arguments have that sort. It introduces no unconditional
+equation. Prefix and signed judgment calls agree within the inference
+block declaring a sign.
+
+At a field of type A -> B -> C the forms ^[x,y].p and ^x.^y.p open
+the same ordered domains. An anonymous group ^[2].p opens both without
+naming them. The nearest local is #0. A variable that needs two distinct
+arguments under shadowing can use ?f[#1,#0]. A repeated named argument
+does not identify the outer position. Variadic blocks require their own
+formation and are outside this fixed-arity reading.
+
+A binder can range over a whole structural collection. For example,
+HashBag(Vec(Person)) -> HashBag(Vec(Person)) binds one bag of ordered
+lists. The same collection type can also be the result of a body, a
+field, a premise argument or a judgment argument. The C port preserves
+the Transform type expression (HashBag (Vec "Person")) at both ends.
+The generated predicate language names each structural type once.
+An authored name takes precedence over a generated spelling.
+
+The sort in a long rule telescope describes a body, which can use
+surrounding binders. A plain parameter in a short clause header gives
+its complete type. For example, First in tests/gslt/Guards.module can
+return a review about the first person. Closed declares its inputs and
+outputs as Review, so the reply has to be independent of both people.
+For explicitly chosen dependencies, declare an arrow and apply the
+parameter at each occurrence.
+
+A step on a body reopens its dependencies. Scoped steps and paths
+declare the local sorts explicitly, with the nearest first. The two
+endpoints can have different sorts. Each forAll over a captured
+collection binds one member. A reply used only by this test can vary
+between members. A reply required by another test or by the conclusion
+is shared. An empty collection asks for no private reply. A shared
+parameter must still have a value.
+
+The observer encodes public names with the var: prefix so they cannot
+coincide with a private allocation. The same encoding applies to
+literal names in freshness tests. The ordinary Transform compiler
+uses the name as written. A typed placeholder used to test support
+cannot bind an index in the source.
+
+The authored compiler still handles richer presentations, including
+guest token automata, attached strategies and elaboration of families
+of indexed declarations. The syntax reader can recognize a block for
+which the native compiler has no reading. The standalone command refuses
+that input. It never invokes a second compiler. See docs/oslf.txt for
+the native observer's additional interpretations and search limits.
+
+The comparison in tests/gslt/observations.metta starts separately from
+the authored declarations. It catches changes to rules, scope, order or
+premises even when both command lines use the same native implementation.
+
+    make BUILD=core test-gslt-agreement
+
+This wider comparison discovers ordinary, self-contained files in the
+checkout and asks for each theory without parameters. The reported
+native count requires identical programs, rule counts and frame counts.
+Selections left to the general compiler are counted separately. Pages
+that require their own notation stay outside this comparison.
+
+    ./cetta --no-results --lang petta benchmarks/gslt/compile.metta
+
+The benchmark times two ways to compile the same named theory from
+disk in a warm process. One takes the shared projection and the other
+elaborates the declarations. It alternates their order for five pairs,
+reports median microseconds and checks each program, rule count and
+frame count outside the timer. Append a file and a theory name for one
+case. A case without a native projection fails before timing begins.

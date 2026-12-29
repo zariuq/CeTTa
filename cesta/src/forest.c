@@ -1,10 +1,16 @@
 #include "cesta.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct { int production, node; size_t dot, origin; } Item;
-typedef struct { Item *items; size_t len, cursor; } Chart;
+typedef struct {
+    Item *items;
+    size_t len, capacity, cursor;
+    int *slots;
+    size_t used, room;
+} Chart;
 typedef struct {
     const CeGrammar *grammar;
     CeForest *forest;
@@ -18,20 +24,57 @@ void ce_forest_free(CeForest *f) {
     f->root = -1;
 }
 
+/* Nodes with the same right edge are built together. A slot holds a
+ * stable node index, so neither forest growth nor rehashing can change
+ * the order of nodes or packed alternatives. */
+static size_t node_hash(const CeForestNode *n) {
+    uint64_t h = (uint32_t)n->symbol | ((uint64_t)(uint32_t)n->production << 32);
+    h = (h ^ n->kind) * UINT64_C(1099511628211);
+    h = (h ^ n->dot) * UINT64_C(1099511628211);
+    h = (h ^ n->begin) * UINT64_C(1099511628211);
+    h = (h ^ n->end) * UINT64_C(1099511628211);
+    h = (h ^ (h >> 33)) * UINT64_C(0xff51afd7ed558ccd);
+    return (size_t)(h ^ (h >> 33));
+}
+
+static void reindex(Chart *chart, const CeForest *f) {
+    size_t room = chart->room ? chart->room*2 : 32;
+    int *slots = ce_resize(NULL,room,sizeof(*slots));
+    for (size_t i = 0; i < room; ++i) slots[i] = -1;
+    for (size_t i = 0; i < chart->room; ++i) if (chart->slots[i] >= 0) {
+        int id = chart->slots[i];
+        size_t at = node_hash(&f->nodes[id]) & (room-1);
+        while (slots[at] >= 0) at = (at+1) & (room-1);
+        slots[at] = id;
+    }
+    free(chart->slots);
+    chart->slots = slots;
+    chart->room = room;
+}
+
 static int node(Earley *e, unsigned kind, int symbol, int production,
                 size_t dot, size_t begin, size_t end) {
     CeForest *f = e->forest;
-    for (size_t i = 0; i < f->len; ++i) {
-        CeForestNode n = f->nodes[i];
-        if (n.kind == kind && n.symbol == symbol && n.production == production &&
-            n.dot == dot && n.begin == begin && n.end == end) return (int)i;
+    CeForestNode key = {kind,symbol,production,dot,begin,end,NULL,0,{NULL,0}};
+    Chart *chart = &e->charts[end];
+    if (chart->used >= chart->room/2) reindex(chart,f);
+    size_t at = node_hash(&key) & (chart->room-1);
+    while (chart->slots[at] >= 0) {
+        int id = chart->slots[at];
+        const CeForestNode *n = &f->nodes[id];
+        if (n->kind == kind && n->symbol == symbol && n->production == production &&
+            n->dot == dot && n->begin == begin && n->end == end) return id;
+        at = (at+1) & (chart->room-1);
     }
+    if (f->len > INT_MAX) { fputs("cesta: too many forest nodes\n",stderr); exit(2); }
     if (f->len == f->capacity) {
         f->capacity = f->capacity ? f->capacity*2 : 64;
         f->nodes = ce_resize(f->nodes, f->capacity, sizeof(*f->nodes));
     }
     int id = (int)f->len++;
-    f->nodes[id] = (CeForestNode){kind, symbol, production, dot, begin, end, NULL, 0, {NULL,0}};
+    f->nodes[id] = key;
+    chart->slots[at] = id;
+    ++chart->used;
     return id;
 }
 static void pack(Earley *e, int id, int production, int left, int right) {
@@ -46,14 +89,14 @@ static void pack(Earley *e, int id, int production, int left, int right) {
 static int add(Earley *e, size_t end, int production, size_t dot,
                size_t origin, int left, int right) {
     Chart *chart = &e->charts[end];
-    int id = -1;
-    for (size_t i = 0; i < chart->len; ++i) {
-        Item old = chart->items[i];
-        if (old.production == production && old.dot == dot && old.origin == origin) { id = old.node; break; }
-    }
-    if (id < 0) {
-        id = node(e, CE_FOREST_PREFIX, -1, production, dot, origin, end);
-        chart->items = ce_resize(chart->items, chart->len+1, sizeof(*chart->items));
+    /* A chart descriptor has exactly the identity of its prefix node. */
+    size_t before = e->forest->len;
+    int id = node(e, CE_FOREST_PREFIX, -1, production, dot, origin, end);
+    if (e->forest->len != before) {
+        if (chart->len == chart->capacity) {
+            chart->capacity = chart->capacity ? chart->capacity*2 : 8;
+            chart->items = ce_resize(chart->items,chart->capacity,sizeof(*chart->items));
+        }
         chart->items[chart->len++] = (Item){production,id,dot,origin};
         ++e->forest->descriptors;
     }
@@ -61,9 +104,41 @@ static int add(Earley *e, size_t end, int production, size_t dot,
     return id;
 }
 
+/* During closure even a new nullable descriptor can meet an earlier
+ * waiter. After closure only completions from a later position consult
+ * this chart. Retain the nonterminal waiters in their original order.
+ * In particular, long right-recursive lists no longer scan every
+ * earlier completed suffix for every new completion. */
+static void close_chart(Earley *e, size_t end) {
+    Chart *chart = &e->charts[end];
+    size_t kept = 0;
+    for (size_t i = 0; i < chart->len; ++i) {
+        Item item = chart->items[i];
+        const CeProduction *p = &e->grammar->productions[item.production];
+        if (item.dot < p->len && e->grammar->symbols[p->rhs[item.dot]].kind == CE_NONTERMINAL)
+            chart->items[kept++] = item;
+    }
+    if (!kept) { free(chart->items); chart->items = NULL; }
+    else if (kept < chart->capacity/2)
+        chart->items = ce_resize(chart->items,kept,sizeof(*chart->items));
+    free(chart->slots);
+    *chart = (Chart){.items=chart->items,.len=kept};
+}
+
 bool ce_parse(const CeGrammar *g, const CeTokens *tokens, int entry,
               CeForest *out, CeError *error) {
+    return ce_parse_with_fallback(g,tokens,entry,NULL,out,error);
+}
+
+bool ce_parse_with_fallback(const CeGrammar *g, const CeTokens *tokens, int entry,
+                            const int *fallback, CeForest *out, CeError *error) {
     memset(out, 0, sizeof(*out)); out->root = -1;
+    if (tokens->len == SIZE_MAX) return ce_error(error,0,"too many tokens");
+    if (fallback) for (size_t i = 0; i < tokens->len; ++i) {
+        int symbol = fallback[i];
+        if (symbol != -1 && ((size_t)symbol >= g->nsymbols || g->symbols[symbol].kind == CE_NONTERMINAL))
+            return ce_error(error,tokens->data[i].offset,"invalid fallback terminal");
+    }
     Chart *charts = calloc(tokens->len+1, sizeof(*charts));
     if (!charts) { fputs("cesta: out of memory\n", stderr); exit(2); }
     Earley e = {g,out,charts};
@@ -112,6 +187,21 @@ bool ce_parse(const CeGrammar *g, const CeTokens *tokens, int entry,
                 }
             }
         }
+        /* Wait for every prediction and nullable completion at this
+         * position. Any successful primary scan has populated end+1.
+         * With none, all items expecting the alternative may advance. */
+        if (fallback && end < tokens->len && fallback[end] >= 0 && !charts[end+1].len) {
+            int symbol = fallback[end];
+            for (size_t i = 0; i < charts[end].len; ++i) {
+                Item item = charts[end].items[i];
+                const CeProduction *p = &g->productions[item.production];
+                if (item.dot == p->len || p->rhs[item.dot] != symbol) continue;
+                int token = node(&e,CE_FOREST_SYMBOL,symbol,-1,0,end,end+1);
+                out->nodes[token].spelling = tokens->data[end].text;
+                add(&e,end+1,item.production,item.dot+1,item.origin,item.node,token);
+            }
+        }
+        close_chart(&e,end);
     }
     for (size_t i = 0; i <= tokens->len; ++i) free(charts[i].items);
     free(charts);

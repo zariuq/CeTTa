@@ -1,0 +1,28 @@
+-- Each delivery carries its own scoped continuation. Two requests
+-- compete for one permit. Deliveries do not select a winner.
+Module Deliveries {
+  Theory Mail() {
+    Types { Store; Item; Client; Value; }
+    Terms {
+      "Items" . xs:HashBag(Item) |- "{" xs sep(",") "}" : Store;
+      "East" . |- : Client; "West" . |- : Client;
+      "North" . |- : Client; "South" . |- : Client;
+      "Up" . |- : Client; "Down" . |- : Client;
+      "Letter" . |- : Value;
+      "Seal" . ^body:[Value -> Value] |- : Value;
+      "Pair" . x:Value, y:Value |- : Value;
+      "Queued" . c:Client, v:Value, ^k:[Value -> Value] |- : Item;
+      "Delivered" . c:Client, v:Value |- : Item;
+      "Request" . c:Client |- : Item;
+      "Free" . |- : Item;
+      "Owner" . c:Client |- : Item;
+    }
+    Rewrites {
+      "Deliver" . c:Client, v:Value, rest:HashBag(Item) |-
+        {"Queued"(c,v,^value.k), ...rest} ~> {"Delivered"(c,[v/#0]k), ...rest};
+      "Claim" . c:Client, rest:HashBag(Item) |-
+        {"Request"(c), "Free", ...rest} ~> {"Owner"(c), ...rest};
+    }
+  }
+  theory Mail()
+}

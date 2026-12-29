@@ -40,9 +40,10 @@
      (print-each $c $value $items)))
 !(print-rules "mixed_names" "Before")
 
-; A name that nothing declares is a variable in the format. Where the notation reads a constant, the rule is refused.
-!(println! (a-variable (rules-of "plain_names" "Undeclared")))
-!(println! (two-readings (rules-of "mixed_names" "Undeclared")))
+; A name that nothing declares and that is written like a constant is this constant. The format alone does not know how a
+; constant is written, so there such a name is refused.
+!(println! (a-constant (rules-of "mixed_names" "Undeclared")))
+!(println! (not-known (rules-of "plain_names" "Undeclared")))
 
 ; A premise can name a binder of the pattern, which has this name in the text, too. With another one the text is
 ; another rule, although the names of bound variables do not count elsewhere.

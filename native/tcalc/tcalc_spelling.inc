@@ -564,7 +564,10 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
     }
     TcSpelling raw = fill_labels(terms, &slots, pattern, spelling, closed);
     free(slots.entry);
-    return residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
+    TcSpelling result = residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
+    const TcProductObserver *observer = terms->product_observer;
+    if (observer && !terms->failed) observer->observe(observer->context, terms, made, result);
+    return result;
 }
 
 /* Carry the annotation of the outer expression and replace only the

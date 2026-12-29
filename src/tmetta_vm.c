@@ -3947,6 +3947,7 @@ static void relay_release_tail(TmMachine *m, TmBranch *b, Atom *call) {
  * not its file loader or space-eval (which has a dialect fallback). */
 static const char *relay_transform_port(Atom *head, CettaExprLen count) {
     if (count == 2 && tm_named(head, "transform:outcomes")) return "__cetta_lib_tcalc_outcomes";
+    if (count == 3 && tm_named(head, "transform:planned-outcomes")) return "__cetta_lib_tcalc_planned_outcomes";
     if (count == 3 && tm_named(head, "transform:step")) return "__cetta_lib_tcalc_step";
     if (count == 3 && tm_named(head, "transform:query")) return "__cetta_lib_tcalc_query";
     if (count == 1 && tm_named(head, "transform:rules")) return "__cetta_lib_tcalc_rule_classes";

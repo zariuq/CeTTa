@@ -419,6 +419,58 @@ static bool consistent_spelling(const TcTerms *terms, TcTermMemo *seen,
     return same_text;
 }
 
+/* A residual race can yield alpha-equal products with different binder
+ * names. After the explorer has merged two states only one of those
+ * labels is observable. Compare the products before that merge. Existing
+ * occurrences retain their own labels unless such a product meets them. */
+typedef struct {
+    TcTermMemo copies, labels;
+    TcSpelling initial;
+    uint64_t epoch;
+    bool ok;
+} ProductLabels;
+
+static void check_product(void *context, const TcTerms *terms, TcTerm value, uint32_t spelling) {
+    ProductLabels *watch = context;
+    if (tc_terms_collections(terms) != watch->epoch) watch->ok = false;
+    if (!watch->ok) return;
+    bool first = !tc_memo_get(&watch->labels, value);
+    watch->ok = consistent_spelling(terms, &watch->labels, value, spelling);
+    if (!first) return;
+    uint32_t copies = tc_memo_get(&watch->copies, value);
+    for (uint32_t i = 0; watch->ok && i < copies; ++i) {
+        TcSpelling old = tc_spell_get(terms, watch->initial, value, i, tc_spelling(terms, value));
+        watch->ok = consistent_spelling(terms, &watch->labels, value, old);
+    }
+}
+
+static TcOutcomes *checked_path(TcProgram *p, const TcInterpretation *how, FILE *err) {
+    TcTerms *terms = tc_program_terms(p);
+    if (!terms->spelling || !tc_program_has_binding(p)) return tc_explore(p, how);
+    if (terms->product_observer) return NULL;
+    ProductLabels watch = {.initial = tc_program_spellings(p),
+                           .epoch = tc_terms_collections(terms), .ok = true};
+    const TcProductObserver observer = {.context = &watch, .observe = check_product};
+    size_t count;
+    const TcTerm *seed = tc_program_atoms(p, &count);
+    for (size_t i = 0; watch.ok && i < count; ++i) if (tc_has_binding(terms, seed[i])) {
+        uint32_t previous = tc_memo_get(&watch.copies, seed[i]);
+        watch.ok = previous < UINT32_MAX && tc_memo_put(&watch.copies, seed[i], previous+1);
+    }
+    TcOutcomes *result = NULL;
+    if (watch.ok) {
+        terms->product_observer = &observer;
+        result = tc_explore(p, how);
+        terms->product_observer = NULL;
+    }
+    free(watch.copies.slots);
+    free(watch.labels.slots);
+    if (watch.ok && watch.epoch == tc_terms_collections(terms)) return result;
+    tc_outcomes_free(result);
+    if (err) fputs("oslf: keeping ordinary search (observable binder spellings)\n", err);
+    return NULL;
+}
+
 /* A residual consumer which can see newly arrived binders must pass
  * them as opaque values. Without this restriction its own applications
  * could create spelling collisions invisible in the prefix. */
@@ -573,7 +625,7 @@ static bool explore(void *env, TcProgram *p, const TcInterpretation *how,
         start = projection(p, how, &c->plan, true, atoms, count, tc_program_spellings(p));
         if (!start) return false;
     }
-    TcOutcomes *r = c->run = tc_explore(start, &path);
+    TcOutcomes *r = c->run = checked_path(start, &path, c->err);
     if (mixed) tc_program_free(start);
     if (!finished(r) || !tc_outcomes_count(r) || tc_outcomes_cyclic(r)) return false;
     size_t index = tc_outcomes_count(r) - 1;
@@ -596,7 +648,7 @@ static bool explore(void *env, TcProgram *p, const TcInterpretation *how,
         tc_outcomes_free(r);
         TcInterpretation search = *how;
         search.budget -= work;
-        r = c->run = tc_explore(rest, &search);
+        r = c->run = checked_path(rest, &search, c->err);
         tc_program_free(rest);
         if (!finished(r)) return false;
         if (!tc_outcomes_states(r) || tc_outcomes_states(r)-1 > UINT64_MAX - states ||
@@ -629,6 +681,78 @@ static void release(void *env, TcalcReport *report) {
     c->run = NULL;
     c->outcomes = NULL;
     c->counts = NULL;
+}
+
+/* tc_explore can intern terms or perform a collection. A planner must
+ * leave the borrowed program unchanged even when its run times out.
+ * The parallel path already uses private pools. For one worker transfer
+ * exactly the admitted declarations and labelled seed to its own pool. */
+static TcProgram *private_program(const System *s, TcTerms *terms) {
+    if (!terms || s->count > UINT32_MAX) return NULL;
+    TcProgram *p = tc_program_new(terms);
+    if (!p) return NULL;
+    TcTransfer *copy = tc_transfer_open(s->terms, terms);
+    bool ok = copy != NULL;
+    for (size_t i = 0; ok && i < s->view.rules; ++i) ok = add_rule(s, i, p, copy);
+    TcSpelling names = tc_program_spellings(s->program);
+    for (size_t i = 0; ok && i < s->count; ++i) {
+        TcTerm value;
+        TcSpelling spelling;
+        ok = transfer_occurrence(copy, s->terms, names, s->seed, s->count, i, &value, &spelling) &&
+             tc_add_occurrence(p, value, spelling);
+    }
+    tc_transfer_close(copy);
+    if (ok) return p;
+    tc_program_free(p);
+    return NULL;
+}
+
+static void release_plan(TcalcPlan *plan) {
+    if (plan && plan->owner) {
+        release(plan->owner, &plan->report);
+        free(plan->owner);
+        *plan = (TcalcPlan){0};
+    }
+}
+
+static bool try_schedule(TcProgram *p, const TcInterpretation *how, uint32_t workers,
+                         TcalcPlan *plan, FILE *err) {
+    if (!p || !how || !plan || plan->owner || !err || !workers || !how->budget ||
+        how->view || how->flat || how->shortcuts != TC_SHORTCUTS_TAKEN ||
+        how->internal != TC_INTERNAL_PRESENTATION) return false;
+    System s = inspect(p, tc_program_terms(p), how, false, false);
+    Client *c = calloc(1, sizeof(*c));
+    if (!c) return false;
+    c->workers = workers;
+    c->err = err;
+    plan->owner = c;
+    if (automatic_order(&s, &c->plan)) {
+        if (workers > 1 && parallel_order(c, p, how, &plan->report)) return true;
+        c->workers = 1;
+        c->result_terms = tc_terms_new();
+        TcProgram *isolated = private_program(&s, c->result_terms);
+        if (isolated) {
+            bool declined = false;
+            bool ok = explore(c, isolated, how, &plan->report, &declined);
+            tc_program_free(isolated);
+            if (ok && !declined) return true;
+        }
+    }
+    release_plan(plan);
+    return false;
+}
+
+const TcalcPlanner *cetta_oslf_transform_planner(void) {
+    static const TcalcPlanner planner = {.try_run=try_schedule, .release=release_plan};
+    return &planner;
+}
+
+int cetta_oslf_transform_auto(const char *text, size_t length, const char *profile,
+                             uint32_t workers, FILE *out, FILE *err) {
+    if (!text || !workers || !out || !err || length > PTRDIFF_MAX) return 2;
+    const TcalcRunOptions options = {.planner=cetta_oslf_transform_planner(), .workers=workers};
+    return evidence_status(out, tcalc_run_text_options(text, length, "tcalc", profile, NULL,
+                                                       &options, out, err));
 }
 
 int cetta_oslf_transform_run(const char *text, size_t length, const char *proof,

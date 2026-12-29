@@ -1,0 +1,28 @@
+Module OwningHO {
+  Theory OwningHO() {
+    Types { Names; World; Box; Part; Prog; Name; }
+    Terms {
+      "None" . |- : Names;
+      "More" . ns:Names, n:Name |- : Names;
+      "Box" . ps:HashBag(Part) |- "{" ps.*sep(",") "}" : Box;
+      "World" . ns:Names, b:Box |- : World;
+      "Run" . k:Prog |- : Part;
+      "Owned" . p:Name |- : Part;
+      "Lent" . p:Name, x:Name |- : Part;
+      "Done" . |- : Prog;
+      "New" . ^k:[Name -> Prog] |- : Prog;
+      "Lend" . p:Name, ^k:[Name -> Prog] |- : Prog;
+      "Back" . x:Name, k:Prog |- : Prog;
+      "Write" . p:Name, k:Prog |- : Prog;
+      "Free" . p:Name, k:Prog |- : Prog;
+    }
+    Rewrites {
+      "DoNew" . ns:Names, n:Name | "FreshAtom"(ns,n) |- "World"(ns, {"Run"("New"(^.k)), ...r}) ~> "World"("More"(ns,n), {"Run"([n/#0]k), "Owned"(n), ...r});
+      "DoLend" . ns:Names, p:Name, n:Name | "FreshAtom"(ns,n) |- "World"(ns, {"Run"("Lend"(p,^.k)), "Owned"(p), ...r}) ~> "World"("More"(ns,n), {"Run"([n/#0]k), "Lent"(p,n), ...r});
+      "DoBack" . ns:Names, p:Name, x:Name, k:Prog |- "World"(ns, {"Run"("Back"(x,k)), "Lent"(p,x), ...r}) ~> "World"(ns, {"Run"(k), "Owned"(p), ...r});
+      "DoWrite" . ns:Names, p:Name, k:Prog |- "World"(ns, {"Run"("Write"(p,k)), "Owned"(p), ...r}) ~> "World"(ns, {"Run"(k), "Owned"(p), ...r});
+      "DoFree" . ns:Names, p:Name, k:Prog |- "World"(ns, {"Run"("Free"(p,k)), "Owned"(p), ...r}) ~> "World"(ns, {"Run"(k), ...r});
+    }
+  }
+  theory OwningHO()
+}

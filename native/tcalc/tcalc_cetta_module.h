@@ -13,6 +13,11 @@
 
 struct CettaLibraryContext;
 struct TcalcProofStream;
+struct TcalcPlanner;
+
+/* Optional policy supplied by the embedding host. The module borrows
+ * the callback table for the duration of a planned outcome request. */
+const struct TcalcPlanner *cetta_tcalc_host_planner(void) __attribute__((weak));
 
 /* Retained contextual proof discovery, with the same spelling of
  * returned terms as tcalc:outcomes. The caller owns the reader. */
@@ -52,7 +57,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
                                 CettaCallOutcome *out)
     __attribute__((weak));
 
-/* The module's operations, heads __cetta_lib_tcalc_load, _outcomes, _step,
+/* The module's operations, heads __cetta_lib_tcalc_load, _outcomes, _planned_outcomes, _step,
  * _query, _space_eval, _space_program, and _space_cache_stats.  False for a
  * head it does not know. */
 bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Arena *a,

@@ -182,6 +182,9 @@
         ($other (LCons (item $origin $label $other) $others))))))
 
 ; A formation judgment says for which terms the equations hold.
+; Evidence for a positive inference cannot justify absence. Introducing
+; a proof input before checking this would change the negative question
+; from "are there no answers?" to "does this proof give no answer?".
 (= (gslt:formed-terms-equated $items)
    (if (== (gslt:items-of-kind equation $items) LNil) LNil (gslt:items-of-kind formation $items)))
 
@@ -190,7 +193,11 @@
                                (scheme:op-labels (gslt:term-rules (gslt:items-of-kind term $items)))))
           ($sort (gslt:unused-binder-name "Proof" $taken))
           ($formed (gslt:formed-terms-equated $items))
-          ($proved (if (== $formed LNil) (gslt:prove-items $sort $items)
+          ($proved (if (== $formed LNil)
+                       (case (condition:items $items)
+                         (((Asked LNil $_tests) (gslt:prove-items $sort $items))
+                          ((Asked (LCons (judgment $asked $_args) $_more) $_other)
+                           (gslt:bad "a proof input cannot certify judgment absence" $asked))))
                        (gslt:bad "a formation judgment restricts the equations" $formed))))
      (case (gslt:bad-in $proved)
        (((some $bad) $bad)

@@ -10,6 +10,7 @@ Module Logic {
       Kind;
       Variable;
       Relation;
+      Judgment;
     }
     Terms {
       "top" . |- : Formula;
@@ -25,6 +26,7 @@ Module Logic {
       "untyped" . s:Sort |- : Formula;
       "inRelation" . r:Relation |- : Formula;
       "notInRelation" . r:Relation |- : Formula;
+      "judges" . j:Judgment |- : Formula;
       "someOf" . s:Sort, p:Formula |- : Formula;
       "everyOf" . s:Sort, p:Formula |- : Formula;
       "dia" . p:Formula |- : Formula;

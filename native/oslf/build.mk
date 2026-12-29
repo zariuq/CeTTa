@@ -1,39 +1,37 @@
-# The standalone reader and checker share the host's Transform solver. Neither
-# installation nor querying involves a MeTTa evaluator or a second grammar.
+# Both front doors link the same GSLT reader, Transform solver and OSLF
+# checker. The independent archive also carries the shared object files.
 OSLF_DIR = runtime/oslf-build/$(BUILD_OBJ_TAG)
-OSLF_CESTA = $(addprefix $(CESTA_SOURCE)/src/,base.c digest.c atom.c grammar.c dfa.c forest.c lr.c scope.c tree.c)
+SRC += native/oslf/cetta_module.c
 OSLF_SOURCES = native/oslf/presentation.c native/oslf/check.c native/oslf/cli.c \
-	native/oslf/evidence.c native/oslf/quorum.c \
-	native/oslf/protocol.c native/oslf/vocabulary.c $(OSLF_CESTA)
+	native/oslf/evidence.c native/oslf/quorum.c native/oslf/protocol.c native/oslf/vocabulary.c
 OSLF_OBJ = $(patsubst %.c,$(OSLF_DIR)/%.o,$(OSLF_SOURCES))
 OSLF_LIB = $(OSLF_DIR)/liboslf.a
-OSLF_INCLUDES = -I$(CESTA_SOURCE)/src -Inative/tcalc -I$(OSLF_DIR)
+OSLF_INCLUDES = $(GSLT_MODULE_INCLUDES) -Inative/tcalc -I$(OSLF_DIR)
 
-$(OSLF_DIR)/language.h: langdef/parsers/module_v1.cf native/oslf/Logic.module native/oslf/Structural.module native/oslf/quorum.metta native/oslf/embed.py
+$(OSLF_DIR)/language.h: native/oslf/Logic.module native/oslf/quorum.metta native/gslt/embed.py
 	@mkdir -p $(@D)
-	python3 native/oslf/embed.py $(filter %.cf %.module %.metta,$^) >$@
+	python3 native/gslt/embed.py logic_module=$< quorum_logic=native/oslf/quorum.metta >$@
 
 $(OSLF_DIR)/native/oslf/presentation.o $(OSLF_DIR)/native/oslf/quorum.o: $(OSLF_DIR)/language.h
-# Compile Cesta's reader with the optimization level used by its own tool.
-$(filter $(OSLF_DIR)/$(CESTA_SOURCE)/%,$(OSLF_OBJ)): private CFLAGS := $(subst -O3,-O2,$(CFLAGS))
 $(OSLF_OBJ): $(OSLF_DIR)/%.o: %.c native/oslf/build.mk | $(if $(filter 1,$(CESTA_BUILD)),$(CESTA))
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(OSLF_INCLUDES) -ffunction-sections -fdata-sections -MMD -MP -c $< -o $@
 -include $(OSLF_OBJ:.o=.d)
 
-# The host gets Transform from its own build. The independent archive
-# includes the same sources compiled for the standalone reader.
 $(OSLF_LIB): $(OSLF_OBJ)
-runtime/liboslf.a: $(OSLF_OBJ) $(call tcalc_whole,plain)
+runtime/liboslf.a: $(OSLF_OBJ) $(GSLT_MODULE_OBJ) $(call tcalc_whole,plain)
 $(OSLF_LIB) runtime/liboslf.a:
 	$(AR) rcs $@.new $(filter %.o,$^) && mv $@.new $@
 
-# The bootstrap parser compiler also links the host entry point.
-# An archive lets each consumer pull only the objects it uses.
-BRIDGE_DEPS += $(OSLF_LIB)
+BRIDGE_DEPS += $(OSLF_LIB) $(GSLT_MODULE_LIB)
 test-all: test-oslf
-.PHONY: oslf test-oslf test-oslf-client test-oslf-corpus test-oslf-host test-oslf-sanitized
+.PHONY: oslf bench-oslf bench-oslf-reader test-oslf test-oslf-client test-oslf-corpus test-oslf-host test-oslf-sanitized
 oslf: runtime/oslf
+bench-oslf: $(BIN) runtime/oslf benchmarks/oslf/evidence_scale.metta
+	@$(BIN) --no-results --lang petta benchmarks/oslf/evidence_scale.metta runtime/oslf $(OSLF_BENCH_ARGS)
+bench-oslf-reader: $(BIN) runtime/oslf benchmarks/oslf/modules.metta
+	@$(BIN) --no-results --lang petta benchmarks/oslf/modules.metta runtime/oslf
+
 runtime/oslf: native/oslf/main.c native/oslf/oslf.h runtime/liboslf.a
 	$(CC) $(CFLAGS) $< runtime/liboslf.a -Wl,--gc-sections -o $@
 
@@ -52,12 +50,20 @@ $(OSLF_DIR)/evidence-parallel: tests/oslf/evidence_parallel.c native/oslf/eviden
 	$(CC) $(TCALC_TEST_CFLAGS) -Inative/oslf -Inative/tcalc $< runtime/liboslf.a \
 		-Wl,--gc-sections -Wl,--wrap=tc_explore -Wl,--wrap=pthread_create -o $@
 
-test-oslf-client: $(OSLF_DIR)/client $(OSLF_DIR)/evidence-alloc $(OSLF_DIR)/evidence-parallel
+$(OSLF_DIR)/evidence-planner: tests/oslf/evidence_planner.c native/oslf/evidence.h \
+		native/tcalc/tcalc_pool.h native/tcalc/tcalc_cli.h native/tcalc/tcalc_syntax.h runtime/liboslf.a
+	$(CC) $(TCALC_TEST_CFLAGS) -Inative/oslf -Inative/tcalc $< runtime/liboslf.a \
+		-Wl,--gc-sections -Wl,--wrap=tc_read_program -o $@
+
+test-oslf-client: $(OSLF_DIR)/client $(OSLF_DIR)/evidence-alloc $(OSLF_DIR)/evidence-parallel \
+		$(OSLF_DIR)/evidence-planner
 	$<
 	$(OSLF_DIR)/evidence-alloc
 	$(OSLF_DIR)/evidence-parallel
+	$(OSLF_DIR)/evidence-planner
 
-test-oslf: runtime/oslf $(CESTA) test-oslf-client
+include examples/oslf/Callers.mk
+test-oslf: runtime/oslf $(CESTA) test-oslf-client test-gslt-syntax check-oslf-callers
 	python3 -B tests/oslf/check.py $< $(CESTA)
 	python3 -B tests/oslf/predicates.py $<
 	python3 -B tests/oslf/labels.py $<
@@ -79,7 +85,13 @@ test-oslf-corpus: runtime/oslf $(TCALC_TEST_DIR)/tcalc_main
 	python3 -B tests/oslf/structural.py $< --corpus "$(TCALC_OSLF_SOURCE)" --runner $(TCALC_TEST_DIR)/tcalc_main
 	python3 -B tests/oslf/vocabulary.py $< "$(TCALC_OSLF_SOURCE)"
 
-test-oslf-host: $(BIN) $(CESTA)
+.PHONY: test-oslf-compiler
+test-oslf-compiler: $(BIN) tests/oslf/compiled.metta
+	@$(BIN) --no-results --lang petta tests/oslf/compiled.metta
+	@$(BIN) --no-results --lang petta tools/compile_module.metta $(OSLF_DIR)/deliveries.tcalc \
+		examples/oslf/Deliveries.module Mail --outcomes examples/oslf/Deliveries.term 3
+
+test-oslf-host: $(BIN) $(CESTA) test-oslf-compiler check-oslf-policy test-gslt-reader test-gslt-observations
 	python3 -B tests/oslf/check.py $< $(CESTA) --host
 	python3 -B tests/oslf/predicates.py $< --host
 	python3 -B tests/oslf/labels.py $< --host
@@ -95,12 +107,16 @@ test-oslf-host: $(BIN) $(CESTA)
 	python3 -B tests/oslf/structural.py $< --host --corpus "$(TCALC_OSLF_SOURCE)"
 	python3 -B tests/oslf/vocabulary.py $< "$(TCALC_OSLF_SOURCE)" --host
 
-runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) native/oslf/internal.h native/oslf/oslf.h \
+runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES) native/oslf/internal.h native/oslf/oslf.h \
 		$(OSLF_EVIDENCE_INCLUDES) \
-		native/oslf/imports.inc native/oslf/laws.inc native/oslf/process.inc native/oslf/spatial.inc native/oslf/definitions.inc \
-		native/oslf/allocation.inc native/oslf/tables.inc native/oslf/invariant.inc native/oslf/predicates.inc \
-		native/oslf/modal.inc native/oslf/predecessors.inc \
-		$(OSLF_DIR)/language.h $(call tcalc_whole,sanitized)
+		native/gslt/imports.inc native/gslt/exports.inc native/gslt/laws.inc native/gslt/constructors.inc native/gslt/clauses.inc native/gslt/priorities.inc \
+		native/oslf/process.inc native/oslf/spatial.inc native/oslf/definitions.inc \
+		native/oslf/allocation.inc native/gslt/binding.inc native/gslt/reservation.inc native/oslf/tables.inc native/oslf/invariant.inc native/oslf/predicates.inc \
+		native/gslt/judgments.inc native/gslt/collection_rules.inc native/gslt/guards.inc native/gslt/sites.inc native/gslt/lowering.h native/oslf/observed_judgments.inc \
+		native/oslf/modal.inc native/oslf/predecessors.inc native/oslf/reachability.inc native/oslf/progress.inc \
+		$(OSLF_DIR)/language.h $(GSLT_MODULE_DIR)/module_grammar.h $(GSLT_MODULE_DIR)/structural.h \
+		native/gslt/source.h native/gslt/presentation.h native/gslt/parse.h native/gslt/value.h native/gslt/endpoints.inc native/gslt/formation.inc \
+		native/gslt/gslt.h $(call tcalc_whole,sanitized)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(OSLF_INCLUDES) -ffunction-sections -fdata-sections \
 		$(filter %.c %.o,$^) -Wl,--gc-sections -o $@
 

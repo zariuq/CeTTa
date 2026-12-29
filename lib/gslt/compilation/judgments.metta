@@ -139,13 +139,32 @@
 
 ; In a premise these words also introduce operations of the calculus.
 ; A quoted head identifies the named judgment of the source theory.
+(= (gslt:premise-operators)
+   ("fresh" "with" "each" "reset" "empty" "check" "read" "absent" "prove" "by" "="))
 (= (gslt:premise-call $call)
    (case $call
      (((form (LCons (token $name) $args))
-       (if (gslt:member $name (gslt:tuple-list ("fresh" "with" "each" "reset" "empty" "check" "read" "absent" "prove" "by" "=")))
+       (if (gslt:member $name (gslt:tuple-list (gslt:premise-operators)))
            (form (LCons (token (repr $name)) $args))
            $call))
       ($other $other))))
+
+; not J(a, ..) names the declared inputs of J. A question can take other ports (gslt:read-judgment-ports). If it takes
+; fewer inputs, the others stand among its outputs, and what not leaves out is $_ there.
+(= (gslt:write-absence $mode $lang $declared $context $scope (judgment $head $arguments))
+   (case (gslt:judgment-ports $head $declared)
+     (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
+       (let* (($count (gslt:length $arguments)) ($given (gslt:range-from 0 $count))
+              ($known (gslt:shared-names $given $outputs)) ($unknown (gslt:filter-out $outputs $given))
+              ($ports (JudgmentPorts $name (condition:first-ports $count $telescope) $inputs $known $observation)))
+         (if (not (gslt:all-member $inputs $given)) (gslt:bad "a question takes an output that not leaves out" $head)
+             (case (gslt:write-judgment-call-in $mode $lang (LCons $ports LNil) $context $scope True (judgment $head $arguments))
+               (((form $fields)
+                 (gslt:unary-form "absent"
+                   (gslt:premise-call (form (if (== $known LNil) $fields
+                     (gslt:append $fields (gslt:replicate (gslt:length $unknown) (token "$_") LNil)))))))
+                ($call (absent $call)))))))
+      ($none (gslt:bad "an inference calls an undeclared judgment" $head)))))
 
 (= (gslt:read-judgment-premise $mode $lang $declared $context $scope $premise)
    (case $premise
@@ -165,6 +184,7 @@
               ($inside (gslt:read-judgment-premises $mode $lang $declared $context $scope $body)))
          (if (== $mode source) (assuming $given $inside)
              (form (LCons (token "with") (LCons $given $inside))))))
+      ((absent $asked) (gslt:write-absence $mode $lang $declared $context $scope $asked))
       ((proving $op $a $b $lhs $rhs)
        (if (gslt:all-member (gslt:append (gslt:base-sorts $a) (gslt:base-sorts $b)) (gslt:language-types $lang))
            (if (== $mode source)
@@ -206,13 +226,15 @@
 (= (gslt:write-inferences $lang $declared (LCons $r $rest))
    (LCons (gslt:write-inference $lang $declared $r) (gslt:write-inferences $lang $declared $rest)))
 
-(= (gslt:quote-inference-names LNil) LNil)
-(= (gslt:quote-inference-names (LCons $item $rest))
+; An unnamed clause carries its complete source text as its label.
+; Promoted equations keep a quoted label even for a single word.
+(= (gslt:render-inference-names $render LNil) LNil)
+(= (gslt:render-inference-names $render (LCons $item $rest))
    (let $form (case $item
           (((form (LCons (token "infer") (LCons (token $label) $tail)))
-            (form (LCons (token "infer") (LCons (token (repr $label)) $tail))))
+            (form (LCons (token "infer") (LCons (token ($render $label)) $tail))))
            ($other $other)))
-     (LCons $form (gslt:quote-inference-names $rest))))
+     (LCons $form (gslt:render-inference-names $render $rest))))
 
 (= (gslt:mode-ports LNil) LNil)
 (= (gslt:mode-ports (LCons $i $rest))
@@ -231,7 +253,7 @@
      ((ordinary LNil)
       ((First $allowances) (LCons (form (LCons (token "first") (gslt:write-allowances $allowances))) LNil))
       ($_ (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
-                   (or (== $op "~>") (== $inputs $outputs)))
+                   (or (or (== $op "~>") (== $op "~>*")) (== $inputs $outputs)))
               (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
               (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))))
 ; The mode and each instance of a judgment use the same domain types.
@@ -421,8 +443,10 @@
      (((JudgmentClauses $reading $formations $ordinary $marked)
        (let* (($modes (gslt:write-judgment-modes $lang $projected $ports))
               ($families (gslt:write-judgment-families $family-names))
-              ($rules2 (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary)))
-              ($laws (gslt:quote-inference-names (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
+              ($rules2 (gslt:render-inference-names gslt:inference-word
+                (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary))))
+              ($laws (gslt:render-inference-names repr
+                (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
               ($signature (gslt:object-signature $items))
               ($program (gslt:append $modes (gslt:append $families (gslt:append $rules2 $laws)))))
          (case (gslt:bad-in ($signature $program))

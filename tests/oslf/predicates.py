@@ -29,7 +29,8 @@ def queries(cmd, module, rows, folder, *options):
         assert info["predicate_sort"] == sort
         assert info["answer"] == ("established" if holds else "refuted"), (module, q, term, info)
         if "(lam " in q:
-            assert info["surface"]["formula"].strip() == q
+            assert info["input"]["formula"].strip() == q
+            assert info["input"]["subject"].strip() == term
     return answers
 
 
@@ -110,6 +111,64 @@ def spatial(cmd, folder):
     print("Wrapped and bare predicate sorts resolve their own collection algebras")
 
 
+def judgments(cmd, folder):
+    module = Path("tests/gslt/Claims.module")
+    nested = ("(holds:Expr (lam a (judges:equal (value:Abs (lam x (lam y (value:Pair a x)))) "
+              "(value:Abs (lam u (lam v (value:Pair value:One u)))))))")
+    token = '(holds:Expr (lam e (judges:equal e (value:Token "a|b" -4 (vec value:One value:Two)))))'
+    number = '(holds:Index (lam i (judges:equal (value:Token "k" i (vec)) (value:Token "k" -4 (vec)))))'
+    text = '(holds:Text (lam w (judges:equal (value:Token w 0 (vec)) (value:Token "abc" 0 (vec)))))'
+    rows = [
+        (nested, "One", "PredExpr", True),
+        (nested.replace("value:One u", "value:One v"), "One", "PredExpr", False),
+        (nested, "Two", "PredExpr", False),
+        ("(holds:Expr (lam a (judges:self (lam x x))))", "One", "PredExpr", True),
+        ("(holds:Expr (lam a (judges:self (lam x a))))", "One", "PredExpr", False),
+        ("(holds:Expr (lam s (judges:two s s)))", "(Pair Two One)", "PredExpr", True),
+        ("(holds:Expr (lam s (judges:two s value:One)))", "Two", "PredExpr", False),
+        ("(holds:Expr (lam e (judges:contains (bag e e value:Two))))", "One", "PredExpr", True),
+        ("(holds:Expr (lam e (judges:contains (bag e value:Two))))", "One", "PredExpr", False),
+        ("(holds:BagOfExpr (lam b (judges:contains b)))", "(bag One Two One)", "PredBagOfExpr", True),
+        (token, '(Token "a|b" -4 (vec One Two))', "PredExpr", True),
+        (token, '(Token "a|b" -4 (vec Two One))', "PredExpr", False),
+        (number, "-004", "PredIndex", True),
+        (text, '"abc"', "PredText", True),
+    ]
+    answers = queries(cmd, module, rows + [(q.replace("holds:", "notHolds:"), s, t, not yes)
+                                          for q, s, t, yes in rows], folder)
+    for left, right in zip(answers, answers[len(rows):]):
+        assert left["judgment_observations"] == right["judgment_observations"]
+    assert "^1" in answers[0]["judgment_observations"][0]["goal"]
+    for bad in ["(holds:Expr (lam x (judges:equal x top:Expr)))",
+                "(holds:Index (lam i (judges:two i i)))",
+                "(holds:Expr (lam x (judges:equal x (bvar 1))))",
+                "(holds:Expr (lam x (judges:self x)))",
+                "(mu:Expr (lam p (notHolds:Expr (lam x (judges:two p x)))))"]:
+        assert "refused" in run(cmd, module, bad, "One", ok=False)
+
+    # One claim can be a question about programs or about their types.
+    relay = Path("langdef/relay/Dependent.module")
+    has_nat = "(holds:Term (lam e (judges:has e value:Nat)))"
+    identity = "(Lam Nat (lam a a))"
+    pairs = [
+        (has_nat, "Zero", "(judges (has ? Nat))", True),
+        (has_nat.replace("value:Nat", "value:Bool"), "Zero", "(judges (has ? Bool))", False),
+        ("(holds:Term (lam a (judges:has value:Zero a)))", "Nat", "(judges (has Zero ?))", True),
+        ("(holds:Term (lam e (judges:has e (value:Pi value:Nat (lam k value:Nat)))))",
+         identity, "(judges (has ? (Pi Nat (lam k Nat))))", True),
+        ("(holds:Term (lam e (judges:openAt value:Here e value:Nat (lam a a))))",
+         identity, "(judges (openAt Here ? Nat (lam a a)))", True),
+    ]
+    typed = queries(cmd, relay, [(q, s, "PredTerm", yes) for q, s, _, yes in pairs], folder)
+    direct = "".join(f"{p} | {s} | 4\n" for _, s, p, _ in pairs)
+    for row, raw in zip(typed, run(cmd, "--batch", relay, data=direct).splitlines(), strict=True):
+        assert row["judgment_observations"] == json.loads(raw)["judgment_observations"]
+    for q in (has_nat, has_nat.replace("holds:", "notHolds:")):
+        record = json.loads(run(cmd, relay, q, "Zero", "work=2"))
+        assert record["answer"] == "suspended" and "judgment-search" in record["limits"]
+    print("Sorted judgment predicates preserve nested binders, mixed ports, proof reports and incomplete search")
+
+
 def ballots(cmd, folder, carrier, op):
     def quorum(value, dual=False):
         single, built, split = (("everySingle", "everyBuilt", "everySplit") if dual else
@@ -138,6 +197,27 @@ def ballots(cmd, folder, carrier, op):
     print(f"Generated {carrier} predicates distinguish quorums, two copies and a change of vote")
 
 
+def collection_arguments(cmd, folder):
+    module = "tests/gslt/BatchScopes.module"
+    current = "(Read (bag Ann Bob Ann) Bob)"
+    rows = [
+        ("(built:Reply (lam x (bound:BagOfPerson x)))", "(Reply (lam b b))", "PredBallot", True),
+        ("(built:Reply (lam x (bound:BagOfPerson x)))", "(Reply (lam b (bag)))", "PredBallot", False),
+        ("(holds:Ballot (lam x (judges:copy (lam v v))))", current, "PredBallot", True),
+        ("(holds:Ballot (lam x (judges:copy (lam v (bag)))))", current, "PredBallot", False),
+        ("(dia:Accept (built:Count nonEmpty:BagOfPerson built:Bob))", current, "PredBallot", True),
+    ]
+    queries(cmd, module, rows, folder)
+    # This theory has an unrelated authored sort called VecOfPerson.
+    rows = [
+        ("(built:Fill (lam x (bound:BagOfWrappedVecOfPerson x)) "
+         "(single:BagOfWrappedVecOfPerson (single:WrappedVecOfPerson built:Ann)))",
+         f"(Fill (lam v v) (bag (vec {person})))", "PredBallot", person == "Ann")
+        for person in ("Ann", "Bob")
+    ]
+    queries(cmd, module + "#Routes", rows, folder)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oslf", type=Path)
@@ -148,7 +228,9 @@ def main():
         folder = Path(directory)
         coins(command, folder)
         binders(command, folder)
+        collection_arguments(command, folder)
         spatial(command, folder)
+        judgments(command, folder)
         ballots(command, folder, "Box", "Box")
         ballots(command, folder, "Space", "Par")
 

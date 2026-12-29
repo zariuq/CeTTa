@@ -18,7 +18,7 @@
 
 static atomic_uint created, runs;
 static unsigned refuse_create, refuse_run;
-static bool rendezvous;
+static bool rendezvous, refuse_private;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static unsigned arrived;
@@ -55,7 +55,7 @@ TcOutcomes *__wrap_tc_explore(TcProgram *program, const TcInterpretation *how) {
             }
             CHECK(!pthread_mutex_unlock(&lock));
         }
-        if (n == refuse_run) return NULL;
+        if (n == refuse_run || refuse_private) return NULL;
     }
     return __real_tc_explore(program, how);
 }
@@ -135,7 +135,8 @@ static void transfer_test(void) {
     tc_terms_free(target);
 }
 
-static char *run(const char *text, const char *proof, size_t bytes, uint32_t workers, bool parallel) {
+static char *run(const char *text, const char *proof, size_t bytes, uint32_t workers,
+                 bool parallel, bool automatic) {
     char *result = NULL, *messages = NULL;
     size_t n, m;
     FILE *out = open_memstream(&result, &n), *err = open_memstream(&messages, &m);
@@ -143,7 +144,10 @@ static char *run(const char *text, const char *proof, size_t bytes, uint32_t wor
     atomic_store(&created, 0);
     atomic_store(&runs, 0);
     arrived = 0;
-    CHECK(!cetta_oslf_transform_run_threads(text, strlen(text), proof, bytes, workers, out, err));
+    int status = automatic
+        ? cetta_oslf_transform_auto(text, strlen(text), NULL, workers, out, err)
+        : cetta_oslf_transform_run_threads(text, strlen(text), proof, bytes, workers, out, err);
+    CHECK(!status);
     CHECK(!fclose(out) && !fclose(err));
     CHECK((strstr(messages, "independent groups") != NULL) == parallel);
     free(messages);
@@ -166,8 +170,11 @@ static void *overlapping(void *context) {
         size_t n, m;
         FILE *out = open_memstream(&result, &n), *err = open_memstream(&messages, &m);
         CHECK(out && err);
-        CHECK(!cetta_oslf_transform_run_threads(call->input, strlen(call->input),
-                    call->proof, call->bytes, 2 + i%3, out, err));
+        if (i%2)
+            CHECK(!cetta_oslf_transform_auto(call->input, strlen(call->input), NULL, 2 + i%3, out, err));
+        else
+            CHECK(!cetta_oslf_transform_run_threads(call->input, strlen(call->input),
+                        call->proof, call->bytes, 2 + i%3, out, err));
         CHECK(!fclose(out) && !fclose(err));
         CHECK(!strcmp(result, call->expected) && strstr(messages, "independent groups"));
         free(result);
@@ -201,21 +208,30 @@ int main(int argc, char **argv) {
     CHECK(!fclose(out) && bytes > 2);
     CHECK(cetta_oslf_transform_run_threads(input, length, proof, bytes, 0, stdout, stderr) == 2);
 
-    char *serial = run(input, proof, bytes, 1, false);
+    char *serial = run(input, proof, bytes, 1, false, false);
     CHECK(!atomic_load(&created));
-    char *base = run(input, NULL, 0, 4, false);
+    char *base = run(input, NULL, 0, 4, false, false);
     CHECK(!atomic_load(&created));
-    char *bad = run(input, proof, bytes-2, 4, false);
+    char *bad = run(input, proof, bytes-2, 4, false, false);
     CHECK(!atomic_load(&created) && !strcmp(base, bad));
-    free(base); free(bad);
+    free(bad);
+    refuse_private = true;
+    char *declined = run(input, NULL, 0, 4, false, true);
+    CHECK(atomic_load(&runs) && !strcmp(base, declined));
+    free(declined); free(base);
+    refuse_private = false;
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     if (cpus >= 2) {
         rendezvous = true;
-        char *two = run(input, proof, bytes, 2, true);
+        char *two = run(input, proof, bytes, 2, true, false);
         CHECK(arrived == 2 && atomic_load(&runs) == 3 && atomic_load(&created) == 1);
+        char *automatic = run(input, NULL, 0, 2, true, true);
+        CHECK(arrived == 2 && atomic_load(&runs) == 3 && atomic_load(&created) == 1);
+        CHECK(!strcmp(two, automatic));
+        free(automatic);
         rendezvous = false;
-        char *many = run(input, proof, bytes, UINT32_MAX, true);
+        char *many = run(input, proof, bytes, UINT32_MAX, true, false);
         CHECK(!strcmp(two, many) && atomic_load(&created) <= 2);
         if (argc == 2) stress(input, proof, bytes, two);
         free(two); free(many);
@@ -228,20 +244,23 @@ int main(int argc, char **argv) {
         fclose(short_out);
         fclose(err);
 
-        for (unsigned i = 1; i <= (cpus >= 3 ? 2u : 1u); ++i) {
-            refuse_create = i;
-            char *fallback = run(input, proof, bytes, 3, false);
-            CHECK(atomic_load(&created) == i && !strcmp(serial, fallback));
-            free(fallback);
-        }
-        refuse_create = 0;
-        /* The third job starts after the first two have been merged.
-         * Its failure must discard even those completed results. */
-        for (unsigned i = 1; i <= 3; ++i) {
-            refuse_run = i;
-            char *fallback = run(input, proof, bytes, 2, false);
-            CHECK(atomic_load(&runs) > i && !strcmp(serial, fallback));
-            free(fallback);
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            for (unsigned i = 1; i <= (cpus >= 3 ? 2u : 1u); ++i) {
+                refuse_create = i;
+                char *fallback = run(input, proof, bytes, 3, false, mode != 0);
+                CHECK(atomic_load(&created) == i && !strcmp(serial, fallback));
+                free(fallback);
+            }
+            refuse_create = 0;
+            /* The third job starts after the first two have been merged.
+             * Its failure must discard even those completed results. */
+            for (unsigned i = 1; i <= 3; ++i) {
+                refuse_run = i;
+                char *fallback = run(input, proof, bytes, 2, false, mode != 0);
+                CHECK(atomic_load(&runs) > i && !strcmp(serial, fallback));
+                free(fallback);
+            }
+            refuse_run = 0;
         }
         puts("Separate simultaneous explorers, failed worker creation and discarded waves passed.");
     }

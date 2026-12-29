@@ -40,7 +40,8 @@
 ;             ALGEBRA none | (algebra FLATTEN UNIT) | (indexed NAMES TYPES RESULT), REPRESENTATION
 ;             bare | wrapped; an indexed constructor's telescope, each type and the result over the
 ;             names before it
-;   premise   (fresh NAME TERM) (step SOURCE TARGET) (query RELATION ARGS) (allof COLL PARAM BODY)
+;   premise   (fresh NAME TERM) (step SOURCE TARGET) (query RELATION ARGS) (allof COLL PARAM BODY);
+;             gslt/formation/conditions.metta reads two more relations, (absence J) and (condition:comparison SIGN SORT)
 ;   declaration (equation NAME CONTEXT PREMISES LEFT RIGHT BINDINGS)
 ;             (rewrite NAME CONTEXT PREMISES LEFT RIGHT BINDINGS), CONTEXT of (NAME TYPE)
 ;   language  (language NAME TYPES TERMS EQUATIONS REWRITES)
@@ -64,14 +65,22 @@
 !(import! &self "gslt/presentation/notation.metta")
 !(import! &self "gslt/presentation/priorities.metta")
 !(import! &self "gslt/presentation/module_tree.metta")
+!(import! &self "gslt/presentation/clause_names.metta")
 !(import! &self "gslt/presentation/theories.metta")
 !(import! &self "gslt/presentation/extensions.metta")
+!(import! &self "gslt/presentation/layers.metta")
 !(import! &self "gslt/presentation/applications.metta")
 !(import! &self "gslt/presentation/imports.metta")
 !(import! &self "gslt/binding/unification.metta")
+!(import! &self "gslt/formation/conditions.metta")
 !(import! &self "gslt/formation/parameters.metta")
+!(import! &self "gslt/formation/undeclared_names.metta")
+!(import! &self "gslt/formation/names_below_binders.metta")
+!(import! &self "gslt/formation/handed_on.metta")
 !(import! &self "gslt/presentation/formals.metta")
 !(import! &self "gslt/syntax/grammar.metta")
+!(import! &self "gslt/syntax/constructor_lines.metta")
+!(import! &self "gslt/syntax/clauses.metta")
 !(import! &self "gslt/syntax/nullary_heads.metta")
 !(import! &self "gslt/binding/sites.metta")
 !(import! &self "gslt/presentation/term_index.metta")

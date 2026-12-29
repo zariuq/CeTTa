@@ -191,11 +191,17 @@ def documents(binary):
 """, "(Refused multiplicity 2)")
     base = """Module Toy { Theory Syntax() { Types { Expr; } Terms { One . |- "one" : Expr; Lam . ^x.t:[Expr -> Expr] |- "fn" t : Expr; } Judgments { same(Expr,Expr); } Inferences { Yes . x:Expr |- same(x,x); } } }"""
     use = 'import "base" as Base Module Combined { Theory Main() { Base.Syntax() } }'
-    bad = base.replace('same(x,x)', 'same(x,y)')
+    # The second port infers the omitted declaration. A third
+    # argument still violates the declared arity.
+    implicit = base.replace('same(x,x)', 'same(x,y)')
+    explicit = implicit.replace('x:Expr |-', 'x:Expr, y:Expr |-')
+    bad = base.replace('same(x,x)', 'same(x,y,x)')
     check(binary, PRELUDE + f"""
 (= (first-two $r) (Tags (car-atom $r) (index-atom $r 1)))
 !(bind! &base {json.dumps(base)})
 !(bind! &use {json.dumps(use)})
+!(== (guest:compile {json.dumps(implicit)} "Syntax")
+     (guest:compile {json.dumps(explicit)} "Syntax"))
 !(== (guest:compile (Bundle &use (("base" &base))) "Main") (guest:compile &base "Syntax"))
 !(guest:compile (Bundle &use (("base" &base) ("base" &base))) "Main")
 !(guest:compile (Bundle &use (("base" &self))) "Main")
@@ -207,7 +213,7 @@ def documents(binary):
            (guest:compile "not-a-module" "Syntax"))
    $r (first-two $r))
 """,
-          "True", "(Outside documents)", "(Outside open)", "(Outside documents)", "(Outside open)",
+          "True", "True", "(Outside documents)", "(Outside open)", "(Outside documents)", "(Outside open)",
           "((Tags Refused formation) (Tags Refused formation) (Tags Refused formation) "
           "(Tags Refused parse) (Tags Refused parse))")
 

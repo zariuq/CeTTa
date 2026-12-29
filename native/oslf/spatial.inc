@@ -42,7 +42,7 @@ static Truth structural_form(Graph *g, Formula *f, Node *n, Constructor *c,
     bool zero=n->head && same(n->head->name,t->bag->unit);
     if (c==t->restriction && has_laws(t,RESTRICT_ZERO) && (zero || has_laws(t,EXTRUDE))) {
         Slot slot=c->args[0];
-        const char *type=ce_format(&g->arena,"(%s -> %s)",slot.domain,slot.sort);
+        const char *type=slot_type(&g->arena,slot,0,NULL);
         Node *body=abstraction(g,type,shift(g,n,0,true));
         if (shows(g,f,n,c,body,NULL,env,depth,stack)) return witness;
     }

@@ -45,6 +45,9 @@
 (= (gslt:any-member (LCons $x $xs) $ys)
    (if (gslt:member $x $ys) True (gslt:any-member $xs $ys)))
 (= (gslt:at (LCons $x $xs) $i) (if (== $i 0) $x (gslt:at $xs (- $i 1))))
+; What stands beside a name in a list of pairs, (some X) or none
+(= (gslt:lookup-type LNil $name) none)
+(= (gslt:lookup-type (LCons ($n $t) $rest) $name) (if (== (Key $n) (Key $name)) (some $t) (gslt:lookup-type $rest $name)))
 
 (= (gslt:filter-out LNil $drop) LNil)
 (= (gslt:filter-out (LCons $x $xs) $drop)

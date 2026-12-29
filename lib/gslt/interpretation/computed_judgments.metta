@@ -305,11 +305,6 @@
          (LCons (Questions (gslt:child $block 2) (gslt:child $block 3) (gslt:child $block 4)) $others)
          $others)))
 
-(= (gslt:words-of $name LNil) none)
-(= (gslt:words-of $name (LCons (word $label $words) $rest))
-   (if (== $label $name) (some $words) (gslt:words-of $name $rest)))
-(= (gslt:named-words $name $words) (case (gslt:words-of $name $words) (((some $names) $names) (none LNil))))
-
 ; What is given must be written once for each argument of a declared judgment.
 (= (gslt:given-choices $declared LNil) LNil)
 (= (gslt:given-choices $declared (LCons (given $name $positions $count) $rest))

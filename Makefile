@@ -1173,6 +1173,7 @@ define rulec_tracked_module
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
 include native/tcalc/build.mk
+include native/gslt/build.mk
 include native/oslf/build.mk
 include native/hol_light/build.mk
 include native/kernel/build.mk
@@ -46382,8 +46383,8 @@ test-language-notation-random: $(BIN) $(NOTATION_INPUTS) $(wildcard tests/langde
 NOTATION_JOBS ?= 1
 .PHONY: test-language-notation-corpus
 test-all: test-language-notation-corpus
-test-language-notation-corpus: $(BIN) $(NOTATION_INPUTS)
-	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/corpus --jobs $(NOTATION_JOBS)
+test-language-notation-corpus: $(BIN) $(NOTATION_INPUTS) $(OSLF_CALLERS)/Once.module
+	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/corpus --library $(OSLF_CALLERS) --jobs $(NOTATION_JOBS)
 
 .PHONY: test-lbnf-words-as-names-v1
 test-prime-suite: test-lbnf-words-as-names-v1

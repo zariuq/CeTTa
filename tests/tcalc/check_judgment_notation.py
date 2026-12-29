@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from check_authored_judgments import compile_theory
@@ -56,7 +57,13 @@ def main():
     programs = {}
     for name, answer in zip(cases, answers[1:]):
         if name in rejected:
-            assert answer.startswith(f'(gslt:refused "{rejected[name][1]}'), (name, answer)
+            reason = rejected[name][1]
+            if answer.startswith('(gslt:refused "several clauses are refused" '):
+                # Each affected inference reports the same missing notation.
+                problems = re.findall(r'\(LCons \("([^"]+)" ', answer)
+                assert len(problems) >= 2 and all(msg.startswith(reason) for msg in problems), (name, answer)
+            else:
+                assert answer.startswith(f'(gslt:refused "{reason}'), (name, answer)
         else:
             assert answer == '(compiled "Typed" 3 0)', (name, answer)
             programs[name] = (work / f"{name}.tcalc").read_bytes()

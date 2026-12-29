@@ -19,7 +19,7 @@ static bool visible(Prefix p) {
 
 static Prefix below(Prefix p, size_t i) {
     Constructor *c=p.node->head;
-    if (c->args[i].domain || c->reactive[i]) return (Prefix){0};
+    if (c->args[i].levels || c->reactive[i]) return (Prefix){0};
     return (Prefix){p.node->parts[i],p.height-1};
 }
 
@@ -77,7 +77,7 @@ static bool closed_prefix(Graph *g, Prefix p, Prefix *ports, bool *overlap) {
         --g->remaining;
         if (r->context) continue;
         memset(ports,0,(t->ports+1)*sizeof(*ports));
-        overlap[i]=same(r->from,p.node->sort) && overlaps_input(g,p,r->input,ports);
+        overlap[i]=rule_starts(t,r,p.node->sort) && overlaps_input(g,p,r->input,ports);
         if (overlap[i] && !preserves_prefix(g,p,r->output,ports)) return false;
     }
     return g->remaining>0;

@@ -189,8 +189,10 @@ def check_result_parameters(cetta, work, here):
     assert can.startswith("(modal yes ") and must.startswith("(modal no ") and "(counterexample " in must, (can, must)
     assert differ == unlike == "(not-yet 1)", (differ, unlike)
     assert all(x.startswith("(gslt:refused ") for x in (points, heads)), (points, heads)
-    # The search cannot show that a sort is empty or that no value fits.
-    assert never == empty == unequal == escaped == "(stage-path pending)", (never, empty, unequal, escaped)
+    # Neither closed question supplies a name of sort Void. The query
+    # with a free Void above does, even in the same signature.
+    assert never == empty == "(stage-path absent)", (never, empty)
+    assert unequal == escaped == "(stage-path pending)", (unequal, escaped)
     print("Parameters that only a result names take every value of their sort.")
 
 

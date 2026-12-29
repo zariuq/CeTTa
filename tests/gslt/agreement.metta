@@ -1,0 +1,41 @@
+; Compare each native projection with compilation from the declarations.
+; A syntactic fallback does not count as a successful comparison.
+!(import! &self "declarations.metta")
+!(import! &self fs)
+!(import! &self system)
+!(import! &self str)
+
+(= (agreement:failed $path $entry)
+   (let $_ (system:write stderr (format-args "Check the declared program for {} #{}\n" ($path $entry)))
+     (system:exit 1)))
+
+(= (agreement:entry $parser $path $source $entry)
+   (case (gslt:project-module-text $parser $source $entry)
+     (((gslt:module-read declared $program)
+       (if (== $program (observed:from-value $path $entry))
+           (system:write stdout (format-args "shared {} {}\n" ($path $entry)))
+           (agreement:failed $path $entry)))
+      ((gslt:module-read cesta $_tree) (system:write stdout (format-args "general {} {}\n" ($path $entry))))
+      ($_ (agreement:failed $path $entry)))))
+
+(= (agreement:entries $parser $path $source LNil) done)
+(= (agreement:entries $parser $path $source (LCons $decl $more))
+   (let* (($plain (if (== (gslt:label $decl) "MClosed") True (== (gslt:items (gslt:child $decl 1)) LNil)))
+          ($_ (if $plain (agreement:entry $parser $path $source (gslt:token (gslt:child $decl 0))) skipped)))
+     (agreement:entries $parser $path $source $more)))
+
+(= (agreement:file $parser $path)
+   (let $source (fs:read-text $path)
+     (case (gslt:parse-module-text $parser $source)
+       (((gslt:module-read cesta (LangDef:AuthoredParseAccepted $_l $_g $_h ($tree)))
+         (if (and (== (gslt:label $tree) "MFile") (== (gslt:items (gslt:child $tree 0)) LNil))
+             (agreement:entries $parser $path $source (gslt:items (gslt:child $tree 2)))
+             skipped))
+        ((gslt:module-read authored $_general) skipped)
+        ($_ (agreement:failed $path "syntax"))))))
+
+!(let* (((gslt:parser $parser) (gslt:module-parser))
+        ($_results (map-atom (system:args) $arg (agreement:file $parser (str:concat $arg ""))))
+        ($_close (langdef:close-authored-parser $parser)))
+   (system:exit 0))
+!(system:exit 2)

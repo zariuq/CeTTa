@@ -1,0 +1,43 @@
+Module Dependencies {
+  Theory Syntax() {
+    Types { Term; Name; }
+    Terms {
+      "Abs" . ^k:[Term -> Term] |- : Term;
+      "Nu" . ^k:[Name -> Term] |- : Term;
+      "Both" . ^k:[Term -> Term -> Term] |- : Term;
+      "Pair" . l:Term, r:Term |- : Term;
+      "One" . |- : Term;
+      "Start" . |- : Term;
+    }
+  }
+  Theory Permute() {
+    Syntax()
+    Rewrites {
+      "Swap" . k:Term |- "Both"(^p.^q.k) ~> "Both"(^q.^p.k);
+      "Enter" . k:Term |- "Abs"(^u.k) ~> "Both"(^u.^v."Pair"(k,v));
+      "Build" . |- "Start" ~> "Both"(^u.^v."Pair"(#1,#0));
+      "Eliminate" . k:Term |- "Both"(^p.^q.k) ~> "Abs"(^p.["One"/#0]k);
+      "Outer" . k:Term |- "Both"(^p.^q.k) ~> "Abs"(^q.["One"/#1]k);
+      "Inspect" . k:Term |- "Abs"(^t."Pair"(k,t)) ~> "Abs"(^t.k);
+      "Identity" . |- "Abs"(^v.v) ~> "One";
+    }
+  }
+  Theory Escape() {
+    Syntax()
+    -- The root occurrence restricts k to bodies independent of p.
+    Rewrites { "Closed" . k:Term |- "Abs"(^p.k) ~> "Pair"(k,"One"); }
+  }
+  Theory MissingArgument() {
+    Syntax()
+    Rewrites { "Bad" . m:Term -> Term |- "Abs"(^p.?m[p]) ~> "Pair"(m,"One"); }
+  }
+  Theory Domain() {
+    Syntax()
+    Rewrites { "Bad" . k:Term |- "Abs"(^p.k) ~> "Nu"(^p.k); }
+  }
+  Theory Dangling() {
+    Syntax()
+    Rewrites { "Bad" . |- "Start" ~> "Abs"(^x."Pair"(x,#1)); }
+  }
+  theory Permute()
+}

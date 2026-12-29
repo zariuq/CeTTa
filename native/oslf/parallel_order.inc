@@ -98,7 +98,7 @@ static bool prepare_local(const System *s, const Domains *d, size_t index, Local
 static bool run_local(void *worker, void *jobs, size_t index) {
     (void)worker;
     LocalRun *local = (LocalRun *)jobs + index;
-    TcOutcomes *r = local->path = tc_explore(local->program, &local->policy);
+    TcOutcomes *r = local->path = checked_path(local->program, &local->policy, NULL);
     return finished(r) && tc_outcomes_count(r) && !tc_outcomes_cyclic(r) &&
            tc_outcomes_work(r) <= local->policy.budget &&
            preserves_spelling(local->program, &local->policy, NULL, r);
@@ -231,7 +231,7 @@ static bool parallel_order(Client *c, TcProgram *program, const TcInterpretation
     if (a.work >= how->budget) goto done;
     TcInterpretation residual = *how;
     residual.budget -= a.work;
-    result = tc_explore(a.program, &residual);
+    result = checked_path(a.program, &residual, NULL);
     if (!finished(result) || !tc_outcomes_states(result) ||
         tc_outcomes_states(result) > UINT64_MAX - a.steps ||
         tc_outcomes_work(result) > residual.budget) goto done;

@@ -19,7 +19,7 @@ struct PredicateCache {
     bool ready;
 };
 
-struct CettaOslf { Oslf core; struct PredicateCache cache; };
+struct CettaOslf { Oslf core; struct PredicateCache cache; CettaGslt *language; };
 
 bool oslf_predicate_signature(Oslf *o, Theory *predicates) {
     struct PredicateCache *cache=o->predicates;
@@ -56,15 +56,21 @@ CettaOslf *cetta_oslf_open(const char *file, FILE *err) {
     return cetta_oslf_open_with(file,(CettaOslfReading){0},err);
 }
 
-CettaOslf *cetta_oslf_open_with(const char *file, CettaOslfReading reading, FILE *err) {
-    if (!file || !err) return NULL;
+/* Consume one reference. An installation created from a file may
+ * supply private relation tables. A shared presentation has only its
+ * declared readings and all of its observers see the same language. */
+static CettaOslf *installation(CettaGslt *language, const char *tables, const char *via, FILE *err) {
+    if (!language) return NULL;
     CettaOslf *t=calloc(1,sizeof(*t));
-    if (!t) { fputs("oslf: cannot allocate a presentation\n",err); return NULL; }
-    if (reading.allocate) t->core.allocate=ce_format(&t->core.arena,"%s",reading.allocate);
-    if (reading.reflect) t->core.reflect=ce_format(&t->core.arena,"%s",reading.reflect);
-    if (reading.tables) t->core.tables=ce_format(&t->core.arena,"%s",reading.tables);
-    if (reading.via) t->core.via=ce_format(&t->core.arena,"%s",reading.via);
-    if (oslf_load(&t->core,file)) {
+    if (!t) {
+        fputs("oslf: cannot allocate a presentation\n",err);
+        cetta_gslt_close(language);
+        return NULL;
+    }
+    t->language=language;
+    if (tables) t->core.tables=ce_format(&t->core.arena,"%s",tables);
+    if (via) t->core.via=ce_format(&t->core.arena,"%s",via);
+    if (oslf_attach(&t->core,language)) {
         if (!pthread_mutex_init(&t->cache.lock,NULL)) t->core.predicates=&t->cache;
         return t;
     }
@@ -73,12 +79,35 @@ CettaOslf *cetta_oslf_open_with(const char *file, CettaOslfReading reading, FILE
     return NULL;
 }
 
+CettaOslf *cetta_oslf_from_gslt(CettaGslt *language, FILE *err) {
+    if (!err || !cetta_gslt_retain(language)) return NULL;
+    return installation(language,NULL,NULL,err);
+}
+
+CettaOslf *cetta_oslf_open_with(const char *file, CettaOslfReading reading, FILE *err) {
+    if (!file || !err) return NULL;
+    CettaGsltReading interpretation={reading.allocate,reading.reflect};
+    return installation(oslf_read_language(file,interpretation,err),reading.tables,reading.via,err);
+}
+
+CettaOslf *cetta_oslf_open_sources(const CettaOslfSource *sources, size_t count, const char *theory,
+                                   CettaOslfReading reading, FILE *err) {
+    if (!err) return NULL;
+    if (!sources || !count || count>SIZE_MAX/sizeof(char *) || reading.tables) {
+        fputs("oslf: expected source texts without a file-backed table\n",err);
+        return NULL;
+    }
+    CettaGsltReading interpretation={reading.allocate,reading.reflect};
+    CettaGslt *language=cetta_gslt_open_sources(sources,count,theory,interpretation,err);
+    return installation(language,NULL,reading.via,err);
+}
+
 void cetta_oslf_close(CettaOslf *t) {
     if (!t) return;
     if (t->core.predicates) pthread_mutex_destroy(&t->cache.lock);
     ce_arena_free(&t->cache.arena);
-    ce_grammar_free(&t->core.grammar);
     ce_arena_free(&t->core.arena);
+    cetta_gslt_close(t->language);
     free(t);
 }
 
@@ -91,12 +120,20 @@ static Oslf reader(const CettaOslf *t) {
     return local;
 }
 
-bool cetta_oslf_image(const CettaOslf *t, FILE *out) {
+static bool describe(const CettaOslf *t, FILE *out, void (*emit)(Oslf *,FILE *)) {
     if (!t || !out) return false;
     Oslf local=reader(t);
-    oslf_print_image(&local,out);
+    emit(&local,out);
     ce_arena_free(&local.arena);
     return published(out);
+}
+
+bool cetta_oslf_image(const CettaOslf *t, FILE *out) {
+    return describe(t,out,oslf_print_image);
+}
+
+bool cetta_oslf_predicates(const CettaOslf *t, FILE *out) {
+    return describe(t,out,oslf_print_vocabulary);
 }
 
 static bool snapshot(Oslf *o, const char *defs) {
@@ -117,16 +154,25 @@ bool cetta_oslf_program(const CettaOslf *t, const char *defs, size_t work, FILE 
 
 bool cetta_oslf_query(const CettaOslf *t, const char *query, const char *term, const size_t *rounds,
                       size_t count, size_t work, const char *defs, FILE *out, FILE *err) {
-    if (!t || !out || !err || !query || !term || !rounds) return false;
-    if (!count || !work) { fputs("oslf: expected a budget and positive work cap\n",err); return false; }
+    return out && cetta_oslf_decide(t,query,term,rounds,count,work,defs,out,err)!=CETTA_OSLF_ERROR;
+}
+
+CettaOslfVerdict cetta_oslf_decide(const CettaOslf *t, const char *query, const char *term,
+                                   const size_t *rounds, size_t count, size_t work,
+                                   const char *defs, FILE *out, FILE *err) {
+    if (!t || !err || !query || !term || !rounds) return CETTA_OSLF_ERROR;
+    if (!count || !work) { fputs("oslf: expected a budget and positive work cap\n",err); return CETTA_OSLF_ERROR; }
     for (size_t i=1;i<count;++i) if (rounds[i]<rounds[i-1]) {
         fputs("oslf: budgets must be nondecreasing\n",err);
-        return false;
+        return CETTA_OSLF_ERROR;
     }
     Oslf local=reader(t);
-    bool ok=snapshot(&local,defs) && oslf_ask(&local,query,term,rounds,count,work,out);
+    CettaOslfVerdict status=snapshot(&local,defs)?
+        oslf_ask(&local,query,term,rounds,count,work,out):CETTA_OSLF_ERROR;
     ce_arena_free(&local.arena);
-    return ok ? published(out) : diagnostic(&local,err);
+    if (status==CETTA_OSLF_ERROR) diagnostic(&local,err);
+    else if (out && !published(out)) return CETTA_OSLF_ERROR;
+    return status;
 }
 
 static int usage(FILE *out) {
@@ -136,8 +182,9 @@ static int usage(FILE *out) {
           "       oslf --run FILE.tcalc [EVIDENCE.json] [threads=N]\n"
           "       oslf --quorum FILE.module [faults=N]\n"
           "       oslf --quorum-relay FILE.module [EVIDENCE.json] [faults=N]\n"
-          "       oslf --protocol PLAN  (emit a .module for a Cesta v1 plan)\n"
+          "       oslf --protocol PLAN [select=NAME] [limit=FIELD:N ...] [work=N]\n"
           "       oslf FILE.module[#Theory] FORMULA TERM [ROUNDS ...] [work=N] [definitions=FILE]\n"
+          "          expect=established|refuted|suspended checks the last answer\n"
           "       oslf --batch FILE.module[#Theory] [threads=N] [work=N] [definitions=FILE]\n"
           "          standard input, one question per line: FORMULA | TERM | ROUNDS\n"
           "       module readings (optional): allocate=RELATION reflect=RULE\n"
@@ -156,12 +203,15 @@ static bool number(const char *s, size_t *v) {
 typedef struct {
     char *text, *json;
     size_t capacity, length, bytes;
+    CettaOslfVerdict verdict;
     CeError error;
 } BatchItem;
 
 typedef struct {
     Oslf snapshot;
     BatchItem *items;
+    const CettaOslfQuestion *questions;
+    bool evidence;
     size_t work;
 } Batch;
 
@@ -175,34 +225,50 @@ static char *field_end(char *s) {
     return NULL;
 }
 
-static bool batch_item(void *worker, void *context, size_t index) {
-    (void)worker;
-    Batch *batch=context;
-    BatchItem *q=&batch->items[index];
+static bool read_question(BatchItem *q, CettaOslfQuestion *question) {
     if (memchr(q->text,0,q->length)) return ce_error(&q->error,0,"embedded zero in question");
     char *term=field_end(q->text), *budget=term?field_end(term):NULL;
-    size_t rounds;
     if (!budget) return ce_error(&q->error,0,"expected FORMULA | TERM | ROUNDS");
     budget+=strspn(budget," \t");
     size_t end=strcspn(budget," \t\r\n");
     if (budget[end+strspn(budget+end," \t\r\n")]) return ce_error(&q->error,0,"invalid round count");
     budget[end]=0;
-    if (!number(budget,&rounds)) return ce_error(&q->error,0,"invalid round count");
-    FILE *result=open_memstream(&q->json,&q->bytes);
-    if (!result) return ce_error(&q->error,0,"cannot open answer stream");
-    Oslf local=batch->snapshot;
-    local.arena=(CeArena){0};
-    bool ok=oslf_ask(&local,q->text,term,&rounds,1,batch->work,result);
-    ce_arena_free(&local.arena);
-    q->error=local.error;
-    if (fclose(result)) return ce_error(&q->error,0,"cannot finish answer stream");
-    return ok;
+    if (!number(budget,&question->rounds)) return ce_error(&q->error,0,"invalid round count");
+    question->formula=q->text;
+    question->term=term;
+    return true;
 }
 
-bool cetta_oslf_batch(const CettaOslf *t, FILE *in, size_t work, const char *defs,
-                      uint32_t workers, FILE *out, FILE *err) {
-    if (!t || !in || !work || !workers || !out || !err) return false;
-    Batch batch={.snapshot=reader(t),.work=work};
+static bool batch_item(void *worker, void *context, size_t index) {
+    (void)worker;
+    Batch *batch=context;
+    BatchItem *q=&batch->items[index];
+    CettaOslfQuestion query;
+    if (batch->questions) query=batch->questions[index];
+    else if (!read_question(q,&query)) return false;
+    if (!query.formula || !query.term) return ce_error(&q->error,0,"expected a formula and a term");
+    FILE *result=batch->evidence?open_memstream(&q->json,&q->bytes):NULL;
+    if (batch->evidence && !result) return ce_error(&q->error,0,"cannot open answer stream");
+    Oslf local=batch->snapshot;
+    local.arena=(CeArena){0};
+    q->verdict=oslf_ask(&local,query.formula,query.term,&query.rounds,1,batch->work,result);
+    ce_arena_free(&local.arena);
+    q->error=local.error;
+    if (result && fclose(result)) return ce_error(&q->error,0,"cannot finish answer stream");
+    return q->verdict!=CETTA_OSLF_ERROR;
+}
+
+static bool run_batch(const CettaOslf *t, FILE *in, const CettaOslfQuestion *questions,
+                      size_t remaining, CettaOslfVerdict *verdicts, size_t work,
+                      const char *defs, uint32_t workers, FILE *out, FILE *err) {
+    if (!t || !work || !workers || !err) return false;
+    Batch batch={.snapshot=reader(t),.questions=questions,.work=work,.evidence=out!=NULL};
+    if (!in) {
+        if (!remaining) return true;
+        if (!questions || !verdicts) return false;
+        if (workers>remaining) workers=(uint32_t)remaining;
+        for (size_t i=0;i<remaining;++i) verdicts[i]=CETTA_OSLF_ERROR;
+    }
     if (in==stdin && same(defs,"-")) {
         fputs("oslf: standard input already supplies the questions\n",err);
         return false;
@@ -221,9 +287,9 @@ bool cetta_oslf_batch(const CettaOslf *t, FILE *in, size_t work, const char *def
     batch.items=pool?calloc(capacity,sizeof(*batch.items)):NULL;
     if (!batch.items) { batch.items=&single; capacity=1; }
     bool ok=true;
-    while (ok) {
-        size_t count=0;
-        while (count<capacity) {
+    while (ok && (in || remaining)) {
+        size_t count=remaining<capacity?remaining:capacity;
+        while (in && count<capacity) {
             BatchItem *q=&batch.items[count];
             ssize_t len=getline(&q->text,&q->capacity,in);
             if (len<0) break;
@@ -241,19 +307,38 @@ bool cetta_oslf_batch(const CettaOslf *t, FILE *in, size_t work, const char *def
          * after the first refusal are discarded even if already finished. */
         for (size_t i=0;i<count;++i) {
             BatchItem *q=&batch.items[i];
-            if (ok && i<failure) ok=fwrite(q->json,1,q->bytes,out)==q->bytes;
+            if (ok && i<failure) {
+                if (verdicts) verdicts[i]=q->verdict;
+                if (out) ok=fwrite(q->json,1,q->bytes,out)==q->bytes;
+            }
             if (ok && i==failure) {
                 batch.snapshot.error=q->error;
                 ok=diagnostic(&batch.snapshot,err);
             }
             free(q->json); q->json=NULL; q->bytes=0;
         }
+        if (!in) {
+            batch.questions+=count;
+            verdicts+=count;
+            remaining-=count;
+        }
     }
     cetta_mam_parallel_pool_destroy(pool);
     for (size_t i=0;i<capacity;++i) free(batch.items[i].text);
     if (batch.items!=&single) free(batch.items);
     ce_arena_free(&batch.snapshot.arena);
-    return published(out) && ok;
+    return (!out || published(out)) && ok;
+}
+
+bool cetta_oslf_decide_many(const CettaOslf *t, const CettaOslfQuestion *questions,
+                            size_t count, CettaOslfVerdict *verdicts, size_t work,
+                            const char *defs, uint32_t workers, FILE *out, FILE *err) {
+    return run_batch(t,NULL,questions,count,verdicts,work,defs,workers,out,err);
+}
+
+bool cetta_oslf_batch(const CettaOslf *t, FILE *in, size_t work, const char *defs,
+                      uint32_t workers, FILE *out, FILE *err) {
+    return in && out && run_batch(t,in,NULL,0,NULL,work,defs,workers,out,err);
 }
 
 int cetta_oslf_main(int argc, char **argv) {
@@ -262,7 +347,7 @@ int cetta_oslf_main(int argc, char **argv) {
         int status=oslf_evidence_main(argc,argv);
         if (status>=0) return status;
     }
-    if (argc==3 && same(argv[1],"--protocol")) return oslf_protocol(argv[2],stdout);
+    if (argc>=3 && same(argv[1],"--protocol")) return oslf_protocol(argv[2],argc-3,argv+3,stdout);
     bool image=argc>1 && same(argv[1],"--ntt");
     bool vocabulary=argc>1 && same(argv[1],"--ntt-module");
     bool transform=argc>1 && same(argv[1],"--transform");
@@ -271,7 +356,7 @@ int cetta_oslf_main(int argc, char **argv) {
     if (argc<(emit || many ? 3 : 4)) return usage(stderr);
     size_t count=0, work=100000, workers=0;
     CettaOslfReading reading={0};
-    const char *defs=NULL;
+    const char *defs=NULL, *expect=NULL;
     size_t *rounds=calloc((size_t)argc,sizeof(size_t));
     if (!rounds) return 1;
     for (int i=many || emit ? 3 : 4;i<argc;++i) {
@@ -295,6 +380,9 @@ int cetta_oslf_main(int argc, char **argv) {
             if (number(argv[i]+8,&workers) && workers && workers<=UINT32_MAX) continue;
         } else if ((!emit || transform) && !strncmp(argv[i],"work=",5)) {
             if (number(argv[i]+5,&work) && work) continue;
+        } else if (!many && !emit && !expect && !strncmp(argv[i],"expect=",7)) {
+            expect=argv[i]+7;
+            if (same(expect,"established") || same(expect,"refuted") || same(expect,"suspended")) continue;
         } else if (!many && !emit && number(argv[i],&rounds[count])) {
             ++count;
             continue;
@@ -307,10 +395,17 @@ int cetta_oslf_main(int argc, char **argv) {
     int status=0;
     if (!t) status=2;
     else if (image) status=cetta_oslf_image(t,stdout)?0:1;
-    else if (vocabulary) oslf_print_vocabulary(&t->core,stdout);
+    else if (vocabulary) status=cetta_oslf_predicates(t,stdout)?0:1;
     else if (transform) status=cetta_oslf_program(t,defs,work,stdout,stderr)?0:2;
     else if (many) status=cetta_oslf_batch(t,stdin,work,defs,workers?(uint32_t)workers:1,stdout,stderr)?0:2;
-    else if (!cetta_oslf_query(t,argv[2],argv[3],rounds,count,work,defs,stdout,stderr)) status=2;
+    else {
+        CettaOslfVerdict result=cetta_oslf_decide(t,argv[2],argv[3],rounds,count,work,defs,stdout,stderr);
+        if (result==CETTA_OSLF_ERROR) status=2;
+        else if (expect && !same(expect,cetta_oslf_verdict(result))) {
+            fprintf(stderr,"oslf: expected %s at %zu rounds, got %s\n",expect,rounds[count-1],cetta_oslf_verdict(result));
+            status=1;
+        }
+    }
     cetta_oslf_close(t);
     free(rounds);
     return published(stdout)?status:1;

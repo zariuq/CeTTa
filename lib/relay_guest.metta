@@ -873,6 +873,8 @@
        (((gslt:parsed-document $module LNil) (gslt:parsed $module))
         ((gslt:parsed-document $module $blocks) (Refused attached-strategy))
         ($bad $bad)))))
+(= (written:read-rules $value $label $owner $n $lines $notations $rules $naming)
+   (written:read-block $value $label $owner $n $rules))
 (= (written:read-block $value $label $owner $n $rows)
    (gslt:bad "expected explicit rule syntax" $label))
 (= (gslt:open-prepared-language $language) (gslt:prepare-language $language))

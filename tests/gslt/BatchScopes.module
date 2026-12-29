@@ -1,0 +1,56 @@
+-- Ask returns a function on tallies.
+-- Its caller supplies the whole bag, with its multiplicities intact.
+Module BatchScopes {
+  Theory People() {
+    Types { Ballot; Person; }
+    Terms {
+      "Ann" . |- : Person;
+      "Bob" . |- : Person;
+    }
+  }
+  Theory Votes() {
+    People()
+    Terms {
+      "Ask" . |- : Ballot;
+      "Reply" . ^f:[HashBag(Person) -> HashBag(Person)] |- : Ballot;
+      "Fill" . ^f:[HashBag(Person) -> HashBag(Person)], xs:HashBag(Person) |- : Ballot;
+      "Read" . xs:HashBag(Person), witness:Person |- : Ballot;
+      "Count" . xs:HashBag(Person), witness:Person |- : Ballot;
+    }
+    Rewrites {
+      "Offer" . |- "Ask" ~> "Reply"(^v.v);
+      "Accept" . f:HashBag(Person) -> HashBag(Person), xs:HashBag(Person), person:Person |
+        "Ask" ~> "Reply"(^v.?f[v]) |- "Read"(xs,person) ~> "Count"(?f[xs],person);
+      "Give" . f:HashBag(Person) -> HashBag(Person), xs:HashBag(Person) |-
+        "Fill"(^v.?f[v],xs) ~> "Count"(?f[xs],"Ann");
+    }
+    Judgments { copy(HashBag(Person) -> HashBag(Person)); }
+    Inferences { Identical: copy(^v.v); }
+  }
+  Theory Routes() {
+    People()
+    Types { VecOfPerson; }
+    Terms {
+      "Fill" . ^f:[HashBag(Vec(Person)) -> HashBag(Vec(Person))], xs:HashBag(Vec(Person)) |- : Ballot;
+      "Count" . xs:HashBag(Vec(Person)), witness:Person |- : Ballot;
+    }
+    Rewrites {
+      "Give" . f:HashBag(Vec(Person)) -> HashBag(Vec(Person)), xs:HashBag(Vec(Person)) |-
+        "Fill"(^v.?f[v],xs) ~> "Count"(?f[xs],"Ann");
+    }
+  }
+  Theory Voters() {
+    People()
+    Terms {
+      "Select" . ^f:[HashSet(Person) -> HashSet(Person) -> HashSet(Person)],
+                 xs:HashSet(Person), ys:HashSet(Person) |- : Ballot;
+      "Save" . xs:HashSet(Person), witness:Person |- : Ballot;
+    }
+    Rewrites {
+      "Swap" . f:HashSet(Person) -> HashSet(Person) -> HashSet(Person),
+               xs:HashSet(Person), ys:HashSet(Person) |-
+        "Select"(^x.^y.?f[x,y],xs,ys) ~> "Save"(?f[ys,xs],"Bob");
+    }
+  }
+  theory Votes()
+}

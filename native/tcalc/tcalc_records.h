@@ -141,6 +141,14 @@ typedef struct TcTermReader {
 
 typedef struct { uint32_t hash; TcTerm id; } TcExtraKey;
 
+/* Optional read-only observation of a scoped product before equal
+ * successors can share one state. Borrowed for a single exploration
+ * of this pool. The observer never modifies the table or the result. */
+typedef struct {
+    void *context;
+    void (*observe)(void *context, const TcTerms *terms, TcTerm product, uint32_t spelling);
+} TcProductObserver;
+
 struct TcTerms {
     TcNode *node;
     size_t nodes;
@@ -213,6 +221,7 @@ struct TcTerms {
     bool base_simple; /* !base->extra_indexed && !base->digits, synced on overlay attach/reset */
     bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
     bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
+    const TcProductObserver *product_observer;
 };
 
 /* Programs and the full higher-order solver both index a single node array

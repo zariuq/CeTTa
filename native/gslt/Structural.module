@@ -37,27 +37,18 @@ Module Structural {
       "ActPrefix" . k:Key, p:Process |- "Act"("Command"(k),p) = "Prefix"(k,p);
     }
   }
-  -- Optional readings. An installation requests an allocator for a
-  -- particular relation, or reflective substitution for a particular rule.
+  -- The optional reflective substitution is attached to one delivery rule.
   Theory Readings() {
-    Types { Process; Key; Supply; State; }
+    Types { Process; Key; }
     Terms {
       "Zero" . |- : Process;
       "Parallel" . ps:HashBag(Process) |- : Process ![flatten, unit "Zero"];
-      "Start" . |- : Supply;
-      "Reserve" . w:Supply, n:Key |- : Supply;
-      "Run" . w:Supply, p:Process |- : State;
-      "New" . ^p:[Key -> Process] |- : Process;
       "Send" . n:Key, q:Process |- : Process;
       "Get" . n:Key, ^p:[Key -> Process] |- : Process;
       "Quote" . p:Process |- : Key;
       "Drop" . n:Key |- : Process;
     }
     Rewrites {
-      "Issue" . w:Supply, p:Process, n:Key | "Unused"(w,n) |-
-        "Run"(w,"New"(^.p)) ~> "Run"("Reserve"(w,n),[n/#0]p);
-      "IssueAmong" . w:Supply, p:Process, n:Key, r:HashBag(Process) | "Unused"(w,n) |-
-        "Run"(w,{"New"(^.p),...r}) ~> "Run"("Reserve"(w,n),{[n/#0]p,...r});
       "Deliver" . n:Key, p:Process, q:Process |-
         {"Get"(n,^.p),"Send"(n,q),...r} ~> {["Quote"(q)/#0]p,...r};
     }

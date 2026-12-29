@@ -819,6 +819,8 @@ static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof
     return TC_STORE_READY;
 }
 
+#include "tcalc_domains.inc"
+
 static TcStoreStatus inhabitant_answer(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                         PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
@@ -831,7 +833,14 @@ static TcStoreStatus inhabitant_answer(TcTerms *terms, PartCursor *read, TcTerm 
         if (status == TC_DECIDED_ADMITTED)
             status = tc_inhabitant_formed(terms, store->program, value, sort, scope.open, remaining);
     } else {
-        status = tc_inhabitant(terms, store->program, store->table, scope.open, sort, &value, remaining);
+        TcStoreStatus search = domain_search(terms, store->program, sort, scope.open, &value, remaining);
+        if (search != TC_STORE_READY) return search;
+        /* Any value chosen by the signature search owes the same
+         * formation judgment as a supplied or enumerated witness. */
+        status = value ? tc_inhabitant_formed(terms, store->program, value, sort, scope.open, remaining) :
+                         TC_DECIDED_DECLINED;
+        if (status == TC_DECIDED_DECLINED || (status == TC_DECIDED_INTERRUPTED && *remaining))
+            status = tc_inhabitant(terms, store->program, store->table, scope.open, sort, &value, remaining);
         if (status == TC_DECIDED_ADMITTED && store->witness) {
             TcTerm marker[] = {tc_symbol(terms, "inhabitant", 10), tc_close_premise_scope(terms, value, scope.open)};
             proof = marker[0] && marker[1] ? tc_expression(terms, marker, 2) : 0;
@@ -865,7 +874,7 @@ static TcStoreStatus offer_inhabitant(TcTerms *terms, PartCursor *read, TcTerm g
 
 /* A parameter that only the result of a rule names stands for every
  * value of its sort. Offer the values in rounds, as for the open input
- * of a call. The premise never says that it has offered them all. */
+ * of a call. A finite prefix alone never proves completeness. */
 static TcStoreStatus inhabitant_answers(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                         PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
@@ -885,6 +894,9 @@ static TcStoreStatus inhabitant_answers(TcTerms *terms, PartCursor *read, TcTerm
     }
     if (given) return offer_inhabitant(terms, read, goal, value, 0, scope, remaining);
     if (!store->table) return TC_STORE_INTERRUPTED;
+    TcStoreStatus search = domain_search(terms, store->program, tc_item(terms, goal, 1),
+                                         scope.open, NULL, remaining);
+    if (search != TC_STORE_READY) return search;
     TcOpenScope caller = {scope.open.name, scope.open.count - scope.local.count};
     TcTerm *values = NULL;
     size_t count = 0;
@@ -1476,6 +1488,11 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
     if (!premises) return ops->open(ops->store, terms, goal, cursor);
     PartCursor read = {.store = ops->store, .premise = index, .end = TC_STORE_END, .later = later};
     PartStore *store = read.store;
+    if (later && !store->replay && (tc_form_head(terms, goal, "each") ||
+                                    tc_form_head(terms, goal, "inhabited"))) {
+        TcStoreStatus possible = necessary_domains(terms, store, later, remaining);
+        if (possible != TC_STORE_READY) return possible;
+    }
     read.previous = store->image.port_names;
     if (store->replay && store->program->proof_selections)
         read.pattern = store->patterns[index+1];

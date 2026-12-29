@@ -1207,15 +1207,20 @@
       ($plain (Selected $plain ())))))
 
 (= (gslt:compile-selected $path $theory $library $observations $notation)
-   (case (gslt:read-theory-in $path $theory $library)
-     (((gslt:theory-document $name $value $blocks)
+   (let $view (if (and (== (get-type $theory) String) (and (== $notation ()) (== $observations ())))
+                  $theory syntax)
+    (case (gslt:read-projection $path $theory $library $view)
+     (((Compiled $rules $frames $text) (Compiled $rules $frames $text))
+      ((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value $notation)
          (((Presentation $language $named)
-           (if (== (get-metatype $observations) Expression)
-               (gslt:transform-theory-observing $language $named (gslt:tuple-list $observations))
-               (gslt:refused "expected a list of judgment observations" $observations)))
+           (case $observations
+             (((FinalSpace $initial) (gslt:outcome-program $language $named $initial))
+              ($other (if (== (get-metatype $other) Expression)
+                          (gslt:transform-theory-observing $language $named (gslt:tuple-list $other))
+                          (gslt:refused "expected a list of judgment observations" $other))))))
           ($bad $bad))))
-      ($refused $refused))))
+      ($refused $refused)))))
 
 ; A caller inspecting the authored declarations can compile that very value.
 (= (gslt:transform-presentation $name $value $notation)

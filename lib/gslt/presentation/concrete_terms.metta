@@ -37,7 +37,8 @@
 (= (concrete:keyed-names LNil) LNil)
 (= (concrete:keyed-names (LCons ($name $sort) $plain)) (LCons ((gslt:written $name) $name) (concrete:keyed-names $plain)))
 ; The key of a label is what stands before the bracket of its tree.
-(= (concrete:form-key $label) (case $label (((note:instance $name) (str:concat (gslt:written $name) "[")) ($plain (gslt:written $plain)))))
+(= (concrete:form-key $label)
+   (case $label (((note:instance $name) (str:concat (gslt:written $name) "[")) ((note:list-of $cons $empty) "lists") ($plain (gslt:written $plain)))))
 (= (concrete:keyed-forms $going LNil) LNil)
 (= (concrete:keyed-forms $going (LCons (note:operator $label $origin $result $params $slots) $ops))
    (LCons ((concrete:form-key $label) (note:form $slots (note:operator $label $origin $result $params $slots) (concrete:ending $going $slots)))
@@ -287,9 +288,11 @@
    (case $ops
      (((LCons (note:operator tree $origin $result $params $slots) $_)
        (let (note:notation $parser $map $tables) $c (note:value (concrete:labelled $tables $operands))))
-      ((LCons (note:operator (note:relation $head) $origin2 $result2 $params2 $slots2) LNil)
-       (if (concrete:begins-with-operand $ops) (note:postfix $ops $operands) (note:value (note:node $ops (concrete:as-arguments $slots2 $operands)))))
+      ((LCons (note:operator (note:relation $head) $origin2 $result2 $params2 $slots2) LNil) (concrete:closed-judgment $ops $slots2 $operands))
+      ((LCons (note:operator (note:asked $head3) $origin3 $result3 $params3 $slots3) LNil) (concrete:closed-judgment $ops $slots3 $operands))
       ($own (if (concrete:begins-with-operand $own) (note:postfix $own $operands) (note:value (note:node $own $operands)))))))
+(= (concrete:closed-judgment $ops $slots $operands)
+   (if (concrete:begins-with-operand $ops) (note:postfix $ops $operands) (note:value (note:node $ops (concrete:as-arguments $slots $operands)))))
 (= (concrete:open-elements $c $ops $operands $role $last $rest)
    (if (== $role one) (LCons (concrete:open-element $ops $operands one) (concrete:elements $c $last $rest))
        (let* (((note:notation $parser $map $tables) $c) ($nodes (concrete:member-nodes $map $last))
@@ -441,6 +444,9 @@
 (= (concrete:name-readings $t $scope $wanted $x $tree $exact)
    (case (concrete:bound $scope $x 0)
      (((note:at $i $r) (LCons (note:as $r (Ok (bvar $i)) $tree) LNil))
+      ; A name that mentions K binders around it (gslt/formation/names_below_binders.metta) stands for its body, and after ?
+      ; for the function.
+      ((note:declared (note:below $k $function)) (LCons (note:as (concrete:result-after $k $function) (Ok (fvar $x)) $tree) LNil))
       ((note:declared $r2) (LCons (note:as $r2 (Ok (fvar $x)) $tree) (concrete:body-readings $wanted $r2 $x $tree)))
       ($free
        (case (concrete:plain-sorts $t $x)
@@ -456,6 +462,8 @@
 (= (concrete:body-readings (LCons $s $wanted) $r $x $tree)
    (let $rest (concrete:body-readings $wanted $r $x $tree)
      (if (concrete:is-body-of $s $r) (LCons (note:as $s (Ok (fvar $x)) $tree) $rest) $rest)))
+(= (concrete:result-after $k $sort)
+   (if (== $k 0) $sort (case $sort (((note:fun $d $c) (concrete:result-after (- $k 1) $c)) ((note:many $m $c2) $c2) ($plain $plain)))))
 (= (concrete:needs-arguments (note:tables $sorts $levels $meet $injections $forms $twins $plain $bare $words) $x)
    (concrete:takes-arguments $words $x))
 (= (concrete:plain-readings $x $tree LNil) LNil)
@@ -500,7 +508,8 @@
      (case (note:pair $label $operands)
        (((note:pair group $_1) (let (note:node $_2 $trees) $tree (concrete:group-readings $t $scope $wanted $op $trees)))
         ((note:pair invoke (LCons (note:one $head) (LCons (note:many $trees) LNil))) (concrete:invoke-readings $t $scope $wanted $head $trees $tree))
-        ((note:pair rest (LCons (note:one (note:name $x)) LNil)) (LCons (note:as any (Ok (apply rest (LCons (fvar $x) LNil))) $tree) LNil))
+        ((note:pair rest (LCons (note:one (note:name $x)) LNil))
+         (LCons (note:as any (Ok (apply rest (LCons (case (concrete:bound $scope $x 0) (((note:at $i $s) (bvar $i)) ($free (fvar $x)))) LNil))) $tree) LNil))
         ($_ (LCons (note:as $result (if (concrete:is-wanted $t $wanted $result) (concrete:built-by $t $scope $op $operands) unread) $tree) LNil))))))
 ; Brackets are read once for each kind of place: for those where they mean a term of the page this is not wanted.
 (= (concrete:group-readings $t $scope $wanted (note:operator $group $origin $any $own $none) $trees)
@@ -537,7 +546,14 @@
      (((Ok $args) (Ok (concrete:build $label $args))) ($other $other))))
 (= (concrete:build $label $args)
    (case $label
-     (((note:literal $kind) (let (LCons $elements $_) $args $elements)) ((note:relation $head) (judgment $head $args)) ($name (apply $label $args)))))
+     (((note:literal $kind) (let (LCons $elements $_) $args $elements)) ((note:relation $head) (judgment $head $args))
+      ((note:list-of $cons $empty) (let (LCons (coll list $members $end) $_2) $args (concrete:chained $cons $members (gslt:get-or $end (concrete:nothing-in $empty)))))
+      ((note:asked $head2) (absent (judgment $head2 $args))) ($name (apply $label $args)))))
+(= (concrete:nothing-in $empty)
+   (case $empty (((note:rows $inner) (concrete:nothing-in $inner)) ((note:some $nothing) $nothing) ($nothing2 $nothing2))))
+(= (concrete:chained $cons LNil $end) $end)
+(= (concrete:chained $cons (LCons $member $members) $end)
+   (let $rest (concrete:chained $cons $members $end) (apply $cons (LCons $member (LCons $rest LNil)))))
 ; ?P[a, b], a variable of a rule that stands for a body with names for a and b. If it is declared, its sort
 ; tells those of its arguments and of the whole.
 (= (concrete:invoke-readings $t $scope $wanted $head $trees $tree)
@@ -555,7 +571,8 @@
    (case $head
      (((note:name $x)
        (case (concrete:bound $scope $x 0)
-         (((note:at $i $r) (note:head (bvar $i) $r)) ((note:declared $r2) (note:head (fvar $x) $r2)) ($free (note:head (fvar $x) any)))))
+         (((note:at $i $r) (note:head (bvar $i) $r)) ((note:declared (note:below $k $function)) (note:head (fvar $x) $function))
+          ((note:declared $r2) (note:head (fvar $x) $r2)) ($free (note:head (fvar $x) any)))))
       ((note:exact $y) (concrete:fit-head $t $scope (note:name $y)))
       ($other (note:wrong "a name is expected after ?" $other)))))
 (= (concrete:taken-sorts $sort LNil) (note:taken LNil $sort))
@@ -788,7 +805,9 @@
             ($closed
              (let* (($words (if (concrete:minds-words $t $lists) (concrete:words-shown $t True $tree) LNil)) ($open (concrete:frames-open-to $words $frames)))
                (if (== $open LNil) (concrete:needs-brackets $words)
-                   (let $read (concrete:read-at $t (concrete:sorts-asked $open (concrete:left-sorts $rest) LNil) $tree)
+                   (let* (($lefts (concrete:left-sorts $rest))
+                          ; A part of a text can be this operand alone: then the place around the row asks for its sort.
+                          ($first (if (== $rest LNil) (LCons any LNil) $lefts)) ($read (concrete:read-at $t (concrete:sorts-asked $open $first $lefts LNil) $tree)))
                      (concrete:go-on $t $under (concrete:items-of $open (concrete:pass-on $t $words LNil) $read) $n $rest)))))))))
       ((note:prefix $ops $operands $last)
        (let* (($words2 (if (concrete:minds-words $t (concrete:some-lists $frames)) (concrete:words-behind $ops $operands $rest) LNil))
@@ -827,11 +846,12 @@
 (= (concrete:lists-of (note:frame $n $op $last $scope $inner $lists $ways)) $lists)
 (= (concrete:inner-of (note:frame $n $op $last $scope $inner $lists $ways)) $inner)
 (= (concrete:needs-brackets $words) (note:wrong "a list goes on with this word: what is meant here needs brackets" (gslt:list-to-tuple $words)))
-(= (concrete:sorts-asked LNil $lefts $asked) $asked)
-(= (concrete:sorts-asked (LCons (note:frame $n $op $last $scope $inner $lists $ways) $frames) $lefts $asked)
-   (concrete:sorts-asked $frames $lefts
+; What an operand is asked for: FIRST if it begins the row, else the sort that the operator before it takes, and LEFTS
+(= (concrete:sorts-asked LNil $first $lefts $asked) $asked)
+(= (concrete:sorts-asked (LCons (note:frame $n $op $last $scope $inner $lists $ways) $frames) $first $lefts $asked)
+   (concrete:sorts-asked $frames $first $lefts
      (concrete:add-at $inner
-       (if (== $op none) $lefts (case (concrete:right-sort $op) (((note:name $d) $lefts) ($s (LCons $s $lefts))))) $asked)))
+       (if (== $op none) $first (case (concrete:right-sort $op) (((note:name $d) $lefts) ($s (LCons $s $lefts))))) $asked)))
 (= (concrete:right-sort (note:operator $label $origin $result $params $slots)) (concrete:slot-sort (concrete:last-written $slots)))
 (= (concrete:left-sort (note:operator $label $origin $result $params (LCons (note:operand $s $target) $slots))) $s)
 ; The sorts of the first operands of the operator that comes next
@@ -1307,6 +1327,7 @@
           ((note:pair (mlambda $n $xs $p2) (mlambda $m $ys $q2)) (if (== $n $m) (concrete:same-term $p2 $q2) False))
           ((note:pair (apply $l $ps) (apply $k $qs)) (if (== (Key $l) (Key $k)) (concrete:same-terms $ps $qs) False))
           ((note:pair (judgment $h $ps2) (judgment $g $qs2)) (if (== (Key $h) (Key $g)) (concrete:same-terms $ps2 $qs2) False))
+          ((note:pair (absent $p3) (absent $q3)) (concrete:same-term $p3 $q3))
           ((note:pair (coll $c $ps3 $r) (coll $d $qs3 $s)) (if (== (note:pair $c $r) (note:pair $d $s)) (concrete:same-terms $ps3 $qs3) False))
           ($other False)))))
 (= (concrete:same-terms $as $bs)
@@ -1413,7 +1434,10 @@
 ; ...x stands for the other members, after all that are written.
 (= (concrete:collected $kind $before $elements)
    (case $elements
-     (((LCons (apply rest (LCons (fvar $x) LNil)) $more)
+     (((LCons (apply rest (LCons $end LNil)) LNil)
+       (if (== $kind list) (Ok (coll $kind (gslt:reverse $before) (some $end)))
+           (case $end (((fvar $y) (Ok (coll $kind (gslt:reverse $before) (some $y)))) ($bound (note:wrong "the other members of a collection are no bound name" $bound))))))
+      ((LCons (apply rest (LCons (fvar $x) LNil)) $more)
        (if (== $more LNil) (Ok (coll $kind (gslt:reverse $before) (some $x)))
            (note:wrong "the other members of a collection stand at its end" $x)))
       ((LCons $element $others) (concrete:collected $kind (LCons $element $before) $others))
@@ -1458,7 +1482,9 @@
       ((lit-symbol $w)
        (if (if (== (concrete:bound $scope $w 0) none) (== (concrete:plain-sorts $t $w) LNil) False) (Ok (note:name $w))
            (note:wrong "the name of a binder that stands for something else here" $w)))
-      ((apply $label $args) (concrete:spell-constructor $t $scope $avoid $s $label (concrete:arguments-of $label $args)))
+      ((apply $label $args)
+       (case (concrete:spell-chain $t $scope $avoid $label $args)
+         (((Ok $tree) (Ok $tree)) ($none2 (concrete:spell-constructor $t $scope $avoid $s $label (concrete:arguments-of $label $args))))))
       ((lambda $hint $body)
        (case $s
          (((note:fun $d $c) (concrete:spell-scope $t $scope $avoid $d $c $itself $hint $body))
@@ -1472,9 +1498,49 @@
       ((coll $kind $elements $rest) (concrete:spell-collection $t $scope $avoid $s $itself $kind (concrete:with-rest $elements $rest)))
       ((subst $body $value)
        (concrete:spell-constructor $t $scope $avoid $s open-body (LCons (lambda none $body) (LCons $value LNil))))
-      ((judgment $head $fields)
-       (concrete:spell-forms $t $scope $avoid $s (note:relation $head) (concrete:closed-lists $fields) (concrete:forms-of $t (note:relation $head)) nothing))
+      ((judgment $head $fields) (concrete:spell-judgment $t $scope $avoid $s (note:relation $head) $fields))
+      ((absent (judgment $head2 $fields2))
+       (let $asked (note:asked $head2)
+         (concrete:spell-judgment $t $scope $avoid any (if (== (concrete:forms-of $t $asked) LNil) (note:relation $head2) $asked) $fields2)))
       ($more (note:wrong "no notation of a term" $more)))))
+; A list that ends with Nil is written in its brackets, if the notation has them. A member and the others, a :: as, are
+; written as their constructor is.
+(= (concrete:spell-chain $t $scope $avoid $label $args)
+   (case (if (== (concrete:levels-of $t) only-trees) none (concrete:listing-of $t $label))
+     (((note:form $slots (note:operator (note:list-of $cons $empty) $origin $list (LCons (coll list $member) LNil) $slots2) $ending)
+       (case (concrete:members-until $cons (concrete:nothing-in $empty) (apply $label $args) LNil)
+         (((some $members)
+           (case (concrete:spell-list $t $scope $avoid $member False $members)
+             (((Ok $trees)
+               (Ok (note:node (LCons (note:operator (note:list-of $cons $empty) $origin $list (LCons (coll list $member) LNil) $slots2) LNil)
+                     (LCons (note:many $trees) LNil))))
+              ($wrong none))))
+          (none none))))
+      ($nothing none))))
+(= (concrete:members-until $cons $empty $term $before)
+   (if (== (Key $term) (Key $empty)) (some (gslt:reverse $before))
+       (case $term
+         (((apply $label (LCons $member (LCons $rest LNil)))
+           (if (== (Key $label) (Key $cons)) (concrete:members-until $cons $empty $rest (LCons $member $before)) none))
+          ($other none)))))
+(= (concrete:listing-of $t $label)
+   (let $found (concrete:listings-in $t) (concrete:listing-among $found $label)))
+(= (concrete:listing-among LNil $label) none)
+(= (concrete:listing-among (LCons $form $forms) $label)
+   (case $form
+     (((note:form $slots (note:operator (note:list-of $cons $empty) $origin $list $params $slots2) $ending)
+       (if (== (Key $cons) (Key $label)) $form (concrete:listing-among $forms $label)))
+      ($other (concrete:listing-among $forms $label)))))
+(= (concrete:listings-in (note:tables $sorts $levels $meet $injections $forms $twins $plain $bare $words)) (gslt:str-map-get $forms "lists"))
+(= (concrete:spell-judgment $t $scope $avoid $s $label $fields)
+   (let $forms (concrete:forms-of $t $label)
+     (if (concrete:takes $forms (gslt:length $fields))
+         (concrete:spell-forms $t $scope $avoid $s $label (concrete:closed-lists $fields) $forms nothing)
+         (note:wrong "another number of arguments" $label))))
+(= (concrete:takes $forms $n)
+   (case $forms
+     (((LCons (note:form $slots (note:operator $label $origin $result $params $slots2) $ending) $more) (== (gslt:length $params) $n))
+      ($none True))))
 ; The other members of a collection, ...x, are written as its last one, and what a variable is applied to as a list.
 (= (concrete:with-rest $elements $rest)
    (case $rest (((some $x) (gslt:append $elements (LCons (apply rest (LCons (fvar $x) LNil)) LNil))) ($none $elements))))

@@ -36,13 +36,16 @@ FAMILIES = [
     ("ExportRow Replacement", "presentation/extensions", "formation.c", "collection_replacement", "AuthoredExtensions"),
     ("InductiveFamily InductiveBinder InductiveConstructor InductiveTerm InductiveTerm1 InductiveTerm2 "
      "OperationRow OperationParam", "presentation/module_tree", "formation.c", "indexed_formation", "AuthoredFormation"),
-    ("TermDecl EvalPolicy Modifier RuleItem MinimumSize RegItem SyntaxItem",
+    ("TermDecl EvalPolicy Modifier ConstantWord MinimumSize RegItem SyntaxItem PriorityGroup PriorityName",
      "syntax/grammar", "syntax.c", "literal_carriers", "AuthoredCarriers"),
+    ("RuleBody RuleItem RulePart RuleWord Scoped ScopedSort", "syntax/constructor_lines", "syntax.c",
+     "tcalc/short_forms.metta", "AuthoredCarriers"),
+    ("ClauseHead Declared", "syntax/clauses", "binder.c", "tcalc/short_forms.metta", "AuthoredMotionReading"),
     ("TermParam CallArg Argument", "compilation/scoped_rules", "binder.c", "application_scopes", "DependentMovementBinders"),
     ("EquationRow", "compilation/scoped_rules", "proofs.c", "guarded_equations", "AuthoredMotionReplay"),
     ("RewriteRow", "compilation/scoped_rules", "proofs.c", "guarded_images", "AuthoredMotionExecution"),
-    ("JudgmentRow InferenceRow JudgmentSign JudgmentCall JudgmentPremise",
-     "compilation/judgments", "judgments.inc", "computed_judgments", "ContextualSources"),
+    ("JudgmentRow JudgmentDecl JudgmentSort InferenceRow JudgmentSign JudgmentNotation JudgmentItem JudgmentCall SignedCall "
+     "JudgmentPremise", "compilation/judgments", "judgments.inc", "computed_judgments", "ContextualSources"),
     ("Premise", "compilation/scoped_rules", "relation_calls.inc", "quantified_premises", "ContextualMovement"),
     ("Pattern", "compilation/declarations", "binder.c", "scope_replay", "AuthoredMotionReading"),
     ("Element", "compilation/clause_families", "collection.c", "dependent_collections", "DependentCollections"),
@@ -56,7 +59,7 @@ def categories(lean):
     for family, reader, engine, suite, proof in FAMILIES:
         check = suite if "/" in suite else f"check_{suite}"
         paths = (f"lib/gslt/{reader}.metta", f"native/tcalc/tcalc_{engine}",
-                 f"tests/tcalc/{check}.py")
+                 f"tests/{suite}" if suite.endswith(".metta") else f"tests/tcalc/{check}.py")
         for path in paths:
             if not (ROOT / path).is_file():
                 raise FileNotFoundError(path)
@@ -68,6 +71,58 @@ def categories(lean):
                 raise ValueError(f"duplicate entry for {group}")
             index[group] = *paths, location.relative_to(lean)
     return index
+
+
+def authored_page(binary, path):
+    """Keep the outer grammar when clauses use the theory's own notation."""
+    file = json.dumps(str(path))
+    script = f'''!(import! &self "lib/tcalc_gslt_transform.metta")
+!(let (gslt:parser $parser) (gslt:module-parser)
+    (gslt:page-tree $parser {file}))'''
+    result = subprocess.run([binary, "--lang", "petta", "-e", script], cwd=ROOT, check=True,
+                            text=True, capture_output=True)
+    # A captured clause can contain line breaks in its source spelling.
+    imported, _, tree = result.stdout.partition("\n")
+    if imported != "true" or not tree.startswith("(Ok (LbnfAstNodeV1 "):
+        raise ValueError(f"{path.name} did not read as a module with local syntax: {result.stdout[:300]}")
+    return tree
+
+
+# These are grammar entry tests. In particular JudgmentNotation is
+# read separately when a theory uses its own notation for a clause.
+ENTRIES = (
+    ("Replacement", "RPermute", '[1,0] Pair . Term => Swap . a:Term, b:Term |- : Term;'),
+    ("JudgmentDecl", "JPath", "reach(S) ~>* (T)"),
+    ("JudgmentDecl", "JPathPoly", "reach[A](A) ~>* (A)"),
+    ("TermDecl", "TLayoutIndent", "layout indent Line In Out;"),
+    ("TermDecl", "TLayoutBracket", 'layout bracket "(" ")";'),
+    ("TermDecl", "TLayoutContinue", 'layout continue ",";'),
+    ("TermDecl", "TInterpolation", 'interpolation Begin Mid End "f" "{" "}";'),
+    ("TermDecl", "TInterpolationOption", 'interpolation "{" "}";'),
+    ("TermDecl", "TSoftEnds", 'soft "test" ends ":";'),
+    ("TermDecl", "TSoftBefore", 'soft "run" before Ident;'),
+    ("ClauseHead", "CSorts", "Drop[T]"),
+    ("Premise", "PrApart", "[Name] x /= y"),
+    ("JudgmentNotation", "INotation", "member ::= _ ∈ _;"),
+    ("RulePart", "RPBody", "body:^_:Term.Term"),
+    ("RulePart", "RPFunction", "function:(Term -> Term)"),
+    ("PriorityName", "PCore", '"applied"'),
+    ("ClauseHead", "CTelescope", "Copy[x : Term]"),
+    ("RewriteRow", "RwCorePoly", '"Keep"[A] . x:A |- x ~> x;'),
+    ("RewriteRow", "RwCoreIfPoly", '"Check"[A] . x:A | [A] x == x |- x ~> x;'),
+)
+
+
+def entry_hits(binary, grammar):
+    calls = ['!(import! &self "lib/tcalc_gslt_transform.metta")']
+    for kind, _, text in ENTRIES:
+        calls.append(f'!(written:by-format "{kind}" {json.dumps(text, ensure_ascii=False)})')
+    result = subprocess.run([binary, "--lang", "petta", "-e", "\n".join(calls)], cwd=ROOT,
+                            check=True, text=True, capture_output=True)
+    for (kind, label, _), row in zip(ENTRIES, result.stdout.splitlines()[1:], strict=True):
+        if not row.startswith(f'(some (LbnfAstNodeV1 "{kind}" "{label}" '):
+            raise ValueError(f"{kind} expected {label}, got {row[:160]}")
+        yield from grammar.intersection(re.findall(r'\(LbnfAstNodeV1 "([^"]+)" "([^"]+)"', row))
 
 
 def parsed(binary, names, grammar):
@@ -85,9 +140,16 @@ def parsed(binary, names, grammar):
     assert len(labels) == len(grammar)
     records = [line for line in proc.stdout.splitlines() if line.startswith("(LangDef:")]
     for path, row in zip(names, records, strict=True):
-        if not row.startswith("(LangDef:AuthoredParseAccepted "):
-            raise ValueError(f"{path.name} {row[:180]}")
+        locally_written = not row.startswith("(LangDef:AuthoredParseAccepted ")
+        if locally_written:
+            row = authored_page(binary, path)
         keys = set(re.findall(r'\(LbnfAstNodeV1 "([^"]+)" "([^"]+)"', row))
+        if locally_written:
+            # Local terms have their own grammar. Credit only the format
+            # productions actually visible on the common module tree.
+            keys &= labels.keys()
+            if not any(group == "ModuleFile" for group, _ in keys):
+                raise ValueError(f"{path.name} has no module root")
         if not keys or keys - labels.keys():
             raise ValueError(f"{path.name} unclassified parse {keys - labels.keys()}")
         yield path, {labels[key] for key in keys}
@@ -139,19 +201,21 @@ def main():
         for path, keys in parsed(args.cetta.resolve(), paths[i:i + 8], grammar):
             for key in keys:
                 hits[key].append(path)
+    entries = set(entry_hits(args.cetta.resolve(), grammar))
     with (args.work / "grammar.tsv").open("w") as out:
         report = csv.writer(out, delimiter="\t", lineterminator="\n")
-        report.writerow(("category", "production", "corpus", "examples", "smallest_example", "reader",
+        report.writerow(("category", "production", "corpus", "examples", "fragment", "smallest_example", "reader",
                          "runtime", "suite", "lean_reference"))
         for key in sorted(grammar):
             examples = hits.get(key, [])
             count = sum(path in corpus for path in examples)
-            report.writerow((*key, count, len(examples) - count, sources[examples[0]] if examples else "",
+            report.writerow((*key, count, len(examples) - count, int(key in entries), sources[examples[0]] if examples else "",
                              *index["FamilyValue" if key[1] == "MFamilyEntry" else key[0]]))
     print(f"{len(corpus)} corpus files and {len(paths) - len(corpus)} examples, "
-          f"{len(hits)} of {len(grammar)} named productions.")
-    if grammar - hits.keys():
-        raise ValueError(f"No example for {sorted(tag for _, tag in grammar - hits.keys())}")
+          f"{len(hits)} productions in files and {len(entries - hits.keys())} more in grammar entries, "
+          f"{len(hits.keys() | entries)} of {len(grammar)} named productions.")
+    if grammar - hits.keys() - entries:
+        raise ValueError(f"No example for {sorted(tag for _, tag in grammar - hits.keys() - entries)}")
 
 
 if __name__ == "__main__":

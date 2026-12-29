@@ -337,6 +337,18 @@ def lean_statements():
     )
 
 
+def dedukti_installation():
+    """Only a checked, definable head can install the directed equation."""
+    a, b = ('((Free "Expr") "' + n + '")' for n in ("a", "b"))
+    facts = (f'(infer A --- (declared {a} ("Sort" ("Type"))))\n'
+             f'(infer B --- (declared {b} ("Sort" ("Type"))))\n'
+             f'(infer Def --- (definable {a}))')
+
+    goal = f'(prove "Declaration" ("Submit" ("Arrow" {a} {b})) ~> ("~>" {a} {b}))'
+    return Case("Install", goal, facts=facts,
+                changed=f'(prove "Declaration" ("Submit" ("Arrow" {a} {b})) ~> ("~>" {b} {a}))')
+
+
 def dedukti_clauses():
     """The answers of the checker, one for each form of term.
 
@@ -624,6 +636,7 @@ CASES = {
     "module/MegalodonMeanings": megalodon_definition(),
     "module/DeduktiLogic": dedukti_statements()[0],
     "module/DeduktiProofs": dedukti_clauses(),
+    "module/DeduktiInstallation": dedukti_installation(),
     "module/ProofReconstruction": Case(
         "Finish", '(derive (accepts ("finished" ((Free "State") "s"))) (proofs 1) (shared))', extent="pending"),
     "module/OpenTheory": Case("Check", '(derive (check ("NoNames") ("Nothing") '
@@ -658,7 +671,7 @@ FORMATION = "the rewrite needs a source formation for its carrier occurrences"
 EQUATION = "an equation needs a scoped formation"
 CAPTURE = "a rewrite needs a declared capture at every occurrence"
 SCOPE = "undeclared binder dependency"
-REFUSALS = {
+MODULE_REFUSALS = {
     "control/refused_sort_mismatch": ("lowering", FORMATION, '"Bad"'),
     "gslt/AllOk": ("lowering", "a rule index is outside its binder", '("BoundOk" (0 0))'),
     "gslt/Chains": ("lowering", "application needs a function type", '("Opaque" ("g" "Term"))'),
@@ -689,9 +702,10 @@ REFUSALS = {
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
 
+# The same binder conflict must be detected across an extension.
+REFUSALS = {f"modules/{key}": case for key, case in MODULE_REFUSALS.items()}
+REFUSALS["refused_inductive_cross_block_shadow"] = MODULE_REFUSALS["gslt/refused_inductive_shadowing"]
+
 # Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
 # missing.
-GAPS = {
-    "module/LeanDeclarations": ("reader", "the module does not parse",
-                                "a judgment cannot have a reserved word of the notation as its name"),
-}
+GAPS = {}
