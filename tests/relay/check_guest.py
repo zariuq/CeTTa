@@ -140,6 +140,20 @@ def workshop(binary):
 
 def rewrites(binary):
     check(binary, BETA, "(Beta True (Rejected witness))")
+    # A rewrite justified by a judgment returns the whole derivation.
+    mixed = """Module Mixed { Theory Rules() {
+      Types { T; }
+      Terms { T ::= "Begin" | "End"; }
+      Judgments { ready(T); }
+      Inferences { Here: ready((Begin)); }
+      Rewrites { Start: if ready(t) then t ~> End; }
+    } }"""
+    check(binary, PRELUDE + """
+!(let* (((Guest $id $_ $ask) (guest:open SOURCE "Rules"))
+        ((Proved $key $w) ($ask (quote (Proof Find "T" Begin ~> End 60000)))))
+   (Result (== ($ask (quote (Proof (Replay $w) "T" Begin ~> End 60000))) (Checked $id))
+           ($ask (quote (Proof (Replay $w) "T" End ~> Begin 60000)))))
+""".replace("SOURCE", json.dumps(mixed)), "(Result True (Rejected witness))")
     check(binary, BETA.split("!(let*", 1)[0] + """
 !(let* (((Guest $stamp $syntax $ask) (guest:open &language "Core"))
         ($from &src) ($to &result) ($other &capture)

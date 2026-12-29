@@ -683,6 +683,7 @@ def main():
     assert ask(coins, "(dia top)", "Toss", "1", "work=5")[0]["answer"] == "suspended"
     partial = ask(coins, "(dia top)", "Toss", "1", "work=19")[0]
     assert partial["answer"] == "established" and not partial["observations"][0]["complete"]
+    assert len(partial["observations"][0]["edges"]) == 1
     for q, p in [("top", "(Show Z)"), ("top", "(bvar 0)"), ("(dia (rule Bogus) top)", "H"),
                  ("(mu X (not X))", "Toss"), ("(mu X Y)", "Toss"), ("(and top)", "H")]:
         assert "refused" in run(*binary, coins, q, p, ok=False)

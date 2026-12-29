@@ -5,6 +5,8 @@
 (= (tcalc:load $path) (function (case (__cetta_lib_tcalc_load $path) (($result (return $result))))))
 (: tcalc:outcomes (-> Atom %Undefined% %Undefined%))
 (= (tcalc:outcomes $program $profile) (function (case (__cetta_lib_tcalc_outcomes $program $profile) (($result (return $result))))))
+(: tcalc:outcomes-with (-> Atom %Undefined% Atom %Undefined%))
+(= (tcalc:outcomes-with $program $profile $state) (function (case (__cetta_lib_tcalc_outcomes_with $program $profile $state) (($result (return $result))))))
 (: tcalc:pack (-> Atom %Undefined%))
 (= (tcalc:pack $value) (function (case (__cetta_lib_tcalc_pack $value) (($result (return $result))))))
 (= (tcalc:unpack $data $limit) (function (case (__cetta_lib_tcalc_unpack $data $limit) (($result (return $result))))))

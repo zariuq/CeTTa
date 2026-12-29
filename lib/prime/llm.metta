@@ -343,7 +343,7 @@
            ($status (if (== $raw-status JsonNull) $default-status (llm:v1:text $raw-status))))
            (llm:v1:call-part $id $name $args $status $item)){$id $name $args $raw-status $status})
         ($unknown (llm:v1:part "opaque" $item))))))
-(= (llm:v1:chat-calls $calls $status)
+(= (llm:v1:chat-calls $calls $status $reading)
    (if
      (== $calls ())
      ()
@@ -355,9 +355,11 @@
              ($function (llm:v1:required $call "function"))
              ($id (llm:v1:required $call "id"))
              ($name (llm:v1:required $function "name"))
-             ($args (llm:v1:required $function "arguments"))
+             ($args (if (== $reading llm:v1:chat-proposals)
+                      (case (llm:v1:get $function "arguments") ((JsonNull (JsonString "")) ($given $given))){$given}
+                      (llm:v1:required $function "arguments")))
              ($part (llm:v1:call-part $id $name $args $status $call))
-             ($rest (llm:v1:chat-calls $tail $status)))
+             ($rest (llm:v1:chat-calls $tail $status $reading)))
        (let
          $validated-output-11
          (llm:v1:cons $part $rest)
@@ -385,7 +387,7 @@
                         (if (== $reading llm:v1:chat-proposals) "proposed" "completed")))
            ($raw-calls (llm:v1:get $message "tool_calls"))
            ($calls (llm:v1:optional-array $raw-calls))
-           ($tools (llm:v1:chat-calls $calls $status))
+           ($tools (llm:v1:chat-calls $calls $status $reading))
            ($parts (llm:v1:append $text $tools))
            ($refusal (llm:v1:get $message "refusal"))
            ($complete-parts
@@ -1253,7 +1255,7 @@
                   (llm:v1:failure invalid-message-role)))
             ($calls-json (llm:v1:get $head "tool_calls")) ($calls (llm:v1:optional-array $calls-json))
             ($call-check (if (== $protocol llm:v1:chat-proposals)
-                            (llm:v1:chat-calls $calls "proposed") (llm:v1:request-calls "responses" $calls)))
+                            (llm:v1:chat-calls $calls "proposed" $protocol) (llm:v1:request-calls "responses" $calls)))
             ($calls-role (if (or (== $role "assistant") (== $calls ())) True
                           (llm:v1:failure invalid-message-role)))
             ($tool-id (if (== $role "tool")
@@ -1438,7 +1440,7 @@
 (: llm:v1:anthropic-items (-> Atom %Undefined%))
 (: llm:v1:responses-items (-> Atom Atom %Undefined%))
 (: llm:v1:response-item (-> Atom Atom %Undefined%))
-(: llm:v1:chat-calls (-> Atom Atom %Undefined%))
+(: llm:v1:chat-calls (-> Atom Atom Atom %Undefined%))
 (: llm:v1:optional-array (-> Atom %Undefined%))
 (: llm:v1:chat-choice (-> Atom Atom %Undefined%))
 (: llm:v1:chat-choices (-> Atom Atom %Undefined%))

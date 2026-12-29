@@ -1761,6 +1761,8 @@ static TcTerm capture_body(TcTerms *terms, const TcTerm *names, const uint32_t *
                     if (!n || !(result = tc_binding_form(terms, TC_BINDER_INDEX, &n, 1))) goto done;
                 } else if (names && name) {
                     /* another name stays */
+                } else if (spine && !names && node.ground && !(node.binding & TC_NODE_BINDING)) {
+                    /* No indices occur here, so permuting the spine preserves this subtree. */
                 } else if (tag == TC_BINDER_INDEX) {
                     TcTerm n = node_item_fast(terms, term, &node, 1);
                     if (node.length != 2 || tc_kind(terms, n) != TC_INTEGER) goto done;
@@ -2018,15 +2020,22 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
         if (!left) goto done;
         --left;
         TcNode node = *tc_node_fast(t, pattern);
-        if (node.kind != TC_EXPRESSION || !node.length || node.ground) goto done;
-        TcTerm pbuf[3];
-        const TcTerm *pitems = node_items_ro(t, pattern, &node, pbuf);
-        if (tc_kind(t, pitems[0]) == TC_BINDING) {
+        /* An ordinary field beside a higher-order one has an empty
+         * parameter spine. Only a closed value can fill that slot. */
+        if (node.kind == TC_UNKNOWN && !depth) {
+            uint32_t slot = tc_index(t, pattern);
+            TcTerm closed;
+            if (slot >= unknowns || tc_closed_value(t, value, &closed, &left) != TC_DECIDED_ADMITTED ||
+                closed != value || answers[slot].width ||
+                (answers[slot].closure && answers[slot].closure != value)) goto done;
+            answers[slot].closure = value;
+        } else if (node.kind != TC_EXPRESSION || !node.length || node.ground) goto done;
+        else if (tc_kind(t, tc_item(t, pattern, 0)) == TC_BINDING) {
             TcBinderTag tag = tc_binder_tag(t, pattern);
             if (tag == TC_BINDER_LAMBDA) {
                 if (node.length != 2 || depth == UINT32_MAX || tc_length(t, value) != 2 ||
-                    tc_item(t, value, 0) != pitems[0]) goto done;
-                pattern = pitems[1];
+                    tc_item(t, value, 0) != tc_item(t, pattern, 0)) goto done;
+                pattern = tc_item(t, pattern, 1);
                 value = tc_item(t, value, 1);
                 ++depth;
                 continue;
@@ -2047,6 +2056,8 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
         } else {
             if (tc_length(t, value) != node.length || tc_kind(t, tc_item(t, value, 0)) == TC_BINDING ||
                 node.length > left || used > SIZE_MAX - node.length) goto done;
+            TcTerm pbuf[3];
+            const TcTerm *pitems = node_items_ro(t, pattern, &node, pbuf);
             for (uint32_t i = node.length; i; --i) {
                 TcTerm a = pitems[i - 1], b = tc_item(t, value, i - 1);
                 if (a == b) {

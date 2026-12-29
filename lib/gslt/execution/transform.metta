@@ -20,9 +20,9 @@
             ($text $again $input $first))))
      (gslt:focus-observations (gslt:tuple-list (tcalc:outcomes $source $profile)) LNil LNil)))
 (= (gslt:focus-successors $text $sort $term $profile)
-   (let* (($question (gslt:outgoing (repr $sort) (repr $term)))
-          ($source (format-args "{}\n{}\n" ($text $question))))
-     (gslt:focus-observations (gslt:tuple-list (tcalc:outcomes $source $profile)) LNil LNil)))
+   ; Pass the focus as syntax. The host can have its own definition of @.
+   (let $reply (tcalc:outcomes-with $text $profile ((focus $sort (e. $term) (r. (@ (answer (@apply r unit)))))))
+     (gslt:focus-observations (gslt:tuple-list $reply) LNil LNil)))
 (= (gslt:focus-observations LNil $points $moved) (unfinished LNil))
 (= (gslt:focus-observations (LCons $line $rest) $points $moved)
    (case $line

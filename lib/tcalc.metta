@@ -24,6 +24,13 @@
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
 
+; Explore with the atoms of STATE added to the program's initial atoms. Repeated
+; questions can share the parsed rules. Each starts a new search and budget.
+(: tcalc:outcomes-with (-> Atom %Undefined% Atom Atom))
+(: __cetta_lib_tcalc_outcomes_with (-> Atom Atom Atom Atom))
+(= (tcalc:outcomes-with $program $profile $state)
+   (function (chain (eval (__cetta_lib_tcalc_outcomes_with $program $profile $state)) $result (return $result))))
+
 ; Q-DAG transports closed, scoped values between readers. Unpacking a
 ; term checks the wire structure and the requested display bound only.
 ; The receiving program still has to check the claim.

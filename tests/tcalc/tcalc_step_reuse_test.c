@@ -14,15 +14,22 @@ TcProgram *__wrap_tc_read_program(TcTerms *t, const char *s, size_t n, TcDeclara
     return __real_tc_read_program(t, s, n, d, e);
 }
 
-static void compare(TcalcStepProgram **slot, const char *program, const char *profile, const char *state,
-                    const char *expect, unsigned expected_reads) {
+static void check(TcalcStepProgram **slot, const char *program, const char *profile, const char *state,
+                  const char *expect, unsigned expected_reads, bool explore) {
     char *cold = NULL, *warm = NULL;
     size_t n = 0, m = 0;
     FILE *a = open_memstream(&cold, &n), *b = open_memstream(&warm, &m);
     assert(a && b);
-    int status = tcalc_step_text(program, strlen(program), state, strlen(state), profile, a, a);
+    int status;
+    if (explore) {
+        char input[512];
+        int length = snprintf(input, sizeof input, "%s\n%s\n", program, state);
+        assert(length > 0 && (size_t)length < sizeof input);
+        status = tcalc_run_text(input, (size_t)length, "tcalc", profile, a, a);
+    } else status = tcalc_step_text(program, strlen(program), state, strlen(state), profile, a, a);
     reads = 0;
-    int actual = tcalc_step_reuse(slot, program, strlen(program), state, strlen(state), profile, b, b);
+    int actual = (explore ? tcalc_outcomes_with : tcalc_step_reuse)(
+        slot, program, strlen(program), state, strlen(state), profile, b, b);
     assert(!fclose(a) && !fclose(b));
     if (actual != status || n != m || memcmp(cold, warm, n) || !strstr(cold, expect) || reads != expected_reads) {
         fprintf(stderr, "%s on %s (%u reads, expected %u)\nfresh: %s\nagain: %s\n",
@@ -31,6 +38,11 @@ static void compare(TcalcStepProgram **slot, const char *program, const char *pr
     }
     free(cold);
     free(warm);
+}
+
+static void compare(TcalcStepProgram **slot, const char *program, const char *profile, const char *state,
+                    const char *expect, unsigned expected_reads) {
+    check(slot, program, profile, state, expect, expected_reads, false);
 }
 
 int main(void) {
@@ -74,6 +86,20 @@ int main(void) {
         compare(&slot, guard, profile, "(\"Ask\" (\"B\"))", "(stepped", 1);
         compare(&slot, guard, profile, "(\"Ask\" (\"S\" (\"A\")))", "(stepped", 1);
     }
+    const char *resume = "(step one) (ready) (transform call (take (ready) (request $x)) (make (reply (r. (got r)) $x)))"
+                         "(transform apply (take (reply $k $x)) (make (@apply $k $x)))";
+    check(&slot, resume, "", "(request yes)", "(outcome (got yes))", 2, true);
+    check(&slot, resume, "", "(request no)", "(outcome (got no))", 1, true);
+    check(&slot, resume, "budget=1", "(request yes)", "(finished false)", 2, true);
+    check(&slot, resume, "budget=1", "(request no)", "(finished false)", 1, true);
+    /* The cache key includes the observation. A state may contain
+     * multiple alpha-equal terms with distinct displayed binders. */
+    check(&slot, resume, "first=got", "(request left)", "(selected (got left))", 2, true);
+    check(&slot, resume, "first=got", "(request right)", "(selected (got right))", 1, true);
+    compare(&slot, resume, "first=got", "(request right)", "terminal state", 1);
+    check(&slot, resume, "", "(keep (a. a)) (keep (b. b))", "(b. b)", 2, true);
+    check(&slot, resume, "", "(keep (c. c)) (keep (d. d))", "(c. c)", 1, true);
+    check(NULL, resume, "", "(request cold)", "(outcome (got cold))", 2, true);
     tcalc_step_free(slot);
     puts("PASS: prepared contextual steps read only each new state and agree byte for byte with fresh calls");
 }

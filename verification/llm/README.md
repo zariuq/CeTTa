@@ -114,9 +114,11 @@ values and embedded strings, not original wire whitespace or key ordering.
 
 For a Chat Completions caller that validates each tool separately, pass
 the symbol `llm:v1:chat-proposals` in the protocol position of `decode`
-and `encode`. The wire protocol stays `chat-completions`. Function calls
-still need an ID, a name and a string of arguments. The caller can return
-that string unchanged alongside a tool error, even for malformed JSON.
+and `encode`. The wire protocol stays `chat-completions`. Each call needs
+an ID and a name. The proposal keeps the argument string, even for
+malformed JSON. A missing or null field gives the proposal an empty
+string, which fails JSON parsing. The native message retains the original
+field or its absence so the caller can pair it with the tool error.
 The decoder marks these calls `proposed` (or `incomplete` at the length
 limit). They cannot be replayed as completed calls. Validate the argument
 string before dispatch. Ordinary `chat-completions` requires JSON objects

@@ -97,6 +97,8 @@
         (obligation "Reads the term heads and applicable carrier laws. Retains no references."))
       (foreign tc_rigid_head
         (obligation "Reads the term and applicable carrier laws, returning a term handle. Retains no references."))
+      (foreign tc_positional_patterns (buffer 4)
+        (obligation "Inspects two terms for collection and cancellation laws. Updates the work allowance and retains no pointer."))
       (foreign tc_collection_pattern
         (obligation "Inspects the term and carrier declarations. Retains no pointer."))
       (foreign tc_collection_has_form

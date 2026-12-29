@@ -309,15 +309,20 @@ def first_answers(binary, command, work):
 
 def focus_library(binary):
     # A client with a compiled image should need no compiler or file reader.
+    # Its own @ operation must not evaluate the Transform continuation.
     source = r'''!(import! &self (library tcalc_gslt_focus))
+(= (@ $x) (host-called $x))
 (= (image) "(step one) (native-binder lam) (transform call (take (focus \"T\" (e. (go (@apply $x e))) $k)) (make (* (@apply $k $x))))")
 !(gslt:focus-successors (image) "T" (go value) "")
-!(gslt:focus-successors (image) "T" (stuck value) "")'''
+!(gslt:focus-successors (image) "T" (stuck value) "")
+!(gslt:focus-successors (image) "T" (go interrupted) "budget=1")
+!(gslt:focus-successors (image) "T" (go next) "")'''
     for dialect in ("petta", "he"):
         result = run([binary, "--lang", dialect, "--profile", "extended", "-e", source])
         lines = [line.strip("[]") for line in result.splitlines()]
-        replies = [line for line in lines if line.startswith("(complete ")]
-        assert replies == ["(complete (LCons value LNil))", "(complete LNil)"], result[-300:]
+        replies = [line for line in lines if line.startswith(("(complete ", "(unfinished "))]
+        assert replies == ["(complete (LCons value LNil))", "(complete LNil)",
+                           "(unfinished LNil)", "(complete (LCons next LNil))"], result[-300:]
     print("Both hosts can run a compiled focus without the compiler")
 
 

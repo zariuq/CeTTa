@@ -1465,34 +1465,65 @@ static bool step_action(Run *run, void *env, FILE *out) {
     return ok;
 }
 
-static int step_state(Run *run, const char *state, size_t length, FILE *out, FILE *err) {
+static bool project_action(Run *run, void *env, FILE *out);
+
+/* Borrow the command atoms for just one exploration. The prepared program
+ * keeps its initial facts. Equal terms can carry distinct binder spellings. */
+static int explore_state(Run *run, const TcProgram *state, TcTerm project, FILE *out, FILE *err) {
+    TcProgram *base = run->program;
+    size_t initial = base->atoms;
+    TcSpelling spellings = base->spellings;
+    TcSpellingView names = tc_spelling_view(run->terms, state->spellings, state->atom,
+                                             state->atoms, TC_SPELL_SOURCE);
+    int status = 0;
+    for (size_t i = 0; i < state->atoms; ++i) {
+        if (!tc_add_occurrence(base, state->atom[i], tc_spelling_at(&names, i))) {
+            status = 1;
+            break;
+        }
+    }
+    tc_spelling_close(&names);
+    if (!status) status = project ? each_step(run, project_action, &project, out)
+                                  : each_step(run, outcomes_action, err, out);
+    base->atoms = initial;
+    base->spellings = spellings;
+    return status;
+}
+
+static int run_state(Run *run, const char *state, size_t length, bool explore, FILE *out, FILE *err) {
     if (run->commands) {
         fputs("error: a premised program uses query and fire commands\n", err);
         return 2;
     }
     int status;
     TcProgram *atoms = read_state(run, state, length, err, &status, NULL);
-    if (atoms) {
-        status = each_step(run, step_action, atoms, out);
-        tc_program_free(atoms);
-    }
+    if (!atoms) return status;
+    status = explore ? explore_state(run, atoms, 0, out, err)
+                     : each_step(run, step_action, atoms, out);
+    tc_program_free(atoms);
+    return status;
+}
+
+static int fresh_state(const char *program, size_t length, const char *state, size_t state_length,
+                       const char *profile, bool explore, FILE *out, FILE *err) {
+    Run run;
+    int status = run_open_for(explore, &run, program, length, "tcalc", profile, err);
+    if (status) return status;
+    status = run_state(&run, state, state_length, explore, out, err);
+    run_close(&run);
     return status;
 }
 
 int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
                     const char *profile, FILE *out, FILE *err) {
-    Run run;
-    int status = run_open(&run, program, length, "tcalc", profile, err);
-    if (status) return status;
-    status = step_state(&run, state, state_length, out, err);
-    run_close(&run);
-    return status;
+    return fresh_state(program, length, state, state_length, profile, false, out, err);
 }
 
-/* Repeated contextual steps share the declarations, never a search or its
+/* Repeated runs share the declarations, never a search or its
  * answers. Keep Run in place: its interpretation points into its conditions. */
 struct TcalcStepProgram {
     Run run;
+    bool explore;
     size_t length;
     char key[]; /* the exact source followed by the profile */
 };
@@ -1548,10 +1579,8 @@ static bool project_action(Run *run, void *env, FILE *out) {
  * program owns the clauses and compiled plans across calls. No result or
  * local binding survives serialization, including the labels of binders. */
 static int explore_command(Run *run, const char *text, size_t length, FILE *out, FILE *err) {
-    TcProgram *base = run->program;
     TcTerms *terms = run->terms;
-    size_t initial = base->atoms, labels = terms->labels_len;
-    TcSpelling spellings = base->spellings;
+    size_t labels = terms->labels_len;
     bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
     TcTermsMark mark = tc_terms_mark(terms);
     int status;
@@ -1564,16 +1593,8 @@ static int explore_command(Run *run, const char *text, size_t length, FILE *out,
             status = 2;
         }
         if (!status && run->replay_commands) status = take_witness(run, state, err);
-        for (size_t i = 0; !status && i < state->atoms; ++i) {
-            TcTerm atom = state->atom[i];
-            TcSpelling spelling = tc_spell_get(terms, state->spellings, atom, 0, tc_spelling(terms, atom));
-            if (!tc_add_occurrence(base, atom, spelling)) { status = 1; break; }
-        }
-        if (!status) status = project ? each_step(run, project_action, &project, out)
-                                      : each_step(run, outcomes_action, err, out);
+        if (!status) status = explore_state(run, state, project, out, err);
         run->how.replay_steps = 0;
-        base->atoms = initial;
-        base->spellings = spellings;
         tc_program_free(state);
     }
     if (!terms->failed && !terms->digits && !mark.recycled &&
@@ -1589,25 +1610,26 @@ static int explore_command(Run *run, const char *text, size_t length, FILE *out,
     return status;
 }
 
-int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
-                     size_t state_length, const char *profile, FILE *out, FILE *err) {
-    TcalcStepProgram *step = *slot;
+static int run_prepared(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                        size_t state_length, const char *profile, bool explore, FILE *out, FILE *err) {
     if (!profile) profile = "";
     size_t room = session_room(), extra = strlen(profile) + 1;
-    if (length > room || extra > room - length || extra > SIZE_MAX - sizeof *step ||
+    TcalcStepProgram *step = slot ? *slot : NULL;
+    if (!slot || length > room || extra > room - length || extra > SIZE_MAX - sizeof *step ||
         length > SIZE_MAX - sizeof *step - extra ||
         CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS))
-        return tcalc_step_text(program, length, state, state_length, profile, out, err);
-    if (!step || step->length != length || memcmp(step->key, program, length) ||
+        return fresh_state(program, length, state, state_length, profile, explore, out, err);
+    if (!step || step->explore != explore || step->length != length || memcmp(step->key, program, length) ||
         strcmp(step->key + length, profile)) {
         tcalc_step_free(step);
         *slot = NULL;
         step = malloc(sizeof *step + length + extra);
-        if (!step) return tcalc_step_text(program, length, state, state_length, profile, out, err);
+        if (!step) return fresh_state(program, length, state, state_length, profile, explore, out, err);
+        step->explore = explore;
         step->length = length;
         memcpy(step->key, program, length);
         memcpy(step->key + length, profile, extra);
-        int status = run_open(&step->run, step->key, length, "tcalc", step->key + length, err);
+        int status = run_open_for(explore, &step->run, step->key, length, "tcalc", step->key + length, err);
         if (status) { free(step); return status; }
         *slot = step;
     }
@@ -1617,9 +1639,10 @@ int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length
     size_t labels = terms->labels_len;
     bool pristine = !terms->formed;
     bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
-    int status = step_state(run, state, state_length, out, err);
+    int status = run_state(run, state, state_length, explore, out, err);
     if (status || !pristine || run->every_step || run->how.step != TC_STEP_ONE || run->how.backend != TC_BACKEND_C ||
-        !tc_program_has_contexts(run->program) || terms->digits || tc_memory_short() ||
+        !(tc_program_has_contexts(run->program) || tc_program_has_binding(run->program)) ||
+        terms->issued || terms->digits || tc_memory_short() ||
         tc_terms_size(terms) > room || terms->labels_len > room / sizeof *terms->labels ||
         mark.recycled || !tc_terms_collect_new(terms, &mark, no_step_roots, NULL)) {
         tcalc_step_free(step);
@@ -1639,6 +1662,16 @@ int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length
         tc_reset_step_conditions(&run->conditions);
     }
     return status;
+}
+
+int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                     size_t state_length, const char *profile, FILE *out, FILE *err) {
+    return run_prepared(slot, program, length, state, state_length, profile, false, out, err);
+}
+
+int tcalc_outcomes_with(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                        size_t state_length, const char *profile, FILE *out, FILE *err) {
+    return run_prepared(slot, program, length, state, state_length, profile, true, out, err);
 }
 
 /* query: in each outcome, the atoms a read of the pattern can select.  An atom

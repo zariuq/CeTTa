@@ -433,7 +433,8 @@ class CodecFixtures(unittest.TestCase):
             return {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
         def proposals(message):
             return f'(llm:v1:decode llm:v1:chat-proposals {quoted(json.dumps(wire(message)))})'
-        calls = [call("a", "[]"), call("b", "{"), call("c", "{}")]
+        calls = [call("a", "[]"), call("b", "{"), call("c", "{}"), call("d", None), call("e", None)]
+        del calls[-1]["function"]["arguments"]
         message = answer(calls)
         request = {"model": "m", "max_tokens": 42, "messages": [message]}
         decoded, sent, strict, strict_history, bad_id, bad_type = self.each_dialect([
@@ -443,7 +444,8 @@ class CodecFixtures(unittest.TestCase):
         self.assertEqual(decoded["protocol"], "chat-completions")
         self.assertEqual(decoded["native"], wire(message))
         self.assertEqual([(x["status"], x["arguments"]) for x in decoded["items"][0]["parts"]],
-                         [("proposed", "[]"), ("proposed", "{"), ("proposed", "{}")])
+                         [("proposed", "[]"), ("proposed", "{"), ("proposed", "{}"),
+                          ("proposed", ""), ("proposed", "")])
         self.assertEqual(sent["messages"], [message])
         for error in (strict, strict_history, bad_id, bad_type):
             self.assertTrue(error.startswith("ERROR:"), error)

@@ -64,13 +64,10 @@ def require_matching_steps(name, guide, recorder):
 
 
 def compile_sources(binary, sources, *, projection="article:page"):
-    library = "tcalc_gslt_proofs"
-    driver = [f'!(import! &self "lib/{library}.metta")']
-    project = projection
-    if projection.startswith("article:"):
-        driver.append('!(import! &self "lib/gslt/interpretation/checker_signatures.metta")')
-        driver.append('!(import! &self "lib/gslt/interpretation/articles.metta")')
-        project = "article:load " + projection
+    article = projection.startswith("article:")
+    library = "tcalc_gslt_articles" if article else "tcalc_gslt_proofs"
+    driver = [f"!(import! &self (library {library}))"]
+    project = "article:load " + projection if article else projection
     imports = len(driver)
     entries = []
     for label, path, entry in sources:
@@ -279,7 +276,7 @@ def superposition(binary):
 
 def formation(binary):
     """Use the ordinary formation compiler's scoped environment and lookup rules."""
-    source = ('!(import! &self "lib/tcalc_gslt_transform.metta")\n'
+    source = ('!(import! &self (library tcalc_gslt_transform))\n'
               '!(gslt:inference-text (gslt:step-lines "formation." (formation:basics) LNil))')
     text = subprocess.run([binary, "--lang", "petta", "-e", source], cwd=ROOT, check=True,
                           text=True, capture_output=True).stdout

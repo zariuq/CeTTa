@@ -172,6 +172,9 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
 typedef struct TcalcStepProgram TcalcStepProgram;
 int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
                      size_t state_length, const char *profile, FILE *out, FILE *err);
+/* Explore with extra initial atoms in STATE. A NULL slot requests a fresh read. */
+int tcalc_outcomes_with(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                        size_t state_length, const char *profile, FILE *out, FILE *err);
 void tcalc_step_free(TcalcStepProgram *step);
 /* The atoms a read of `pattern` (a term in the canonical form, its $x the
  * read's own unknowns) can select in each outcome: for each interpretation, a

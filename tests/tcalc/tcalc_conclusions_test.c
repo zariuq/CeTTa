@@ -196,7 +196,7 @@ static void mixed_rows(bool compact) {
   }
   TcTerms *terms = tc_terms_new_overlay(base);
   REQUIRE(terms);
-  TcConclusions *index = tc_conclusions_new(terms, keeps_places);
+  TcConclusions *index = tc_conclusions_new(terms, head_of, NULL, true);
   REQUIRE(index);
   for (size_t i = 0; i < 96; ++i) {
     if (i >= 48) {
