@@ -52,10 +52,13 @@ def main():
             obj.unlink(missing_ok=True)
             # Native-driver mode isolates compiler selection from bootstrapping
             # the Cesta tool. The selected driver must still compile C.
+            # The configuration header names the compiler: were it written where
+            # the build keeps it, every object would be made again afterwards.
             result = subprocess.run(
                 ["make", "--no-print-directory", "-s", "-f", "Makefile", "-f", str(target),
                  "compiler-selection-probe", "BUILD=core", "CESTA_BUILD=0", "CESTA=/bin/true",
-                 "ENABLE_LIB_PROLOG=0", *arguments], cwd=ROOT, env=env,
+                 "ENABLE_LIB_PROLOG=0", "BOOTSTRAP_TMPDIR=" + str(directory / "bootstrap"),
+                 *arguments], cwd=ROOT, env=env,
                 text=True, capture_output=True, timeout=30)
             assert result.returncode == 0, (name, result.stdout, result.stderr)
             assert obj.is_file() and obj.stat().st_size, name
