@@ -49,7 +49,7 @@ def check_all_permutations(r, preamble):
         lines.append(
             f"!(let $m (quote ({bag})) "
             f"(Perm3 (rho:order $m 0) (== (rho:ordered-members $m 0) (quote {canonical})) "
-            f"(rho:step (quote (Par (bag {bag}))))))"
+            f"(rho:bag-successors (quote (Par (bag {bag}))))))"
         )
         want.append(
             f"(Perm3 (CollectionOrder ({' '.join(map(str, inv))})) True "
@@ -73,7 +73,7 @@ def check_all_permutations(r, preamble):
         lines.append(
             f"!(let $m (quote ({bag})) "
             f"(Rep4 (rho:order $m 0) (== (rho:ordered-members $m 0) (quote {rep_canonical})) "
-            f"(rho:step (quote (Par (bag {bag}))))))"
+            f"(rho:bag-successors (quote (Par (bag {bag}))))))"
         )
         want.append(
             f"(Rep4 (CollectionOrder ({' '.join(map(str, expected_order))})) True "
@@ -87,16 +87,16 @@ def check_alpha_capture_and_controls(r, preamble):
     program = preamble + """
 ; Capture-avoidance under an outer Scope binder when the sent variable equals the inner binder.
 !(let* (((Stepped $n1 ($a))
-          (rho:step (quote (Scope (y. (Par (bag (Send red y) (Get red (x. (Get blue (y. (Pair x y))))) z)))))))
+          (rho:bag-successors (quote (Scope (y. (Par (bag (Send red y) (Get red (x. (Get blue (y. (Pair x y))))) z)))))))
         ((Stepped $n2 ($b))
-          (rho:step (quote (Scope (v. (Par (bag z (Get red (w. (Get blue (u. (Pair w u))))) (Send red v)))))))))
+          (rho:bag-successors (quote (Scope (v. (Par (bag z (Get red (w. (Get blue (u. (Pair w u))))) (Send red v)))))))))
    (NestedScopeCapture $a $b (== $a $b) (rho:alpha-tie $a $b 0)))
 
 ; Mismatched channels in both directions and missing partners produce 0 steps.
-!(rho:step (quote (Par (bag (Send blue y) (Get red (x. (Done env x))) z))))
-!(rho:step (quote (Par (bag (Send red y) (Get blue (x. (Done env x))) z))))
-!(rho:step (quote (Par (bag (Send red y) z))))
-!(rho:step (quote (Par (bag (Get red (x. (Done env x))) z))))
+!(rho:bag-successors (quote (Par (bag (Send blue y) (Get red (x. (Done env x))) z))))
+!(rho:bag-successors (quote (Par (bag (Send red y) (Get blue (x. (Done env x))) z))))
+!(rho:bag-successors (quote (Par (bag (Send red y) z))))
+!(rho:bag-successors (quote (Par (bag (Get red (x. (Done env x))) z))))
 
 ; Changed captured dependencies are strictly ordered (never tied) in both argument orders.
 !(let* (($a (quote (Get red (x. (Done env x)))))
@@ -182,7 +182,7 @@ def check_finite_communication(r, preamble):
     """Compare native successors and typed firings against one finite relation."""
     lines = [preamble, """
         (= (successors $bag)
-           (case (rho:step $bag)
+           (case (rho:bag-successors $bag)
              (((Stepped $n $ys) (amb (Destinations $n) (superpose $ys)))
               ($other $other))))
     """]

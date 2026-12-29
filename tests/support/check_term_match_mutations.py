@@ -61,14 +61,20 @@ mutants['lost-protection'] = prefix + replace_once(kernel,
 mutants['parameter-storage-order'] = replace_once(prefix,
     'left_to_right ? shape.arity - 1u - i : i', 'i') + kernel
 mutants['accept-cyclic-list'] = replace_once(prefix,
-    'if (term_view_same(tail, slow))\n            return CETTA_TERM_MATCH_MISMATCH;',
-    'if (term_view_same(tail, slow))\n            return CETTA_TERM_MATCH_OK;') + kernel
+    'if (!cover)\n                return CETTA_TERM_MATCH_MISMATCH;',
+    'if (!cover)\n                return CETTA_TERM_MATCH_OK;') + kernel
+mutants['ignore-variable-bindings'] = replace_once(prefix,
+    'if (!read_variable(&view, read, context))',
+    'if (false && !read_variable(&view, read, context))') + kernel
+mutants['clear-inventory-on-refusal'] = replace_once(prefix,
+    '        *out = vars;\n    else\n        cetta_var_map_free(&vars);',
+    '        *out = vars;\n    else { out->len = 0u; cetta_var_map_free(&vars); }') + kernel
 mutants['noninjective-renaming'] = prefix + replace_once(kernel,
     'if (previous && !var_id_eq(previous->var_id, a.leaf->var_id))',
     'if (false && previous && !var_id_eq(previous->var_id, a.leaf->var_id))')
 mutants['partial-publication'] = prefix + replace_once(kernel,
     'CettaTermMatchStatus result = CETTA_TERM_MATCH_NO_MEMORY;\n',
-    'out->images.count = 0u;\n    CettaTermMatchStatus result = CETTA_TERM_MATCH_NO_MEMORY;\n')
+    'if (out) out->images.count = 0u;\n    CettaTermMatchStatus result = CETTA_TERM_MATCH_NO_MEMORY;\n')
 receipts = []
 for name, source in mutants.items():
     path = output / f'{name}.c'

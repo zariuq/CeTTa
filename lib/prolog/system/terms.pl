@@ -47,9 +47,11 @@ sort_key(Key) :- atom(Key), !.
 sort_key(Key) :- is_list(Key), !.
 sort_key(Key) :- type_error(sort_key, Key).
 
-whole(up, one, List, Sorted) :- sort(List, Sorted).
-whole(up, all, List, Sorted) :- msort(List, Sorted).
-whole(down, Copies, List, Sorted) :- whole(up, Copies, List, Up), reverse(Up, Sorted).
+% direction/3 has already selected both options. Commit to them before
+% sorting, so a caller's cleanup sees no retry for a different order.
+whole(Way, Copies, List, Sorted) :-
+    ( Copies == one -> sort(List, Up) ; msort(List, Up) ),
+    ( Way == up -> Sorted = Up ; reverse(Up, Sorted) ).
 
 keyed([], _, []).
 keyed([Term|Terms], Key, [Value-Term|Pairs]) :- key_value(Key, Term, Value), keyed(Terms, Key, Pairs).

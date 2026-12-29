@@ -190,7 +190,7 @@ PeTTaForm petta_semantics_form_and_native_library(
     SymbolId head, bool *native_library_out);
 PeTTaNamedArity petta_semantics_named_arity(
     struct Space *space, Arena *scratch, Atom *head,
-    CettaExprLen supplied);
+    CettaExprLen supplied, unsigned admitted_forms);
 Atom *petta_semantics_function_overapplication_error(
     Arena *arena, Atom *head,
     const CettaExprLen *known_input_arities,

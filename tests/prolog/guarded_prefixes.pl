@@ -11,6 +11,9 @@ report_digit(C,R) :- code_type(C,digit), assertz(noticed(C)), R=accepted.
 drain(Xs) :- findall(X,retract(noticed(X)),Xs).
 law((findall(R,report_digit(97,R),L),drain(Xs)),L-Xs,[[]-[]]).
 law((report_digit(49,R),drain(Xs)),R-Xs,[accepted-[49]]).
+% The first direct call links the built-in even when it fails. Its
+% next execution can prove failure without running the assertion.
+law((findall(R,report_digit(955,R),L),drain(Xs)),L-Xs,[[]-[]]).
 law((findall(C,report_digit(C,_),Cs),drain(Xs),Xs==Cs,length(Cs,N)),N,[10]).
 law(report_digit(compound(a),_),no,raises(type_error(character,compound(a)))).
 
@@ -67,6 +70,46 @@ law(call_cleanup(may(a,Y),D=done),Y-D,[one-_]).
 law(call_cleanup(wrap(a,Y),D=done),Y-D,[one-_]).
 law(call_cleanup(wrap(b,Y),D=done),Y-D,[two-done]).
 law(call_cleanup(reject(z,Y),D=done),Y-D,[one-_,two-done]).
+% A head that fits leaves a retry, even if its first body test will
+% reject the input. A distinct constructor can exclude the head now.
+later_type(_).
+later_type(X) :- var(X).
+later_tag(1).
+later_tag(X) :- atom(X).
+later_shape(a).
+later_shape(b).
+law(call_cleanup(later_type(1),D=done),D,[_]).
+law(call_cleanup(later_type(_),D=done),D,[_,done]).
+law(call_cleanup(later_tag(1),D=done),D,[_]).
+law(call_cleanup(later_shape(a),D=done),D,[done]).
+law((call_cleanup(later_type(1),D=done),var(D)),ok,[ok]).
+law((call_cleanup(later_tag(1),D=done),var(D)),ok,[ok]).
+
+% In a short dynamic scan a wildcard before two equal keys leaves
+% a retry. The other column can decide the call with an open input.
+:- dynamic early_wild/2, late_wild/2, free_first/2.
+early_wild(t,1).
+early_wild(_,2).
+late_wild(t,1).
+late_wild(t,2).
+late_wild(_,3).
+free_first(_,1).
+free_first(_,2).
+law((call_cleanup(early_wild(t,1),D=done),var(D)),ok,[ok]).
+law(call_cleanup(late_wild(t,1),D=done),D,[done]).
+law((call_cleanup(free_first(t,1),D=done),var(D)),ok,[ok]).
+law(call_cleanup(free_first(_,1),D=done),D,[done]).
+% Two concrete subfields can justify inspecting the second input.
+% A pair of open tails under the same constructor cannot.
+shapes([f(b),a],[]).
+shapes(_-_,[a]).
+shapes(_-_,[b]).
+open_shapes([f(b),a],[]).
+open_shapes(_-_,[_|_]).
+open_shapes(_-_,[_|_]).
+law((call_cleanup(shapes(X,[]),D=done),D==done),X,[[f(b),a]]).
+law((call_cleanup(open_shapes(X,[]),D=done),var(D)),X,[[f(b),a]]).
+
 law((freeze(T,fail),call_cleanup(passed(z,Y),D=done),attvar(T)),Y-D,[direct-done]).
 law((freeze(T,fail),call_cleanup(wrap(a,Y),D=done),attvar(T)),Y-D,[one-_]).
 law((freeze(T,fail),call_cleanup(reject(z,Y),D=done),attvar(T)),Y-D,[one-_,two-done]).

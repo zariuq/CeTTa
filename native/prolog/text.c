@@ -264,8 +264,12 @@ Atom *pl_text_list(Pl *p, Text t, bool codes, Atom *rest) {
     return pl_atom_list(p, items, n, rest);
 }
 static bool gives_list(Pl *p, Atom *x, Text t, bool codes) {
+    size_t before = p->run.scan->terms.live_bytes;
     Atom *list = pl_text_list(p, t, codes, NULL);
-    return list && meet(p, x, list);
+    if (!list)
+        return false;
+    pl_list_delivered(p, before, 0);
+    return meet(p, x, list);
 }
 /* In SWI number conversions the first decimal digit chooses one set for
  * the whole number, including a fraction, exponent or denominator. Keep
@@ -815,8 +819,7 @@ bool pl_code_prefix(Pl *p, const PlCall *call) {
         pl_is_awaited(p, text) || pl_is_awaited(p, tail))
         return false;
     Set ends = set_of(atom_string_text(stops));
-    enum { LOCAL_CODES = 128 };
-    Atom *items[LOCAL_CODES], *rest, *item;
+    Atom *items[PL_CODE_PREFIX_MAX], *rest, *item;
     size_t n = 0;
     PlListWalk walk = pl_walk_list(list);
     for (;;) {
@@ -839,7 +842,7 @@ bool pl_code_prefix(Pl *p, const PlCall *call) {
             if (member(&ends, span((const char *)bytes, width), 0))
                 break;
         }
-        if (n == LOCAL_CODES)
+        if (n == PL_CODE_PREFIX_MAX)
             return false;
         items[n++] = item;
     }

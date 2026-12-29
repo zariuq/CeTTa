@@ -145,8 +145,7 @@ typedef struct PlScan {
      * graph. Count the continuation and the scalar cells first copied
      * for its slots as local storage, wherever the arenas put them. */
     size_t continuation_bytes, slot_bytes;
-    /* When the next collection was due before answers of findall/3 put it
-     * off, or 0. */
+    /* Threshold before the first list delivery since collection, or 0. */
     size_t budget;
     /* What a collection saves besides storage of its own: what the index
      * of ages reads again, and rebuilt clause stores kept for this search. */
@@ -321,9 +320,10 @@ Atom *pl_mark(Pl *, Arena *, Atom *);
 Atom *pl_lasting_term(Pl *, Atom *);
 bool pl_list_output(Pl *, Atom *);
 PlFrame *pl_variable_frame(Scan *, Atom *);
-struct PlVariableOrder *pl_variable_order(Pl *);
-uint32_t pl_variable_age(struct PlVariableOrder *, VarId);
-uint64_t pl_variable_label(Pl *, struct PlVariableOrder *, VarId, uint32_t *);
+/* One observation reads a fixed substitution. Only its earlier
+ * unnumbered names require a view of the alias classes. */
+int pl_compare_variables(Pl *, struct PlVariableOrder **, VarId, VarId);
+uint64_t pl_variable_label(Pl *, struct PlVariableOrder **, VarId, uint32_t *);
 int pl_compare_active(Pl *, Atom *, Atom *);
 static inline Atom *pl_input(Pl *p, Term *goal, PlFrame *f, unsigned i) {
     Term *t = raw_arg(goal, i);
@@ -345,12 +345,14 @@ int64_t pl_unpaid_function_cost(const Pl *);
 bool pl_result_call_due(Pl *, Pred *);
 bool pl_alternatives_show(const Pl *);
 enum { PL_GROUND_LOOK = 32 };
+enum { PL_CODE_PREFIX_MAX = 128 };
 bool pl_known_ground(Pl *, Atom *, unsigned *left);
 bool pl_can_wake(Pl *, Atom *const *inputs, unsigned arity);
 bool pl_identical(Pl *, Atom *, Atom *);
 size_t pl_sort_active(Pl *, Atom **, size_t, size_t width, bool, bool);
 Goal *pl_invoke_clauses(Pl *, Pred *, Atom *, Goal *);
 bool pl_project_fact(Pl *, Goal *, Atom *const *, Clause *, bool);
+void pl_list_delivered(Pl *, size_t before, size_t retained);
 Goal *pl_collect_shared(Pl *, Goal *, Name, unsigned arity, Atom *const *args, Atom *generator,
                         Atom *hidden);
 /* The DELIVERY of a frame that holds one variable with an attribute. That
@@ -745,6 +747,7 @@ bool pl_exit_status(Pl *, Atom *, int64_t *);
 bool pl_unrepresentable(Pl *, Name type, Atom *x);
 /* The number that X stands for as an expression, or NULL with an error. */
 Atom *pl_evaluated(Pl *, Atom *x);
+Atom *pl_frame_evaluated(Pl *, Term *, PlFrame *);
 /* The number X as a float. */
 bool pl_float_argument(Pl *, Atom *x, Name type, double *);
 size_t pl_number_words(Pl *, Atom *);

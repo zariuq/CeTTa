@@ -94,6 +94,31 @@ for reference in (False, True):
               ["()" if language == "he" else "true", "(selected (imported a))",
                "((imported $q))"], reference=reference)
 
+    # A declared width becomes executable only while an admitted rule
+    # of that width is live, even if another width remains installed.
+    check("petta", "(= (f $x) (old $x))\n(=% (f a b) two)\n"
+          "!(collapse (f a b))\n!(collapse (f $x b))\n!(f a)\n"
+          "!(collapse (remove-atom &self (=% (f a b) two)))\n!(collapse (f a b))\n"
+          "!(collapse (add-atom &self (=% (f a b) new)))\n"
+          "!(collapse (f a b))\n!(collapse (f $x b))",
+          ["(two)", "()", "(old a)", "(true)", "((f a b))", "(true)", "(new)", "()"],
+          reference=reference)
+    only = "(=% (sk a b) two)\n!(sk a)\n!(collapse (sk a b))\n!(collapse (sk $x b))"
+    check("petta", only, ["(partial sk (a))", "(two)", "()"], reference=reference)
+    check("petta", only, ["(sk a)", "((sk a b))", "((sk $x b))"],
+          reference=reference, profile=None)
+    # A translated caller keeps the program selected at expansion.
+    # Later direct calls use the live rules.
+    for marker in ("=", "=%"):
+        check("petta", f"({marker} (expand-d $x) (quote (expanded $x)))\n"
+              "!(add-translator-rule! expand-d)\n(= (drive $x) (expand-d $x))\n"
+              "!(expand-d a)\n!(drive a)\n"
+              f"!(remove-atom &self ({marker} (expand-d $x) $v))\n!(drive a)\n"
+              f"!(collapse (add-atom &self ({marker} (expand-d $x) (quote (new $x)))))\n"
+              "!(drive a)\n!(expand-d a)",
+              ["true", "(expanded a)", "(expanded a)", "true", "(expanded a)",
+               "(true)", "(expanded a)", "(new a)"], reference=reference)
+
     # HE admits equations whose operator is itself a term. PeTTa's function
     # application convention is different, so this is an HE-specific client.
     check("he", "(=% ((S K) K) I)\n!((S K) K)\n!((S K) $q)",

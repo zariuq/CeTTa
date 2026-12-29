@@ -111,6 +111,14 @@ big(0, z) :- !.
 big(N, f(N,T,_)) :- M is N-1, big(M, T).
 upto(N, N, [N]) :- !.
 upto(I, N, [I|T]) :- J is I+1, upto(J, N, T).
+countdown(0, []) :- !.
+countdown(1, [1,done|T]) :- !, countdown(0,T).
+countdown(N,[N|T]) :- M is N-1, countdown(M,T).
+
+% Making an argument free again exposes its original age. The writer
+% and both orders must agree even if the constructor was unknown.
+hidden_write(I,T,V) :- setarg(I,T,V).
+older_pair(T) :- T = tick(tag,a).
 
 case(setarg) :- big(20,T), setarg(1,T,x), arg(1,T,x), \+ ( setarg(2,T,y), fail ), arg(2,T,f(19,_,_)).
 case(nb_setarg) :- big(20,T), big(12,V), nb_setarg(1,T,V), arg(1,T,f(12,_,_)).
@@ -135,6 +143,23 @@ case(closed_link) :-
 case(closed_result) :-
     upto(1,360,L), L = [_|Tail], write_first(Tail,7),
     L = [1,7,3|_], last(L,360).
+case(private_prefix) :-
+    countdown(500,L), L = [500,499|_], length(L,501), last(L,done).
+case(argument_age) :-
+    older_pair(T), Younger = fresh(Y),
+    hidden_write(2,T,_), arg(2,T,X),
+    X @< Y, Younger == fresh(Y),
+    keysort([Y-new,X-a,Y-last,X-b],Rows),
+    Rows == [X-a,X-b,Y-new,Y-last],
+    garbage_collect, X @< Y,
+    msort([Y,X,Y],Ms), Ms == [X,Y,Y], compare(>,f(Y),f(X)).
+case(alias_age) :-
+    functor(V,vars,3), V = vars(A,B,C), A @< B, B @< C,
+    findall(ok, ( C=A, garbage_collect, compare(<,C,B),
+                  sort([B,C,A],L), L == [A,B],
+                  with_output_to(atom(W), write(v(C,B,A))),
+                  with_output_to(atom(W), write(v(A,B,A))) ), [ok]),
+    A @< B, B @< C, keysort([C-c,B-b,A-a],S), S == [A-a,B-b,C-c].
 case(owned_argument) :-
     T = an_argument(X), X = earlier, garbage_collect, write_first(T,later), X == later.
 case(older_variable) :-

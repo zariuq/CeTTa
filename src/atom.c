@@ -13,6 +13,7 @@
 #pragma weak cetta_u64_index_free
 #pragma weak cetta_u64_index_find
 #pragma weak cetta_u64_index_insert
+#pragma weak cetta_u64_index_bytes
 #include "string_literal.h"
 #include "lang.h"
 #include "petta_numeric.h"
@@ -205,6 +206,9 @@ typedef struct {
     uint32_t len;
     uint32_t cap;
     AtomDeepCopyDyingArena *arenas;
+    /* A copy from live sources may use pages instead of overwriting
+     * the sources. The two forms of forwarding are disjoint. */
+    struct AtomCopyPages *pages;
 } AtomDeepCopyRegion;
 
 /* The arena id of an atom whose copy it records; never an arena's. */
@@ -232,8 +236,7 @@ typedef struct {
     AtomDeepCopyBufferSlot *buffers;
     size_t buffer_cap;
     size_t buffer_used;
-    /* The dying region whose atoms record their copies in place; NULL when
-     * every copy is recorded here. */
+    /* NULL when the ordinary forwarding table below suffices. */
     const AtomDeepCopyRegion *region;
     /* Whether copies drop HE's evaluated marks (a space storing syntax). */
     bool strip_he_marks;
@@ -8945,6 +8948,133 @@ bool atom_value_eq(Atom *a, Atom *b) {
 
 /* ── Deep copy ──────────────────────────────────────────────────────────── */
 
+/* A multi-root copy can later be asked for any suffix. Nearby source
+ * addresses share a directory entry. The full address is reconstructed
+ * by a block, a slot and a byte offset. A different offset in an occupied
+ * slot uses the ordinary table, as does a refused page allocation. */
+enum {
+    COPY_PAGE_WIDTH = 64, COPY_SLOT_BYTES = 64,
+    COPY_PAGE_BYTES = COPY_PAGE_WIDTH * COPY_SLOT_BYTES,
+    COPY_PAGE_HINTS = 8, COPY_PAGE_BATCH = 256,
+    COPY_PAGE_INITIAL = 16, COPY_PAGE_PRICE = 24
+};
+
+typedef struct {
+    uintptr_t block;
+    uint8_t offsets[COPY_PAGE_WIDTH];
+    Atom *images[COPY_PAGE_WIDTH];
+} AtomCopyPage;
+
+typedef struct AtomCopyPages {
+    CettaU64Index index;
+    uintptr_t previous;
+    AtomCopyPage **batches;
+    AtomCopyPage *hints[COPY_PAGE_HINTS];
+    uint32_t count;
+    size_t capacity;
+    uint64_t credit;
+} AtomCopyPages;
+
+static void atom_copy_pages_start(AtomDeepCopySession *session) {
+    if (session->region.pages || !cetta_u64_index_init || !cetta_u64_index_free ||
+        !cetta_u64_index_find || !cetta_u64_index_insert || !cetta_u64_index_bytes)
+        return;
+    AtomCopyPages *d = calloc(1, sizeof(*d));
+    if (!d)
+        return;
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
+                            sizeof(*d));
+    cetta_u64_index_init(&d->index);
+    d->credit = COPY_PAGE_INITIAL * COPY_PAGE_PRICE;
+    session->region.pages = d;
+    session->memo.region = &session->region;
+}
+
+static void atom_copy_pages_free(AtomCopyPages *d) {
+    if (!d)
+        return;
+    for (uint32_t i = 0; i < d->count / COPY_PAGE_BATCH + (d->count % COPY_PAGE_BATCH != 0); ++i) {
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                                COPY_PAGE_BATCH * sizeof(AtomCopyPage));
+        free(d->batches[i]);
+    }
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                            sizeof(*d) + d->capacity * sizeof(*d->batches) +
+                            cetta_u64_index_bytes(&d->index));
+    cetta_u64_index_free(&d->index);
+    free(d->batches);
+    free(d);
+}
+
+/* Each distinct direct entry contributes one unit. Beyond the first
+ * 16 pages each new page costs the credit of 24 entries. Only the
+ * occupied rows of a batch are initialized. Addresses without a page
+ * still have the ordinary index. */
+static AtomCopyPage *atom_copy_add_page(AtomCopyPages *d, uintptr_t block) {
+    if (d->credit < COPY_PAGE_PRICE || d->count == UINT32_MAX)
+        return NULL;
+    if (d->previous != block) {
+        d->previous = block;
+        return NULL;
+    }
+    size_t batch = d->count / COPY_PAGE_BATCH;
+    uint32_t row = d->count % COPY_PAGE_BATCH;
+    if (batch == d->capacity) {
+        size_t next = d->capacity ? 2 * d->capacity : 8;
+        if (next <= d->capacity || next > SIZE_MAX / sizeof(*d->batches))
+            return NULL;
+        AtomCopyPage **more = realloc(d->batches, next * sizeof(*more));
+        if (!more)
+            return NULL;
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
+                                (next - d->capacity) * sizeof(*more));
+        d->batches = more;
+        d->capacity = next;
+    }
+    AtomCopyPage *rows = row ? d->batches[batch] : malloc(COPY_PAGE_BATCH * sizeof(*rows));
+    if (!rows)
+        return NULL;
+    bool measure = cetta_runtime_stats_is_enabled();
+    size_t before = measure ? cetta_u64_index_bytes(&d->index) : 0;
+    CettaGsltU32IndexInsertResultV1 status = cetta_u64_index_insert(&d->index, block, d->count);
+    if (measure) {
+        size_t after = cetta_u64_index_bytes(&d->index);
+        if (after > before)
+            cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
+                                    after - before);
+        else
+            cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                                    before - after);
+    }
+    if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1) {
+        if (!row)
+            free(rows);
+        return NULL;
+    }
+    if (!row) {
+        d->batches[batch] = rows;
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
+                                COPY_PAGE_BATCH * sizeof(*rows));
+    }
+    rows[row] = (AtomCopyPage){.block = block};
+    ++d->count;
+    d->credit -= COPY_PAGE_PRICE;
+    return &rows[row];
+}
+
+static inline AtomCopyPage *atom_copy_page(AtomCopyPages *d, uintptr_t address, bool create) {
+    uintptr_t block = address / COPY_PAGE_BYTES;
+    AtomCopyPage **hint = &d->hints[block % COPY_PAGE_HINTS];
+    if (*hint && (*hint)->block == block)
+        return *hint;
+    uint32_t i;
+    if (cetta_u64_index_find(&d->index, block, &i))
+        return *hint = &d->batches[i / COPY_PAGE_BATCH][i % COPY_PAGE_BATCH];
+    if (!create)
+        return NULL;
+    return *hint = atom_copy_add_page(d, block);
+}
+
 static void atom_deep_copy_memo_clear(AtomDeepCopyMemoSlot *slots,
                                       size_t cap) {
     for (size_t i = 0; i < cap; i++) {
@@ -9184,11 +9314,41 @@ static inline bool atom_deep_copy_region_dying(
     return false;
 }
 
+/* Pages are optional even within one session. A lookup can still
+ * find a mapping installed before the directory opened. */
+static __attribute__((noinline)) Atom *atom_copy_page_lookup(
+        const AtomDeepCopyMemo *memo, const Atom *src) {
+    uintptr_t key = (uintptr_t)src;
+    const AtomCopyPage *page = atom_copy_page(memo->region->pages, key, false);
+    size_t i = key / COPY_SLOT_BYTES % COPY_PAGE_WIDTH;
+    if (page && page->offsets[i] == key % COPY_SLOT_BYTES && page->images[i])
+        return page->images[i];
+    return atom_deep_copy_memo_lookup(memo, src);
+}
+
+static __attribute__((noinline)) bool atom_copy_page_record(
+        AtomDeepCopyMemo *memo, Atom *src, Atom *dst) {
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_DEEP_COPY_RECORDED_IN_TABLE);
+    uintptr_t key = (uintptr_t)src;
+    AtomCopyPages *pages = memo->region->pages;
+    AtomCopyPage *page = atom_copy_page(pages, key, true);
+    size_t i = key / COPY_SLOT_BYTES % COPY_PAGE_WIDTH;
+    if (page && (!page->images[i] || page->offsets[i] == key % COPY_SLOT_BYTES)) {
+        pages->credit += !page->images[i];
+        page->offsets[i] = key % COPY_SLOT_BYTES;
+        page->images[i] = dst;
+        return true;
+    }
+    return atom_deep_copy_memo_store(memo, src, dst);
+}
+
 /* The copy already made of `src` in this episode, or NULL. */
 static inline Atom *atom_deep_copy_lookup(const AtomDeepCopyMemo *memo,
                                           Atom *src) {
     const AtomDeepCopyRegion *region = memo->region;
     if (region) {
+        if (__builtin_expect(region->pages != NULL, 0))
+            return atom_copy_page_lookup(memo, src);
         if (src->arena_id == ATOM_ARENA_ID_FORWARDED)
             return src->name_key;
         if (atom_deep_copy_region_dying(region, src))
@@ -9202,12 +9362,15 @@ static inline Atom *atom_deep_copy_lookup(const AtomDeepCopyMemo *memo,
 static inline bool atom_deep_copy_record(AtomDeepCopyMemo *memo, Atom *src,
                                          Atom *dst) {
     const AtomDeepCopyRegion *region = memo->region;
-    if (region && src && dst && atom_deep_copy_region_dying(region, src)) {
-        src->arena_id = ATOM_ARENA_ID_FORWARDED;
-        src->name_key = dst;
-        cetta_runtime_stats_inc(
-            CETTA_RUNTIME_COUNTER_ATOM_DEEP_COPY_RECORDED_IN_PLACE);
-        return true;
+    if (region && src && dst) {
+        if (__builtin_expect(region->pages != NULL, 0))
+            return atom_copy_page_record(memo, src, dst);
+        if (atom_deep_copy_region_dying(region, src)) {
+            src->arena_id = ATOM_ARENA_ID_FORWARDED;
+            src->name_key = dst;
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_DEEP_COPY_RECORDED_IN_PLACE);
+            return true;
+        }
     }
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_ATOM_DEEP_COPY_RECORDED_IN_TABLE);
@@ -9325,12 +9488,25 @@ static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
 
 typedef struct {
     Atom *src;
-    Atom *memo_source;
-    Atom **elems;
     CettaExprIndex next;
     CettaExprLen prefix_len;
-    Atom *tail;
+    union {
+        struct {
+            Atom *memo_source;
+            Atom **elems;
+            Atom *target; /* a buffer tail or an unpublished destination draft */
+        };
+        Atom *local[3];
+    };
 } AtomDeepCopyFrame;
+
+/* A short plain expression is its own memo key and needs no tail.
+ * Those three pointer slots can hold its children until construction.
+ * Recompute their address after any growth of the pending stack. */
+static inline bool atom_deep_copy_local_children(const Atom *a, bool direct) {
+    return direct && a->expr.len <= 3u && a->expr.len != 0u &&
+           !(a->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK);
+}
 
 static void atom_deep_copy_stack_free(
         AtomDeepCopyFrame *stack, const AtomDeepCopyFrame *inline_stack,
@@ -9411,11 +9587,17 @@ static Atom *atom_deep_copy_impl(
         return result;
     }
 
+    /* Use the frame for short vectors and an unpublished draft for
+     * longer ones. Keep separate storage for views, callbacks and
+     * forwarding regions. Only a finished expression enters the memo. */
+    const bool direct = !dst->hashcons && !share && !view && !resolver && !map &&
+                        (!memo->region || !memo->region->len);
 #define PUSH_COPY_FRAME(source_atom, memo_atom) do { \
     Atom *copy_source = (source_atom); \
     Atom *copy_tail = NULL; \
-    if (!view && atom_deep_copy_may_share(memo, copy_source) && \
-        atom_deep_copy_buffer_enabled(dst, copy_source, share)) { \
+    bool buffered = !view && atom_deep_copy_may_share(memo, copy_source) && \
+        atom_deep_copy_buffer_enabled(dst, copy_source, share); \
+    if (buffered) { \
         AtomDeepCopyBufferSlot *buffer = atom_deep_copy_buffer_lookup( \
             memo, copy_source->expr.elems + copy_source->expr.len); \
         if (buffer && buffer->longest->expr.len < copy_source->expr.len) \
@@ -9448,17 +9630,21 @@ static Atom *atom_deep_copy_impl(
         stack = grown; \
         stack_cap = next_cap; \
     } \
-    stack[stack_len++] = (AtomDeepCopyFrame) { \
-        .src = copy_source, \
-        .memo_source = (memo_atom), \
-        .elems = prefix_len \
-            ? arena_alloc(dst, (size_t)prefix_len * sizeof(Atom *)) \
-            : NULL, \
-        .next = 0, \
-        .prefix_len = prefix_len, \
-        .tail = copy_tail, \
-    }; \
-    if (prefix_len && !stack[stack_len - 1u].elems) { \
+    AtomDeepCopyFrame *pending = &stack[stack_len++]; \
+    pending->src = copy_source; \
+    pending->next = 0u; \
+    pending->prefix_len = prefix_len; \
+    if (atom_deep_copy_local_children(copy_source, direct)) break; \
+    pending->memo_source = (memo_atom); \
+    pending->target = copy_tail; \
+    pending->elems = NULL; \
+    if (direct && prefix_len && !buffered && !atom_deep_copy_keeps_he_mark(memo, copy_source)) { \
+        pending->target = atom_expr_builder_begin(dst, prefix_len); \
+        if (pending->target) pending->elems = pending->target->expr.elems; \
+    } else if (prefix_len) { \
+        pending->elems = arena_alloc(dst, (size_t)prefix_len * sizeof(Atom *)); \
+    } \
+    if (prefix_len && !pending->elems) { \
         atom_deep_copy_stack_free(stack, inline_stack, stack_cap); return NULL; \
     } \
 } while (0)
@@ -9467,6 +9653,8 @@ static Atom *atom_deep_copy_impl(
     while (stack_len > 0) {
         AtomDeepCopyFrame *frame = &stack[stack_len - 1u];
 
+        bool local = atom_deep_copy_local_children(frame->src, direct);
+        Atom **fields = local ? frame->local : frame->elems;
         if (frame->next < frame->prefix_len) {
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_EDGE_VISIT);
             Atom *child = frame->src->expr.elems[frame->next];
@@ -9478,7 +9666,7 @@ static Atom *atom_deep_copy_impl(
             Atom *child_copy = atom_deep_copy_lookup(memo, child);
 
             if (child_copy) {
-                frame->elems[frame->next++] = child_copy;
+                fields[frame->next++] = child_copy;
                 continue;
             }
             if (!resolver && !map && !view && memo->loan_arena_count && atom_deep_copy_may_loan(memo, child)) {
@@ -9486,7 +9674,7 @@ static Atom *atom_deep_copy_impl(
                     atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
                     return NULL;
                 }
-                frame->elems[frame->next++] = child;
+                fields[frame->next++] = child;
                 continue;
             }
             if (!map && !view &&
@@ -9501,7 +9689,7 @@ static Atom *atom_deep_copy_impl(
                     "atom_deep_copy_impl.destination-closed-child",
                     dst);
                 frame = &stack[stack_len - 1u];
-                frame->elems[frame->next++] = child;
+                fields[frame->next++] = child;
                 continue;
             }
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_NODE);
@@ -9516,7 +9704,7 @@ static Atom *atom_deep_copy_impl(
                     atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
                     return NULL;
                 }
-                frame->elems[frame->next++] = child;
+                fields[frame->next++] = child;
                 continue;
             }
             if (child->kind == ATOM_EXPR) {
@@ -9528,7 +9716,7 @@ static Atom *atom_deep_copy_impl(
                         atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
                         return NULL;
                     }
-                    frame->elems[frame->next++] = child_copy;
+                    fields[frame->next++] = child_copy;
                     continue;
                 }
                 PUSH_COPY_FRAME(child, memo_child);
@@ -9550,42 +9738,47 @@ static Atom *atom_deep_copy_impl(
                 return NULL;
             }
             frame = &stack[stack_len - 1u];
-            frame->elems[frame->next++] = child_copy;
+            fields[frame->next++] = child_copy;
             continue;
         }
 
         if (atom_deep_copy_keeps_he_mark(memo, frame->src)) {
             result = atom_he_evaluated_build(
-                dst, frame->elems, frame->src->expr.len);
+                dst, fields, frame->src->expr.len);
         } else if (!view && atom_deep_copy_may_share(memo, frame->src) &&
                    atom_deep_copy_buffer_enabled(dst, frame->src, share)) {
-            if (frame->tail) {
-                result = frame->tail;
+            if (frame->target) {
+                result = frame->target;
                 for (CettaExprLen i = frame->prefix_len; result && i > 0u; i--)
-                    result = atom_expr_prepend(dst, frame->elems[i - 1u], result);
+                    result = atom_expr_prepend(dst, fields[i - 1u], result);
             } else {
-                Atom *tail = atom_expr(dst, frame->elems + 1u,
+                Atom *tail = atom_expr(dst, fields + 1u,
                                        frame->prefix_len - 1u);
-                result = tail ? atom_expr_prepend(dst, frame->elems[0], tail) : NULL;
+                result = tail ? atom_expr_prepend(dst, fields[0], tail) : NULL;
             }
             if (result)
                 atom_deep_copy_buffer_store(memo, frame->src, result);
+        } else if (!local && frame->target) {
+            result = atom_expr_builder_finish(dst, frame->target);
         } else {
             result = share
-                ? atom_expr_shared(dst, frame->elems, frame->src->expr.len)
-                : atom_expr(dst, frame->elems, frame->src->expr.len);
+                ? atom_expr_shared(dst, fields, frame->src->expr.len)
+                : atom_expr(dst, fields, frame->src->expr.len);
         }
-        if (!result || !atom_deep_copy_record(memo, frame->memo_source, result)) {
+        Atom *key = local ? frame->src : frame->memo_source;
+        if (!result || !atom_deep_copy_record(memo, key, result)) {
             atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
             return NULL;
         }
         stack_len--;
         if (stack_len > 0) {
             frame = &stack[stack_len - 1u];
-            frame->elems[frame->next++] = result;
+            fields = atom_deep_copy_local_children(frame->src, direct) ? frame->local : frame->elems;
+            fields[frame->next++] = result;
         }
     }
     atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
+
 #undef PUSH_COPY_FRAME
     return result;
 }
@@ -10031,6 +10224,95 @@ void atom_deep_copy_session_set_resolver(
     session->resolver_context = context;
 }
 
+/* A chain of ternary expressions sharing one constructor can keep
+ * just the source and its copied payload pending. The scalar guard
+ * excludes reentry through a child, and the general copier handles
+ * any remaining tail. The order of completion is innermost first.
+ * Only completed parents enter the session's forwarding map. */
+static inline bool atom_copy_link(const Atom *a, const Atom *op) {
+    return a->kind == ATOM_EXPR && a->expr.len == 3 && a->expr.elems[0] == op &&
+           !(a->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) &&
+           (a->expr.elems[1]->kind == ATOM_SYMBOL || atom_is_plain_integer(a->expr.elems[1]));
+}
+
+enum { COPY_LINK_MIN = 32, COPY_LINK_PAGES = 2048 };
+static bool atom_copy_long_chain(const Atom *a) {
+    if (a->expr.len != 3 || a->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    const Atom *op = a->expr.elems[0];
+    for (unsigned i = 0; i < COPY_LINK_MIN; ++i) {
+        if (!atom_copy_link(a, op))
+            return false;
+        a = a->expr.elems[2];
+    }
+    return true;
+}
+
+static Atom *atom_copy_chain(AtomDeepCopySession *session, Atom *src) {
+    typedef struct { Atom *source, *item; } Link;
+    Arena *dst = session->dst;
+    AtomDeepCopyMemo *memo = &session->memo;
+    Atom *op = src->expr.elems[0];
+    Atom *constructor = atom_deep_copy_session_copy(session, op);
+    if (!constructor)
+        return NULL;
+    Link local[COPY_LINK_MIN], *path = local;
+    size_t n = 0, cap = COPY_LINK_MIN;
+    Atom *end;
+    do {
+        if (n == COPY_LINK_PAGES)
+            atom_copy_pages_start(session);
+        Atom *item = atom_deep_copy_session_copy(session, src->expr.elems[1]);
+        if (!item)
+            goto failed;
+        if (n == cap) {
+            if (cap > SIZE_MAX / 2 / sizeof(*path))
+                goto failed;
+            size_t bytes = cap * sizeof(*path);
+            Link *more = path == local ? cetta_malloc(2 * bytes) : cetta_realloc(path, 2 * bytes);
+            if (!more)
+                goto failed;
+            if (path == local)
+                memcpy(more, local, bytes);
+            else
+                cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                                        bytes);
+            cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
+                                    2 * bytes);
+            cap *= 2;
+            path = more;
+        }
+        path[n++] = (Link){src, item};
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_NODE);
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_EDGE_VISIT, 3);
+        src = src->expr.elems[2];
+        end = atom_deep_copy_lookup(memo, src);
+    } while (!end && !atom_settled_in(dst, src) && atom_copy_link(src, op));
+    if (!end) {
+        end = atom_settled_in(dst, src)
+            ? atom_deep_copy_session_copy(session, src)
+            : atom_deep_copy_impl(dst, src, false, memo, NULL, NULL, NULL, NULL, NULL, NULL);
+        if (!end)
+            goto failed;
+    }
+    while (n) {
+        Link link = path[--n];
+        end = atom_expr3(dst, constructor, link.item, end);
+        if (!end || !atom_deep_copy_record(memo, link.source, end))
+            goto failed;
+    }
+    goto done;
+failed:
+    end = NULL;
+done:
+    if (path != local) {
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                                cap * sizeof(*path));
+        free(path);
+    }
+    return end;
+}
+
 Atom *atom_deep_copy_session_copy(AtomDeepCopySession *session, Atom *src) {
     if (!session || !session->dst || session->failed)
         return NULL;
@@ -10066,10 +10348,16 @@ Atom *atom_deep_copy_session_copy(AtomDeepCopySession *session, Atom *src) {
             session->dst);
         return src;
     }
-    Atom *out = atom_deep_copy_impl(
-        session->dst, src, false, &session->memo,
-        session->resolver, session->resolver_context,
-        session->map, session->map_context, NULL, NULL);
+    Atom *out;
+    if (!session->resolver && !session->map && !session->region.len &&
+        !session->memo.loan_arena_count && atom_deep_copy_keeps_summary(session->dst, src) &&
+        atom_copy_long_chain(src))
+        out = atom_copy_chain(session, src);
+    else
+        out = atom_deep_copy_impl(
+            session->dst, src, false, &session->memo,
+            session->resolver, session->resolver_context,
+            session->map, session->map_context, NULL, NULL);
     if (!out)
         session->failed = true;
     return out;
@@ -10130,6 +10418,7 @@ void atom_deep_copy_session_free(AtomDeepCopySession *session) {
     for (uint32_t a = 0u; a < session->region.len; a++)
         free(session->region.arenas[a].kept);
     free(session->region.arenas);
+    atom_copy_pages_free(session->region.pages);
     atom_deep_copy_memo_free(&session->memo);
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
         sizeof(*session));

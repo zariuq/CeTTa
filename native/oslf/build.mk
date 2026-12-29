@@ -28,8 +28,10 @@ runtime/liboslf.a: $(OSLF_OBJ) $(call tcalc_whole,plain)
 $(OSLF_LIB) runtime/liboslf.a:
 	$(AR) rcs $@.new $(filter %.o,$^) && mv $@.new $@
 
-# The bootstrap parser compiler also links the host entry point.
-# An archive lets each consumer pull only the objects it uses.
+# Every host entry point calls the checker. Replacement-object links
+# use OBJ directly, while stage zero has its own objects and takes the
+# bridge prerequisites. The ordinary host link takes each input once.
+OBJ += $(OSLF_LIB)
 BRIDGE_DEPS += $(OSLF_LIB)
 test-all: test-oslf
 .PHONY: oslf test-oslf test-oslf-client test-oslf-corpus test-oslf-host test-oslf-sanitized

@@ -130,9 +130,9 @@ static inline const char *collection_type(Collection kind) {
 static inline const char *collection_word(Collection kind) {
     return kind==BAG ? "bag" : kind==SET ? "set" : kind==VECTOR ? "vec" : NULL;
 }
-static inline Collection collection_kind(const char *name, bool surface) {
+static inline Collection collection_kind(const char *name, bool term) {
     for (Collection k=BAG;k<=VECTOR;++k)
-        if (same(name,surface?collection_word(k):collection_type(k))) return k;
+        if (same(name,term?collection_word(k):collection_type(k))) return k;
     return COLLECTION_NONE;
 }
 /* A result sort selects a carrier. A bare source without that

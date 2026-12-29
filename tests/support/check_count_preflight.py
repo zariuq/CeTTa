@@ -45,6 +45,19 @@ def run(binary, profile, source, reference, fuel=None):
     return result.returncode, result.stdout.splitlines(), result.stderr
 
 
+LEXICAL = """(edge a 1) (edge a 2) (edge b 2) (edge b 2)
+(color a red) (color b blue)
+!(let $k a (let $r (collapse (match &self (edge $k $v) $v)) (size-atom $r)))
+!(let $v 2 (let $r (collapse (match &self (edge $k $v) $k)) (size-atom $r)))
+!(let $k missing (let $r (collapse (match &self (edge $k $v) $v)) (size-atom $r)))
+!(let* (($k b) ($v 2) ($r (collapse (match &self (edge $k $v) $v)))) (size-atom $r))
+!(let $v 1 (let $r (collapse (match &self (, (edge $k $v) (color $k $c)) $c)) (size-atom $r)))
+!(let $space &self (let $v 1 (let $r (collapse (match $space (edge $x $v) $x)) (size-atom $r))))
+!(let $n 2 (let $r (collapse (match &self (edge $k $n) $n)) (sort-atom $r)))
+!(let $r (collapse (match &self (edge $k $v) $v)) (size-atom $r))
+"""
+
+
 def compare_he(binary, rust):
     facts = ["", "(item ok)", "(item ok)\n(item ok)", "(item (emit data))",
              "(item (empty))", "(item (superpose (a b)))"]
@@ -90,6 +103,15 @@ def main():
     checks = 0
     for profile in ("he", "he --profile he-dtt", "petta"):
         he = profile.startswith("he")
+        if he:
+            # A count must see the same outer bindings as materialization.
+            # The last query leaves both variables genuinely unbound.
+            expected = ["[2]", "[3]", "[0]", "[2]", "[1]", "[1]", "[(2 2 2)]", "[4]"]
+            for reference in (False, True):
+                result = run(args.binary, profile, LEXICAL, reference)
+                if result != (0, expected, ""):
+                    raise AssertionError((profile, "lexical bindings", reference, result))
+                checks += 1
         specific = [
             ("(collapse (match (emit bad) (item $x) $x))", [int(he)], "bad"),
             ("(collapse (match &missing (item $x) $x))", [int(he)], ""),

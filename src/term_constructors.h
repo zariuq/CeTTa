@@ -99,6 +99,14 @@ typedef int (*CettaCompareLabels)(CettaTermLabel, CettaTermLabel, void *);
  * one fixed substitution. The returned graph is borrowed for the read. */
 typedef const Atom *(*CettaReadVariable)(void *context, const Atom *var);
 
+/* First occurrences after following the bindings of a well-formed term.
+ * The substitution stays fixed for the walk. The callback returns a free
+ * representative or constructor, or NULL to interrupt the read. The map
+ * borrows those representatives and is published only on success. */
+CettaTermMatchStatus term_graph_variables_under(
+    Atom *root, CettaTermConstructors constructors, CettaReadVariable read,
+    void *context, struct CettaVarMap *variables);
+
 /* Observe the first unequal label in left-to-right depth-first order.
  * After prefix compound visits, expand each pair of views once. The
  * caller chooses where to begin identifying repeated pairs because

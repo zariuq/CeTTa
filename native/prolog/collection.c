@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "gc_budget.h"
+#include "term_blocks.h"
 #include "term_canon.h"
 
 /* An outer findall can save a solution while an inner bagof still
@@ -39,6 +40,14 @@ struct PlCollector {
     Goal *retry;
     Atom *fact;
     Atom *const *inputs;
+    /* A closed prefix in arrival order. The first non-scalar starts
+     * the ordinary records, including any associated delayed goals. */
+    CettaMamBlockBuilder prefix;
+    /* A possible count of a private bag. Keep the actual closed
+     * answers until the continuation has been checked at delivery. */
+    CettaMamPlace packed;
+    size_t images;
+    bool count_candidate;
     Vector records, representatives;
     /* What waits for the variables of some records, as a PlWaiting. In the
      * end each record's list, in the order of the records. */
@@ -69,6 +78,10 @@ static Collector *open_collection(Pl *p) {
     c->fact = NULL;
     c->depth = p->run.depth + 1;
     c->charged = 0;
+    c->prefix = (CettaMamBlockBuilder){0};
+    c->packed = (CettaMamPlace){0};
+    c->images = 0;
+    c->count_candidate = false;
     c->records = c->representatives = c->waiting = (Vector){0};
     c->lists = NULL;
     c->fold = NO_FOLD;
@@ -170,7 +183,7 @@ typedef struct {
     Pl *p;
     struct PlVariableOrder *ages;
     const Collector *answers; /* that the terms are records of */
-    bool active;
+    bool active, ranked;
     Atom *earlier, *later;
 } TermOrder;
 /* The answers of a collection come into being from the last to the first. So
@@ -195,7 +208,7 @@ static int compare_answer_variables(const Collector *c, VarId x, VarId y) {
     return in_key ? var_id_cmp(x, y) : var_id_cmp(y, x);
 }
 static const Atom *order_input(void *ctx, const Atom *x) {
-    return pl_scan_resolve(((TermOrder *)ctx)->p, x);
+    return pl_read_variable(((TermOrder *)ctx)->p, x);
 }
 static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
     TermOrder *order = ctx;
@@ -208,7 +221,7 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
         return rank - other;
     switch (rank) {
     case 0: {
-        if (order->active && !var_id_eq(x->var_id, y->var_id)) {
+        if ((order->active || order->ranked) && !var_id_eq(x->var_id, y->var_id)) {
             /* The first unequal leaves decide. Observe their ages
              * after returning the graph traversal's scratch storage. */
             order->earlier = x;
@@ -217,11 +230,7 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
         }
         if (order->answers)
             return compare_answer_variables(order->answers, x->var_id, y->var_id);
-        if (!order->ages)
-            return var_id_cmp(x->var_id, y->var_id);
-        size_t i = pl_variable_age(order->ages, x->var_id);
-        size_t j = pl_variable_age(order->ages, y->var_id);
-        return (i > j) - (i < j);
+        return var_id_cmp(x->var_id, y->var_id);
     }
     case 1: return pl_real_order(p, x->ground.fval, y->ground.fval);
     case 2:
@@ -235,7 +244,7 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
         return symbol_compare(p->symbols, x ? x->sym_id : a.name, y ? y->sym_id : b.name);
     }
 }
-static int compare_images(TermOrder *order, Atom *a, Atom *b) {
+static int compare_structure(TermOrder *order, Atom *a, Atom *b) {
     if (a == b)
         return 0;
     if (a->kind != ATOM_EXPR && b->kind != ATOM_EXPR && !atom_is_rational_value(a) &&
@@ -249,6 +258,14 @@ static int compare_images(TermOrder *order, Atom *a, Atom *b) {
     }
     return r;
 }
+static int compare_images(TermOrder *order, Atom *a, Atom *b) {
+    int result = compare_structure(order, a, b);
+    if (!order->earlier)
+        return result;
+    VarId x = order->earlier->var_id, y = order->later->var_id;
+    order->earlier = order->later = NULL;
+    return pl_compare_variables(order->p, &order->ages, x, y);
+}
 int pl_compare_images(Pl *p, Atom *a, Atom *b) {
     return compare_images(&(TermOrder){.p = p}, a, b);
 }
@@ -257,14 +274,7 @@ int pl_compare_active(Pl *p, Atom *a, Atom *b) {
     b = pl_scan_resolve(p, b);
     if (a == b || (!atom_has_vars(a) && !atom_has_vars(b)))
         return pl_compare_images(p, a, b);
-    TermOrder order = {.p = p, .active = true};
-    int result = compare_images(&order, a, b);
-    if (!order.earlier)
-        return result;
-    struct PlVariableOrder *ages = pl_variable_order(p);
-    uint32_t i = pl_variable_age(ages, order.earlier->var_id);
-    uint32_t j = pl_variable_age(ages, order.later->var_id);
-    return (i > j) - (i < j);
+    return compare_images(&(TermOrder){.p = p, .active = true}, a, b);
 }
 static int compare_cells(TermOrder *ctx, const void *left, const void *right, bool key) {
     Term *a = *(Term *const *)left, *b = *(Term *const *)right;
@@ -311,14 +321,9 @@ size_t pl_sort(Pl *p, Term **a, size_t n, bool key, bool unique) {
 }
 /* Records of WIDTH bytes that begin with the term that decides. */
 size_t pl_sort_active(Pl *p, Atom **a, size_t n, size_t width, bool key, bool unique) {
-    bool live = false;
-    for (size_t i = 0; i < n && !live; ++i) {
-        Atom *t = *(Atom **)((char *)a + i * width);
-        live = atom_has_vars(key ? t->expr.elems[1] : t);
-    }
-    /* A sort observes one substitution. Rank its variables once for
-     * the entire merge, preserving the original values and aliases. */
-    TermOrder ctx = {.p = p, .ages = live && n > 1 ? pl_variable_order(p) : NULL};
+    /* A sort compares images of one substitution. Share the age index
+     * across the merge if any comparison asks for an earlier name. */
+    TermOrder ctx = {.p = p, .ranked = true};
     return order(&ctx, a, n, width, compare_records, key, unique);
 }
 
@@ -437,6 +442,7 @@ static bool each_fact(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
                 pl_refuted_column(pred, &facts, i);
         }
         if (!fact || (!(++seen & 1023) && pl_waiting_event(p))) {
+            c->prefix = (CettaMamBlockBuilder){0};
             c->records.len = 0;
             c->some = c->whole = c->fold == COUNT || c->fold == SUM;
             c->number = 0;
@@ -466,6 +472,36 @@ static bool over_facts(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
     return all;
 }
 
+/* In findall(N, (findall(X,G,L), length(L,N)), Ns) the outer
+ * collector observes only N. Retry restores the bindings before
+ * anyone else can see L. Inspect the live slots on each side of G:
+ * an intervening collection can have changed their identities, and
+ * user code can have changed the meaning of the call. */
+static Atom *private_length(Pl *p, Collector *c, Goal *use) {
+    Collector *outer = c->parent;
+    if (!outer || !outer->findall || outer->fold || !pl_swi(p) || p->debug ||
+        p->run.counted || p->budget >= 0 || p->run.producer || p->run.undos ||
+        !use || use->op != ENTER_ATOMS || use->compiled.code || use->returns_context ||
+        !use->next || use->next->op != SAVE_SOLUTION || use->next->collector != outer ||
+        pl_waits(p) || ppn_auto_mode() == PPN_AUTO_OFF)
+        return NULL;
+    Atom *goal = pl_scan_resolve(p, use->compiled.syntax);
+    if (!pl_has(goal, "length", 2))
+        return NULL;
+    Name name = pl_symbol_spelling(p, goal->expr.elems[0]->sym_id);
+    const Pred *actual = pl_lookup_procedure(p, NULL, name, 2);
+    if (!pl_protected(p, name, 2) ||
+        (actual && (pl_settles(actual) || actual->enclosed || actual->local_name)))
+        return NULL;
+    Atom *list = pl_scan_resolve(p, c->destination);
+    Atom *input = pl_scan_resolve(p, goal->expr.elems[1]);
+    Atom *n = pl_scan_resolve(p, goal->expr.elems[2]);
+    Atom *saved = pl_scan_resolve(p, use->next->capture);
+    return list->kind == ATOM_VAR && input->kind == ATOM_VAR && n->kind == ATOM_VAR &&
+           saved->kind == ATOM_VAR && var_id_eq(list->var_id, input->var_id) &&
+           var_id_eq(n->var_id, saved->var_id) && !var_id_eq(n->var_id, list->var_id) ? n : NULL;
+}
+
 Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *args,
                         Atom *generator, Atom *hidden) {
     Atom *pattern = args[0], *output = args[2];
@@ -489,6 +525,7 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *
     c->number = 0;
     c->findall = !hidden;
     c->set = !strcmp(name, "setof");
+    c->count_candidate = c->findall && arity == 3 && !fold && private_length(p, c, g->next);
     /* With no free variables there is at most one group. There is
      * no key to copy or sort. Empty bagof and setof still fail. */
     if (key && key->kind == ATOM_EXPR) {
@@ -691,24 +728,7 @@ static Atom *without_goals(Pl *p, Collector *c, Atom *value) {
     return keyed ? atom_expr3(pool, keyed->expr.elems[0], keyed->expr.elems[1], w->record)
                  : w->record;
 }
-static bool capture(Pl *p, Collector *c, Atom *pattern) {
-    cetta_answer_storage_prepare(c->answers);
-    Atom *value;
-    if (c->fact) {
-        value = copy_record(p, c, pattern);
-        c->fact = NULL;
-    } else {
-        PlTemporary temporary = pl_temporary(p->run.scan);
-        Atom *goals = pl_waiting_for(p, pattern);
-        value = copy_record(p, c, goals ? with_goals(p, c, pattern, goals)
-                                        : pl_ordered_image(p, pattern));
-        if (goals)
-            value = without_goals(p, c, value);
-        pl_release_temporary(p->run.scan, temporary);
-    }
-    if (!value)
-        pl_exhausted();
-    append(c, &c->records, value);
+static bool charge_records(Pl *p, Collector *c) {
     /* A generator can keep answering without another call or GC safe
      * point. Every active record is live. Replace this collection's
      * charge even when a nested collection is waiting for its next group. */
@@ -721,6 +741,47 @@ static bool capture(Pl *p, Collector *c, Atom *pattern) {
         c->charged = used;
     }
     return true;
+}
+
+static bool capture(Pl *p, Collector *c, Atom *pattern) {
+    if (!c->key && !c->set && !c->fold && !c->records.len && !c->images && !pl_waits(p)) {
+        Atom *leaf = c->fact ? in_fact(c, pattern) : pl_scan_resolve(p, pattern);
+        uint64_t word;
+        if (cetta_term_block_word(leaf, &word)) {
+            if (!cetta_mam_block_append(&c->prefix, cetta_term_block_alloc, &c->saved, word))
+                pl_exhausted();
+            c->fact = NULL;
+            return charge_records(p, c);
+        }
+    }
+    cetta_answer_storage_prepare(c->answers);
+    Atom *value;
+    if (c->fact) {
+        value = copy_record(p, c, pattern);
+        c->fact = NULL;
+    } else {
+        PlTemporary temporary = pl_temporary(p->run.scan);
+        Atom *goals = pl_waiting_for(p, pattern);
+        Atom *image = goals ? with_goals(p, c, pattern, goals) : pl_ordered_image(p, pattern);
+        if (c->count_candidate && !c->records.len && !goals) {
+            CettaBlockResult saved = cetta_term_block_save(&c->saved, image, &c->packed);
+            if (saved == CETTA_BLOCK_REFUSED)
+                pl_exhausted();
+            if (saved == CETTA_BLOCK_SAVED) {
+                ++c->images;
+                pl_release_temporary(p->run.scan, temporary);
+                return charge_records(p, c);
+            }
+        }
+        value = copy_record(p, c, image);
+        if (goals)
+            value = without_goals(p, c, value);
+        pl_release_temporary(p->run.scan, temporary);
+    }
+    if (!value)
+        pl_exhausted();
+    append(c, &c->records, value);
+    return charge_records(p, c);
 }
 static Atom *total(Pl *p, const Collector *c) {
     return c->whole ? pl_integer_atom(p, c->number) : c->total;
@@ -817,25 +878,36 @@ static void restore_record(Pl *p, Atom **record) {
         pl_build_images(p, record, 1, 0);
 }
 
-/* The returned spine and its answer storage have just become live.
- * Allow their combined size once, relative to the preceding collection.
- * Separate bags cannot keep increasing the threshold between collections. */
+/* The caller takes an ordinary list with its original tail. Only the
+ * block positions need reversing. A mixed suffix keeps all its variables. */
+static Atom *prepend_assignable(void *context, CettaMamPlace at, Atom *list) {
+    Pl *p = context;
+    Atom *items[CETTA_MAM_BLOCK_WORDS];
+    const uint64_t *words = cetta_mam_block_words(at);
+    uint32_t count = cetta_mam_block_count(at);
+    for (uint32_t i = 0; i < count; ++i)
+        items[i] = pl_require_atom(cetta_term_block_atom(&p->run.scan->terms, words[i]));
+    return pl_atom_list(p, items, count, list);
+}
+
+/* The returned spine and its answer storage have just become live. */
 static Atom *result_list(Pl *p, Collector *c, Atom **items, size_t count, size_t bytes) {
     Scan *s = p->run.scan;
     size_t before = s->terms.live_bytes;
     Atom *list = pl_atom_list(p, items, count, c->rest);
     if (!list)
         pl_exhausted();
-    if (count) {
-        bytes = cetta_gc_budget_add(bytes, s->terms.live_bytes - before);
-        if (!s->budget)
-            s->budget = p->collect_after;
-        size_t later = cetta_gc_budget_add(s->budget, cetta_gc_budget_product(bytes, 2));
-        if (later > p->stack_limit)
-            later = p->stack_limit;
-        if (p->collect_after < later)
-            p->collect_after = later;
+    if (c->prefix.length) {
+        if (c->prefix.length > INT32_MAX / 2 - count)
+            pl_exhausted();
+        count += c->prefix.length;
+        CettaMamPlace prefix = cetta_mam_block_finish(&c->prefix, (CettaMamPlace){0});
+        list = pl_require_atom(pl_assigned(p, p->list_cons, 2)
+            ? cetta_term_blocks_fold(&c->saved, prefix, list, prepend_assignable, p)
+            : cetta_term_blocks_list(&s->terms, &c->saved, s->constructors, prefix, list));
     }
+    if (count)
+        pl_list_delivered(p, before, bytes);
     return list;
 }
 
@@ -844,7 +916,7 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     Arena *pool = &s->terms;
     Atom **a = c->records.items;
     size_t n = c->records.len;
-    if (!c->findall && !n)
+    if (!c->findall && !n && !c->prefix.length)
         return false;
     size_t end = n;
     Atom *key = NULL;
@@ -934,6 +1006,26 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     return ok;
 }
 
+/* A later non-compact answer or a changed continuation needs the
+ * original list. Each block has its own local offsets. Restore the
+ * shared subterms within it, keeping different occurrences distinct. */
+static void restore_images(Collector *c) {
+    size_t n = c->images + c->records.len;
+    if (n < c->images || n > INT32_MAX / 2)
+        pl_exhausted();
+    Atom **all = pl_raw(&c->saved, n * sizeof(*all));
+    if (c->records.len)
+        memcpy(all + c->images, c->records.items, c->records.len * sizeof(*all));
+    CettaMamPlace at = c->packed;
+    for (size_t i = c->images; i; --i) {
+        all[i - 1] = pl_require_atom(cetta_term_block_restore(&c->answers->arena, at));
+        at = cetta_mam_block_tail(at);
+    }
+    c->records = (Vector){all, n, n};
+    c->images = 0;
+    c->packed = (CettaMamPlace){0};
+}
+
 bool pl_collection(Pl *p, Goal *g) {
     Collector *c = g->op == TRY_BAG ? g->retry.data : g->collector;
     if (g->op == SAVE_SOLUTION) {
@@ -954,9 +1046,24 @@ bool pl_collection(Pl *p, Goal *g) {
         c->retry = NULL;
         return ok && p->run.todo != NULL;
     }
-    bool success = c->fold && c->fold < GREATEST_OF
-                       ? folded(p, c)
-                       : emit(p, g, c, g->op == TRY_BAG ? g->retry.pos : 0);
+    Atom *length = c->count_candidate && !c->records.len ? private_length(p, c, g->next) : NULL;
+    bool success;
+    if (length) {
+        if (c->images > INT32_MAX / 2 || c->prefix.length > INT32_MAX / 2 - c->images)
+            pl_exhausted();
+        if (ppn_debug_enabled())
+            fprintf(stderr, "prolog: private length of %zu scalars and %zu expressions\n",
+                    c->prefix.length, c->images);
+        p->run.todo = g->next->next;
+        ++p->run.steps;
+        success = pl_gives_count(p, length, c->prefix.length + c->images);
+    } else {
+        if (c->images)
+            restore_images(c);
+        success = c->fold && c->fold < GREATEST_OF
+                      ? folded(p, c)
+                      : emit(p, g, c, g->op == TRY_BAG ? g->retry.pos : 0);
+    }
     if (p->run.depth < c->depth)
         pl_prune(p, p->run.depth);
     return success;

@@ -46,6 +46,45 @@ law(( member(H, [b3(_), b4(_), b5(_), b6(_, _), b7(_, _), b8(_), b9(_, _), c1(_,
     [(b3(A11) :- A11 = f(A11)), (b4([]) :- true), (b5("abc") :- true), (b6(A13, B13) :- ( A13 = a -> true ; B13 = b )),
      (b7(A14, B14) :- A14 == a, B14 = b), (b8(1.5) :- true), (b9(f(A15), f(A15)) :- \+ q(A15)), (c1(a, A16) :- !, A16 = b),
      (c2(A17) :- A17 = f(_)), (kept(A18, B18) :- A18 = f(C18), B18 = g(C18))]).
+% Inspection uses variable-first equations, ordered by head position
+% in the prefix. A test inside a meta-call stays with that call.
+from_right(X) :- f(_) = X, q(X).
+in_order(X,Y) :- f(_) = Y, true, g(_) = X, q(X-Y).
+late_test(X) :- q(a), f(_) = X, q(X).
+opaque_test(X) :- call((f(_)=X, q(X))).
+:- dynamic live_test/1.
+live_test(X) :- f(_)=X,q(X).
+different(X) :- f(a)=X, q(X).
+different(X) :- g(a)=X, q(X).
+related(X) :- X=f(a), q(X).
+related(X) :- X=f(b), q(X).
+general(X) :- q(X).
+general(X) :- f(_)=X, q(X).
+by_position(X,Y) :- f(Y)=X, q(X-Y).
+shares(X,Y) :- X=f(Y).
+from_later(X,Y) :- Y=f(X), q(X-Y).
+law(stored(from_right(_),C), C, [(from_right(X) :- X=f(_),q(X))]).
+law(stored(in_order(_,_),C), C, [(in_order(X,Y) :- X=g(_),Y=f(_),true,q(X-Y))]).
+law(stored(late_test(_),C), C, [(late_test(X) :- q(a),X=f(_),q(X))]).
+law(stored(opaque_test(_),C), C, [(opaque_test(X) :- call((f(_)=X,q(X))))]).
+law(stored(live_test(_),C), C, [(live_test(X) :- X=f(_),q(X))]).
+law(clause(from_right(other),_),ok,[]).
+law(clause(from_right(f(1)),B),B,[(f(1)=f(_),q(f(1)))]).
+law(clause(different(f(b)),B),B,[(f(b)=f(a),q(f(b)))]).
+law(clause(in_order(_,other),_),ok,[ok]).
+law(clause(late_test(other),_),ok,[ok]).
+law(clause(live_test(other),_),ok,[ok]).
+law((call_cleanup(different(f(a)),D=done),D==done),ok,[ok]).
+law((call_cleanup(related(f(a)),D=done),D==done),ok,[ok]).
+law((call_cleanup(general(g(a)),D=done),D==done),ok,[ok]).
+law((call_cleanup(general(f(a)),D=done),(var(D)->S=open;S=closed)),S,[open,closed]).
+law(stored(by_position(_,_),C),C,[(by_position(X,Y) :- X=f(Y),Y=Y,q(X-Y))]).
+law(stored(shares(_,_),C),C,[(shares(f(Y),Y) :- Y=Y)]).
+law(stored(from_later(_,_),C),C,[(from_later(X,Y) :- Y=f(X),q(X-Y))]).
+law((different(X),garbage_collect),X,[f(a),g(a)]).
+law((freeze(X,assertz(seen(X))),different(X),findall(V,retract(seen(V)),Vs)),X-Vs,
+    [f(a)-[f(a)],g(a)-[g(a)]]).
+
 % The terminals of a grammar stand in the head, so a word is told from the others by its letters.
 law(( member(H, [d1(_, _), d2(_, _, _), d3(_, _), d4(_, _), d5(_, _)]), clause(H, _) ), H,
     [d1([a, b|A], A), d2(X, [X|_], _), d3([0'a, 0'b|_], _), d4(_, _), d5([0'a, 0'b|C], [0'c|C])]).
@@ -66,6 +105,50 @@ law(( retractall(seen(_)), freeze(V, assertz(seen(V))), freeze(W, assertz(seen(W
       msort(Ns, Sorted), last(Ns, Last) ), Sorted-Last, [[a, b, body]-body]).
 law(( dif(X, a), w1(X, _) -> R = yes ; R = no ), R, [no]).
 law(w1(X, L), X-L, [a-[first|_]]).
+% Even if both values are used later, the first tests form one head.
+% A wake observes the other binding. A failed head releases no wake.
+whole(X,Y) :- Y=y, true, f(a)=X, q(X-Y).
+part(X,Y) :- Y=y, X=f(a), q(X).
+more(X,Y) :- Y=y, X=f(a), Y=z, q(X-Y).
+barrier(X,Y) :- Y=y, q(k), X=f(a), q(X-Y).
+recursive_test(X,Y) :- Y=f(Y), X=f(a), q(X-Y).
+state(Tag,T) :- (var(T) -> assertz(seen(free(Tag))) ; assertz(seen(bound(Tag)))).
+observed(P, Events) :-
+    retractall(seen(_)),
+    (freeze(X,state(x,Y)), freeze(Y,state(y,X)), call(P,X,Y), fail ; true),
+    findall(E,retract(seen(E)),Events).
+law((member(P,[whole,part,more,barrier]),observed(P,Es)), P-Es,
+    [whole-[bound(x),bound(y)],part-[bound(x),bound(y)],more-[bound(x),bound(y)],
+     barrier-[free(y),bound(x)]]).
+law((retractall(seen(_)),
+     (freeze(X,assertz(seen(x))), whole(X,other) ; true),
+     (freeze(Y,assertz(seen(y))), whole(other,Y) ; true),
+     findall(Tag,retract(seen(Tag)),W)),W,[[]]).
+cycle_outcome(X,S) :-
+    current_prolog_flag(occurs_check,Old),
+    setup_call_cleanup(set_prolog_flag(occurs_check,error),
+        catch((recursive_test(X,_) -> S=yes ; S=no),error(occurs_check(_,_),_),S=cycle),
+        set_prolog_flag(occurs_check,Old)).
+law((member(X,[other,f(a)]),cycle_outcome(X,S)), X-S, [other-no,f(a)-cycle]).
+% The variables of an output pattern belong to this call. They retain
+% their order relative to one made by a later initial equation.
+ages(pair(A,B),X,Pause,Order) :-
+    X=f(C), q(X), call(Pause), compare(U,A,B), compare(V,B,C), Order=U-V.
+law((member(Pause,[true,garbage_collect]),freeze(X,q(X)),ages(_,X,Pause,Order)),
+    Order,[(<)-(<),(<)-(<)]).
+% The original clause decides which variables occur once. Do not
+% repeat the elimination after a use has disappeared.
+redundant(X) :- X=f(a), q(k), X=X.
+isolated(X) :- X=f(a), _Y=g(X), q(k).
+in_data(X) :- X=f(a), q(X=X).
+in_call(X) :- X=f(a), call((X=X)).
+connected(X) :- X=f(a), X=Y, Y=_Z.
+law((member(H,[redundant(_),isolated(_),in_data(_),in_call(_),connected(_)]),stored(H,C)),C,
+    [(redundant(f(a)) :- q(k),true), (isolated(f(a)) :- true,q(k)),
+     (in_data(X) :- X=f(a),q(X=X)), (in_call(Y) :- Y=f(a),call((Y=Y))),
+     (connected(Z) :- Z=f(a),Z=_,true)]).
+law(setup_call_cleanup(assertz((kept(X,Y):-q(X),Y=Y),Ref),
+     clause(kept(_,_),Body,Ref),erase(Ref)),Body,[(q(_),true)]).
 % The names in the text are shown, and what a program adds stays as it was added.
 law(with_output_to(string(S), ( listing(a2/2), listing(b9/2) )), S,
     ["a2(f(Z), Y) :-\n    Z=Y,\n    q(Z).\n\nb9(f(Z), f(Z)) :-\n    \\+ q(Z).\n\n"]).

@@ -16012,6 +16012,15 @@ static bool direct_outcome_walk_prepare(
         current = materialize_runtime_token(s, a, current);
         if (atom_is_legacy_empty_sentinel(current) || atom_is_error(current) ||
             atom_eval_is_immediate_value(current, fuel)) {
+            /* The direct visitor publishes this atom in an empty
+             * environment. A lexical operand still needs its caller.
+             * Decline before visiting any branch, so an effect in an
+             * earlier alternative cannot run twice. */
+            if (atom_has_vars(current) && eval_current_language_id() == CETTA_LANGUAGE_HE &&
+                he_canonical_has_active_places()) {
+                direct_walk_stack_free(&stack);
+                return false;
+            }
             continue;
         }
         CettaMorkSpaceHandle *mork_bridge = NULL;
@@ -42022,6 +42031,18 @@ eval_try_private_collection_cardinality(
         ? producer : bindings_apply_if_vars(environment, a, producer);
     if (!closed)
         return EVAL_COLLECTION_CARDINALITY_DECLINED;
+    /* A surrounding HE let may keep its values in lexical places.
+     * Counting observes the producer before the ordinary evaluator
+     * would open those places. Resolve just this source, leaving the
+     * inner binder and its body in their own scope. */
+    if (atom_has_vars(closed) && eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        he_canonical_has_active_places()) {
+        if (!expr_head_is_id(closed, g_builtin_syms.collapse))
+            return EVAL_COLLECTION_CARDINALITY_DECLINED;
+        closed = he_canonical_materialize_active(a, closed);
+        if (!closed || cetta_observation_atom_contains_var(closed, binder->var_id))
+            return EVAL_COLLECTION_CARDINALITY_DECLINED;
+    }
     uint64_t count = 0u;
     if (eval_try_count_collapsed_match_source(
             s, a, &closed, fuel, &count)) {

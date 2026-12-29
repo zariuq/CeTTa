@@ -110,6 +110,13 @@ static inline bool has(Term *t, const char *name, unsigned arity) {
     return t->tag == FUNCTOR && t->arity == arity && t->name[0] == name[0] &&
            !strcmp(t->name, name);
 }
+/* The first argument is passed on whole. Its initial unification
+ * supplies a constructor test, while the call keeps its own slots. */
+static inline Term *pl_first_shape(const Clause *c) {
+    Term *eq = has(c->body, ",", 2) ? raw_arg(c->body, 0) : c->body;
+    assert(c->body_key && has(eq, "=", 2));
+    return raw_arg(eq, 1);
+}
 /* Only the control spine is interpreted at entry. Its operands
  * remain terms until the corresponding instruction runs. */
 static inline Op pl_exception_op(Name name, unsigned arity) {

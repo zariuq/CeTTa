@@ -16,7 +16,7 @@
 
 ; Read successors directly from transform:step without conflating
 ; distinct successor states with proof or occurrence counts.
-(= (rho:step $state)
+(= (rho:bag-successors $state)
    (let* (($rows (transform:step &rho "" (cons-atom $state ())))
           ($status (index-atom $rows (- (size-atom $rows) 1)))
           ($succs (foldl-atom $rows () $acc $row
@@ -80,19 +80,19 @@
    (rho:order (rho:bag-members &bag-b) 0)
    (== (rho:ordered-members (rho:bag-members &bag-a) 0)
        (rho:ordered-members (rho:bag-members &bag-b) 0))
-   (rho:step &bag-a)
-   (== (rho:step &bag-a) (rho:step &bag-b)))
+   (rho:bag-successors &bag-a)
+   (== (rho:bag-successors &bag-a) (rho:bag-successors &bag-b)))
 
 ; Alpha variants and capture-avoiding substitution: raw syntax differs,
 ; native transform:order ties them, and transform:step preserves alpha equivalence
 ; while renaming inner y. -> y_1. to avoid capturing the sent value y.
-!(let* (((Stepped $n1 ($next1)) (rho:step &bag-cap-a))
-        ((Stepped $n2 ($next2)) (rho:step &bag-cap-b)))
+!(let* (((Stepped $n1 ($next1)) (rho:bag-successors &bag-cap-a))
+        ((Stepped $n2 ($next2)) (rho:bag-successors &bag-cap-b)))
    (AlphaAndCapture
      (== &bag-a &bag-alpha)
      (rho:alpha-tie (quote (Get red (x. (Done env x))))
                     (quote (Get red (w. (Done env w)))) 0)
-     (== (rho:step &bag-a) (rho:step &bag-alpha))
+     (== (rho:bag-successors &bag-a) (rho:bag-successors &bag-alpha))
      $next1
      $next2
      (== $next1 $next2)
@@ -104,24 +104,24 @@
 ; (indices 0 and 1 in bag-rep-a; indices 0 and 3 in bag-rep-b).
 ; Two distinct values (y vs t) yield 2 distinct successor states.
 !(RepeatedSends
-   (rho:step &bag-rep-a)
-   (== (rho:step &bag-rep-a) (rho:step &bag-rep-b))
+   (rho:bag-successors &bag-rep-a)
+   (== (rho:bag-successors &bag-rep-a) (rho:bag-successors &bag-rep-b))
    (rho:order (rho:bag-members &bag-rep-a) 0)
    (rho:order (rho:bag-members &bag-rep-b) 0)
    (== (rho:ordered-members (rho:bag-members &bag-rep-a) 0)
        (rho:ordered-members (rho:bag-members &bag-rep-b) 0))
-   (rho:step &bag-two-vals))
+   (rho:bag-successors &bag-two-vals))
 
 ; Negative controls: mismatched channel (0 steps) and changed captured
 ; dependencies (free env -> alt, and bound Scope variable e -> free alt).
-!(let* (((Stepped $na ($sa)) (rho:step &bag-a))
-        ((Stepped $nb ($sb)) (rho:step &bag-alt-env))
-        ((Stepped $n1 ($sc1)) (rho:step &scope-a))
-        ((Stepped $n2 ($sc2)) (rho:step &scope-b))
-        ((Stepped $n3 ($sc3)) (rho:step &scope-alt)))
+!(let* (((Stepped $na ($sa)) (rho:bag-successors &bag-a))
+        ((Stepped $nb ($sb)) (rho:bag-successors &bag-alt-env))
+        ((Stepped $n1 ($sc1)) (rho:bag-successors &scope-a))
+        ((Stepped $n2 ($sc2)) (rho:bag-successors &scope-b))
+        ((Stepped $n3 ($sc3)) (rho:bag-successors &scope-alt)))
    (MismatchAndCapturedDep
-     (rho:step &bag-mismatch)
-     (rho:step &bag-alt-env)
+     (rho:bag-successors &bag-mismatch)
+     (rho:bag-successors &bag-alt-env)
      (rho:alpha-tie $sa $sb 0)
      (rho:alpha-tie (quote (Get red (x. (Done env x))))
                     (quote (Get red (x. (Done alt x)))) 0)

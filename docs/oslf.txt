@@ -150,8 +150,8 @@ Terms and questions
 
 Names denote constants. (C p q) is a constructor application. (lam body)
 binds one variable, (bvar 0) refers to the innermost binder, and (fvar a)
-is a named atom of a binding domain. (lam x body) keeps a display name
-in surface syntax. Equality uses the bound index. Use an arrow sort such
+is a named atom of a binding domain. (lam x body) keeps x as the
+display name. Equality uses the bound index. Use an arrow sort such
 as (arrow Name Proc) for a continuation. A bare multiset is (bag A A B).
 The rule reader uses native Transform binders for scoped body variables,
 weakening and substitution. tests/oslf/ScopedOutput.module tests a copy

@@ -210,7 +210,8 @@ unit_term(Term, Clauses) :-
         retractall(open_unit(_, _, Source, Stream, _)),
         no_hook_without_unit,
         fail
-    ;   Module == [] -> skipped(Term), Clauses = []
+    ;   ( Module == [] ; \+ tests_are_loaded )
+    ->  skipped(Term), Clauses = []
     ;   '$set_source_module'(Current, Current),
         Current == Module,
         test_clauses(Term, Module, Clauses)

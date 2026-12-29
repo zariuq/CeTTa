@@ -135,6 +135,12 @@ law(between(1.0, 3, X), X, raises(type_error(integer, 1.0))).
 law(between(1, 7r2, X), X, raises(type_error(integer, 7r2))).
 law(between(5, 3, a), x, raises(type_error(integer, a))).
 
+% The binary64 literal is one below a power of two in decimal.
+% Its rounded value and the exact integer literal are distinct.
+law((A is round(9223372036854775807.000000), B is integer(9223372036854775807.000000),
+     C is round(9223372036854774784.000000), D is round(9223372036854775807)),
+    [A,B,C,D], [[9223372036854775808,9223372036854775808,9223372036854774784,9223372036854775807]]).
+
 % The number after another one. The second is only looked at if the first is
 % open.
 law(succ(3, X), X, [4]).

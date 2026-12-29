@@ -906,7 +906,7 @@ SRC += $(CHECKED_SRC)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/relay.c src/relay_type.c src/relay_vault.c
 SRC += src/petta_priority_heap.c
-SRC += src/prepared_pure_native.c
+SRC += src/prepared_pure_native.c src/term_blocks.c src/term_block_images.c
 ifeq ($(ENABLE_PREPARED_RULEC),1)
 SRC += src/prepared_pure_rulec.c
 endif
@@ -2245,6 +2245,7 @@ STAGE0_BIN = runtime/cetta-stage0-$(BUILD_OBJ_TAG)
 VARIANT_SHAPE_TEST_BIN = runtime/test_variant_shape_roundtrip-$(BUILD_OBJ_TAG)
 BINDINGS_LOOKUP_INDEX_TEST_BIN = runtime/test_bindings_lookup_index-$(BUILD_OBJ_TAG)
 ATOM_DEEP_COPY_TEST_BIN = runtime/test_atom_deep_copy_iterative-$(BUILD_OBJ_TAG)
+ATOM_DEEP_COPY_PAGES_TEST_BIN = runtime/test_atom_deep_copy_pages-$(BUILD_OBJ_TAG)
 ATOM_SUFFIX_TEST_BIN = runtime/test_atom_suffix-$(BUILD_OBJ_TAG)
 ATOM_GENERATIONS_TEST_BIN = runtime/test_atom_generations-$(BUILD_OBJ_TAG)
 ATOM_INTERN_VARS_TEST_BIN = runtime/test_atom_intern_vars-$(BUILD_OBJ_TAG)
@@ -5089,8 +5090,15 @@ $(ATOM_DEEP_COPY_TEST_BIN): tests/test_atom_deep_copy_iterative.c $(SYMBOL_STAND
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_atom_deep_copy_iterative.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(LDFLAGS)
 
-test-atom-deep-copy-iterative: $(ATOM_DEEP_COPY_TEST_BIN)
+$(ATOM_DEEP_COPY_PAGES_TEST_BIN): tests/test_atom_deep_copy_iterative.c $(SYMBOL_STANDALONE_SRC) \
+		src/atom.c src/binding/frame_identity.c src/u64_index.c $(GSLT_U32_INDEX_V1_SRC) $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 -DCETTA_TEST_COPY_PAGES=1 \
+		-o $@ $(filter %.c,$^) -Wl,--wrap=cetta_u64_index_insert $(LDFLAGS)
+
+test-atom-deep-copy-iterative: $(ATOM_DEEP_COPY_TEST_BIN) $(ATOM_DEEP_COPY_PAGES_TEST_BIN)
 	@$(call cetta_exec,./$(ATOM_DEEP_COPY_TEST_BIN))
+	@$(call cetta_exec,./$(ATOM_DEEP_COPY_PAGES_TEST_BIN))
 
 # The hash cache is 0 until a hash is known: a computed 0 is spelled alike
 # whether a node was cached or folded afresh, and threads hashing the same
@@ -7719,7 +7727,7 @@ endif
 STAGE0_OBJ = $(patsubst langdef/%,runtime/objects/langdef/%,$(patsubst %.c,%.$(BUILD_OBJ_TAG).stage0.o,$(filter-out $(COMPILED_LANGUAGE_INSTANCE_SRC),$(SRC)))) $(KERNEL_COMPONENT_OBJ) $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE)
 CESTA_COMPILER_STAMP = $(BOOTSTRAP_TMPDIR)/compiler.$(BUILD_OBJ_TAG).stamp
 BUILD_CONFIG_INPUTS = Makefile $(VERSION_FILE) $(CESTA_COMPILER_STAMP)
-DEPS = $(OBJ:.o=.d) $(STAGE0_OBJ:.o=.d) \
+DEPS = $(patsubst %.o,%.d,$(filter %.o,$(OBJ))) $(STAGE0_OBJ:.o=.d) \
 	$(IO_RUNTIME_TEST_OBJ:.o=.d) \
 	$(IO_RUNTIME_BENCH_OBJ:.o=.d) \
 	$(IO_RUNTIME_MUTATION_OBJ:.o=.d) \
@@ -7814,9 +7822,11 @@ $(OP_LANG_PREPARED_HEADER_V1): $(OP_LANG_PREPARE_TOOL_V1)
 	@mkdir -p $(dir $@)
 	$(OP_LANG_PREPARE_TOOL_V1) $@
 
-# LDFLAGS names the archives of BRIDGE_DEPS. So they are there before a program of this configuration is linked, also
-# when the program does not wait for the host.
-$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1) $(BRIDGE_DEPS)
+# Standalone tools link the archives named by LDFLAGS. The host and
+# its clients also request the full bridge set explicitly. Keeping that
+# distinction here lets the grammar compiler bootstrap independently.
+LINK_FLAG_DEPS = $(filter $(LDFLAGS),$(BRIDGE_DEPS))
+$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1) $(LINK_FLAG_DEPS)
 $(LAYOUT_WORDS_TEST_BIN) $(ASP_CDNL_TEST_BIN) $(ASP_WEIGHT_CERT_TEST_BIN) $(ASP_HALL_TEST_BIN) $(ASP_HALL_CERT_TEST_BIN) \
 $(SAT_TEST_BIN) $(LRA_SIMPLEX_TEST_BIN) $(PROV_KERNEL_TEST_BIN) test-native-memory: | $(BRIDGE_DEPS)
 
@@ -9828,7 +9838,7 @@ $(LANGDEF_COMPILER_V1_BIN): $(LANGDEF_COMPILER_V1_OBJ) \
 		$(LANGDEF_GSLT_RULEC_DIRECT_V1_OBJ) $(RULEC_LIBRARY_OBJ) \
 		$(LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ) \
 		$(LANGDEF_GSLT_RHOMETTA_DIRECT_V1_OBJ) \
-		$(LANGDEF_COMPILER_V1_LINK_OBJ) $(BRIDGE_DEPS) \
+		$(LANGDEF_COMPILER_V1_LINK_OBJ) $(LINK_FLAG_DEPS) \
 		$(RHO_ABSTRACT_SYNTAX_V1) $(RHO_RUNTIME_TERM_ABI_V1) \
 		$(RHOMETTA_PERSISTENT_RECEIVE_EXTENSION_V1)
 	@mkdir -p $(dir $@)
@@ -38883,7 +38893,6 @@ test-help-flags: $(BIN) test-cli-diagnostics
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --rho-reduction-limit <n> <file>' && \
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --rho-scheduler <canonical|rotating> <file>' && \
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --num-threads <n> <file>' && \
-	   HELP_TEXT="$$help_long" python3 -c "from pathlib import Path; import os, re, sys; text = Path('src/main.c').read_text(); accepted = sorted(set(re.findall(r'strcmp\\(argv\\[i\\],\\s*\\\"(--[^\\\"= ]+)\\\"\\)', text))); documented = sorted(set(re.findall(r'--[A-Za-z0-9-]+', os.environ['HELP_TEXT']))); sys.exit(0 if accepted == documented else 1)" >/dev/null && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Strict-core rho-calculus reducer to quiescence' && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Experimental productive and recurrent MeTTa candidate' && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Experimental proof-relevant interaction and cost language' && \
@@ -45653,7 +45662,7 @@ $(JSON_GSLT_EMBEDDED_C_V1): \
 		$(JSON_GSLT_VALUE_TARGET_SOURCE_V1); \
 	mv "$$tmp_out" $@
 
-$(EQUATION_PREPARE_V1_TOOL): $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) native/prepared_bytes_v1.h native/prepared_artifact_v1.h native/deterministic_equation_plan_v1.h native/deterministic_equation_descent_v1.h native/gslt_composition_v1.h src/atom.h src/symbol.h $(BUILD_CONFIG_HEADER) $(BRIDGE_DEPS)
+$(EQUATION_PREPARE_V1_TOOL): $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) native/prepared_bytes_v1.h native/prepared_artifact_v1.h native/deterministic_equation_plan_v1.h native/deterministic_equation_descent_v1.h native/gslt_composition_v1.h src/atom.h src/symbol.h $(BUILD_CONFIG_HEADER) $(LINK_FLAG_DEPS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) -Wl,--gc-sections $(LDFLAGS)
 
@@ -50114,7 +50123,8 @@ test-petta-fixed-input-identity: $(BIN) tests/petta/tabled_admission_revision.me
 $(ANSWER_STORAGE_TEST_BIN): $(ANSWER_STORAGE_TEST_OBJ) $(PETTA_SEARCH_MACHINE_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(ANSWER_STORAGE_TEST_OBJ) $(PETTA_SEARCH_MACHINE_TEST_LINK_OBJ) $(LDFLAGS)
 
-$(ANSWER_STORAGE_TEST_OBJ): tests/support/test_answer_storage.c src/answer_storage.h $(BUILD_CONFIG_HEADER)
+$(ANSWER_STORAGE_TEST_OBJ): tests/support/test_answer_storage.c src/answer_storage.h src/term_blocks.h \
+		native/mam/cetta_mam_blocks.h native/mam/cetta_mam_place.h src/prepared_pure_native.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
 

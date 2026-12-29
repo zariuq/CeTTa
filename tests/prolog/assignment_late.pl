@@ -22,6 +22,35 @@ case(ball) :- catch((T = b(1),late,put(1,T,2),throw(T)),b(N),true), N == 2.
 case(listed) :- findall(N,(current_op(700,xfx,N),late),L), findall(N,current_op(700,xfx,N),M), L == M.
 case(text) :- findall(B-C,(sub_atom(abc,B,1,_,C),late),L), L == [0-a,1-b,2-c].
 case(cyclic) :- T = f(T,1), late, put(2,T,2), arg(1,T,U), arg(2,U,N), N == 2.
+case(kept_list) :-
+    nb_setval(seq,[1,two,3,4,5,6,7,8,9]), garbage_collect, late,
+    nb_getval(seq,L), put(1,L,one), nb_getval(seq,R), same_term(L,R),
+    R == [one,two,3,4,5,6,7,8,9].
+case(kept_retry) :-
+    nb_setval(seq,[a,b,c]), (b_setval(seq,other),garbage_collect,fail;true),
+    nb_getval(seq,X), X == [a,b,c].
+case(kept_pinned) :-
+    findall(I,between(1,270,I),L), nb_setval(seq,L), garbage_collect,
+    (b_setval(seq,other),garbage_collect,fail;true),
+    garbage_collect, nb_getval(seq,X), X == L,
+    late, put(1,X,changed), nb_getval(seq,Y), same_term(X,Y), Y=[changed,2|_],
+    L=[1,2|_], nb_delete(seq).
+case(repeated_integer) :-
+    findall(17,between(1,32,_),L), nb_setval(seq,L), nb_getval(seq,X),
+    X=[17|T], late, put(1,T,different), garbage_collect,
+    nb_getval(seq,Y), same_term(X,Y), Y=[17,different,17|_],
+    L=[17,17,17|_], nb_delete(seq).
+case(private_length) :-
+    findall(N,(findall(g(I,[I,I]),between(1,40,I),L),length(L,N)),[40]),
+    findall(N,(findall(X,(X=a;X=f(1);X=f(_)),List),length(List,N)),[3]).
+:- dynamic ground_path/2.
+case(ground_path) :-
+    retractall(ground_path(_,_)), T=[a,[b,[c,[stop]]]],
+    assertz(ground_path(one,T)), assertz(ground_path(two,T)),
+    ground_path(one,[_,X]),ground_path(two,[_,Y]),
+    late,put(1,X,changed),Y=[b,_],X=[changed,_],
+    retractall(ground_path(one,_)), garbage_collect_clauses, garbage_collect,
+    ground_path(two,T).
 
 asked(before(values)) :- !, nb_setval(v,pt(0,0)).
 asked(after(values)) :- !, nb_getval(v,V), once(member(V,[pt(0,0),pt(1,2),pt(5,2)])).

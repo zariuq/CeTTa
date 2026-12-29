@@ -33,6 +33,54 @@ example(k(A,B,N,T,P),First) :-
 law((example(C,First),\+check_case(C,First)),C-First,[]).
 law((findall(1,example(_,_),Cases),length(Cases,N)),N,[1620]).
 
+% In one order the guard is still clause code. In the other it was
+% suspended and is now syntax. Both must keep its variable sharing and
+% its place after the prefix effect, including inside conjunctions.
+:- table selected/1, points(_,lattice(plus/3)).
+points(_,1).
+points(K,1) :- tnot(selected(K)).
+selected(eq) :- points(eq,N), N=2.
+selected(identity) :- points(identity,N), N==2.
+selected(different) :- points(different,N), N\=1.
+selected(alias) :- points(alias,N), Y=N, Y==2.
+selected(chain) :- assertz(entered(prefix)), points(chain,N), integer(N), M is N+1, M>2.
+selected(nested) :- points(nested,N), (N>1,N=<2), (N=Y,Y==2).
+selected(type) :- points(type,N), integer(N).
+selected(reject) :- points(reject,N), integer(N), N>2.
+selected(never) :- points(never,N), N=1, fail.
+selected(effect) :- points(effect,N), N>1, (N==2,assertz(entered(effect))).
+selected(draw) :- points(draw,N), N>random(2).
+selected(indirect) :- points(indirect,N), Term=random(2), N>Term.
+selected(clock) :- points(clock,N), N<cputime.
+selected(fixed) :- points(fixed,N), N>0, N=:=1+1.
+
+read_selected(K,H) :- findall(D,call_delays(selected(K),D),H).
+read_points(K,L) :- findall(V-D,call_delays(points(K,V),D),Vs), msort(Vs,L).
+observe(first,K,H,L) :- read_selected(K,H),read_points(K,L).
+observe(last,K,H,L) :- read_points(K,L),read_selected(K,H).
+fresh_read(K,H,L) :-
+    member(Order,[first,last]), abolish_all_tables, retractall(entered(_)),
+    observe(Order,K,H,L).
+open_guard(K) :-
+    fresh_read(K,[selected(K)],[1-points(K,1),2-points(K,2)]),
+    answer_residual(points(K,1),selected(K)),
+    answer_residual(points(K,2),tnot(selected(K))).
+law((member(K,[eq,identity,different,alias,nested,fixed]),open_guard(K)),K,
+    [eq,eq,identity,identity,different,different,alias,alias,nested,nested,fixed,fixed]).
+law((open_guard(chain),findall(P,retract(entered(P)),Ps)),Ps,[[prefix],[prefix]]).
+law(fresh_read(type,H,L),H-L,[[true]-[1-true],[true]-[1-true]]).
+law(fresh_read(reject,H,L),H-L,[[]-[2-true],[]-[2-true]]).
+law(fresh_read(never,H,L),H-L,[[]-[2-true],[]-[2-true]]).
+blocked(K) :-
+    member(Order,[first,last]), abolish_all_tables, retractall(entered(_)),
+    set_random(seed(42)), random_property(state(Before)),
+    catch(observe(Order,K,_,_),error(permission_error(aggregate,conditional_answers,points/2),_),
+          Refused=yes),
+    Refused==yes, random_property(state(After)), Before==After,
+    \+entered(_), \+current_table(selected(K),_), \+current_table(points(K,_),_).
+law((member(K,[effect,draw,indirect,clock]),blocked(K)),K,
+    [effect,effect,draw,draw,indirect,indirect,clock,clock]).
+
 % A projection can keep the condition without inspecting it. A side
 % effect cannot be run for both alternatives to learn what it would do.
 :- table unsafe/0, amount(lattice(plus/3)).

@@ -364,7 +364,7 @@ static bool start_scope(Pl *p, Goal *g, int64_t *budget) {
     Goal *body = pl_call_atom(p, call->expr.elems[*name == 'w' ? 2 : 1], finish, g->handler, depth);
     if (!body)
         return false;
-    if (!pl_enter_scope(p, marker, call)) {
+    if (!pl_enter_scope(p, marker, call, g->bulk)) {
         if (p->error)
             return false;
         pl_reset(p, before);
@@ -515,9 +515,10 @@ static bool commit(Pl *p, Goal *g, int64_t *budget) {
     Goal *marker = p->run.cleanup;
     if (marker && marker->cut > g->cut) {
         if (marker->op == SCOPE_FAIL) {
+            Atom *undo = pl_scope_compensation(p, marker, false);
             pl_close_scope(p, marker, false);
-            p->run.todo = g;
-            return true;
+            p->run.todo = undo ? pl_call_atom(p, undo, g, g->handler, p->run.depth) : g;
+            return p->run.todo != NULL;
         }
         finalize(p, marker, CLEAN_CUT, g, g->handler, NULL);
         return true;
@@ -543,7 +544,12 @@ static bool commit(Pl *p, Goal *g, int64_t *budget) {
         /* The scope is still open while its text is handed over, so an
          * error on the way closes it like any other. */
         bool delivered = pl_deliver_output(p, marker);
+        Atom *undo = pl_scope_compensation(p, marker, true);
         pl_close_scope(p, marker, true);
+        if (undo) {
+            p->run.todo = pl_call_atom(p, undo, g->next, g->handler, p->run.depth);
+            return p->run.todo != NULL;
+        }
         return delivered;
     }
     return g->op != REJECT;
@@ -686,9 +692,26 @@ bool pl_register_undo(Pl *p, const PlCall *call) {
     return save_undo(p, p->run.undo_log, goal);
 }
 
-/* Each action gets the same delimited call as a cleanup. Its first
- * success commits only that call. Failure also goes on to the next
- * action. Deliver the most urgent exception after exhausting the batch. */
+/* A protected action has one local commit. Its failure continues
+ * at the same point as its first success. */
+static Handler *action_handler(Pl *p, Goal *rest, Termination reason) {
+    Handler *h = new_handler(p, rest->handler);
+    h->depth = p->run.depth;
+    h->finalizer = reason;
+    h->rest = rest;
+    h->mark = mark(p);
+    h->checkpoint = pl_scan_save(p, NULL);
+    return h;
+}
+static void run_action(Pl *p, Handler *h, Atom *call) {
+    Goal *done = pl_goal(p, CLEANUP_DONE, NULL, h, h->depth);
+    Goal *cut = pl_goal(p, COMMIT, done, h, h->depth);
+    Goal *body = shared_call(p, call, cut, h, h->depth + 1);
+    pl_choice(p, done);
+    ++p->run.finishing;
+    p->run.todo = body;
+}
+/* Deliver the most urgent exception after exhausting the undo batch. */
 static bool undo_next(Pl *p, Goal *g) {
     PlUndoLog *log = p->run.undo_log;
     PlUndo *item = log->top;
@@ -700,21 +723,11 @@ static bool undo_next(Pl *p, Goal *g) {
             p->run.depth = g->cut; /* hand the protected slot back to its owner */
         return true;
     }
-    Handler *h = new_handler(p, g->handler);
-    h->depth = p->run.depth;
-    h->finalizer = CLEAN_UNDO;
-    h->rest = g;
-    h->mark = mark(p);
-    h->checkpoint = pl_scan_save(p, NULL);
+    Handler *h = action_handler(p, g, CLEAN_UNDO);
     Atom *call = pl_restore_term(p, &(PlStoredTerm){item->goal, item->waits});
-    Goal *done = pl_goal(p, CLEANUP_DONE, NULL, h, h->depth);
-    Goal *cut = pl_goal(p, COMMIT, done, h, h->depth);
-    Goal *body = shared_call(p, call, cut, h, h->depth + 1);
-    pl_choice(p, done);
-    ++p->run.finishing;
+    run_action(p, h, call);
     log->top = item->previous;
     arena_reset(&log->store, item->before);
-    p->run.todo = body;
     return true;
 }
 
@@ -724,6 +737,15 @@ static bool undo_next(Pl *p, Goal *g) {
  * while the selected handler still receives the original. */
 static bool secondary_throw(Pl *p, Handler *h, const PlStoredTerm *kept, bool thrown) {
     Goal *rest = h->rest;
+    if (h->finalizer == CLEAN_COMPENSATE) {
+        /* A program exception from a rollback listener cannot replace
+         * the original ball. An actual allocation refusal has no stored
+         * term and must reach the ordinary memory recovery path. */
+        if (!kept->term)
+            return false;
+        p->run.todo = rest;
+        return true;
+    }
     if (h->finalizer == CLEAN_UNDO) {
         Atom *ball = pl_restore_term(p, kept);
         if (!rest->propagation.ball ||
@@ -833,7 +855,10 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
             assert(marker->cut <= p->run.depth);
             Choice entry = p->run.choices[marker->cut - 1];
             p->run.step_handler = h;
+            PlStoredTerm undo = {0};
             if (marker->op == SCOPE_FAIL) {
+                if (!memory)
+                    undo = kept_ball(p, pl_scope_compensation(p, marker, false));
                 pl_close_scope(p, marker, false);
             } else {
                 pl_prune(p, marker->cut);
@@ -846,13 +871,17 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
             ball = pl_restore_term(p, &kept);
             bool external = marker->cleanup.returned != 0;
             Atom *told = external ? pl_restore_term(p, &notice) : NULL;
+            Atom *compensate = undo.term ? pl_restore_term(p, &undo) : NULL;
             arena_reset(p->saved, saved);
             Goal *send = propagate(p, ball, h, thrown, told);
             send->propagation.condition_threw = condition_threw;
             send->propagation.selected =
                 selected || (!memory && h && h->depth >= floor && !h->finalizer);
             if (marker->op == SCOPE_FAIL) {
-                p->run.todo = send;
+                if (compensate)
+                    run_action(p, action_handler(p, send, CLEAN_COMPENSATE), compensate);
+                else
+                    p->run.todo = send;
                 return true;
             }
             finalize(p, marker, external ? CLEAN_EXTERNAL : CLEAN_ERROR, send, h,
@@ -1230,20 +1259,136 @@ static bool direct_prefix(Pl *p, Goal *g, int64_t *budget) {
     resume_code(p, g, code);
     return true;
 }
+static const Goal *choice_body(const Pl *p, size_t depth) {
+    const Goal *body = p->run.choices[depth - 1].resume;
+    return body && body->op == RESTORE_ATOMS ? body->next : body;
+}
+
+/* A resumed condition can retire alternatives below a live reader.
+ * The slots retain their numbers and restoration records. They no
+ * longer make a result nondeterministic. An explicit fail still does. */
+static size_t live_depth(const Pl *p, size_t depth, size_t floor) {
+    while (depth > floor) {
+        const Goal *body = choice_body(p, depth);
+        if (!body || body->op != RETIRED_RETRY)
+            break;
+        --depth;
+    }
+    return depth;
+}
+
+static bool tail_reporting(Pl *p) {
+    if (p->debug)
+        return false;
+    Name flag = pl_flag_atom(p, "last_call_optimisation");
+    return !flag || !strcmp(flag, "true");
+}
+
+/* Failure and success are two exits of the same check. Neither the
+ * selected predicate nor its declaration changes what it will prune. */
+static Goal *failure_exit(Pl *p, const Goal *check) {
+    if (p->run.depth <= check->cut)
+        return NULL;
+    const Goal *resume = p->run.choices[check->cut].resume;
+    Goal *failed = resume && resume->op == RESTORE_ATOMS ? resume->next : NULL;
+    return failed && failed->op == UNDETERMINED ? failed : NULL;
+}
+
+/* A direct test on a clause slot can fail in the current activation.
+ * The same test on a constructed value has its own procedure indicator. */
+static bool local_test(const Code *code) {
+    Term *call = code->term;
+    if (code->op == CALL)
+        return (code->supply.kind == PL_SUPPLY_TEST || has(call, "string", 1)) &&
+               pl_tag(raw_arg(call, 0)) == VARIABLE;
+    if (code->op != UNIFY && code->op != IDENTICAL && code->op != DISTINCT)
+        return false;
+    Term *a = raw_arg(call, 0), *b = raw_arg(call, 1);
+    return (pl_tag(a) == VARIABLE || pl_tag(b) == VARIABLE) &&
+           (code->op == UNIFY || (!pl_arity(a) && !pl_arity(b)));
+}
+
+/* A direct last call can inherit the caller's check when the caller
+ * leaves no choice. A guard also reports where the call was written
+ * when debugging keeps that caller alive. */
+static void determination_tail(Pl *p, const Goal *g) {
+    Goal *check = g->next;
+    if (!check || check->op != DETERMINED || check->once.call ||
+        !check->once.predicate || !g->compiled.code)
+        return;
+    const Code *code = g->compiled.code;
+    const PlFrame *f = g->compiled.frame;
+    if (!f || f->label_base == PL_OWN_LABELS || !f->origin ||
+        f->origin->owner != check->once.predicate || local_test(code))
+        return;
+    Pred *callee = NULL;
+    Term *call = code->term;
+    if (code->op == CALL) {
+        if (pl_names_procedure(code)) {
+            if (code->supply.called)
+                return;
+            callee = pl_effective_pred(code->declaration);
+            call = pl_plain_goal(code);
+        }
+    } else if (code->op != ARITHMETIC && !pl_binary_term_op(code->op) && code->op != FAIL)
+        return;
+    if (!call || pl_tag(call) != FUNCTOR)
+        return;
+    Goal *failed = failure_exit(p, check);
+    if (!failed)
+        return;
+    size_t depth = live_depth(p, p->run.depth, check->cut + 1);
+    if (!strcmp(check->once.declared, "guard")) {
+        /* An ordinary disjunction's first arm still has the other
+         * arm as a continuation. A prior goal's choice is different. */
+        if (depth > check->cut + 1) {
+            const Goal *other = choice_body(p, depth);
+            if (other && other->next == check)
+                return;
+        }
+        check->once.declared = failed->once.declared = "guard_in_caller";
+    }
+    if (depth != check->cut + 1) {
+        check->once.kept = true;
+        return;
+    }
+    if (check->once.kept || !tail_reporting(p))
+        return;
+    if (callee && callee->defined)
+        check->once.predicate = failed->once.predicate = callee;
+    else
+        check->term = failed->term = call;
+}
+
 /* G starts what has to succeed exactly once and goes on with NEXT. An
  * alternative below it tells when it failed, and the check after it whether it
  * left others. If it is the last thing in another of its kind, those of the
  * other do for both. */
 static Goal *determined(Pl *p, const Goal *g, Pred *pred, Atom *call, Name declared, Goal *next) {
     p->run.determined = true;
-    if (next && next->op == DETERMINED && p->run.depth == next->cut + 1)
+    if (next && next->op == DETERMINED &&
+        live_depth(p, p->run.depth, next->cut + 1) == next->cut + 1) {
+        if (pred && next->once.predicate && !strcmp(next->once.declared, "property") &&
+            !tail_reporting(p)) {
+            Goal *failed = failure_exit(p, next);
+            if (failed)
+                next->once.predicate = failed->once.predicate = pred;
+        }
         return next;
+    }
+    if (pred && p->run.depth && !strcmp(declared, "property")) {
+        const Goal *outer = choice_body(p, p->run.depth);
+        if (outer && outer->op == UNDETERMINED && outer->once.predicate &&
+            !strcmp(outer->once.declared, "property") && tail_reporting(p))
+            pred = outer->once.predicate;
+    }
     Goal *both[2];
     for (unsigned i = 0; i < 2; ++i) {
         both[i] = pl_goal(p, i ? UNDETERMINED : DETERMINED, next, g->handler, p->run.depth);
         both[i]->once.predicate = pred;
         both[i]->once.call = call;
         both[i]->once.declared = declared;
+        both[i]->once.kept = false;
     }
     pl_choice(p, both[1]);
     return both[0];
@@ -1254,7 +1399,9 @@ static bool undetermined(Pl *p, Goal *g, bool left) {
     Name action = pl_flag_atom(p, "determinism_error");
     bool warn = action && !strcmp(action, "warning"), silent = action && !strcmp(action, "silent");
     Term *what = pl_indicator(p, "<meta-call>", 1);
-    if (g->once.predicate)
+    if (g->term)
+        what = pl_indicator(p, pl_name(g->term), pl_arity(g->term));
+    else if (g->once.predicate)
         what = pl_owner_indicator(p, g->once.predicate);
     else if (g->once.call)
         for (what = deref(pl_image(p, g->once.call).goal); has(what, ":", 2);)
@@ -1313,23 +1460,23 @@ typedef struct {
 static bool handler_here(ChoiceView view) {
     return view.handler && view.handler->depth == view.depth;
 }
+static ChoiceView visible_choice(const Pl *p, size_t depth, const Handler *handler) {
+    return (ChoiceView){live_depth(p, depth, handler ? handler->depth : 0), handler};
+}
 static uint64_t choice_name(const Pl *p, ChoiceView view) {
     if (handler_here(view))
         return view.handler->choice;
     return view.depth ? p->run.choices[view.depth - 1].number : p->run.root_choice;
 }
-static bool previous_choice(ChoiceView *view) {
+static bool previous_choice(const Pl *p, ChoiceView *view) {
     if (handler_here(*view))
         view->handler = view->handler->outer;
     else if (view->depth)
         --view->depth;
     else
         return false;
+    *view = visible_choice(p, view->depth, view->handler);
     return true;
-}
-static const Goal *choice_body(const Pl *p, size_t depth) {
-    const Goal *body = p->run.choices[depth - 1].resume;
-    return body->op == RESTORE_ATOMS ? body->next : body;
 }
 static Name choice_type(const Pl *p, ChoiceView view) {
     if (handler_here(view))
@@ -1415,6 +1562,7 @@ typedef struct {
     PlFrame *activation;
     size_t ceiling;
     bool pending_call;
+    uint64_t retry;
 } FrameView;
 
 static FrameView next_frame(Goal *g, PlFrame *skip, size_t ceiling) {
@@ -1447,7 +1595,65 @@ static uint64_t frame_name(Pl *p, FrameView view) {
         return view.site->compiled.call_frame;
     if (!p->run.root_frame)
         p->run.root_frame = ++p->serial;
+    if (view.retry)
+        return view.retry;
     return view.activation ? pl_frame_base(p, view.activation) : p->run.root_frame;
+}
+
+/* A jump belongs to the activation of its next instruction. A
+ * suspended predicate or catch has its own call, even when its first
+ * answer has already returned to the caller. Name that call in the
+ * checkpoint, whose lifetime ends on retry or cut. */
+static bool choice_frame(Pl *p, ChoiceView choice, Goal *observer, FrameView *frame) {
+    bool caught = handler_here(choice);
+    if (!caught && !choice.depth) {
+        *frame = (FrameView){0};
+        return true;
+    }
+    Goal *checkpoint = caught ? choice.handler->checkpoint
+                              : p->run.choices[choice.depth - 1].resume;
+    if (!checkpoint || checkpoint->op != RESTORE_ATOMS)
+        return false;
+    Goal *body = caught ? choice.handler->scope : checkpoint->next;
+    if (!body)
+        return false;
+    if (caught) {
+        if (body->op != CATCH_GOAL)
+            return false;
+    } else if (body->op != RETRY_BUILTIN && !pl_choice_owner(body)) {
+        if (body->op != ENTER_ATOMS && body->op != ARITHMETIC && !pl_branch(body->op) &&
+            body->op != DEBUG_PORT && body->op != DEBUG_RESUME)
+            return false;
+        if (!body->compiled.code || !body->compiled.frame || !body->compiled.frame->origin)
+            return false;
+        *frame = (FrameView){.site = body, .activation = body->compiled.frame,
+                             .ceiling = choice.depth};
+        if (observer)
+            checkpoint->retry_frame = frame_name(p, *frame);
+        return true;
+    }
+    if (observer && !checkpoint->retry_frame && body->op == MATCH_ATOMS) {
+        /* The first proof may still be executing inside this clause.
+         * Its cut boundary identifies this call even under recursion. */
+        FrameView live = next_frame(observer, NULL, p->run.depth);
+        const Pred *owner = pl_choice_owner(body);
+        while (live.site && live.ceiling >= choice.depth) {
+            if (live.site->cut + 1 == choice.depth && live.activation &&
+                live.activation->origin->owner == owner) {
+                checkpoint->retry_frame = frame_name(p, live);
+                *frame = live;
+                return true;
+            }
+            if (!parent_frame(&live))
+                break;
+        }
+    }
+    if (!checkpoint->retry_frame && observer)
+        checkpoint->retry_frame = ++p->serial;
+    if (!checkpoint->retry_frame)
+        return false;
+    *frame = (FrameView){.site = body, .ceiling = choice.depth, .retry = checkpoint->retry_frame};
+    return true;
 }
 
 static bool find_frame(Pl *p, FrameView *view, Atom *handle) {
@@ -1466,12 +1672,26 @@ static bool find_frame(Pl *p, FrameView *view, Atom *handle) {
                 (view->activation ? view->activation->label_base : p->run.root_frame) == wanted)
                 return true;
         } while (parent_frame(view));
+        ChoiceView choice = visible_choice(p, p->run.depth, p->run.step_handler);
+        do {
+            FrameView suspended;
+            if (choice_frame(p, choice, NULL, &suspended) &&
+                (suspended.retry ? suspended.retry == wanted
+                                 : suspended.activation && suspended.activation->label_base == wanted)) {
+                *view = suspended;
+                return true;
+            }
+        } while (previous_choice(p, &choice));
     }
     return pl_atom_type(p, "frame_reference", handle);
 }
 
-static bool frame_choice(FrameView view) {
-    return view.ceiling > (view.site ? view.site->cut : 0);
+static bool frame_choice(const Pl *p, FrameView view) {
+    if (view.retry)
+        return view.site->op != CATCH_GOAL;
+    size_t floor = view.site ? view.site->cut : 0;
+    size_t top = view.ceiling < p->run.depth ? view.ceiling : p->run.depth;
+    return live_depth(p, top, floor) > floor;
 }
 
 static size_t frame_level(FrameView view) {
@@ -1507,9 +1727,43 @@ static size_t resume_site(FrameView caller) {
     return position;
 }
 
+/* A collection before the first observation may already have removed
+ * arguments that no remaining instruction could read. */
+static Atom *inspect_template(Pl *p, PlFrame *f, Term *term, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (i < f->count && f->slots[i])
+            continue;
+        PlFrame *copy = pl_raw(&p->scratch, sizeof(*f) + count * sizeof(Atom *));
+        *copy = (PlFrame){.count = count};
+        Atom *gone = pl_symbol_atom(p, "<garbage_collected>");
+        for (uint32_t j = 0; j < count; ++j)
+            copy->slots[j] = j < f->count && f->slots[j] ? f->slots[j] : gone;
+        f = copy;
+        break;
+    }
+    return pl_frame_atom(p, &p->run.scan->terms, term, f);
+}
+/* The protected goal and the recovery goal are closures in the
+ * containing clause's module. The catcher itself is ordinary data. */
+static Atom *catch_frame_head(Pl *p, const Goal *g) {
+    PlFrame *source = g->compiled.code ? g->compiled.frame : NULL;
+    Atom *call = source ? inspect_template(p, source, g->compiled.code->term, source->count)
+                        : g->compiled.syntax;
+    Name module = source && source->origin ? source->origin->owner->module : NULL;
+    Atom *parts[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        Atom *arg = call->expr.elems[i + 1];
+        parts[i] = i == 1 || pl_has(pl_scan_resolve(p, arg), ":", 2)
+                       ? arg : pl_term(p, ":", pl_module_atom(p, module), arg);
+    }
+    return pl_term_of(p, "catch", parts, 3);
+}
 static Atom *frame_head(Pl *p, FrameView view) {
     Scan *s = p->run.scan;
     PlFrame *f = view.activation;
+    if (view.retry)
+        return view.site->op == CATCH_GOAL ? catch_frame_head(p, view.site)
+                                           : pl_choice_call(p, view.site);
     if (view.pending_call) {
         if (!f)
             return view.site->compiled.pending->goal;
@@ -1525,19 +1779,7 @@ static Atom *frame_head(Pl *p, FrameView view) {
         return pl_term(p, "<meta-call>", pl_term(p, ":", pl_module_atom(p, NULL), top));
     }
     const Clause *c = f->origin;
-    /* A collection before the first observation may already have
-     * removed arguments that no remaining instruction could read. */
-    for (uint32_t i = 0; i < c->head_slots; ++i) {
-        if (i < f->count && f->slots[i]) continue;
-        PlFrame *copy = pl_raw(&p->scratch, sizeof(*f) + c->head_slots * sizeof(Atom *));
-        *copy = (PlFrame){.count = c->head_slots};
-        Atom *gone = pl_symbol_atom(p, "<garbage_collected>");
-        for (uint32_t j = 0; j < c->head_slots; ++j)
-            copy->slots[j] = j < f->count && f->slots[j] ? f->slots[j] : gone;
-        f = copy;
-        break;
-    }
-    return pl_frame_atom(p, &s->terms, c->head, f);
+    return inspect_template(p, f, c->head, c->head_slots);
 }
 
 static void count_argument_use(void *state, uint32_t slot) {
@@ -1546,8 +1788,35 @@ static void count_argument_use(void *state, uint32_t slot) {
         ++count[slot];
 }
 
+/* Clause inspection and the debugger use the same positions. A head
+ * argument owns the first occurrence of a bare variable. Other
+ * argument positions are reserved. Extra positions name repeated
+ * variables without an argument of their own, in first-use order. */
+size_t pl_clause_slots(Pl *p, const Clause *c, uint32_t **slots) {
+    size_t arity = c->owner->arity;
+    uint32_t *layout = pl_raw(&p->scratch, (arity + c->slots + 1) * sizeof(*layout));
+    enum { REPEATED = 2, OWN_ARGUMENT = 3 };
+    uint8_t *uses = pl_alloc(&p->scratch, ((size_t)c->slots + 1) * sizeof(*uses));
+    for (unsigned i = 0; i < arity; ++i) {
+        Term *t = raw_arg(c->head, i);
+        layout[i] = UINT32_MAX;
+        if (pl_tag(t) == VARIABLE && !uses[pl_variable_id(t)]) {
+            layout[i] = (uint32_t)pl_variable_id(t);
+            uses[layout[i]] = OWN_ARGUMENT;
+        } else
+            pl_visit_slots(p, t, count_argument_use, uses);
+    }
+    pl_visit_slots(p, c->body, count_argument_use, uses);
+    size_t count = arity;
+    for (uint32_t i = 0; i < c->slots; ++i)
+        if (uses[i] == REPEATED)
+            layout[count++] = i;
+    *slots = layout;
+    return count;
+}
+
 static Atom *frame_argument(Pl *p, FrameView view, size_t n) {
-    if (view.pending_call) {
+    if (view.pending_call || view.retry) {
         Atom *call = frame_head(p, view);
         return call->kind == ATOM_EXPR && n < call->expr.len ? call->expr.elems[n] : NULL;
     }
@@ -1557,27 +1826,14 @@ static Atom *frame_argument(Pl *p, FrameView view, size_t n) {
     if (n <= arity)
         return pl_value(p, frame_head(p, view))->expr.elems[n];
     if (!c || n - arity > f->count) return NULL;
-    /* Match clause_info/4. Arguments keep their positions. Extra
-     * positions name repeated variables without an argument of their
-     * own. A singleton temporary cannot shift all later named slots. */
-    enum { REPEATED = 2, OWN_ARGUMENT = 3 };
-    uint8_t *uses = pl_alloc(&p->scratch, c->slots * sizeof(*uses));
-    for (unsigned i = 0; i < arity; ++i) {
-        Term *t = raw_arg(c->head, i);
-        if (pl_tag(t) == VARIABLE && !uses[pl_variable_id(t)])
-            uses[pl_variable_id(t)] = OWN_ARGUMENT;
-        else
-            pl_visit_slots(p, t, count_argument_use, uses);
-    }
-    pl_visit_slots(p, c->body, count_argument_use, uses);
-    n -= arity;
-    for (uint32_t i = 0; i < f->count - f->pending; ++i)
-        if (uses[i] == REPEATED && !--n)
-            return f->slots[i];
-    return NULL;
+    uint32_t *slots;
+    size_t count = pl_clause_slots(p, c, &slots);
+    return n <= count && slots[n - 1] < f->count - f->pending ? f->slots[slots[n - 1]] : NULL;
 }
 
 static const Pred *frame_predicate(FrameView view) {
+    if (view.retry)
+        return pl_choice_owner(view.site);
     if (view.pending_call) {
         Code *code = view.site->compiled.code;
         if (!code)
@@ -1682,7 +1938,7 @@ bool pl_frame_operation(Pl *p, const PlCall *call) {
         if (c)
             answer = pl_reference_atom(p, &p->run.scan->terms, c);
     } else if (pl_has(key, "predicate_indicator", 0)) {
-        if (view.pending_call) {
+        if (view.pending_call || view.retry) {
             unsigned arity;
             Name name = pl_called(p, frame_head(p, view), &arity);
             if (!name)
@@ -1707,10 +1963,10 @@ bool pl_frame_operation(Pl *p, const PlCall *call) {
         if (!n) return pl_atom_domain(p, "natural", number);
         answer = frame_argument(p, view, n);
     } else if (pl_has(key, "has_alternatives", 0)) {
-        answer = pl_symbol_atom(p, frame_choice(view) ? "true" : "false");
+        answer = pl_symbol_atom(p, frame_choice(p, view) ? "true" : "false");
     } else if (pl_has(key, "alternative", 0)) {
         while (parent_frame(&view))
-            if (frame_choice(view)) {
+            if (frame_choice(p, view)) {
                 answer = pl_integer_atom(p, frame_name(p, view));
                 break;
             }
@@ -1730,7 +1986,7 @@ bool pl_frame_operation(Pl *p, const PlCall *call) {
 }
 
 bool pl_choice_operation(Pl *p, const PlCall *call) {
-    ChoiceView view = {p->run.depth, p->run.step_handler};
+    ChoiceView view = visible_choice(p, p->run.depth, p->run.step_handler);
     Atom *id = call->args[0];
     if (!strcmp(call->signature->name, "prolog_current_choice"))
         return meet(p, id, pl_integer_atom(p, (int64_t)choice_name(p, view)));
@@ -1739,7 +1995,7 @@ bool pl_choice_operation(Pl *p, const PlCall *call) {
         return pl_atom_type(p, "choice", id);
     uint64_t wanted = (uint64_t)word->ground.ival;
     while (choice_name(p, view) != wanted)
-        if (!previous_choice(&view))
+        if (!previous_choice(p, &view))
             return pl_atom_existence(p, "choice", id);
     if (call->signature->arity == 1)
         return cut_to(p, call, view.depth);
@@ -1747,7 +2003,7 @@ bool pl_choice_operation(Pl *p, const PlCall *call) {
     if (key->kind != ATOM_SYMBOL)
         return pl_atom_type(p, "atom", key);
     if (pl_has(key, "parent", 0))
-        return previous_choice(&view) &&
+        return previous_choice(p, &view) &&
                meet(p, value, pl_integer_atom(p, (int64_t)choice_name(p, view)));
     if (pl_has(key, "type", 0))
         return meet(p, value, pl_symbol_atom(p, choice_type(p, view)));
@@ -1757,8 +2013,16 @@ bool pl_choice_operation(Pl *p, const PlCall *call) {
         const Clause *c = pl_choice_clause(p, choice_body(p, view.depth));
         return c && meet(p, value, pl_reference_atom(p, &p->run.scan->terms, c));
     }
-    if (pl_has(key, "pc", 0) || pl_has(key, "frame", 0))
-        return false;
+    if (pl_has(key, "pc", 0) || pl_has(key, "frame", 0)) {
+        bool pc = pl_has(key, "pc", 0);
+        FrameView frame;
+        if (pc && (handler_here(view) || !view.depth || strcmp(choice_type(p, view), "jump")))
+            return false;
+        if (!choice_frame(p, view, pc ? NULL : call->goal, &frame))
+            return false;
+        uint64_t answer = pc ? resume_site(frame) : frame_name(p, frame);
+        return answer && meet(p, value, pl_integer_atom(p, (int64_t)answer));
+    }
     return pl_atom_domain(p, "key", key);
 }
 
@@ -1825,8 +2089,9 @@ static Goal *debug_boundary(Pl *p, const Goal *g) {
 }
 
 static void release_debug_boundary(Pl *p, const Goal *g) {
-    if (p->run.depth == g->compiled.boundary && debug_boundary(p, g))
-        pl_prune(p, p->run.depth - 1);
+    size_t slot = g->compiled.boundary;
+    if (slot && live_depth(p, p->run.depth, slot) == slot && debug_boundary(p, g))
+        pl_prune(p, slot - 1);
 }
 
 /* The next machine goal stays in its original cut scope. A debugger
@@ -1858,7 +2123,7 @@ static bool observe_port(Pl *p, Goal *g) {
                            : next_frame(g->next, NULL, p->run.depth);
     uint64_t parent = frame_name(p, view);
     uint64_t id = end ? parent : entering ? ++p->serial : g->compiled.call_frame;
-    uint64_t choice = choice_name(p, (ChoiceView){p->run.depth, g->handler});
+    uint64_t choice = choice_name(p, visible_choice(p, p->run.depth, g->handler));
     Atom *position;
     if (stepping) {
         Name port = entering ? "call" : failed ? "fail" : "exit";
@@ -1969,7 +2234,22 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
                 right = pl_goal(p, SUCCEED, g->next, g->handler, g->cut);
             return branch(p, left, right);
         }
+        /* A final true/0 has no execution step. Its location belongs
+         * to this disjunction even if the continuation is in a caller.
+         * Retain the source site with the retry and skip it on restore. */
+        bool empty = pl_swi(p) && code && right == g->next && code->right->op == SUCCEED &&
+                     g->compiled.frame && g->compiled.frame->origin;
+        if (empty) {
+            right = pl_goal(p, ENTER_ATOMS, g->next, g->handler, g->cut);
+            right->compiled.code = code->right;
+            right->compiled.frame = g->compiled.frame;
+        }
         pl_choice(p, right);
+        if (empty) {
+            Goal *saved = p->run.choices[p->run.depth - 1].resume;
+            assert(saved->op == RESTORE_ATOMS);
+            saved->empty_arm = true;
+        }
         p->run.todo = left;
         return true;
     }
@@ -1990,9 +2270,15 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
         return true;
     }
     case SCOPE_BEGIN: return start_scope(p, g, budget);
-    case SCOPE_FAIL:
+    case SCOPE_FAIL: {
+        Atom *undo = pl_scope_compensation(p, g, false);
         pl_close_scope(p, g, false);
-        return false;
+        if (!undo)
+            return false;
+        Goal *fail = pl_goal(p, FAIL, NULL, g->handler, p->run.depth);
+        p->run.todo = pl_call_atom(p, undo, fail, g->handler, p->run.depth);
+        return p->run.todo != NULL;
+    }
     case SCOPE_SUCCEED:
     case ARM_CLEANUP:
     case COMMIT:
@@ -2000,7 +2286,7 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
     case REJECT: return commit(p, g, budget);
     case CLEANUP_EXIT: {
         Goal *marker = return_at(p, g->cut);
-        if (p->run.depth > g->cut) {
+        if (live_depth(p, p->run.depth, g->cut) > g->cut) {
             note_return(p, marker);
             return true;
         }
@@ -2032,7 +2318,7 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
     case UNDO_NEXT: return undo_next(p, g);
     case LIMIT_RESULT: {
         Name result = g->otherwise ? "inference_limit_exceeded"
-                      : p->run.depth > g->cut ? "true" : "!";
+                      : live_depth(p, p->run.depth, g->cut) > g->cut ? "true" : "!";
         g->limit.until = 0;
         return meet(p, g->limit.result, pl_symbol_atom(p, result));
     }
@@ -2044,8 +2330,8 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
         uint64_t reached = stop->limit.until;
         stop->limit.until = 0;
         p->run.nesting = p->run.choices[g->cut - 1].mark.nesting;
-        if (p->run.depth == g->cut)
-            --p->run.depth;
+        if (live_depth(p, p->run.depth, g->cut) == g->cut)
+            pl_prune(p, g->cut - 1);
         return meet(p, g->limit.result, pl_integer_atom(p, reached ? (int64_t)reached : 1));
     }
     case DEPTH_FAILED:
@@ -2075,12 +2361,13 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
     case LEAVE_ATOMIC: p->run.next_look = 0; return true;
     case DETERMINED:
         /* Only the alternative that tells of a failure is there. */
-        if (p->run.depth != g->cut + 1)
+        if (live_depth(p, p->run.depth, g->cut + 1) != g->cut + 1)
             return undetermined(p, g, true);
         pl_prune(p, g->cut);
         return true;
     case UNDETERMINED: return undetermined(p, g, false);
     case LEAVE_SNAPSHOT: p->run.snapshot = p->run.snapshot->outer; return true;
+    case RETIRED_RETRY:
     case FAIL: return false;
     case SUCCEED: return true;
     case UNFREEZE: return pl_unfreeze(p, g);
@@ -2393,6 +2680,8 @@ static PlStatus advance(Pl *p, int64_t budget) {
         }
         Goal outcome;
         Op before = current->op;
+        if (p->run.determined && (before == ENTER_ATOMS || before == ARITHMETIC))
+            determination_tail(p, current);
         if (before == ENTER_ATOMS)
             current = pl_scan_prepare(p, current, &outcome);
         Handler *scope = current->handler;

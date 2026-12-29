@@ -224,6 +224,7 @@ static const PlSignature extra[] = {
     {"untable", 1, PL_COMMAND, .holds = pl_table, .named = 1},
     {"abolish_all_tables", 0, PL_COMMAND, .holds = pl_table},
     {"clause", 3},
+    {"$clause", 4},
     {"clause_property", 2, PL_ANSWERS, .holds = pl_clause_property},
     {"$clause_neck", 2, PL_COMMAND, .holds = pl_clause_neck},
     {"$observe_clause", 2, PL_COMMAND, .holds = observe_clause},
@@ -420,26 +421,21 @@ static bool transaction_name(Name name, unsigned arity) {
            (arity == 2 && !strcmp(name, "transaction"));
 }
 
-bool pl_check_transaction_options(Pl *p, Term *x) {
-    Term **options;
-    size_t n;
-    if (!pl_items(p, x, false, &options, &n))
-        return false;
-    for (size_t i = 0; i < n; ++i) {
-        Term *opt = options[i];
-        if (pl_tag(opt) == VARIABLE)
-            return pl_instantiation(p);
-        if (has(opt, "bulk", 1) && !has(arg(opt, 0), "true", 0) && !has(arg(opt, 0), "false", 0))
-            return pl_type(p, "bool", arg(opt, 0));
-    }
-    return true;
+bool pl_check_transaction_options(Pl *p, Atom *list, bool *bulk) {
+    PlListWalk walk = pl_walk_list(list);
+    Atom *option;
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));)
+        if (!strcmp(name, "bulk") && !pl_switch(p, v, bulk))
+            return false;
+    return !p->error;
 }
 
 PlModuleUse pl_module_use(Pl *p, Name name, unsigned arity) {
 #define IS(text, n) (arity == (n) && !strcmp(name, text))
     if (IS("transaction", 3))
         return (PlModuleUse){.named = 3};
-    if (IS("clause", 3))
+    if (IS("clause", 3) || IS("$clause", 4) || IS("write_term", 2) || IS("write_term", 3))
         return (PlModuleUse){.caller = true};
     if (IS("freeze", 2) || IS("format", 2) || IS("format", 3))
         /* The arguments of a format can hold goals. */
@@ -796,6 +792,7 @@ static bool redefine(Pl *p, const PlCall *call) {
         return true;
     if (pred->imported)
         pl_drop_import(p, pred);
+    pred->system_link = false;
     pred->protected = false;
     p->redefines = pred->apart = true;
     return true;
@@ -892,12 +889,17 @@ static const PlSignature property_names[PROPERTIES] = {
  * A wildcard must be visited for every such key. A hash collision
  * between unequal keys only costs a bucket probe. */
 static Atom *hash_property(Pl *p, const Postings *index, Atom *arguments, Atom *position) {
-    size_t collisions = 0, wild = 0, rigid = 0;
+    size_t collisions = 0, links = 0, wild = 0, rigid = 0;
     double squared = 0.0;
     for (size_t j = 0; j < index->capacity; j++) {
         for (const Bucket *b = index->slots[j]; b; b = b->next) {
             collisions += b->next != NULL;
             size_t n = b->rows.count;
+            links += n;
+            /* Shape postings share the table. They cost space, but
+             * each occurrence contributes only once to the estimate. */
+            if ((b->key >> 32) >= PL_MAX_ARITY)
+                continue;
             if (!(uint32_t)b->key)
                 wild += n;
             else {
@@ -908,7 +910,7 @@ static Atom *hash_property(Pl *p, const Postings *index, Atom *arguments, Atom *
     }
     double speedup = rigid ? (double)(rigid + wild) / (squared / rigid + wild) : 1.0;
     size_t bytes = sizeof(*index) + index->capacity * sizeof(Bucket *) +
-                   index->used * sizeof(Bucket) + (rigid + wild) * sizeof(Link);
+                   index->used * sizeof(Bucket) + links * sizeof(Link);
     /* A dictionary contains its tag followed by value-key pairs in key order. */
     return pl_term(p, PL_DICT, pl_symbol_atom(p, "hash"),
         arguments, pl_symbol_atom(p, "arguments"),
