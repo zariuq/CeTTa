@@ -1295,8 +1295,13 @@
        (((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
         (none
            (let $guard (gslt:needs-step-guard (gslt:declaration-bodies $ordinary) $scope)
-               (let* (($helpers (if (== $layer none) (str:concat (gslt:scope-steps $scope $items $checked) (gslt:step-guard $guard $items)) ""))
-                      ($code (str:concat $helpers (gslt:inference-text (gslt:append $computed $clauses))))
+               (let* (($separate (and (not (or (== $layer none) (== $rules LNil)))
+                                (and (== ($checked $convert $first $computed $uses) (False False none LNil LNil))
+                                     (service:judgments-only $ordinary))))
+                      ($helpers (if (== $layer none) (str:concat (gslt:scope-steps $scope $items $checked) (gslt:step-guard $guard $items))
+                                    (if $separate (gslt:scope-steps $scope $items True) "")))
+                      ($entries (if $separate (service:enter $prefix $clauses) $clauses))
+                      ($code (str:concat $helpers (gslt:inference-text (gslt:append $computed $entries))))
                       ($body (if $checked (str:concat (admit:header (language $name $types $terms $equations $rules) $items) $code) $code))
                       ($issuers (gslt:items-of-kind issue $items))
                       ($locals (gslt:items-of-kind local-context $items))
@@ -1308,8 +1313,8 @@
                          (gslt:focus-rules (Services $scope $policy $issuers $prefix
                            (obligation:entry $entry $locals)) $lang $rules
                            (Code (gslt:format "(step one)\n(native-binder lam)\n{}{}" $carriers $body)
-                                 (if (== $layer none) none (some (allowance:used $ports)))
-                                 (+ (gslt:length $computed) (gslt:length $clauses))
+                                 (if (or (== $layer none) $separate) none (some (allowance:used $ports)))
+                                 (+ (gslt:length $computed) (+ (gslt:length $entries) (if $separate 1 0)))
                                  (gslt:inference-text $lines) $codes)
                            (+ (gslt:length $lines) (if (== $layer none) (+ (if $guard 1 0) (if (== $scope none) 0 (if $checked 1 2))) 0)) 0 (gslt:dedup (gslt:append $uses $calls))))
                         ($bad $bad))))))))))))

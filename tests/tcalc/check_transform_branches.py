@@ -244,6 +244,16 @@ def main():
         trials += 1
 
     a, b = '("A")', '("B")'
+    # A negative premise can consult a judgment without observing the
+    # entire rewrite system. A negative step judgment needs both.
+    gate = compile_module(opt.host.resolve(), work, "tests/gslt/Dispatch.module", "Gate")
+    assert not any("task.miss." in name for name in (t[1] for t in trees(gate) if t[0] == "transform"))
+    for event, expected in (("Timer", '("Later" ("On"))'), ("Visitor", '("Direct")')):
+        compare(gate, f'(focus "Control" (e. ("Poll" ("{event}") ("On"))) (r. (@ (answer (@apply r unit)))))',
+                [expected])
+    results = compile_module(opt.host.resolve(), work, "tests/tcalc/absent_judgments.module", "Results")
+    compare(results, '(goal (normal ("A")) (@ (answer yes)))', [])
+    compare(results, '(goal (normal ("C")) (@ (answer yes)))', ["yes"])
     for value in (a, b, '("Lam" (x. x))'):
         def ask(judgment, results, variables="$r", reply="$r"):
             compare(steps, f'(goal ({judgment} {value} {variables}) (@ (answer {reply})))', results)

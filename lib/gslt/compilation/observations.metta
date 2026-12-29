@@ -119,6 +119,18 @@
          (Handlers $keys $labels (LCons (token (image:raw $form)) $tail))
          (Handlers (LCons (Command $key $head $n) $keys) (LCons ($key $label) $labels) $lines))))
 
+; If judgments only call judgments, no observed search can reach a
+; rewrite. Keep the ordinary higher-order focus rules. A premise
+; enters the search with its own continuation and leaves on return.
+(= (service:judgments-only LNil) True)
+(= (service:judgments-only (LCons (item $_ $_1 $rule) $rest))
+   (let (Asks $_2 $calls) (gslt:asked-in $rule)
+     (and (not (gslt:member "~>" $calls)) (service:judgments-only $rest))))
+(= (service:enter $prefix $clauses)
+   (gslt:step-lines $prefix
+     (LCons ("premise" "(take (under $p $k)) (make (run normal (under $p (@ (done $k)))))") LNil)
+     $clauses))
+
 (= (service:compile $prefix $timed $text)
    (let* (($stem (image:unused $text "service_"))
           ($mark (str:concat $stem "var_"))
