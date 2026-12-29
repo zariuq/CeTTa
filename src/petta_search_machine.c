@@ -43063,8 +43063,12 @@ activation_tail_segment:;
                 machine->stats.count_aggregate_let_fusions++;
                 return true;
             }
+            /* A freshened equation may print a live variable as "_".
+             * Only a single occurrence in the whole scope proves that
+             * no other position can read or constrain this binding. */
             bool anonymous_hole_candidate =
                 cetta_control_operation_binding_layout(control, 1u) && goal->plan &&
+                goal->plan->binder_occurrences == 1u &&
                 goal->plan->continuation ==
                     PETTA_PLAN_CONTINUATION_AFTER_ANONYMOUS_HOLE;
             bool anonymous_hole_commit = false;

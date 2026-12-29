@@ -11,8 +11,73 @@ import "MeTTa.module" as metta
 --
 -- What is not here is written in PeTTa: PeTTa.prelude.metta.
 Module PeTTa {
+  Theory Operations() {
+    metta.Primitives()
+    Terms {
+      Name ::= "test" | "unique" | "alpha-unique" | "and-then" | "or-else" | "or-else!";
+      Name ::= "eval" | "not" | "import!" | "once" | "catch" | "cut" | "progn" | "get-state" | "change-state!";
+      Expect . a:Operand, b:Operand |- "expect" a b : Action;
+      DistinctValues . a:Operand |- "distinct-values" a : Action;
+      DistinctVariants . a:Operand |- "distinct-variants" a : Action;
+      Fallback . a:Operand, b:Operand |- "fallback" a b : Action;
+      ShortAnd . a:Operand, b:Operand |- "short-and" a b : Action;
+      ShortOr . a:Operand, b:Operand |- "short-or" a b : Action;
+      Name ::= "reduce" | "union" | "intersection" | "subtraction" | "map-atom" | "filter-atom" | "foldl-atom";
+      Name ::= "union-atom" | "intersection-atom" | "subtraction-atom";
+      Negate . a:Operand |- "negate" a : Action;
+      SourceImport . s:Operand, path:Operand |- "source-import" s path : Action;
+      ReduceCode . a:Operand |- "reduce-code" a : Action;
+      Combine . w:Name, a:Operand, b:Operand |- "combine" w a b : Action;
+      PerItem . w:Name, as:Operand, x:Operand, b:Operand |- "per-item" w as x b : Action;
+      Accumulate . as:Operand, z:Operand, x:Operand, y:Operand, b:Operand |- "accumulate" as z x y b : Action;
+      RereadCode . x:Operand |- "reread-code" x : Action;
+      SequenceOf . a:Operand, b:Operand |- "then-do" a b : Action;
+      ReadCell . a:Operand |- "read-cell" a : Action;
+      WriteCell . a:Operand, b:Operand |- "write-cell" a b : Action;
+      HandleError . a:Operand |- "handle-error" a : Action;
+      CommitHere . |- "commit-here" : Action;
+      Win . a:Operand |- "win" a : Action;
+    }
+    Judgments { streamOp(Name) -> (Name); }
+    Inferences {
+      KindCall . |- primitive(get-metatype, value-of a. kind-of a);
+      TypeCall . |- primitive(get-type, value-of a. type-of a);
+      AlphaCall . |- primitive(=alpha, value-of a. value-of b. same-binders a b);
+      UnionStream . |- streamOp(union, union-atom);
+      IntersectStream . |- streamOp(intersection, intersection-atom);
+      SubtractStream . |- streamOp(subtraction, subtraction-atom);
+      StreamCall . | streamOp(w, v) |- primitive(w, delay a. delay b. combine w a b);
+      NotCall . |- primitive(not, value-of a. negate a);
+      ImportCall . |- primitive(import!, syntax-of s. syntax-of path. source-import s path);
+      ReduceCall . |- primitive(reduce, syntax-of a. reduce-code a);
+      MapCall . |- primitive(map-atom, value-of as. syntax-of x. delay b. per-item map-atom as x b);
+      FilterCall . |- primitive(filter-atom, value-of as. syntax-of x. delay b. per-item filter-atom as x b);
+      FoldCall . |- primitive(foldl-atom, value-of as. value-of z. syntax-of x. syntax-of y. delay b. accumulate as z x y b);
+      TestCall . |- primitive(test, delay a. syntax-of b. expect a b);
+      UniqueCall . |- primitive(unique, delay a. distinct-values a);
+      VariantsCall . |- primitive(alpha-unique, delay a. distinct-variants a);
+      FallbackCall . |- primitive(or-else!, delay a. delay b. fallback a b);
+      AndCall . |- primitive(and-then, value-of a. delay b. short-and a b);
+      OrCall . |- primitive(or-else, value-of a. delay b. short-or a b);
+      RereadCall . |- primitive(eval, syntax-of a. reread-code a);
+      SequenceOfCall . |- primitive(progn, delay a. delay b. then-do a b);
+      ReadCellCall . |- primitive(get-state, value-of a. read-cell a);
+      WriteCellCall . |- primitive(change-state!, value-of a. value-of b. write-cell a b);
+      EagerCalls . |- evaluation(eager);
+      QuoteCall . |- primitive(quote, syntax-of a. hold-code a);
+      PrintCall . |- primitive(println!, value-of a. print-value a);
+      CatchCall . |- primitive(catch, delay a. handle-error a);
+      CutCall . |- primitive(cut, commit-here);
+      OnceCall . |- primitive(once, delay a. win a);
+      RemoveCall . |- primitive(remove-atom, value-of s. syntax-of a. erase-matches s a);
+      SuperposeCall . |- primitive(superpose, delay a. enumerate a);
+    }
+  }
+
+  Theory Instructions() { metta.InstructionsOf(Operations()) }
+
   Theory Language() {
-    metta.Processes()
+    metta.ProcessesWith(Operations())
     Types { SourceFile; Lookup; AtomPairs; }
     Terms {
       -- A function that waits for more inputs, with those that it has.  It is no list.
@@ -34,7 +99,6 @@ Module PeTTa {
       CellSpace . |- "cell-space" : Place;
       NoPairs . |- "no-pairs" : AtomPairs;
       Pair . a:Atom, b:Atom, ps:AtomPairs |- "pair" a b ps : AtomPairs;
-      Only . p:Process |- "only" p : Process;
       Scope . p:Process |- "scope" "{" p "}" : Process;
       Trap . p:Process, ^m.h:[Entry -> Process] |- "try" "{" p "}" "recover" "{" m "." h "}" : Process;
       Raise . m:Entry |- "raise" m : Process;
@@ -76,27 +140,25 @@ Module PeTTa {
       Drop . s:Atom, e:Entry, ^v.p:[Atom -> Process] |- v "<-" "remove" e "from" s "." p : Process;
       -- The words that have a meaning here: forms, what the prelude needs besides, more words of programs, what the
       -- machine computes besides, and how one number of inputs stands to another.
-      Name ::= "let" | "let*" | "if" | "case" | "quote" | "eval" | "collapse" | "superpose" | "once" | "progn" | "prog1" |
-        "match" | "add-atom" | "remove-atom" | "test" | "unique" | "new-space" | "alike!" | "chain";
-      Name ::= "alpha-unique" | "alpha-unique-atom" | "union" | "intersection" | "subtraction" |
-        "union-atom" | "intersection-atom" | "subtraction-atom";
-      Name ::= "case!" | "or-else!" | "host!" | "tell!" | "halt!" | "exit!" | "unify!" | "test!" | "new-space!" | "unique-atom" |
+      Name ::= "prog1" |
+        "alike!" | "chain";
+      Name ::= "alpha-unique-atom";
+      Name ::= "case!" | "host!" | "tell!" | "halt!" | "exit!" | "unify!" | "test!" | "new-space!" | "unique-atom" |
         "takes!";
       Name ::= "is-var" | "is-expr" | "is-ground" | "is-space" | "=?" | "state-name" | "cells!";
       Name ::= "&query" | "true" | "false";
-      Name ::= "import!" | "library";
+      Name ::= "library";
       Name ::= "_";
       Name ::= "positive" | "order" | "place" | "known" | "removable";
       Name ::= "none" | "less" | "arity-free!" | "length";
-      Name ::= "repr" | "get-type" | "cut";
-      Name ::= "catch" | "Error" | "domain_error" | "function_input_arities" | "partial" | "reduce";
-      Name ::= "and-then" | "or-else" | "tied-number";
-      Name ::= "map-atom" | "filter-atom" | "foldl-atom";
+      Name ::= "repr";
+      Name ::= "Error" | "domain_error" | "function_input_arities" | "partial";
+      Name ::= "tied-number";
       Name ::= "instantiation_error" | "type_error" | "evaluation_error" | "evaluable" | "context" | "zero_divisor" | "mod";
       Name ::= "numeric-operation!" | "numeric-constant!";
       "atom" . |- "atomKind" : Name;
       priorities Value > right Cons > Partial;
-      priorities right Or > Gives, Call, Values, Later, Go, Function, Use, Fitting, Guard, Machine, Enter, Drop, Only, Once;
+      priorities right Or > Gives, Call, Values, Later, Go, Function, Use, Fitting, Guard, Machine, Enter, Drop, Once;
     }
     Judgments {
       localFile(SourceFile, Atom) -> (Lookup); libraryFile(Atom) -> (Lookup);
@@ -104,7 +166,6 @@ Module PeTTa {
       marker(Place); currentFile(World) -> (SourceFile); entered(World, SourceFile);
       reads(World, Process) -> (Process);             -- code is read
       form(World, Process) -> (Process);              -- a form of the language
-      streamOp(Name) -> (Name);
       fault(World, Name, Atom) -> (Entry); required(Name); plainInput(Atom); invalidNumber(World, Atom) -> (Atom);
       zeroNumber(Atom); division(Name) -> (Name);
       patternCall(World, Atom); cellPattern(Atom);
@@ -116,6 +177,7 @@ Module PeTTa {
       resume(Atom, Atom) -> (Atom); pendingView(Atom); forget(Atom) -> (Atom);
       shape(Atom) -> (Atom); joined(Atom, Atom) -> (Atom); marked(Atom) -> (Atom);
       status(World, Atom, Atom) -> (Name);
+      offeredSize(World, Atom, Atom) -> (Name); otherSize(World, Atom, Atom) -> (Name); shortSize(World, Atom, Atom) -> (Name);
       arity(Place, Entry, Atom) -> (Z); arities(World, Atom) -> (Atom); includeArity(Z, Atom) -> (Atom);
       program(Place); takes(Place, Entry, Atom, Atom, Name); offers(World, Atom, Atom, Name); rewrites(World, Atom, Atom, Entries) -> (Entries);
       answers(World, Atom, Atom); returns(Entry, Atom);
@@ -222,9 +284,6 @@ Module PeTTa {
         ⟹ V ⊢ commit r <- all M of {q} error e. fail;
 
       -- First-solution commit and read-time framing for once.
-      Onlys . | W ⊢ p ⇒ only q |- W ⊢ p ⇓ W ⊢ only q or fail;
-      AllOnly . | W ⊢ p ⇓ V ⊢ only q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q;
-      NewOnly . |- W ⊢ new x. only ?P[x] → only new x. ?P[x];
       OnceReads . | not undecided(W, r), W ⊢ r ↝ s |- W ⊢ first {o. ?h[o]} {r} p ↝ first {o. ?h[o]} {s} p;
       OnceWaits . | undecided(W, b to as gives c. r) |- W ⊢ first {o. ?h[o]} {b to as gives c. r} p ↝ first {o. ?h[b to as gives c. go o]} {r} p;
       OnceNew . |- W ⊢ first {o. ?h[o]} {new x. ?R[x]} p ↝ new x. first {o. ?h[o]} {?R[x]} p;
@@ -356,9 +415,6 @@ Module PeTTa {
       AlphaUnique . |- W ⊢ alpha-unique :: e :: () gives c. p ↦ new u. alpha-unique-atom :: (collapse :: e :: ()) :: () gives u. superpose :: 'u :: () gives c. p;
       -- Only two written superpositions select the stream operation.
       -- Other uses of these words still go through ordinary application.
-      UnionStream . |- streamOp(union, union-atom);
-      IntersectStream . |- streamOp(intersection, intersection-atom);
-      SubtractStream . |- streamOp(subtraction, subtraction-atom);
       Stream . | streamOp(w, v)
         |- W ⊢ w :: (superpose :: as) :: (superpose :: bs) :: () gives c. p
           ↦ new u. v :: (collapse :: (superpose :: as) :: ()) :: (collapse :: (superpose :: bs) :: ()) :: () gives u.
@@ -408,7 +464,7 @@ Module PeTTa {
       NoKindCons . | not closedList(as) |- W ⊢ tell! asks get-metatype of (a :: as) :: () gives c. p → fail;
       NoKindHeld . |- W ⊢ tell! asks get-metatype of (a holding as checked-at ks) :: () gives c. p → fail;
       NoKindCompound . |- W ⊢ tell! asks get-metatype of (compound a) :: () gives c. p → fail;
-      FloatOverflow . | floating(w, as, (infinity s)) |- W ⊢ host! asks w of as gives c. p → stop;
+      FloatOverflow . | numericOp(w, n), floating(n, as, (infinity s)) |- W ⊢ host! asks w of as gives c. p → stop;
       HostFault . w:Name | not host(W, w, as), fault(W, w, as, m) |- W ⊢ host! asks w of as gives c. p → raise m;
       NoHost . w:Name | not host(W, w, as), not fault(W, w, as), not openFloat(w, as) |- W ⊢ host! asks w of as gives c. p → stop;
       -- A bad operand raises a catchable exception before the operation
@@ -534,10 +590,15 @@ Module PeTTa {
 
       -- The rewrites of a function: the atoms (= A B) of &self and of the prelude whose A is one of its calls.  Some
       -- forms are functions, too, and the prelude says how many inputs they take.
-      StatusSame . | not listed(W, unstated!, a), offers(W, a, bs, same) |- status(W, a, bs, same);
-      StatusMore . | not listed(W, unstated!, a), not offers(W, a, bs, same), offers(W, a, bs, more) |- status(W, a, bs, more);
-      StatusFewer . | not listed(W, unstated!, a), not offers(W, a, bs, same), not offers(W, a, bs, more), offers(W, a, bs, fewer) |- status(W, a, bs, fewer);
-      StatusNone . | not listed(W, unstated!, a), not offers(W, a, bs, same), not offers(W, a, bs, more), not offers(W, a, bs, fewer) |- status(W, a, bs, none);
+      -- Ask for a preferred arity first. An absence test is shared by
+      -- all the less preferred cases, including the final data case.
+      Stated . | not listed(W, unstated!, a), offeredSize(W, a, bs, w) |- status(W, a, bs, w);
+      StatusSame . | offers(W, a, bs, same) |- offeredSize(W, a, bs, same);
+      NoExact . | not offers(W, a, bs, same), otherSize(W, a, bs, w) |- offeredSize(W, a, bs, w);
+      StatusMore . | offers(W, a, bs, more) |- otherSize(W, a, bs, more);
+      NoLonger . | not offers(W, a, bs, more), shortSize(W, a, bs, w) |- otherSize(W, a, bs, w);
+      StatusFewer . | offers(W, a, bs, fewer) |- shortSize(W, a, bs, fewer);
+      StatusNone . | not offers(W, a, bs, fewer) |- shortSize(W, a, bs, none);
       OwnProgram . |- program(&self);
       Prelude . |- program(&prelude);
       TakesOne . | program(s), size(as, bs, w) |- takes(s, <= :: (a :: as) :: b :: ()>, a, bs, w);
@@ -762,11 +823,11 @@ Module PeTTa {
       OtherNumber . |- host(W, tied-number, #i :: b :: (), b);
       -- Exact integral quotients stay integers. A nonintegral quotient
       -- uses the two converted operands in the ordinary arithmetic mode.
-      ExactQuotient . | zExactDiv(i, j, (zSome n)) |- host(W, /, #i :: #j :: (), #n);
+      ExactQuotient . | zExactDiv(i, j, (zSome n)) |- calculate(W, quot-op, #i :: #j :: (), #n);
       FractionalQuotient . | zExactDiv(i, j, (zNone)), [Z] j /= (zZero), binary64(fmt),
           roundBinary(fmt, i, (zZero), x), roundBinary(fmt, j, (zZero), y), floatDiv(fmt, x, y, z)
-        |- floating(/, #i :: #j :: (), z);
-      Modulo . | zMod(i, j, (zSome n)) |- host(W, %, #i :: #j :: (), #n);
+        |- floating(quot-op, #i :: #j :: (), z);
+      Modulo . | zMod(i, j, (zSome n)) |- calculate(W, mod-op, #i :: #j :: (), #n);
       -- PeTTa promotes mixed operands for ordering. Numeric equality
       -- compares exact values at every depth and does not bind variables.
       SmallerInteger . | binary64(fmt), roundBinary(fmt, i, (zZero), y),

@@ -1,0 +1,33 @@
+; Native reference for the guest_bench exhaustive loop. Same two replies,
+; number of repetitions, and unrelated rows. Run once in each native dialect
+; with two FIFO path arguments as in guest_bench.
+!(import! &self fs)
+!(import! &self system)
+!(import! &self str)
+(edge a 8)
+(edge a 9)
+(= (answer) (match &self (edge a $x) (- $x 3)))
+(= (bench:noise $n)
+   (if (== $n 0) ok
+       (let $_ (add-atom &self (unrelated $n)) (bench:noise (- $n 1)))))
+(= (bench:loop $n)
+   (if (== $n 0) 0
+       (let* (($results (collapse (answer)))
+              ($k (size-atom $results)))
+         (if (or (== $results (5 6)) (== $results (6 5)))
+             (+ $k (bench:loop (- $n 1)))
+             (system:exit 1)))))
+(= (bench:ctl $control $reader $text)
+   (let* (($_write (fs:write $control $text))
+          ((fs:record $msg $offset) (fs:read-line $reader 64)))
+     ok))
+!(let* ((($gate $ack) (system:args))
+        ($control (str:symbol->string $gate))
+        ($reader (fs:open-read (str:symbol->string $ack)))
+        ($_noise (bench:noise 256))
+        ($_warm (collapse (answer)))
+        ($_begin (bench:ctl $control $reader "enable\n"))
+        ($count (bench:loop 100))
+        ($_end (bench:ctl $control $reader "disable\n"))
+        ($_close (fs:close $reader)))
+   (if (== $count 200) (println! (PASS native-loop $count)) (system:exit 1)))

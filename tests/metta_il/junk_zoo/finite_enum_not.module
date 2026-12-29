@@ -1,0 +1,49 @@
+-- Specimen 11: The Redundant Complement
+-- Closed finite-ground 3-element enum Color = { Red, Green, Blue }.
+-- Theory EnumWithNot uses stratified negation `not warm(c)`;
+-- Theory EnumPositiveOnly expands the complement into pure positive Horn facts.
+-- Both theories have identical extension on every Color: negation adds ZERO power here.
+Module RedundantComplement {
+  Theory EnumWithNot() {
+    Types { Color; Label; }
+    Terms {
+      Red   . |- "red" : Color;
+      Green . |- "green" : Color;
+      Blue  . |- "blue" : Color;
+      Warm  . |- "warm" : Label;
+      Cool  . |- "cool" : Label;
+    }
+    Judgments {
+      warm(Color);
+      labelOf(Color) -> (Label);
+    }
+    Inferences {
+      WarmRed   . |- warm((Red));
+      IsWarm    . c:Color | warm(c)     |- labelOf(c, (Warm));
+      IsNotWarm . c:Color | not warm(c) |- labelOf(c, (Cool));
+    }
+  }
+
+  Theory EnumPositiveOnly() {
+    Types { Color; Label; }
+    Terms {
+      Red   . |- "red" : Color;
+      Green . |- "green" : Color;
+      Blue  . |- "blue" : Color;
+      Warm  . |- "warm" : Label;
+      Cool  . |- "cool" : Label;
+    }
+    Judgments {
+      warm(Color);
+      notWarm(Color);
+      labelOf(Color) -> (Label);
+    }
+    Inferences {
+      WarmRed      . |- warm((Red));
+      NotWarmGreen . |- notWarm((Green));
+      NotWarmBlue  . |- notWarm((Blue));
+      IsWarm       . c:Color | warm(c)    |- labelOf(c, (Warm));
+      IsCool       . c:Color | notWarm(c) |- labelOf(c, (Cool));
+    }
+  }
+}

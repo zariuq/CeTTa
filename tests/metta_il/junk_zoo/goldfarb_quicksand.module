@@ -1,0 +1,28 @@
+-- Specimen 9: The Goldfarb Quicksand
+-- Non-Miller higher-order pattern ?M[(A)] matching (F (A) (A)):
+-- splits into 4 pairwise-incomparable solutions:
+--   ^x.(F (A) (A)), ^x.(F x (A)), ^x.(F (A) x), ^x.(F x x)
+-- with NO single most general unifier (MGU).
+Module GoldfarbQuicksand {
+  Theory NonMillerSplit() {
+    Types { T; }
+    Terms {
+      A    . |- "a" : T;
+      F    . x:T, y:T |- "f" x y : T;
+      Box  . x:T |- "box" x : T;
+      Hole . ^x.b:[T -> T] |- "hole" b : T;
+    }
+    Judgments {
+      sink(T) -> (T);
+      step(T) ~> (T);
+    }
+    Inferences {
+      -- Non-Miller LHS application: ?M[(A)] applies meta-variable M to constant (A), not a bound var!
+      Split . M:T -> T |- sink((Box ?M[(A)]), (Hole ^x.?M[x]));
+    }
+    Rewrites {
+      -- Non-Miller rewrite redex matching (Box ?M[(A)])
+      Quicksand . M:T -> T |- "Box"(?M["A"()]) ~> "Hole"(^x.?M[x]);
+    }
+  }
+}

@@ -1,0 +1,49 @@
+-- Specimen 1: The Liar's Dictionary
+-- Unstratified cyclic negation: truth(x) :- not truth(x)
+-- Admits no valid stratification rank and no consistent 2-valued model.
+Module LiarsDictionary {
+  Theory Liar() {
+    Types { Entry; }
+    Terms {
+      Self . |- "this-entry-is-false" : Entry;
+    }
+    Judgments {
+      truth(Entry);
+    }
+    Inferences {
+      Paradox . x:Entry | not truth(x) |- truth(x);
+    }
+  }
+
+  Theory PingPongLiar() {
+    Types { Entry; }
+    Terms {
+      Card . |- "other-side-is-false" : Entry;
+    }
+    Judgments {
+      front(Entry);
+      back(Entry);
+    }
+    Inferences {
+      FrontSays . x:Entry | not back(x) |- front(x);
+      BackSays  . x:Entry | front(x)    |- back(x);
+    }
+  }
+
+  Theory RewriteLiar() {
+    Types { Entry; }
+    Terms {
+      Flip . x:Entry |- "flip" x : Entry;
+      Seed . |- "seed" : Entry;
+    }
+    Judgments {
+      moves(Entry);
+    }
+    Inferences {
+      Moves . x:Entry, y:Entry | [Entry] x ~> y |- moves(x);
+    }
+    Rewrites {
+      SelfRefutingStep . x:Entry | not moves((Flip x)) |- (Flip x) ~> x;
+    }
+  }
+}

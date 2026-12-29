@@ -1,0 +1,29 @@
+-- Specimen 10: The Leftmost Black Hole
+-- Untyped higher-order lambda calculus with non-terminating Omega beside a 1-step redex:
+--   K = (Lam ^x.(Lam ^y.x))
+--   Omega = (App (Lam ^x.(App x x)) (Lam ^x.(App x x)))
+--   (App (Lam ^x.(C0)) Omega) has BOTH a diverging inner self-loop AND a 1-step win ~> (C0).
+-- Leftmost unbudgeted DFS diverges forever; bounded BFS / MilPendingV1 reaches (C0) in 1 step.
+Module OmegaLeftmost {
+  Theory BlackHole() {
+    Types { Term; }
+    Terms {
+      C0  . |- "c0" : Term;
+      Lam . ^x.b:[Term -> Term] |- "lam" b : Term;
+      App . f:Term, a:Term |- "app" f a : Term;
+    }
+    Judgments {
+      next(Term) ~> (Term);
+      reachesC0(Term);
+    }
+    Rewrites {
+      -- Inner argument redex listed BEFORE outer beta so naive leftmost search loops on Omega!
+      AppArg : if a ~> a2 then (App f a) ~> (App f a2);
+      Beta   . b:Term -> Term, v:Term |- (App (Lam ^x.?b[x]) v) ~> ?b[v];
+    }
+    Inferences {
+      HitC0  . |- reachesC0((C0));
+      StepTo . t:Term, u:Term | next(t, u), reachesC0(u) |- reachesC0(t);
+    }
+  }
+}

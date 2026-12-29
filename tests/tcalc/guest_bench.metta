@@ -1,0 +1,81 @@
+; perf stat -x, -e instructions:u -D -1 --control=fifo:GATE,ACK --
+;   cetta --lang petta --no-results
+;   tests/tcalc/guest_bench.metta PeTTa first GATE ACK 256
+; Supply two private FIFOs. One selected interval per process. read includes
+; lowering and initial admission, prepare includes binding inference and
+; installation for PeTTa, encoding for HE. With HE the final argument is
+; the destination of the checked image. Use guest_bench_he.metta to
+; measure installation and execution of that image in the typed target.
+!(import! &self "../../langdef/definitions/ho/MeTTa.emit_he.metta")
+!(import! &self "../../lib/petta/list.metta")
+!(import! &self fs)
+!(import! &self system)
+
+(= (bench:signal (Meter $selected $ctl $ack) $stage $text)
+   (if (== $stage $selected)
+       (let* (($_write (fs:write $ctl $text))
+              ((fs:record $msg $offset) (fs:read-line $ack 64)))
+         ok)
+       ok))
+(= (bench:start $m $p) (bench:signal $m $p "enable\n"))
+(= (bench:end $m $p) (bench:signal $m $p "disable\n"))
+
+(= (bench:ask $g $n $q)
+   (if (== $n 0) 0
+       (let* (($results (collapse (guest:enter $g $q)))
+              ($k (size-atom $results)))
+         (if (or (== $results (5 6)) (== $results (6 5)))
+             (+ $k (bench:ask $g (- $n 1) $q))
+             (system:exit 1)))))
+
+(= (bench:run $dial $m $arg)
+   (let* (($path (format-args "langdef/definitions/ho/{}.module" ($dial)))
+          ($_0 (bench:start $m read))
+          ($program (mil:load-module $path "Instructions" LNil))
+          ($_1 (bench:end $m read))
+          ($_2 (bench:start $m prepare))
+          ($image (guest:plan $program)))
+     (case $dial
+       ((PeTTa (bench:petta $image $m (parse (str:symbol->string $arg))))
+        (HE (let* (((EncodedHE $count $text) (guest:encode-he $image))
+                   ($_3 (bench:end $m prepare))
+                   ($_4 (fs:write (str:symbol->string $arg) $text)))
+              (prepared HE $count)))))))
+
+(= (bench:petta $image $m $n)
+   (let* (($g (guest:instantiate $image))
+          ($_3 (bench:end $m prepare))
+          ((GuestSpace $d $code $idx $id) $g)
+          ($revision (_minimal-space-revision $code))
+          ($_noise (map-atom (list:range 0 $n) $i (add-atom $code (unrelated $i))))
+          ($_check (if (== (- (_minimal-space-revision $code) $revision) $n) ok (system:exit 2)))
+          ($_setup (guest:source $g "(edge a 8) (edge a 9) (= (answer) (match &self (edge a $x) (- $x 3)))"))
+          ($q (parse "(answer)"))
+          ($_4 (bench:start $m first))
+          ($first (collapse (once (guest:enter $g $q))))
+          ($_5 (bench:end $m first))
+          ($_6 (bench:start $m loop))
+          ($count (bench:ask $g 100 $q))
+          ($_7 (bench:end $m loop))
+          ($_8 (bench:start $m revision))
+          ($_add (guest:source $g "!(add-atom &self (edge a 10))"))
+          ($after (msort (collapse (guest:enter $g $q))))
+          ($_drop (guest:source $g "!(remove-atom &self (edge a 10))"))
+          ($last (msort (collapse (guest:enter $g $q))))
+          ($_9 (bench:end $m revision)))
+     (if (and (or (== $first (5)) (== $first (6)))
+              (and (== $count 200) (and (== $after (5 6 7)) (== $last (5 6)))))
+         (measured $d $n)
+         (system:exit 1))))
+
+!(let* ((($dial $stage $gate $ack $n) (system:args))
+        ($ctl (str:symbol->string $gate))
+        ($reader (fs:open-read (str:symbol->string $ack)))
+        ($m (Meter $stage $ctl $reader))
+        ($out (collapse (bench:run $dial $m $n)))
+        ($_c (fs:close $reader)))
+   (case ($dial $stage $out)
+     (((PeTTa $phase ((measured petta $rows))) (println! (PASS $stage $out)))
+      ((HE read ((prepared HE $count))) (println! (PASS $stage $out)))
+      ((HE prepare ((prepared HE $count))) (println! (PASS $stage $out)))
+      ($bad (let $_ (println! (FAIL $bad)) (system:exit 1))))))

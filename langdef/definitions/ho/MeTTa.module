@@ -9,9 +9,107 @@ import "BinaryFloat.module" as numbers
 -- The world says which atom is in which space, in the order in which they came.  State cells, output and the answers
 -- of a program are atoms in spaces of their own.
 Module MeTTa {
-  Theory Processes() {
-    numbers.Arithmetic()
-    Types { Name; Place; Basic; Atom; Entry; Entries; World; Process; Forms; }
+  -- A primitive is a closed template. Its binders distinguish evaluated
+  -- operands from syntax and from computations to enter only on demand.
+  -- The template describes one call, never a proof search or an entire run.
+  Theory Primitives() {
+    Types { Name; Numeric; Operand; Plan; Action; Evaluation; }
+    Terms {
+      Name ::= "case" | "+" | "-" | "*" | "/" | "%" | "<" | "==" |
+        "match" | "add-atom" | "remove-atom" | "superpose" | "collapse" | "if" | "let" | "let*" | "empty" | "println!" | "quote" |
+        "new-space" | "get-atoms" | "get-type" | "get-metatype" | "=alpha";
+      Evaluation ::= "eager" | "directed";
+      Numeric ::= "sum-op" | "diff-op" | "product-op" | "quot-op" | "mod-op" | "less-op" | "equal-op";
+      InvokeAction . a:Action |- a : Plan;
+      Perform . ^x.p:[Operand -> Plan] |- "perform" x "." p : Plan;
+      Strict . ^x.p:[Operand -> Plan] |- "value-of" x "." p : Plan;
+      Syntax . ^x.p:[Operand -> Plan] |- "syntax-of" x "." p : Plan;
+      Delayed . ^x.p:[Operand -> Plan] |- "delay" x "." p : Plan;
+      Compute . n:Numeric, a:Operand, b:Operand |- "compute" n a b : Action;
+      Select . c:Operand, a:Operand, b:Operand |- "select" c a b : Action;
+      Meet . a:Operand, b:Operand, c:Operand |- "meet" a b c : Action;
+      LookupRows . s:Operand, a:Operand, b:Operand |- "lookup-rows" s a b : Action;
+      InsertRow . s:Operand, a:Operand |- "insert-row" s a : Action;
+      EraseMatches . s:Operand, a:Operand |- "erase-matches" s a : Action;
+      EraseOne . s:Operand, a:Operand |- "erase-one" s a : Action;
+      Enumerate . xs:Operand |- "enumerate" xs : Action;
+      Gather . x:Operand |- "gather" x : Action;
+      CasesOf . a:Operand, bs:Operand |- "cases-of" a bs : Action;
+      BindSequence . ps:Operand, b:Operand |- "bind-in-order" ps b : Action;
+      HoldCode . a:Operand |- "hold-code" a : Action;
+      PrintValue . a:Operand |- "print-value" a : Action;
+      NewBag . |- "new-bag" : Action;
+      SnapshotRows . s:Operand |- "snapshot-rows" s : Action;
+      TypeOf . a:Operand |- "type-of" a : Action;
+      KindOf . a:Operand |- "kind-of" a : Action;
+      SameBinders . a:Operand, b:Operand |- "same-binders" a b : Action;
+      NoValues . |- "no-values" : Action;
+    }
+    Judgments {
+      evaluation() -> (Evaluation);
+      numericOp(Name) -> (Numeric);
+      primitive(Name) -> (Plan);
+    }
+    Inferences {
+      Addition . |- numericOp(+, sum-op);
+      DifferenceOp . |- numericOp(-, diff-op);
+      Multiplication . |- numericOp(*, product-op);
+      DivisionOp . |- numericOp(/, quot-op);
+      RemainderOp . |- numericOp(%, mod-op);
+      LessOp . |- numericOp(<, less-op);
+      EqualityOp . |- numericOp(==, equal-op);
+      BinaryCall . | numericOp(w, n) |- primitive(w, value-of x. value-of y. compute n x y);
+      BranchCall . |- primitive(if, value-of c. delay a. delay b. select c a b);
+      MatchCall . |- primitive(match, value-of s. syntax-of a. delay b. lookup-rows s a b);
+      AddCall . |- primitive(add-atom, value-of s. syntax-of a. insert-row s a);
+      CasesCall . |- primitive(case, delay a. syntax-of bs. cases-of a bs);
+      SequenceCall . |- primitive(let*, syntax-of ps. delay b. bind-in-order ps b);
+      LetCall . |- primitive(let, syntax-of a. value-of b. delay c. meet a b c);
+      BagCall . |- primitive(collapse, delay a. gather a);
+      SpaceCall . |- primitive(new-space, new-bag);
+      ContentsCall . |- primitive(get-atoms, value-of s. snapshot-rows s);
+      EmptyCall . |- primitive(empty, no-values);
+    }
+  }
+
+  -- Enumeration deliberately leaves the head open. It belongs to the
+  -- compiler projection, not to the input-directed execution judgments.
+  Theory InstructionsOf(operations: Primitives) {
+    operations
+    -- Open each binder by substitution before crossing the syntax
+    -- boundary. An operand is a reference to a caller slot, never a name
+    -- recovered from a printed binder.
+    Types { Demand; }
+    Terms {
+      Operand ::= "port-a";
+      NextPort . i:Operand |- "next-port" i : Operand;
+      Demand ::= "end-ports";
+      ValuePort . d:Demand |- "value-port" d : Demand;
+      SyntaxPort . d:Demand |- "syntax-port" d : Demand;
+      DelayedPort . d:Demand |- "delayed-port" d : Demand;
+      StepPort . d:Demand |- "step-port" d : Demand;
+    }
+    Judgments {
+      instructions() -> (Evaluation, Name, Plan);
+      applyPair(Name, Operand, Operand) -> (Action);
+      ports(Plan, Operand) -> (Demand, Action);
+      bindings() -> (Evaluation, Name, Demand, Action);
+    }
+    Inferences {
+      InstructionsFor . | evaluation(t), primitive(w, p) |- instructions(t, w, p);
+      ReadyPorts . a:Action |- ports(a, i, end-ports, a);
+      ValuePorts . | ports(?P[i], next-port i, d, a) |- ports(value-of x. ?P[x], i, value-port d, a);
+      SyntaxPorts . | ports(?P[i], next-port i, d, a) |- ports(syntax-of x. ?P[x], i, syntax-port d, a);
+      DelayedPorts . | ports(?P[i], next-port i, d, a) |- ports(delay x. ?P[x], i, delayed-port d, a);
+      StepPorts . | ports(?P[i], next-port i, d, a) |- ports(perform x. ?P[x], i, step-port d, a);
+      BindPorts . | instructions(t, w, p), ports(p, port-a, d, a) |- bindings(t, w, d, a);
+      ApplyPair . | primitive(w, value-of x. value-of y. ?P[x,y]), ports(?P[u,v], port-a, end-ports, a) |- applyPair(w, u, v, a);
+    }
+  }
+
+  Theory ProcessesWith(operations: Primitives) {
+    (operations \/ numbers.Arithmetic())
+    Types { Place; Basic; Atom; Entry; Entries; World; Process; Forms; }
     Terms {
       -- Atoms.  A list is () or a first atom and the list of the others.  The name of a space is a word or a number of its own.
       Word . w:Name |- w : Place;
@@ -49,6 +147,8 @@ Module MeTTa {
       -- e is done for an error of p.
       All . es:Entries, p:Process, e:Process, ^r.q:[Entries -> Process] |- r "<-" "all" es "of" "{" p "}" "error" e "." q : Process;
       Give . e:Entry |- "give" e : Process;
+      -- Leave just the enclosing collection with this continuation.
+      Only . p:Process |- "only" p : Process;
       Out . p:Process |- "out" p : Process;
       -- Whether two entries differ only in the names of their variables.
       Alike . m:Entry, n:Entry, ^v.p:[Atom -> Process] |- v "<-" m "alike" n "." p : Process;
@@ -66,10 +166,10 @@ Module MeTTa {
       Name ::= "Atom" | "Number" | "String" | "Bool" | "Symbol" | "Grounded" | "Expression" | "Variable" |
         "%Undefined%";
       Name ::= "same" | "more" | "fewer";
-      Name ::= "+" | "-" | "*" | "/" | "%" | "<" | "==" | "cons" | "space" | "get-metatype";
+      Name ::= "cons" | "space";
       priorities right Cons;
       priorities right Then; priorities left Holds;
-      priorities right Or > Equal, New, Choose, Each, Open, Listed, All, Alike, Match, Among, Put, Out;
+      priorities right Or > Equal, New, Choose, Each, Open, Listed, All, Alike, Match, Among, Put, Out, Only;
     }
     Judgments {
       leaf(World, Process) -> (Process);                  -- a process takes a step
@@ -77,14 +177,16 @@ Module MeTTa {
       front(World, Process) -> (Process);                 -- from its front on
       changes(World, Process) -> (World, Process);        -- it changes the world
       runs(World, Process) -> (World, Process, Process);  -- until it says something, and what is left then
+      continueChoice(World, Process, Process, Process) -> (World, Process, Process);
       equal(World, Process) -> (Process); binds(Process) -> (Process); splits(World, Process) -> (Process); wants(Process, Atom); opens(Process);
       joins(World, Process) -> (Process); ends(World, Process); meets(World, Entry, Entry); variants(World, Entry, Entry); covers(World, Entry, Entry);
       built(Atom); conjunction(Atom); unused(Process); identical(World, Atom, Atom);
       added(Entries, Entry) -> (Entries); atoms(World, Place, Entries) -> (Entries);
       candidates(Entries, Atom) -> (Entries); apart(Entry, Atom); clash(Atom, Atom);
-      host(World, Name, Atom) -> (Atom); truth(Bool) -> (Atom); kind(World, Atom) -> (Atom);
-      floatOperands(Format, Atom) -> (Float, Float); floating(Name, Atom) -> (Float);
-      arithmetic(Name, Format, Float, Float) -> (Float); sameNumber(Atom, Atom);
+      host(World, Name, Atom) -> (Atom); calculate(World, Numeric, Atom) -> (Atom);
+      truth(Bool) -> (Atom); kind(World, Atom) -> (Atom);
+      floatOperands(Format, Atom) -> (Float, Float); floating(Numeric, Atom) -> (Float);
+      arithmetic(Numeric, Format, Float, Float) -> (Float); sameNumber(Atom, Atom);
       integral(Float) -> (Z); smaller(Atom, Atom) -> (Bool);
       containsFloat(Atom); unstatedFloat(Name); openFloat(Name, Atom);
       listed(World, Name, Atom); among(Atom, Atom); size(Atom, Atom) -> (Name);
@@ -122,11 +224,17 @@ Module MeTTa {
       Ends . | W ⊢ p ⇒ end |- W ⊢ p ⇓ W ⊢ end or fail;
       Gives . | W ⊢ p ⇒ give m |- W ⊢ p ⇓ W ⊢ give m or fail;
       Outs . | W ⊢ p ⇒ out q |- W ⊢ p ⇓ W ⊢ out q or fail;
-      First . | W ⊢ p ⇒ p1 | p2, W ⊢ p1 ⇓ V ⊢ q or o, [Process] q /= fail |- W ⊢ p ⇓ V ⊢ q or (o | p2);
-      Second . | W ⊢ p ⇒ p1 | p2, W ⊢ p1 ⇓ V ⊢ fail or o1, V ⊢ p2 ⇓ U ⊢ q or o |- W ⊢ p ⇓ U ⊢ q or o;
+      Onlys . | W ⊢ p ⇒ only q |- W ⊢ p ⇓ W ⊢ only q or fail;
+      -- Run the left alternative once. Both continuations see its resulting
+      -- world, even when it produced no answer after performing effects.
+      Alternatives . | W ⊢ p ⇒ p1 | p2, W ⊢ p1 ⇓ V ⊢ q1 or o1, continueChoice(V, q1, o1, p2, U, q, o)
+        |- W ⊢ p ⇓ U ⊢ q or o;
+      First . | [Process] q /= fail |- continueChoice(V, q, o, p2, V, q, o | p2);
+      Second . | V ⊢ p2 ⇓ U ⊢ q or o |- continueChoice(V, fail, o1, p2, U, q, o);
       RunsOn . | W ⊢ p ⇒ p1, W ⊢ p1 ⟹ V ⊢ p2, V ⊢ p2 ⇓ U ⊢ q or o |- W ⊢ p ⇓ U ⊢ q or o;
       -- At its front a process can collect what another one gives, and it can change the world.
       AllMore . | W ⊢ p ⇓ V ⊢ give m or o, added(M, m, N) |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ r <- all N of {o} error e. ?h[r];
+      AllOnly . | W ⊢ p ⇓ V ⊢ only q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q;
       AllOut . | W ⊢ p ⇓ V ⊢ out q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q | r <- all M of {o} error e. fail;
       AllStop . | W ⊢ p ⇓ V ⊢ stop or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ e | r <- all M of {o} error e. ?h[r];
       AllDone . | W ⊢ p ⇓ V ⊢ fail or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ ?h[M];
@@ -138,6 +246,7 @@ Module MeTTa {
       -- A new variable goes on to where it is used.  What stands beside something else gets one of its own.
       NewOr . |- W ⊢ new x. (?P[x] | ?Q[x]) → (new x. ?P[x]) | (new x. ?Q[x]);
       NewAll . |- W ⊢ new x. r <- all M of {?P[x]} error ?O[x]. ?H[x, r] → r <- all M of {new x. ?P[x]} error (new x. ?O[x]). new x. ?H[x, r];
+      NewOnly . |- W ⊢ new x. only ?P[x] → only new x. ?P[x];
       NewOut . |- W ⊢ new x. out ?P[x] → out new x. ?P[x];
       NewGive . |- W ⊢ new x. give ?E[x] → give all x. ?E[x];
       NewAlike . |- W ⊢ new x. v <- ?E[x] alike ?F[x]. ?K[x, v] → v <- (all x. ?E[x]) alike (all x. ?F[x]). new x. ?K[x, v];
@@ -225,17 +334,18 @@ Module MeTTa {
       -- What the machine computes.
       Pairs . |- host(W, cons, a :: as :: (), a :: as);
       Handle . |- host(W, space, #i :: (), & i);
-      Plus . | zAdd(i, i1, i2) |- host(W, +, #i :: #i1 :: (), #i2);
+      NumericCall . | numericOp(w, n), calculate(W, n, as, a) |- host(W, w, as, a);
+      Plus . | zAdd(i, i1, i2) |- calculate(W, sum-op, #i :: #i1 :: (), #i2);
       -- Mixed arithmetic promotes the integer first. Each language chooses
       -- the result of integer division and the disposition of overflow.
       FloatingResult . | binary64(fmt), floatOperands(fmt, as, x, y), arithmetic(w, fmt, x, y, z)
         |- floating(w, as, z);
-      FloatPlus . | floatAdd(fmt, x, y, z) |- arithmetic(+, fmt, x, y, z);
-      FloatMinus . | floatSub(fmt, x, y, z) |- arithmetic(-, fmt, x, y, z);
-      FloatTimes . | floatMul(fmt, x, y, z) |- arithmetic(*, fmt, x, y, z);
-      FloatOver . | floatDiv(fmt, x, y, z) |- arithmetic(/, fmt, x, y, z);
-      NonzeroResult . | floating(w, as, (dyadic m e)) |- host(W, w, as, ~ (dyadic m e));
-      ZeroResult . | floating(w, as, (zero s)) |- host(W, w, as, ~ (zero s));
+      FloatPlus . | floatAdd(fmt, x, y, z) |- arithmetic(sum-op, fmt, x, y, z);
+      FloatMinus . | floatSub(fmt, x, y, z) |- arithmetic(diff-op, fmt, x, y, z);
+      FloatTimes . | floatMul(fmt, x, y, z) |- arithmetic(product-op, fmt, x, y, z);
+      FloatOver . | floatDiv(fmt, x, y, z) |- arithmetic(quot-op, fmt, x, y, z);
+      NonzeroResult . | floating(w, as, (dyadic m e)) |- calculate(W, w, as, ~ (dyadic m e));
+      ZeroResult . | floating(w, as, (zero s)) |- calculate(W, w, as, ~ (zero s));
       TwoFloats . |- floatOperands(fmt, ~ x :: ~ y :: (), x, y);
       PromoteLeft . | roundBinary(fmt, i, (zZero), x) |- floatOperands(fmt, #i :: ~ y :: (), x, y);
       PromoteRight . | roundBinary(fmt, i, (zZero), y) |- floatOperands(fmt, ~ x :: #i :: (), x, y);
@@ -249,7 +359,7 @@ Module MeTTa {
       SameZeros . | [Bit] s /= t |- sameNumber(~ (zero s), ~ (zero t));
       SmallerIntegers . | zLess(i, j, b) |- smaller(#i, #j, b);
       SmallerFloats . | binary64(fmt), floatLess(fmt, x, y, b) |- smaller(~ x, ~ y, b);
-      Less . | smaller(a, b, v), truth(v, d) |- host(W, <, a :: b :: (), d);
+      Less . | smaller(a, b, v), truth(v, d) |- calculate(W, less-op, a :: b :: (), d);
       -- A missing derivation on a floating input is not proof of failure.
       ContainsFloat . |- containsFloat(~ x);
       FloatHead . | containsFloat(a) |- containsFloat(a :: as);
@@ -261,8 +371,8 @@ Module MeTTa {
       OpenDivide . |- unstatedFloat(/);
       OpenRest . |- unstatedFloat(%);
       OpenLess . |- unstatedFloat(<);
-      Minus . | zSub(i, i1, i2) |- host(W, -, #i :: #i1 :: (), #i2);
-      Times . | zMul(i, i1, i2) |- host(W, *, #i :: #i1 :: (), #i2);
+      Minus . | zSub(i, i1, i2) |- calculate(W, diff-op, #i :: #i1 :: (), #i2);
+      Times . | zMul(i, i1, i2) |- calculate(W, product-op, #i :: #i1 :: (), #i2);
       -- A name comes with its UTF-8 bytes. Compare at the first differing
       -- byte. A strict prefix precedes every extension of it.
       BeforeExtension . |- textBefore((tNil), (tCons c ys));
@@ -312,8 +422,8 @@ Module MeTTa {
       SplitEven . |- splitBit((Even d), (Off), d);
       SplitOdd . |- splitBit((Odd d), (On), d);
       SameAtom . |- identical(W, a, a);
-      Equals . | identical(W, a, b), truth((tt), d) |- host(W, ==, a :: b :: (), d);
-      Differs . | not identical(W, a, b), truth((ff), d) |- host(W, ==, a :: b :: (), d);
+      Equals . | identical(W, a, b), truth((tt), d) |- calculate(W, equal-op, a :: b :: (), d);
+      Differs . | not identical(W, a, b), truth((ff), d) |- calculate(W, equal-op, a :: b :: (), d);
       Kinds . | kind(W, a, b) |- host(W, get-metatype, a :: (), b);
       KindNumber . |- kind(W, #i, Grounded);
       KindFloat . |- kind(W, ~ x, Grounded);
@@ -322,5 +432,6 @@ Module MeTTa {
       KindVariable . | not built(a) |- kind(W, a, Variable);
     }
   }
+  Theory Processes() { ProcessesWith(Primitives()) }
   theory Processes()
 }
