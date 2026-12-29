@@ -1938,7 +1938,7 @@ static PeTTaNamedArity source_arities(
     PeTTaNamedArity result = {0};
     if (!program || !space || head == SYMBOL_ID_NONE)
         return result;
-    CETTA_SCOPED_SPACE_OBSERVE(signature_space, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(signature_space, space);
     PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry = petta_program_find_space(program, space_theory_source(space));
     uint32_t i;

@@ -121,6 +121,11 @@ STEPS = {
     "a conjunction in the own space": (
         "(tok 1)\n(tok 2)\n(cap 5)", "(once (match &self (, (tok $x) (cap $c)) ($x $c)))",
         "(progn (add-atom &self (tok 9)) (add-atom &self (cap 9)) (remove-atom &self (tok 2)))", False, "(1 5)"),
+    # What a call reads of the program are its definitions, and a plain atom is none.
+    "it calls a function, an atom comes to the own space": (
+        TOKENS + "\n(= (double $x) (* 2 $x))", "(double 4)", "(add-atom &self (tok 9))", False, "8"),
+    "it calls switch, an atom comes to the own space": (
+        TOKENS, "(switch 3 ((3 three) ($x other)))", "(add-atom &self (tok 9))", False, "three"),
     # Some have gone from the space, and it closes up when it is counted.
     "two are counted, another kind comes": (
         TOKENS + "\n!(add-atom &s (gone 1))\n!(remove-atom &s (gone 1))",

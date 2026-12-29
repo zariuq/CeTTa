@@ -45068,7 +45068,7 @@ static bool petta_machine_is_switch(
     CettaExprLen maximum = 0u;
     bool exact = false;
     /* One read of the space's rule index. */
-    CETTA_SCOPED_SPACE_OBSERVE(rule_index_read, machine->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(rule_index_read, machine->space);
     return !(space_rule_head_arity_bounds(
                  machine->space, head, &minimum, &maximum, &exact, nargs,
                  machine->host.admitted_rule_forms) && exact);
