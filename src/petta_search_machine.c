@@ -31986,7 +31986,9 @@ static bool petta_machine_view_occurrences(
     Atom ***out, CettaCount *out_len) {
     *out = NULL;
     *out_len = 0u;
-    if (!places && !space_is_ordered(space)) {
+    /* Two occurrences with the same id can carry different evidence.
+     * Read them at their positions, just as an ordered view does. */
+    if (!places && !space_is_ordered(space) && !space_reads_type_evidence(space)) {
         SpaceEntry now;
         if (!space_entry_open(space, &now))
             return false;

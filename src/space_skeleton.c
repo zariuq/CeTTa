@@ -324,65 +324,26 @@ AtomId cetta_skeleton_build(TermUniverse *universe,
     return cetta_skeleton_build_at(universe, skeleton, &i, holes, &h);
 }
 
-/* The variables of a pattern, each with its number of occurrences. */
+/* Only a variable the spine meets can keep the answer exact. A compound
+ * hole with variables already needs unification, so never expand its
+ * (possibly shared) contents to count occurrences. */
 typedef struct {
     VarId vars[64];
-    uint32_t counts[64];
     uint32_t len;
-    bool full;
 } SkeletonPatternVars;
 
-static void skeleton_note_vars(const Atom *atom, SkeletonPatternVars *seen) {
-    if (atom->kind == ATOM_VAR) {
-        for (uint32_t v = 0u; v < seen->len; v++) {
-            if (var_id_eq(seen->vars[v], atom->var_id)) {
-                seen->counts[v]++;
-                return;
-            }
-        }
-        if (seen->len == 64u) {
-            seen->full = true;
-            return;
-        }
-        seen->vars[seen->len] = atom->var_id;
-        seen->counts[seen->len++] = 1u;
-        return;
-    }
-    if (atom->kind == ATOM_EXPR) {
-        for (CettaExprIndex c = 0u; c < atom->expr.len; c++)
-            skeleton_note_vars(atom->expr.elems[c], seen);
-    }
-}
-
-static bool skeleton_var_once(const SkeletonPatternVars *seen, VarId var) {
-    for (uint32_t v = 0u; v < seen->len; v++) {
-        if (var_id_eq(seen->vars[v], var))
-            return seen->counts[v] == 1u && !seen->full;
-    }
-    return false;
-}
-
-/* Whether ATOM is equal only to itself, as an id names it: symbols,
- * integers, truth values, strings and expressions of them. */
-static bool skeleton_exact_atom(const Atom *atom) {
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT || atom->ground.gkind == GV_BOOL ||
-               atom->ground.gkind == GV_STRING;
-    if (atom->kind != ATOM_EXPR)
-        return false;
-    for (CettaExprIndex c = 0u; c < atom->expr.len; c++) {
-        if (!skeleton_exact_atom(atom->expr.elems[c]))
-            return false;
-    }
+static bool skeleton_first_var(SkeletonPatternVars *seen, VarId var) {
+    for (uint32_t v = 0u; v < seen->len; v++)
+        if (var_id_eq(seen->vars[v], var)) return false;
+    if (seen->len == 64u) return false;
+    seen->vars[seen->len++] = var;
     return true;
 }
 
 static bool skeleton_align_at(const TermUniverse *universe,
                               const CettaSkeleton *skeleton, uint32_t *i,
                               const Atom *pattern,
-                              const SkeletonPatternVars *seen,
+                              SkeletonPatternVars *seen,
                               uint32_t open_holes, CettaDenseId *fixed,
                               uint32_t *h, bool *exact) {
     const CettaSkeletonNode *node = &skeleton->nodes[*i];
@@ -395,7 +356,7 @@ static bool skeleton_align_at(const TermUniverse *universe,
                     fixed[(*h)++] = CETTA_DENSE_ANY;
             }
             *i += span;
-            *exact = *exact && skeleton_var_once(seen, pattern->var_id);
+            *exact = *exact && skeleton_first_var(seen, pattern->var_id);
             return true;
         }
         if (pattern->kind != ATOM_EXPR || pattern->expr.len != node->len)
@@ -404,7 +365,7 @@ static bool skeleton_align_at(const TermUniverse *universe,
          * heading the spine's. */
         const Atom *first = pattern->expr.elems[0];
         if (first->kind == ATOM_VAR)
-            *exact = *exact && skeleton_var_once(seen, first->var_id);
+            *exact = *exact && skeleton_first_var(seen, first->var_id);
         else if (first->kind != ATOM_SYMBOL || atom_symbol_current_id(first) != node->head)
             return false;
         (*i)++;
@@ -420,12 +381,12 @@ static bool skeleton_align_at(const TermUniverse *universe,
     uint32_t hole = (*h)++;
     fixed[hole] = CETTA_DENSE_ANY;
     if (pattern->kind == ATOM_VAR) {
-        *exact = *exact && skeleton_var_once(seen, pattern->var_id);
+        *exact = *exact && skeleton_first_var(seen, pattern->var_id);
         return true;
     }
     /* A ground part equal only to itself fixes the hole by its id, unless
      * some fact holds a variable there, which may unify with it. */
-    if (!atom_has_vars(pattern) && skeleton_exact_atom(pattern) &&
+    if (!atom_has_vars(pattern) && atom_equals_only_itself(pattern) &&
         (open_holes & (UINT32_C(1) << hole)) == 0u) {
         AtomId id = term_universe_lookup_atom_id(universe, (Atom *)pattern);
         if (id == CETTA_ATOM_ID_NONE)
@@ -444,7 +405,6 @@ bool cetta_skeleton_align(const TermUniverse *universe,
     if (!pattern)
         return false;
     SkeletonPatternVars seen = {.len = 0u};
-    skeleton_note_vars(pattern, &seen);
     uint32_t i = 0u, h = 0u;
     *exact = true;
     return skeleton_align_at(universe, skeleton, &i, pattern, &seen,
@@ -460,11 +420,9 @@ bool cetta_skeleton_align_elements(const TermUniverse *universe,
     if (!elements || len != root->len || root->len == 0u)
         return false;
     SkeletonPatternVars seen = {.len = 0u};
-    for (uint32_t c = 0u; c < len; c++)
-        skeleton_note_vars(elements[c], &seen);
     *exact = true;
     if (elements[0]->kind == ATOM_VAR)
-        *exact = skeleton_var_once(&seen, elements[0]->var_id);
+        *exact = skeleton_first_var(&seen, elements[0]->var_id);
     else if (elements[0]->kind != ATOM_SYMBOL ||
              atom_symbol_current_id(elements[0]) != root->head)
         return false;
