@@ -52199,10 +52199,10 @@ LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp
 # library whose HE text follows HE's function rule keeps its PeTTa and Prime
 # spellings as authored sources instead.
 LIBRARY_PETTA_SPELLING_SOURCES_V1 = lib_ast lib_lbnf lib_module lib_tensor list waiting mork str float integer part \
-	math seal syntax binary heap work dag tcalc collection_ingress collection_keys \
+	math seal syntax binary heap work dag tcalc oslf collection_ingress collection_keys \
 	system fs host_io chroma sqlite shell durable crypto toml tar yaml embedding \
 	postings_descriptors tensor tensor_descriptors holkernel mm0kernel megalodon megalodon_equations
-LIBRARY_PRIME_SPELLING_SOURCES_V1 = lib_tensor math syntax binary heap work dag tcalc \
+LIBRARY_PRIME_SPELLING_SOURCES_V1 = lib_tensor math syntax binary heap work dag tcalc oslf \
 	host_io chroma crypto toml tar yaml holkernel mm0kernel \
 	outcome_compile outcome_kernel outcome_kernel_expansion
 .PHONY: test-library-spellings-v1
