@@ -1,5 +1,11 @@
 # Signatures (-I) under which Megalodon's own parser reads each example to
 # the end; paths relative to Megalodon's examples directory.
+mml21/t3_xregular_manual1.mg	pfgbounties/RamseyPreamble.mgs
+mml21/t3t4t5t6_xregular_manual1.mg	pfgbounties/RamseyPreamble.mgs
+mml21/t48_ordinal3.mg	pfgbounties/RamseyPreamble.mgs
+mml21/t4_xregular_manual1.mg	pfgbounties/RamseyPreamble.mgs
+mml21/t5_xregular_manual1.mg	pfgbounties/RamseyPreamble.mgs
+mml21/t6_xregular_manual1.mg	pfgbounties/RamseyPreamble.mgs
 structs/PfgEgalStructsPreamble.mgs	structs/PfgEPreStructsPreamble.mgs
 structs/PfgEgalStructs1.mg	structs/PfgEPreStructsPreamble.mgs
 hoas/sttfa.mg	hoas/DeduktiPreamble.mgs

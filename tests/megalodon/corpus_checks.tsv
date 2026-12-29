@@ -2,6 +2,8 @@
 # signatures, paths relative to its examples directory), following its
 # examples README; each part of UpToOctonionsAlt after the signatures of
 # the parts before it.  Documents not listed are checked with no options.
+# The six mml21 fragments need False and infix equality. RamseyPreamble
+# supplies both without axioms. The standalone t3_xregular.mg defines its own.
 UpToOctonions/Nov2021ConjsAll.mg	-I UpToOctonions/Nov2021ConjPreamble.mgs
 UpToOctonionsAlt/Part10.mg	-I UpToOctonionsAlt/Part1.mgs -I UpToOctonionsAlt/Part2.mgs -I UpToOctonionsAlt/Part3.mgs -I UpToOctonionsAlt/Part4.mgs -I UpToOctonionsAlt/Part5.mgs -I UpToOctonionsAlt/Part6.mgs -I UpToOctonionsAlt/Part7.mgs -I UpToOctonionsAlt/Part8.mgs -I UpToOctonionsAlt/Part9.mgs
 UpToOctonionsAlt/Part10.mgs	-I UpToOctonionsAlt/Part1.mgs -I UpToOctonionsAlt/Part2.mgs -I UpToOctonionsAlt/Part3.mgs -I UpToOctonionsAlt/Part4.mgs -I UpToOctonionsAlt/Part5.mgs -I UpToOctonionsAlt/Part6.mgs -I UpToOctonionsAlt/Part7.mgs -I UpToOctonionsAlt/Part8.mgs -I UpToOctonionsAlt/Part9.mgs
@@ -58,6 +60,12 @@ hoas/sttfa.mgs	-hoas -I hoas/DeduktiPreamble.mgs
 hoas/sttfa2.mg	-hoas -I hoas/DeduktiPreamble.mgs -I hoas/sttfa.mgs
 mizar/MizExample1.mg	-mizar -I mizar/PfgMizarNov2020Preamble.mgs
 mizar/PfgMizarNov2020Preamble.mgs	-mizar
+mml21/t3_xregular_manual1.mg	-I pfgbounties/RamseyPreamble.mgs
+mml21/t3t4t5t6_xregular_manual1.mg	-I pfgbounties/RamseyPreamble.mgs
+mml21/t48_ordinal3.mg	-I pfgbounties/RamseyPreamble.mgs
+mml21/t4_xregular_manual1.mg	-I pfgbounties/RamseyPreamble.mgs
+mml21/t5_xregular_manual1.mg	-I pfgbounties/RamseyPreamble.mgs
+mml21/t6_xregular_manual1.mg	-I pfgbounties/RamseyPreamble.mgs
 pfgbounties/Nov2021ConjsWithBounties.mg	-I pfgbounties/Nov2021ConjPreamble.mgs
 pfgbounties/OEIS1000.mg	-I pfgbounties/PfgEAug2022Preamble.mgs
 pfgbounties/PfgPreambleSep2020.mgs	-hf

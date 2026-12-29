@@ -2790,7 +2790,82 @@ static void ordered_scope_generation(bool compact) {
     tc_terms_free(terms);
 }
 
+static void test_binder_places_agree_controls(void) {
+    TcTerms *t = tc_terms_new();
+    TcBinder *b = tc_binder_new(t);
+    assert(t && b);
+    TcTerm f = word(t, "f"), g = word(t, "g"), a = word(t, "a"), c = word(t, "c");
+    TcTerm v0 = index_at(t, 0), v1 = index_at(t, 1), v2 = index_at(t, 2), v3 = index_at(t, 3);
+    TcTerm pair01 = tc_expression(t, (TcTerm[]){f, v0, v1}, 3);
+    TcTerm lam_body = bind(t, tc_expression(t, (TcTerm[]){f, v0, v1}, 3));
+    TcTerm args1[] = {a};
+    TcTerm args2[] = {a, c};
+    /* Positive: lifted variable reference matches explicit shifted variable. */
+    TcBinderPlace p1 = {v0, NULL, 0, 0, 2};
+    TcBinderPlace p2 = {v2, NULL, 0, 0, 0};
+    assert(tc_binder_places_agree(b, p1, p2));
+    assert(tc_binder_materialize_place(b, p1) == v2);
+    /* Positive: cut=1 protects Var 0 while substituting Var 1 -> a and lifting Var 2 -> Var 3. */
+    TcBinderPlace p_cut = {pair01, args1, 1, 1, 2};
+    TcTerm mat_cut = tc_binder_materialize_place(b, p_cut);
+    assert(mat_cut == tc_expression(t, (TcTerm[]){f, v0, a}, 3));
+    assert(tc_binder_places_agree(b, p_cut, (TcBinderPlace){mat_cut, NULL, 0, 0, 0}));
+    /* Negative separating pair: cut=0 vs cut=1 on (f Var0 Var1) with args=[a] MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){pair01, args1, 1, 0, 0}, p_cut));
+    /* Positive: peeling a binder inside a lifted substitution matches materialized body. */
+    TcBinderPlace p_lam = {lam_body, args2, 2, 0, 1};
+    TcTerm mat_lam = tc_binder_materialize_place(b, p_lam);
+    assert(tc_binder_places_agree(b, p_lam, (TcBinderPlace){mat_lam, NULL, 0, 0, 0}));
+    /* Negative: different outer lift on open body MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){v1, args1, 1, 0, 1},
+                                      (TcBinderPlace){v1, args1, 1, 0, 2}));
+    /* Negative: different head symbol MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){tc_expression(t, (TcTerm[]){f, v0, a}, 3), args1, 1, 0, 0},
+                                      (TcBinderPlace){tc_expression(t, (TcTerm[]){g, a, a}, 3), NULL, 0, 0, 0}));
+    /* Randomized soundness sweep: whenever places_agree returns true, materialized terms MUST be identical! */
+    TcTerm pool[16];
+    pool[0] = a; pool[1] = c; pool[2] = v0; pool[3] = v1; pool[4] = v2; pool[5] = v3;
+    pool[6] = pair01; pool[7] = lam_body;
+    pool[8] = tc_expression(t, (TcTerm[]){f, v1, v2}, 3);
+    pool[9] = tc_expression(t, (TcTerm[]){f, v0, v2}, 3);
+    pool[10] = bind(t, tc_expression(t, (TcTerm[]){f, v1, v2}, 3));
+    pool[11] = tc_expression(t, (TcTerm[]){g, a, v0}, 3);
+    pool[12] = tc_expression(t, (TcTerm[]){f, a, c}, 3);
+    pool[13] = bind(t, v0);
+    pool[14] = bind(t, v1);
+    pool[15] = tc_expression(t, (TcTerm[]){f, pool[10], v0}, 3);
+    uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
+    unsigned true_hits = 0, false_hits = 0;
+    for (unsigned step = 0; step < 2000; ++step) {
+        rng = rng * UINT64_C(6364136223846793005) + 1u;
+        TcTerm b1 = pool[(rng >> 32) & 15u], b2 = pool[(rng >> 36) & 15u];
+        uint32_t c1 = (uint32_t)((rng >> 40) % 3u), c2 = (uint32_t)((rng >> 42) % 3u);
+        uint32_t cut1 = (uint32_t)((rng >> 44) % 3u), cut2 = (uint32_t)((rng >> 46) % 3u);
+        uint32_t l1 = (uint32_t)((rng >> 48) % 3u), l2 = (uint32_t)((rng >> 50) % 3u);
+        TcTerm r1[2] = {pool[(rng >> 52) & 7u], pool[(rng >> 55) & 7u]};
+        TcTerm r2[2] = {pool[(rng >> 58) & 7u], pool[(rng >> 28) & 7u]};
+        TcBinderPlace pa = {b1, c1 ? r1 : NULL, c1, cut1, l1};
+        TcBinderPlace pb = (step & 1u)
+            ? (TcBinderPlace){tc_binder_materialize_place(b, pa), NULL, 0, 0, 0}
+            : (TcBinderPlace){b2, c2 ? r2 : NULL, c2, cut2, l2};
+        TcTerm ma = tc_binder_materialize_place(b, pa);
+        TcTerm mb = tc_binder_materialize_place(b, pb);
+        bool eq = tc_binder_places_agree(b, pa, pb);
+        if (eq) {
+            assert(ma && mb && ma == mb);
+            ++true_hits;
+        } else {
+            ++false_hits;
+        }
+        if (step & 1u) assert(eq); /* every small place agrees with its own materialization */
+    }
+    assert(true_hits > 1000 && false_hits > 500);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
 int main(void) {
+    test_binder_places_agree_controls();
     for (unsigned i = 0; i < 8; ++i) captured_prefixes(i & 1, i & 2, i & 4);
     for (unsigned i = 0; i < 8; ++i) captured_marks(i & 1, i & 2, i & 4);
     ordered_scope_images(false);

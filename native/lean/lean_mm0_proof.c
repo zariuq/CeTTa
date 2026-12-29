@@ -1,6 +1,7 @@
 /* A consumer of the typing and conversion graph. The diagonal of typed equality is typing. Each recursive result states
  * a complete judgment in the caller's named scope. */
 #include "lean_mm0.h"
+#include "lean_operations.h"
 
 static Proof conversion(LeanClaim *, Form, LeanProof);
 
@@ -376,6 +377,114 @@ static Proof eliminate(LeanClaim *c, Form g, const LeanStep *s) {
     return p;
 }
 
+/* A historical elimination may see a constructor under a theorem. The
+ * theorem's proof can mention constants that its public type never needs.
+ * For a single constructor of shape
+ *
+ *     mk : (i : I) -> H i -> F i
+ *
+ * with an index telescope i, recover the last premise from the major h
+ * itself. Eliminate h into Prop with motive (fun i _ => H i) and minor
+ * (fun i p ... => p). No equation for the theorem is available. */
+static LeanTerm premise_motive(LeanClaim *c, LeanTerm ctor, LeanTerm motive, uint32_t indices) {
+    LeanKernel *k = c->k;
+    if (!receipt_tick(c) || tag(k, ctor) != L_PI || tag(k, motive) != L_PI) return 0;
+    LeanTerm domain_here = domain(k, motive), body;
+    if (indices) {
+        if (domain(k, ctor) != domain_here) return 0;
+        body = premise_motive(c, body_of(k, ctor), body_of(k, motive), indices-1);
+    } else {
+        /* The constructor result must be the same family at the same
+         * indices, weakened under the additional proof field. */
+        if (body_of(k, ctor) != lift(k, domain_here, 1)) return 0;
+        body = lift(k, domain(k, ctor), 1);
+    }
+    return body ? lam(k, domain_here, body) : 0;
+}
+
+static LeanTerm premise_minor(LeanClaim *c, LeanTerm type, uint32_t fields, uint32_t depth) {
+    LeanKernel *k = c->k;
+    if (!type || !receipt_tick(c)) return 0;
+    if (tag(k, type) != L_PI)
+        return depth >= fields ? var(k, depth-fields) : 0;
+    LeanTerm body = premise_minor(c, body_of(k, type), fields, depth+1);
+    return body ? lam(k, domain(k, type), body) : 0;
+}
+
+static LeanTerm public_constructor(LeanClaim *c, LeanTerm call) {
+    LeanKernel *k = c->k;
+    uint32_t n;
+    LeanTerm head = lean_spine(k, call, &n);
+    const LeanDecl *rec = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    if (!rec || rec->kind != LD_REC || rec->motives != 1 || rec->minors != 1 ||
+        rec->rule_count != 1 || (uint64_t)rec->num_params + rec->indices + 3 != n ||
+        !lean_eliminates_proof(k, rec, second(k, head))) return 0;
+    const LeanDecl *ctor = lean_find(k, rec->rules[0].constructor);
+    if (!ctor || ctor->kind != LD_CTOR || ctor->family != rec->family ||
+        ctor->num_params != rec->num_params || ctor->fields != rec->indices+1) return 0;
+
+    /* Only the motive universe changes. Retain the actual family levels
+     * and supply exactly the original uniform arguments to both heads. */
+    LeanTerm levels = second(k, head);
+    uint32_t count = width(k, levels);
+    if (!count || width(k, ctor->params) != count-1) return 0;
+    LeanTerm *ls = calloc(count, sizeof(*ls));
+    if (!ls) return resource(c, "MMB recursor universes");
+    ls[0] = k->zero;
+    for (uint32_t i = 1; i < count; ++i) ls[i] = part(k, levels, i);
+    LeanTerm us = lean_vector(k, ls, count), vs = lean_vector(k, ls+1, count-1);
+    free(ls);
+    if (!us || !vs) return 0;
+    LeanTerm select = constant(k, rec->name, us), mk = constant(k, ctor->name, vs);
+    LeanTerm rt = lean_instantiate(k, rec->type, rec->params, us);
+    LeanTerm ct = lean_instantiate(k, ctor->type, ctor->params, vs);
+    for (uint32_t i = 0; i < rec->num_params; ++i) {
+        if (!receipt_tick(c) || tag(k, rt) != L_PI || tag(k, ct) != L_PI) return 0;
+        LeanTerm x = lean_arg(k, call, n-i-1);
+        select = app(k, select, x);
+        mk = app(k, mk, x);
+        rt = lean_open(k, rt, x);
+        ct = lean_open(k, ct, x);
+    }
+    if (tag(k, rt) != L_PI) return 0;
+    LeanTerm motive = premise_motive(c, ct, domain(k, rt), rec->indices);
+    if (!motive) return 0;
+    rt = lean_open(k, rt, motive);
+    if (tag(k, rt) != L_PI) return 0;
+    LeanTerm minor = premise_minor(c, domain(k, rt), ctor->fields, 0);
+    if (!minor) return 0;
+    select = app2(k, select, motive, minor);
+    for (uint32_t i = rec->indices; i; --i) {
+        if (!receipt_tick(c)) return 0;
+        LeanTerm x = lean_arg(k, call, i);
+        select = app(k, select, x);
+        mk = app(k, mk, x);
+    }
+    return app(k, mk, app(k, select, second(k, call)));
+}
+
+/* Replace both steps together only if the new middle term contracts
+ * to the original endpoint. Each step still needs its own MM0 proof. */
+static void public_elimination(LeanClaim *c, const LeanStep *s, LeanProof *x, LeanProof *y) {
+    LeanKernel *k = c->k;
+    const LeanStep *reduce = lean_step(k, *x), *contract = lean_step(k, *y);
+    if (!reduce || reduce->why != LE_IOTA || !contract || contract->why != LE_BETA) return;
+    LeanTerm major = second(k, s->a);
+    const LeanDecl *d = lean_root_decl(k, major);
+    if (!d || d->kind != LD_THM) return;
+    LeanTerm image = public_constructor(c, s->a);
+    if (!image) return;
+    LeanProof same = lean_proof_equality(k, s->context, major, image);
+    if (!same) return;
+    LeanProof left = lean_mk_computation(k, LE_IOTA, s->context, s->a, same, 0);
+    if (!left) return;
+    LeanProof right = lean_mk_beta(k, s->context, result(k, left));
+    if (right && result(k, right) == s->b) {
+        *x = left;
+        *y = right;
+    }
+}
+
 static Proof compare(LeanClaim *c, Form g, const LeanStep *s) {
     LeanKernel *k = c->k;
     LeanTerm ctx = s->context, a = s->a, b = s->b;
@@ -385,7 +494,9 @@ static Proof compare(LeanClaim *c, Form g, const LeanStep *s) {
     case LE_LOOKUP: case LE_ZETA: return receipt_typing(c, g, lean_infer(k, ctx, b));
     case LE_WEAKEN: case LE_CONTEXT: return conversion(c, g, x);
     case LE_SYMM: return USE(c, "symm", 0, conversion(c, g, x));
-    case LE_TRANS: return compose(c, conversion(c, g, x), conversion(c, g, y));
+    case LE_TRANS:
+        public_elimination(c, s, &x, &y);
+        return compose(c, conversion(c, g, x), conversion(c, g, y));
     case LE_CONST: return by_const(c, g, a, b);
     case LE_SORT: return by_sort(c, g, read_in(c, ctx, g, a), read_in(c, ctx, g, b));
     case LE_APP: return application(c, conversion(c, g, x), conversion(c, g, y));

@@ -42,6 +42,20 @@
   (type $F ("lean:pi" $D (x. ("lean:pi" $D (y. ("lean:sort" $u))))))
   (structure $D $c $k ("WithEta") $maker ("lean:pi" $B (z. $D)))
   --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" ("lean:app" $h $a)))))
+; When a typed diagonal is compared with a constructor, an observed
+; neutral head can settle the mismatch before a long evaluation.
+(infer CompareData (($F "Expr") ($p "Expr") ($q "Expr") ($h "Expr") ($a "Expr")
+                    ($D "Expr") ($u "Level") ($c "Name") ($k "Place") ($d "Head"))
+  (typeConstant $F $c $k)
+  (maker $a $d)
+  (type $F ("lean:pi" $D (x. ("lean:pi" $D (y. ("lean:sort" $u))))))
+  (bareData $D)
+  --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" ("lean:app" $h $a)))))
+; A wrong result of an indexed computation can be exposed before
+; ordinary conversion opens the full proof of accessibility.
+(infer CompareIndexed (($F "Expr") ($p "Expr") ($q "Expr") ($v "Expr"))
+  (indexedCall $p)
+  --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" $v))))
 ; A previously checked declaration may suggest a counterexample at a
 ; named type. It only supplies a candidate to the ordinary admission test.
 (infer NamedSample (($c "Name") ($d "Name") ($v "Value"))

@@ -15,3 +15,7 @@
 [True]
 [(Megalodon.judgment (Megalodon.context 0 (types) (hypotheses)) (Tm.imp (Tm.app (Tm.named "P") (Tm.app (Tm.typeApp (Tm.named "id") (Tp.base 0)) (Tm.named "c"))) (Tm.app (Tm.named "P") (Tm.named "c"))))]
 [(Tm.imp (Tm.app (Tm.named "P") (Tm.named "c")) (Tm.app (Tm.named "P") (Tm.named "c")))]
+[True]
+[(unsupported "item outside the protected fragment")]
+[(unsupported "item outside the protected fragment")]
+[(not-published (MegalodonRefused "unknown proposition"))]

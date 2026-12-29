@@ -63,4 +63,19 @@ bool lean_blocked_case(LeanKernel *, LeanTerm, const LeanDecl *, LeanTerm,
                        const LeanDecl *, LeanTerm);
 bool lean_preferred(LeanKernel *, const LeanDecl *, LeanTerm, const LeanDecl *, LeanTerm);
 
+/* Canonical context strengthening (TypedDefEq.weakN): peel unused inner
+ * binders so open terms share typing, WHNF and conversion caches across
+ * all nested binder depths. */
+bool lean_can_strengthen(const LeanKernel *);
+uint32_t lean_unused_prefix_1(LeanKernel *, LeanTerm);
+uint32_t lean_unused_prefix_2(LeanKernel *, LeanTerm, LeanTerm);
+LeanTerm lean_ancestor_ctx(const LeanKernel *, LeanTerm g, uint32_t d);
+LeanTerm lean_unshift_hint(LeanKernel *, LeanTerm term, uint32_t d, bool *verified);
+LeanTerm lean_unshift(LeanKernel *, LeanTerm term, uint32_t d);
+LeanProof lean_weaken_typing_n(LeanKernel *, LeanTerm g, LeanTerm a, LeanProof p0, uint32_t d);
+LeanProof lean_weaken_conv_n(LeanKernel *, LeanTerm g, LeanTerm a, LeanTerm b, LeanProof eq0, uint32_t d);
+LeanProof lean_mk_spine_prop_irrel(LeanKernel *, LeanTerm g, LeanTerm lx, LeanTerm rx,
+                                   LeanTerm prefix_term, LeanProof prefix_proof,
+                                   const LeanComparedEdge *edges, unsigned count);
+
 #endif

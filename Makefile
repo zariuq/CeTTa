@@ -50820,6 +50820,11 @@ $(U64_INDEX_TEST_BIN): tests/support/test_u64_index.c src/u64_index.c src/u64_in
 	@mkdir -p runtime
 	$(CC) $(CFLAGS) -Isrc tests/support/test_u64_index.c src/u64_index.c src/gslt_u32_index_v1.c -o $@
 
+MAM_REGIONS_TEST_BIN = runtime/test_mam_regions-$(BUILD_OBJ_TAG)
+$(MAM_REGIONS_TEST_BIN): tests/test_mam_regions.c native/mam/cetta_mam_place_support.h native/mam/cetta_mam_sym_relation.h native/mam/cetta_mam_context_strengthen.h native/mam/cetta_mam_irrelevant_args.h native/mam/cetta_mam_read_memo.h native/mam/cetta_mam_place_head.h
+	@mkdir -p runtime
+	$(CC) $(CFLAGS) -I. -Inative/mam tests/test_mam_regions.c -o $@
+
 .PHONY: test-compact-dag
 test-compact-dag: $(BIN) $(TERM_UNIVERSE_STORE_ABI_TEST_BIN) $(U64_INDEX_TEST_BIN)
 	@$(U64_INDEX_TEST_BIN)
@@ -52537,11 +52542,14 @@ $(GSLT_U32_PROBE_GUARD_TEST_BIN): tests/support/test_gslt_u32_probe_guard.c src/
 test-gslt-u32-probe-guard: $(GSLT_U32_PROBE_GUARD_TEST_BIN)
 	@$(call cetta_exec,./$(GSLT_U32_PROBE_GUARD_TEST_BIN))
 
-.PHONY: test-u64-index
+.PHONY: test-u64-index test-mam-regions
 test-u64-index: $(U64_INDEX_TEST_BIN)
 	@$(call cetta_exec,./$(U64_INDEX_TEST_BIN))
 
-test-all: test-space-dense-directory test-gslt-u32-probe-guard test-u64-index
+test-mam-regions: $(MAM_REGIONS_TEST_BIN)
+	@$(call cetta_exec,./$(MAM_REGIONS_TEST_BIN))
+
+test-all: test-space-dense-directory test-gslt-u32-probe-guard test-u64-index test-mam-regions
 
 STATE_CELL_LIFETIME_TEST_OBJ = runtime/bootstrap/test_state_cell_lifetime.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 STATE_CELL_LIFETIME_TEST_BIN = runtime/test_state_cell_lifetime-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)

@@ -8,6 +8,7 @@ uses arenaMM0, mm0-rs and stock mm0-c. --mmb-tcalc adds Transform replay.
 import argparse
 from copy import deepcopy
 from collections import Counter
+import hashlib
 import json
 import math
 import os

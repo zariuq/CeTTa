@@ -65,6 +65,8 @@
     "g|2 24 25\nb|1||\"bool\"\nc|2|1|\"T\"\na|3|\"A\"\nb|4|3|\"copy\"\np|35||||2|||I,2,,\nn|35|\"TRUTH_IN_A_PART\"")))
 ; What HOL Light's kernel does not do, or what a record leaves out.
 (= (wrong-changes) (
+   ("TRUTH keeps its proof but claims the defining body of T" (Refused 13 (NotAdmitted (ProofOf 2)))
+    "p|2||||12||" "p|2||||9||")
    ("TRANS of equations whose middle terms differ" (Refused 33 (NotAdmitted (ProofOf 8)))
     "B,1,26 33 30|V,3 4" "B,1,26 33 30|V,3 2")
    ("TRANS in a theorem that is false: it does not say a hypothesis" (Refused 20 (NotAdmitted (ProofOf 4)))
@@ -328,7 +330,7 @@
           ($n (- (size-atom $results) (size-atom $wrong))))
      ($n $wrong)))
 !(test (let $table (right-changes) (tally (collapse (each-change "small.txt" $table)))) (11 ()))
-!(test (let $table (wrong-changes) (tally (collapse (each-change "small.txt" $table)))) (106 ()))
+!(test (let $table (wrong-changes) (tally (collapse (each-change "small.txt" $table)))) (107 ()))
 !(test (let $table (wrong-axioms) (tally (collapse (each-change "axioms.txt" $table)))) (14 ()))
 ; INFINITY_AX speaks of a type of which nothing else is known. About a type that is defined it can be false.
 !(test (let* (($text (fs:read-text "axioms.txt"))
@@ -402,7 +404,7 @@
 (= (all-new-lines) (new-lines "small.txt" (wrong-changes)))
 (= (all-new-lines) (new-lines "axioms.txt" (wrong-axioms)))
 !(test (let $lines (unique-atom (collapse (all-new-lines))) (tally (collapse (read-in-each-way (superpose $lines)))))
-       (154 ((Form "t|127|e,34") (Form "t|127|f,26") (Form "p|4||17 1;"))))
+       (155 ((Form "t|127|e,34") (Form "t|127|f,26") (Form "p|4||17 1;"))))
 ; A space between the signs is nothing to the grammar, and the reader of signs wants a number there.
 !(test (read-in-each-way "v| 97|26|\"r\"") ("v| 97|26|\"r\"" (NoNumber " 97") ((Variable 97 26) (Variable 97 26))))
 ; A record is refused at the place where its line goes wrong, whatever its other lines say.

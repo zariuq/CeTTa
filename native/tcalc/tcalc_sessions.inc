@@ -478,7 +478,7 @@ static int session_search(TcJudgmentSession *session, JudgmentQuery query, const
             .formation = judgment_formation_checks(sites),
             .authority = host ? &authority : NULL, .providers = tc_set_providers, .nproviders = tc_set_nproviders,
             .version = host && host->revision ? judgment_read_version : NULL, .version_data = (void *)host};
-        TcInputViews views = judgment_views(sites);
+        TcInputViews views = judgment_views(sites, query.in_order);
         views.own_names = query.own_names;
         views.only_answers = query.only_answers && !judgment_checked_whole(program, terms, &query);
         tc_admission_status admitted = tc_prepare_admission_with_views(entry->frame, sites->rules, sites->count,
@@ -1607,8 +1607,11 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     /* This attempt may borrow less search work than the session grants.
      * Keep formation, the stored permissions and later questions unchanged. */
     TcInterpretation how = session->how;
+    bool in_order = false;
     if (limit) {
-        const Form *amount = form_head(r, limit, "budget") && limit->count == 2 ? item_of(r, limit, 1) : NULL;
+        in_order = wanted != TC_ASK_REFUSED && limit->count == 3 && is_word(r, item_of(r, limit, 2), "in-order");
+        const Form *amount = form_head(r, limit, "budget") && (limit->count == 2 || in_order)
+                               ? item_of(r, limit, 1) : NULL;
         if (!amount || amount->kind != F_INTEGER || amount->value < 0)
             return fail(r, limit->line, limit->column, "expected (budget N) with a nonnegative integer");
         uint64_t cap = (uint64_t)amount->value;
@@ -1652,7 +1655,8 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     program->check_formation |= checks;
     program->proofs |= claim->mode == program->nmodes;
     JudgmentQuery query = {.mode = claim->mode, .input = claim->input, .expected = claim->output,
-                           .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter, .only_answers = true};
+                           .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter,
+                           .only_answers = true, .in_order = in_order};
     query.own_names = judgment_own_names(program, tc_program_terms(session->store), &query);
     if (wanted == TC_ASK_REFUSED) query.refused = &refused;
     uint64_t remaining = how.budget;

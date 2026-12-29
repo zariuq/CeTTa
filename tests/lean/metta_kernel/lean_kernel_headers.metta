@@ -34,6 +34,27 @@
    (collapse (kernel:auxiliary-name (kernel:name ("_nested" "T")))))
 !(answers "an inner occurrence is ordinary"
    (collapse (kernel:auxiliary-name (kernel:name ("T" "_nested")))) false)
+; The reader guards the written type of a family or constructor.
+; These are references, independent of the name of the declaration.
+(= (block-type $e)
+   (let (Signature $_constant $_op) (kernel:block-signature (T) () (known $e)) true))
+(= (aux-ref) (Const ("_nested" "T") ()))
+!(refused "a reserved family in a domain"
+   (collapse (block-type (Pi (aux-ref) (type)))))
+!(refused "a reserved family under a binder"
+   (collapse (block-type (Pi (type) (App 0 (aux-ref))))))
+!(refused "a reserved projection owner"
+   (collapse (block-type (Proj ("_nested") 0 (target)))))
+!(refused "a discarded let still names its type"
+   (collapse (block-type (Let (aux-ref) (type) (type)))))
+!(refused "a discarded let still names its value"
+   (collapse (block-type (Let (type) (aux-ref) (type)))))
+!(holds "an inner component does not reserve a type"
+   (collapse (block-type (Const ("T" "_nested") ()))))
+!(holds "a similar component is distinct"
+   (collapse (block-type (Const ("_nestedX") ()))))
+!(holds "the same ordinary type in both branches"
+   (collapse (block-type (Pi (target) (target)))))
 
 (= (rule $parts $nf $body)
    (JsonObject ((JsonPair "ctor" (name $parts)) (JsonPair "nfields" $nf) (JsonPair "rhs" (term $body)))))

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 import conversion_paths
-from lean_test_support import Reader
+from lean_test_support import ROOT, Reader, command, result as transform_result
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'ReleaseFamilies.lean'
@@ -164,6 +164,61 @@ def transport(tool, args, release, revision, work):
                 observations[kind]['gslt'] = dict(status='timeout', passed=False)
             print(release, kind, observations[kind]['gslt'], flush=True)
         require(path.read_bytes() == raw, 'input changed', kind)
+    return observations
+
+
+def indexed_recursion(tool, args, work, revision):
+    """Keep the original accessibility proof and vary only the two final numerals."""
+    test = HERE / 'ReleaseIndexed.lean'
+    (work / test.name).write_bytes(test.read_bytes())
+    tool('lean', '-DwarningAsError=true', '-o', 'ReleaseIndexed.olean', test.name)
+    lines = tool('leanexport', 'ReleaseIndexed', '--', 'Indexed.result').splitlines(keepends=True)
+    rows = [json.loads(line) for line in lines]
+    require(rows[0]['meta']['lean']['githash'] == revision
+            and rows[-1]['thm']['name'] == name_index(rows, name_index(rows, 0, 'Indexed'), 'result'),
+            'wrong indexed export')
+    [idx] = [i for i, row in enumerate(rows) if row.get('natVal') == '80']
+    [out] = [i for i, row in enumerate(rows) if row.get('natVal') == '7']
+    require(idx < out and all('ie' in row or 'in' in row for row in rows[idx:-1]),
+            'the changed numeral would affect an earlier declaration')
+    observations = []
+    probes = [(80, 7), (80, 6), (80, 8), (96, 7)]
+    # The larger probes test the generated observation against integer
+    # division. They are separate from the stock kernel comparison.
+    if args.gslt:
+        probes.extend([(1_000_000, 20), (1_000_000, 19), (1_000_000, 21)])
+    for n, value in probes:
+        valid = value == n.bit_length()
+        data = list(lines)
+        for i, v in ((idx, n), (out, value)):
+            if rows[i]['natVal'] != str(v):
+                record = dict(rows[i], natVal=str(v))
+                data[i] = json.dumps(record, separators=(',', ':')).encode() + b'\n'
+        path = work / f'index-{n}-{value}.ndjson'
+        path.write_bytes(b''.join(data))
+        observed = dict(index=n, result=value, expected=valid)
+        if n < 100:
+            replay = tool('leanchecker', '--from-export', path, status=int(not valid))
+            require((b'accepts the solution' in replay) if valid else
+                    (b"while replaying declaration 'Indexed.result'" in replay and
+                     b'declaration type mismatch' in replay), n, value, replay[-250:])
+            observed['stock'] = valid
+            if args.native:
+                cmd = ['--lang', 'lean', '--profile', 'open', '--explain', path]
+                proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
+                reply = json.loads(proc.stdout)
+                require(proc.returncode == int(not valid) and reply['line'] == len(lines)
+                        and reply['verdict'] == ('accepted' if valid else 'rejected'), n, value, reply)
+                observed['native'] = reply['verdict']
+        if args.gslt:
+            cmd = command(args.reader.binary, args.reader.program, path, args.gslt_work, reader='json')
+            proc = subprocess.run(cmd, cwd=ROOT, timeout=args.timeout, capture_output=True)
+            reply = transform_result(proc.returncode, proc.stdout, proc.stderr)
+            require(reply.status == ('accepted' if valid else 'refused') and not reply.aside and
+                    (valid or (reply.line == len(lines) and reply.reason in ('TypeMismatch', 'Disproved'))),
+                    n, value, reply)
+            observed['gslt'] = reply.status
+        observations.append(observed)
     return observations
 
 
@@ -769,6 +824,8 @@ def exercise(directory, args, work):
         result['protected_field'] = protected_field(tool, args, work)
         result['hidden_field'] = hidden_field(tool, args, work)
         result['accessibility'] = transport(tool, args, release, revision, work)
+    if release == '4.36.0':
+        result['indexed_recursion'] = indexed_recursion(tool, args, work, revision)
     return result
 
 

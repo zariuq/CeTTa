@@ -9494,11 +9494,14 @@ static inline __attribute__((always_inline)) bool oem_bind(
 }
 
 /* An invocation-local source-pointer map. An occupied key with no image
- * marks an active traversal; published images are immutable. Callers own
+ * or zero span marks an active traversal. Callers own
  * the semantic context and release the map before any arena reset. */
 typedef struct {
     const Atom *source;
-    Atom *image;
+    union {
+        Atom *image;
+        uint32_t span;
+    };
 } OemAtomMapEntry;
 
 typedef struct {
@@ -16848,46 +16851,62 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
 
 /* ── Entry facts of trusted versions ─────────────────────────────────── */
 
-/* No variable is reachable: a bound cell is followed, any other variable,
- * a cell of this cursor still unbound included, fails. */
-static bool oem_value_ground(const CettaOpenEquationCursor *cursor,
-                             Atom *value, uint32_t depth) {
-    value = oem_deref(cursor, value);
-    if (value->kind == ATOM_VAR || depth > OEM_MAX_DEPTH)
-        return false;
-    if (value->kind != ATOM_EXPR || !atom_has_vars(value))
-        return true;
-    for (CettaExprIndex i = 0u; i < value->expr.len; i++) {
-        if (!oem_value_ground(cursor, value->expr.elems[i], depth + 1u))
-            return false;
+/* Shared expressions can have exponentially many paths through bound cells.
+ * Count the levels inspected, including the root. A second path may enter
+ * the same expression deeper, so it must have room for the entire span.
+ * Zero means the condition failed or the expression is still being visited.
+ * With a program, inspect every symbol as well as checking groundness. */
+static uint32_t oem_entry_span(const CettaOpenEquationCursor *cursor,
+                               const CettaOpenEquationProgram *program,
+                               Atom *value, uint32_t depth, OemAtomMap *seen) {
+    if (depth > OEM_MAX_DEPTH)
+        return 0u;
+    /* Aliases consume no expression depth. A chain longer than the cell
+     * table is cyclic. Unbound cells and variables from other scopes fail. */
+    uint32_t index;
+    for (uint32_t n = 0u; oem_is_cell(cursor, value, &index); n++) {
+        if (n >= cursor->cell_len || index >= cursor->cell_len ||
+            !cursor->cells[index])
+            return 0u;
+        value = cursor->cells[index];
     }
-    return true;
+    if (value->kind == ATOM_VAR)
+        return 0u;
+    if (value->kind != ATOM_EXPR) {
+        if (!program || value->kind == ATOM_GROUNDED)
+            return 1u;
+        return value->kind == ATOM_SYMBOL &&
+            petta_contract_memo_symbol(cursor->contract_memo, program->space,
+                                       value->sym_id);
+    }
+    if (!program && !atom_has_vars(value))
+        return 1u;
+    const OemAtomMapEntry *known = oem_atom_map_find(seen, value);
+    if (known)
+        return known->span <= OEM_MAX_DEPTH - depth + 1u ? known->span : 0u;
+    if (!oem_atom_map_begin(seen, value))
+        return 0u;
+    uint32_t span = 1u;
+    for (CettaExprIndex i = 0u; i < value->expr.len; i++) {
+        uint32_t child = oem_entry_span(cursor, program, value->expr.elems[i],
+                                        depth + 1u, seen);
+        if (!child)
+            return 0u;
+        if (child >= span)
+            span = child + 1u;
+    }
+    /* Children can grow the table. Publish only after all of them pass. */
+    oem_atom_map_find(seen, value)->span = span;
+    return span;
 }
 
-/* Every symbol reachable through bound cells is uninterpreted. */
-static bool oem_value_uninterpreted(CettaOpenEquationCursor *cursor,
-                                    Space *space, Atom *value,
-                                    uint32_t depth) {
-    value = oem_deref(cursor, value);
-    if (depth > OEM_MAX_DEPTH)
-        return false;
-    switch (value->kind) {
-    case ATOM_VAR:
-    case ATOM_GROUNDED:
-        return true;
-    case ATOM_SYMBOL:
-        return petta_contract_memo_symbol(cursor->contract_memo, space,
-                                          value->sym_id);
-    case ATOM_EXPR:
-        for (CettaExprIndex i = 0u; i < value->expr.len; i++) {
-            if (!oem_value_uninterpreted(cursor, space, value->expr.elems[i],
-                                         depth + 1u))
-                return false;
-        }
-        return true;
-    default:
-        return false;
-    }
+static bool oem_value_ground(const CettaOpenEquationCursor *cursor,
+                             Atom *value, const CettaOpenEquationProgram *program) {
+    OemAtomMap seen;
+    oem_atom_map_init(&seen);
+    bool closed = oem_entry_span(cursor, program, value, 0u, &seen) != 0u;
+    oem_atom_map_free(&seen);
+    return closed;
 }
 
 /* Whether the guard service types the ground `value` at the closed
@@ -16936,20 +16955,19 @@ static bool oem_entry_facts_hold(CettaOpenEquationCursor *cursor,
         case PETTA_CONTRACT_ENTRY_ANY:
             break;
         case PETTA_CONTRACT_ENTRY_GROUND:
-            admitted = oem_value_ground(cursor, args[i], 0u);
+            admitted = oem_value_ground(cursor, args[i], NULL);
             break;
         case PETTA_CONTRACT_ENTRY_UNINTERPRETED:
             /* Ground: an open argument may share a variable with another,
              * which the activation can bind to an interpreted term. */
-            admitted = oem_value_ground(cursor, args[i], 0u) &&
-                oem_value_uninterpreted(cursor, program->space, args[i], 0u);
+            admitted = oem_value_ground(cursor, args[i], program);
             break;
         case PETTA_CONTRACT_ENTRY_CONSTANT:
             admitted = atom_is_symbol_id(oem_deref(cursor, args[i]),
                                          entry->version.constants[i]);
             break;
         case PETTA_CONTRACT_ENTRY_INSTANCE:
-            admitted = oem_value_ground(cursor, args[i], 0u) &&
+            admitted = oem_value_ground(cursor, args[i], NULL) &&
                 oem_typed_once_at(cursor, program, args[i],
                                   entry->version.instances[i]);
             break;
@@ -20655,7 +20673,7 @@ static __attribute__((noinline)) OemRun oem_pure_relation_value(
     /* The prepared machine takes closed operands only: an open one is
      * declined before it is resolved, which would copy it to no purpose. */
     for (uint32_t index = 0u; closed && index < arity; index++)
-        closed = args[index] && oem_value_ground(cursor, args[index], 0u);
+        closed = args[index] && oem_value_ground(cursor, args[index], NULL);
     for (uint32_t index = 0u; closed && index < arity; index++) {
         arguments[index] = oem_resolve_operand(cursor, args[index]);
         closed = arguments[index] && !atom_has_vars(arguments[index]) &&

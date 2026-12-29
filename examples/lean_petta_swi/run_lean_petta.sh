@@ -16,7 +16,19 @@
 # Usage:
 #   examples/lean_petta_swi/run_lean_petta.sh [--runtime cetta|swi|both] \
 #       [--budget 155000] [--policy open|standard|sealed] [--petta-dir PATH] \
-#       [--witnesses FILE] EXPORT.ndjson
+#       [--conversion derivable|release] [--opaque-by-declaration] [--witnesses FILE] EXPORT.ndjson
+#
+# With --opaque-by-declaration an admitted opaque binary Nat operation
+# on literal inputs stays neutral even if a host computes by name.
+# A numeral or a nullary constructor of a nonrecursive enumeration
+# without eta cannot be that application. One typed alias may expose
+# the opaque name. The selected axiom policy still applies.
+# Without this option a matching host result leaves that claim open.
+# Conversion defaults to derivable. The release policy declines
+# primitive powers and left shifts beyond the standard 64-bit limits
+# and selected reflexivity paths involving hidden proof arguments
+# or partial constructors. It covers these observations only.
+# A policy decline leaves the declaration undecided.
 # The default is open. Standard permits the three checked library axioms,
 # and sealed excludes every axiom. The same choice governs fresh replay.
 set -u
@@ -28,6 +40,9 @@ RUNTIME=both
 BUDGET=155000
 POLICY=open
 POLICY_SET=no
+CONVERSION=derivable
+CONVERSION_SET=no
+OPAQUE_BY_DECLARATION=no
 PETTA_DIR="${PETTA_DIR:-$REPO_ROOT/../PeTTa}"
 CETTA_BIN="${CETTA_BIN:-$REPO_ROOT/cetta}"
 WITNESSES=""
@@ -54,6 +69,25 @@ while [ $# -gt 0 ]; do
                 open|standard|sealed) POLICY="$2"; POLICY_SET=yes; shift 2 ;;
                 *) echo "unknown policy (expected open, standard, or sealed)" >&2; exit 2 ;;
             esac
+            ;;
+        --conversion)
+            need_arg "$1" "$#"
+            if [ "$CONVERSION_SET" = yes ]; then
+                echo "duplicate --conversion" >&2
+                exit 2
+            fi
+            case "$2" in
+                derivable|release) CONVERSION="$2"; CONVERSION_SET=yes; shift 2 ;;
+                *) echo "unknown conversion (expected derivable or release)" >&2; exit 2 ;;
+            esac
+            ;;
+        --opaque-by-declaration)
+            if [ "$OPAQUE_BY_DECLARATION" = yes ]; then
+                echo "duplicate --opaque-by-declaration" >&2
+                exit 2
+            fi
+            OPAQUE_BY_DECLARATION=yes
+            shift
             ;;
         --petta-dir) need_arg "$1" $#; PETTA_DIR="$2"; shift 2 ;;
         --cetta)     need_arg "$1" $#; CETTA_BIN="$2"; shift 2 ;;
@@ -90,8 +124,16 @@ if [ $# -gt 0 ]; then
 fi
 
 if [ -z "$EXPORT" ]; then
-    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--policy NAME] [--witnesses FILE] EXPORT.ndjson" >&2
+    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--policy NAME] [--conversion NAME] [--opaque-by-declaration] [--witnesses FILE] EXPORT.ndjson" >&2
     exit 2
+fi
+
+POLICY_FORM="\"$POLICY\""
+if [ "$OPAQUE_BY_DECLARATION" = yes ]; then
+    POLICY_FORM="(OpaqueByDeclaration $POLICY_FORM)"
+fi
+if [ "$CONVERSION" = release ]; then
+    POLICY_FORM="(ByRelease $POLICY_FORM)"
 fi
 
 case "$BUDGET" in
@@ -163,8 +205,13 @@ is_refused_verdict() {
 }
 
 is_policy_decline() {
-    [ "$1" -eq 2 ] && [ "$POLICY" != open ] &&
-        printf '%s\n' "$2" | grep -Eq '^\(Declined [0-9]+ \(AxiomPolicy \(.+\)\)\)$'
+    [ "$1" -eq 2 ] || return 1
+    if [ "$POLICY" != open ] &&
+        printf '%s\n' "$2" | grep -Eq '^\(Declined [0-9]+ \(AxiomPolicy \(.+\)\)\)$'; then
+        return 0
+    fi
+    [ "$CONVERSION" = release ] &&
+        printf '%s\n' "$2" | grep -Eq '^\(Declined [0-9]+ \(Conversion (PowerCount|PowerSize|ShiftSize|ProofMajor|PartialConstructor)\)\)$'
 }
 
 last_nonempty_line() {
@@ -212,7 +259,7 @@ run_reader() (
 
 run_search() {
     run_reader "$1" "!(import! &self \"lib/lean_search.metta\")
-!(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $2)"
+!(search:main-with $POLICY_FORM \"$EXPORT_ESC\" $BUDGET $2)"
 }
 
 # An external file can include a final diagnosis or a verdict. The general
@@ -220,14 +267,14 @@ run_search() {
 run_saved() {
     wfile_esc=$(metta_escape "$WITNESS_ABS") || return 2
     run_reader "$1" "!(import! &self \"lib/lean_check.metta\")
-!(check:main-with \"$POLICY\" \"$EXPORT_ESC\" \"$wfile_esc\")"
+!(check:main-with $POLICY_FORM \"$EXPORT_ESC\" \"$wfile_esc\")"
 }
 
 # A completed search has exactly one final verdict. The files below contain
 # just the preceding messages, consumed in order by the receiving checker.
 run_transcript() {
     run_reader "$1" "!(import! &self \"lib/lean_replay.metta\")
-!(stream-check:main-with \"$POLICY\" \"$EXPORT_ESC\")" < "$2"
+!(stream-check:main-with $POLICY_FORM \"$EXPORT_ESC\")" < "$2"
 }
 
 run_single() {

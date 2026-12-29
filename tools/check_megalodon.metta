@@ -12,10 +12,14 @@
 ; The options are
 ;   --budget N     a question may take as much work as N says
 ;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
+;   --parameters MODE  monomorphic (default), or polymorphic for Mathdata type schemes
 ;   --reader NAME  what reads the files: transform, a program of the calculus that is made from their
 ;                  grammar, or parser, a parser that is made from it. Without this option it is transform
 !(import! &self "../lib/mg_session.metta")
 (= (checker:option "--reader" $name) (checker:use-reader $name))
+(= (checker:option "--parameters" $mode)
+   (if (and (== (get-state &mg-session:parameter-mode) none) (is-member $mode ("monomorphic" "polymorphic")))
+       (let $_chosen (change-state! &mg-session:parameter-mode $mode) true) false))
 !(checker:use-reader "transform")
 !(checker:options)
-!(checker:run "arguments: [--budget N] [--retry-budget N] [--reader NAME] PROGRAM FILE..." mg-session:check)
+!(checker:run "arguments: [--budget N] [--retry-budget N] [--parameters MODE] [--reader NAME] PROGRAM FILE..." mg-session:check)

@@ -3,6 +3,7 @@
     check_lean_kernel.py CETTA                     all tests: lean_kernel_*.metta, lean_check_*.metta, lean_search_*.metta
     check_lean_kernel.py CETTA --editions          require derivability decisions and also show procedural agreement
     check_lean_kernel.py CETTA --editions stock    additionally require the recorded procedural verdicts
+    check_lean_kernel.py CETTA --editions release  check release policy declines and historical conversion paths
     check_lean_kernel.py CETTA --broken            check each mutation by a counterexample, a source check or an explicit equivalence control
     check_lean_kernel.py CETTA --model PETTARUN    recorded messages to the kernel, and whole runs of the driver, on the model of
                                                    MeTTa and on CeTTa
@@ -149,6 +150,17 @@ class Faults:
 
 # Faults of the driver that are no condition left out: what it must not say to the kernel, and what it must not say itself.
 OTHER_FAULTS = [
+    ('lean_kernel', 'kernel:inversion', 'a numeral has a type without its definition',
+     '(let $_checked (kernel:numeral-form $n) (kernel:meaning () Nat))', '(kernel:meaning () Nat)'),
+    ('lean_kernel', 'kernel:remember-opaque', 'an ordinary opaque becomes rigid by default',
+     '(Pair (OpaqueByDeclaration $_policy) (Value "opaque"', '(Pair $_policy (Value "opaque"'),
+    ('lean_kernel', 'kernel:remember-opaque', 'a transparent definition is sealed',
+     '(Value "opaque" (Constant $c () $type) $_value $_claims)',
+     '(Value $_kind (Constant $c () $type) $_value $_claims)'),
+    ('lean_kernel', 'kernel:axiom-policy', 'the arithmetic mode can authorize extra assumptions',
+     '((OpaqueByDeclaration $p) $p)', '((OpaqueByDeclaration $p) "open")'),
+    ('lean_kernel', 'kernel:unreserved-form', 'a reserved projection owner is allowed',
+     '((Proj $c $_index) (== (kernel:auxiliary-name $c) false))', '((Proj $c $_index) true)'),
     ('lean_kernel', 'kernel:facts Value', 'a revised proof has a delta equation',
      '(if (== $kind "thm") (kernel:declares) (== $kind "opaque"))', '(== $kind "opaque")'),
     ('lean_kernel', 'kernel:permission', 'sealed admits library axioms',
@@ -205,7 +217,11 @@ OTHER_FAULTS = [
     ('lean_check', 'check:after', 'a record is taken from the source', '((Types $_lines) (kernel:hear', '((Record $_r) (let $_n (kernel:hear-with $policy $witness) $goal)) ((Types $_lines) (kernel:hear'),
     ('lean_check', 'check:after', 'the end is taken from the source', '((Types $_lines) (kernel:hear', '(End (let $_n (kernel:hear End) $goal)) ((Types $_lines) (kernel:hear'),
     ('lean_check', 'check:after', 'anything else is passed over', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness))', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness)) ($_else $goal)'),
-    ('lean_check', 'check:after', 'a step need not be answered', '(let (cons $_line ()) (collapse (kernel:hear-with $policy $witness)) $goal)', '(let $_line (collapse (kernel:hear-with $policy $witness)) $goal)'),
+    ('lean_check', 'check:after', 'a step need not be answered',
+     '(let $line (kernel:only (collapse (kernel:hear-with $policy $witness)))',
+     '(let $line (collapse (kernel:hear-with $policy $witness))'),
+    ('lean_kernel', 'kernel:only', 'take the first of several replies',
+     '(= (kernel:only (cons $x ())) $x)', '(= (kernel:only (cons $x $_more)) $x)'),
     ('lean_check', 'check:after', 'an unanswered licence is ignored',
      '(let (cons $_licence ()) (collapse (kernel:hear-with $policy $witness)) $goal)',
      '(let $_licence (collapse (kernel:hear-with $policy $witness)) $goal)'),
@@ -458,14 +474,14 @@ def unbound_uses(path, source):
 
 MINIMUM = {
     'lean_kernel_enumeration': 29, 'lean_kernel_data_observations': 23,
-    'lean_kernel_headers': 55, 'lean_kernel_bytes': 65, 'lean_kernel_permissions': 67,
+    'lean_kernel_headers': 63, 'lean_kernel_bytes': 65, 'lean_kernel_permissions': 67,
     'lean_kernel_numeric_inputs': 55, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
-    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 21,
+    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 36,
     'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 348, 'lean_kernel_neutral': 37, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 231, 'lean_kernel_rules': 93,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 429, 'lean_kernel_neutral': 75, 'lean_kernel_nested': 1,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 274, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 88,
     'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
     'lean_check_reading': 81, 'lean_search_data': 42,
@@ -764,6 +780,47 @@ def release_round_trips(cetta):
             print(f'{release}: exact assumptions, wrong body refused, new proof needs its own evidence', flush=True)
 
 
+def opaque_round_trips(cetta, timeout):
+    """Reuse the two searches in the opposite receiving mode. Preserve the open goal on extra axioms."""
+    sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+    from check_kernel import diagnosis_cases
+
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / 'opaque.ndjson'
+        path = json.dumps(str(source))
+        modes = ('"open"', '(OpaqueByDeclaration "open")')
+        kinds = Counter()
+        for label, article, expected, _ in diagnosis_cases():
+            if expected != 'declined' or not label.endswith(' preserves decline'):
+                continue
+            source.write_bytes(article)
+            rows = list(map(json.loads, article.splitlines()))
+            opaque = any('opaque' in row for row in rows)
+            count = sum(bool(set(row) & {'inductive', 'def', 'axiom', 'opaque'}) for row in rows[:-1])
+            name = rows[-1]['thm']['name']
+            title, = [r['str']['str'] for r in rows if r.get('in') == name and r['str']['pre'] == 0]
+            unproved = f'(Unproved {count} "thm" ({json.dumps(title)}))'
+            refused = f'(Refused {count} {json.dumps(article.decode().splitlines()[-1])})'
+            kinds['opaque' if opaque else 'axiom'] += 1
+            claims, evidence = [], []
+            for i, policy in enumerate(modes):
+                search = f'!(import! &self "lib/lean_search.metta") !(search:main-with {policy} {path} 155000 true)'
+                lines, status = verdict(cetta, search, timeout)
+                code, claim = (1, refused) if i and opaque else (2, unproved)
+                if (status, lines[-1]) != (code, claim):
+                    raise ValueError(f'{label} under {policy}: {status}, {lines[-1]}')
+                claims.append(([lines[-1]], code))
+                end = -2 if len(lines) > 1 and lines[-2].startswith('(Stopped ') else -1
+                evidence.append('\n'.join(lines[:end]) + '\n')
+            for i, policy in enumerate(modes):
+                read = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with {policy} {path})'
+                if verdict(cetta, read, timeout, text=evidence[1-i]) != claims[i]:
+                    raise ValueError(f'{label}: the receiving policy must decide the replay')
+        if kinds != {'opaque': 5, 'axiom': 3}:
+            raise ValueError(f'incomplete opacity controls: {kinds}')
+        print('five opaque operations and three axioms distinguished in both receiving modes', flush=True)
+
+
 def observation_round_trips(cetta, timeout):
     """Use the same exports as the computed checker. Replay in a new reader."""
     files = HERE.parent / 'computed_kernel' / 'files'
@@ -782,6 +839,33 @@ def observation_round_trips(cetta, timeout):
             if verdict(cetta, replay, timeout) != ([lines[-1]], code):
                 raise ValueError('independent replay disagrees')
             return lines
+
+        # Reconstruct a closed argument from reversed indices. Separately,
+        # the file's Nat.shiftLeft multiplies by three at each step. The
+        # exact measurements must come from that definition.
+        sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+        from check_kernel import changed_shift, indexed_fields
+
+        for generate, form, name, total in ((indexed_fields, 'AtInputs', 'observe', 4),
+                                            (changed_shift, 'Exact', 'value2', 9)):
+            for label, article, good in generate():
+                data = article.decode().splitlines()
+                if good:
+                    round_trip(data, 0, re.escape(f'(Verified {total})'))
+                    continue
+                lines = round_trip(data, 1, r'\(Refused [1-9]\d* ".*"\)')
+                _, n, row = lines[-1][1:-1].split(' ', 2)
+                observation = r'\(AtInputs \(\d+\) \d+\)' if form == 'AtInputs' else r'\(Exact \d+\)'
+                apart = re.fullmatch(rf'\(Apart ({observation}) ({observation})\)', lines[-2])
+                if json.loads(row) not in data or not apart:
+                    raise ValueError(f'{label}: missing {form} observation of the original declaration')
+                # Neither a missing measurement nor the second one repeated
+                # at the first endpoint is evidence against this declaration.
+                for tail in ([], [f'(Apart {apart[2]} {apart[2]})']):
+                    witness.write_text('\n'.join(lines[:-2] + tail) + '\n')
+                    if verdict(cetta, replay, timeout) != ([f'(Unproved {n} "thm" ("{name}"))'], 2):
+                        raise ValueError(f'{label}: incomplete or repeated measurement misclassified')
+            print(f'{generate.__name__}: replayed positive, negative and altered evidence', flush=True)
 
         fibers = (files / 'fibers.ndjson').read_text().splitlines()
         round_trip(fibers, 0, r'\(Verified 15\)')
@@ -845,12 +929,14 @@ def header_only(path):
             record['meta']['format'].get('version') in ('3.1.0', '3.2.0'))
 
 
-def check_export(cetta, path, timeout, work):
+def check_export(cetta, path, timeout, work, *, release=False):
     """Return a verdict only after a second PeTTa process reproduces it without the finder."""
     source = json.dumps(str(path.resolve(strict=True)), ensure_ascii=False)
     with tempfile.TemporaryDirectory() as folder:
         proof = Path(folder) / 'witnesses'
-        search = f'!(import! &self "lib/lean_search.metta") !(search:main {source} {work} true)'
+        policy = '(ByRelease "open")' if release else '"open"'
+        method = f'search:main-with {policy}' if release else 'search:main'
+        search = f'!(import! &self "lib/lean_search.metta") !({method} {source} {work} true)'
         command = [cetta, '--lang', 'petta', '--no-results', '-e']
         with proof.open('wb') as stream:
             result = subprocess.run([*command, search], cwd=ROOT, timeout=timeout, stdout=stream,
@@ -875,13 +961,16 @@ def check_export(cetta, path, timeout, work):
             outcome = 'Refused'
         elif result.returncode == 2 and re.fullmatch(rb'\(Unproved [0-9]+ "[^"]+" .+\)', last):
             outcome = 'Unproved'
+        elif release and result.returncode == 2 and re.fullmatch(
+                rb'\(Declined [0-9]+ \(Conversion (?:PowerCount|PowerSize|ShiftSize|ProofMajor|PartialConstructor)\)\)', last):
+            outcome = 'Declined'
         else:
             return 'Error', f'incomplete search (exit {result.returncode}): {message[:200]}', None
 
         # Only the messages belong to the receiving checker. The final
         # diagnosis and any search phase belong to the producing process.
         stopped = outcome == 'Unproved' and re.fullmatch(rb'\(Stopped "([a-z-]+)"\)', previous)
-        replay = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with "open" {source})'
+        replay = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with {policy} {source})'
         with proof.open('r+b') as stream:
             stream.truncate(previous_at if stopped else last_at)
             checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdin=stream,
@@ -965,20 +1054,63 @@ def arena_cases(folder, work, extra):
 
 
 def family_round_trips(cetta, timeout):
-    """Use the native checker's local and inductive family controls on both PeTTa hosts."""
+    """Share the family, proof irrelevance, eta and beta controls across the Lean checkers."""
     sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
-    from check_kernel import local_and_inductive_families
+    from check_kernel import conversion_cases, local_and_inductive_families
 
     with tempfile.TemporaryDirectory() as folder:
         paths = []
-        for i, (label, data, good) in enumerate(local_and_inductive_families()):
+        cases = list(local_and_inductive_families())
+        cases.extend((label, document.encode(), good) for label, document, good in conversion_cases())
+        for i, (label, data, good) in enumerate(cases):
             path = Path(folder) / f'family-{i}.ndjson'
             path.write_bytes(data)
             print(f'{path.name} {label}')
             paths.append((path, good, 155000))
-        if len(paths) != 8 or sum(good for _, good, _ in paths) != 4:
+        if len(paths) != 14 or sum(good for _, good, _ in paths) != 7:
             raise ValueError('incomplete local family controls')
         return exports(cetta, paths, timeout)
+
+
+def conversion_policy(cetta, paths, procedural, timeout):
+    """Some logically valid witnesses use conversions outside the selected release procedure."""
+    counts = Counter()
+    ok = True
+    for path, derivable, work in paths:
+        expected = 'Verified' if procedural[path] else ('Declined' if derivable else 'Refused')
+        try:
+            outcome, message, _ = check_export(cetta, path, timeout, work, release=True)
+        except subprocess.TimeoutExpired:
+            outcome, message = 'Timeout', 'no complete transcript'
+        counts[outcome] += 1
+        matches = outcome == expected
+        if outcome == 'Declined':
+            matches &= bool(re.fullmatch(r'\(Declined [1-9]\d* \(Conversion (?:ProofMajor|PartialConstructor)\)\)', message))
+        print(path.name, 'expected', expected, 'got', message, flush=True)
+        ok &= matches
+    print('Release conversion observations', dict(counts))
+    return ok and all(counts[k] for k in ('Verified', 'Refused', 'Declined'))
+
+
+def historical_comparisons(cetta, folder, work, timeout):
+    """Keep alternative proofs on the same expression table, including explicit transports."""
+    from conversion_paths import cases, stock_accepts
+
+    for release in ('4.36.0', '4.37.0', '4.37.1'):
+        requests, expected = [], {}
+        for case in cases(release):
+            path = folder / f'{release}-{case.family}-{case.claim}-{case.proof}.ndjson'
+            if path in expected:
+                raise ValueError(f'duplicate comparison {path.name}')
+            path.write_bytes(case.data)
+            requests.append((path, case.claim != 'wrong', work))
+            expected[path] = stock_accepts(release, case)
+        if len(requests) != 194:
+            raise ValueError(f'incomplete conversion inventory for {release}')
+        print(f'Checking {release} conversion paths with independent replay')
+        if not conversion_policy(cetta, requests, expected, timeout):
+            return False
+    return True
 
 
 def editions(cetta, timeout, work, contract):
@@ -1003,6 +1135,9 @@ def editions(cetta, timeout, work, contract):
             paths.append((path, good, work))
         if {expected for _, expected, _ in paths} != {False, True}:
             raise ValueError('expected positive and negative edition controls')
+        if contract == 'release':
+            return (conversion_policy(cetta, paths, procedural, timeout) and
+                    historical_comparisons(cetta, Path(folder), work, timeout))
         print('Checking derivability with independent replay')
         return exports(cetta, paths, timeout, procedural=procedural,
                        require_procedural=contract == 'stock')
@@ -1012,8 +1147,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cetta', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock'), const='derivable',
-                      help='check derivability and report procedural agreement, requiring both for stock')
+    mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock', 'release'), const='derivable',
+                      help='check derivability, require full stock agreement, or check release policy declines')
     mode.add_argument('--arena', type=Path, help='directory containing good/, bad/ and optional either/ export suites')
     mode.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
     mode.add_argument('--model', type=Path, metavar='PETTARUN')
@@ -1057,6 +1192,7 @@ def main():
     if not family_round_trips(cetta, args.timeout):
         return 1
     release_round_trips(cetta)
+    opaque_round_trips(cetta, args.timeout)
     observation_round_trips(cetta, args.timeout)
     for name in ('lean_kernel', 'lean_check'):
         repeated = recursion_issues((ROOT / 'lib' / f'{name}.metta').read_text())

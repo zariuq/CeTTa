@@ -8,7 +8,7 @@ Checking Dedukti files by the definition of Dedukti's logic
         [--guards MODE] [--roots MODE] PROGRAM FILE...
 
 The default budget is 1,000,000,000 units per question. If the first
-search leaves the question open, the second search may use up to 100,000
+search leaves the question open, the second search may use up to 32,000,000
 units from the remaining budget. Set --retry-budget N to change this
 limit or use zero to disable the retry. Exhaustion leaves a question open.
 
@@ -67,6 +67,14 @@ An entry is told to the program for the later ones when its question is
 answered, never before. A theorem (thm) is told without its proof. A rewrite
 rule is told as it fires: for all terms, if the arguments compute to what the
 pattern has there, the left side becomes the right side.
+
+An equality between applications of the same function can often be
+shown by congruence. After the ordinary type and bracket checks,
+the command asks meets on the two typed terms with a bound of 100,000
+units or the question budget, whichever is smaller. A proof establishes
+equality. Every other outcome leaves the usual same question to decide
+the assertion, including its negation. This matters when the common
+function ignores its argument.
 
 Sums
 ----
@@ -213,8 +221,13 @@ The eta program also permits function eta. A contraction requires a
 neutral function of product type, agreement of the domains and the
 fresh argument itself as the last argument. The function must be
 independent of that argument. The program can contract several nested
-abstractions. The two other programs retain the original intensional
-comparison. Selecting --arity functional alone never enables eta.
+abstractions. During a rewrite check the inferred equation X x = Y x
+can supply a solution for X at one argument. This permits an eta
+contraction after that substitution in x => X x. An equation between
+two bodies, lifted around the binder, cannot by itself turn one
+abstraction into a new eta redex. The two other programs retain the
+original intensional comparison. Selecting --arity functional alone
+never enables eta.
 
 Where Dedukti says something else
 ---------------------------------
@@ -247,30 +260,28 @@ One kind of file is refused here and not always by Dedukti: a rule c --> r for a
 c that is associative and commutative. Dedukti forbids it, too, but says so only
 when c is used.
 
-A comparison on commit b828866 took 232 files from tests and examples.
-With no object files and no additional search paths, dk accepted 134.
-With the default Transform reader and --retry-budget 25600000 the
-derived checker accepted those 134 and 20 others, refused 64 and
-reported 14 missing imports. Seven of the extra acceptances used
-imports that the checker can read directly from source.
+The comparison tool reads the tests and examples of a Dedukti checkout
+and takes a dk executable built from that same version. With dependencies,
+it compiles importable modules with dk check -e and gives dk the source
+folder and the appropriate library path. The derived checker reads imports
+from source, so it can also check an import whose object file is absent.
+The isolated comparison omits object files and additional search paths.
 
-For the comparison with dependencies, compile importable modules with
-dk check -e and add the module's own folder to the dk load path. Give
-both checkers tests/LIB for the ordinary tests, tests/meta for meta_files
-and tests/universo/theory for the universo tests. Now dk accepts 148.
-The derived checker accepts all 148 and 13 others, refuses 69 and leaves
-two files unread because the modules toto and prod are absent.
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --isolated
 
-Run both comparisons from the project root using the reference dk
-executable built from the same Dedukti checkout.
+These two commands use the base program. To apply the reference
+restrictions to every file, including examples, select one profile.
+The eta option is also applied when compiling dependencies.
 
-  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 25600000
-  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 25600000 --isolated
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --reference-profile default
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --reference-profile eta
 
 The script stages only the input texts in a temporary directory. It
 writes a JSON record per file and prints the counts separately. It
-returns 1 on differing decisions and 2 for incomplete comparisons,
-including missing imports. A missing import gives no refusal credit.
+returns 1 on differing decisions and 2 for incomplete comparisons.
+Missing imports, unavailable object files and unimplemented reference
+features give no refusal credit.
 
 The upstream test driver also registers calls with particular flags.
 The following comparison runs its literal check registrations in order,
@@ -279,31 +290,45 @@ including repeated files. It checks the reference error codes. It uses
 where dk requests --ll. It uses the pattern program unless dk requests
 --eta, in which case it uses the eta program. It selects --guards checked
 and --roots first. Each can be changed independently for comparison.
-The record carries both sets of
-options, the profile, the input digest and the selected program digest.
+The record carries both sets of options, the profile, the input digest
+and the selected program digest.
 Import folders are supplied to both. Use --pattern-program and
 --eta-program to give alternative builds of these profiles.
 
-  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 32000000 --reference-suite
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --reference-suite
 
 On b828866 there are 205 registrations over 203 files. Both checkers
 accepted 117 invocations and refused 87. These include all 27 uses of
 --type-lhs and all four uses of --eta. One file requires module toto.
 Both checkers reported that the module was missing. The driver records
 same_missing_import only if both diagnostics name the same module.
-It still returns 2 for the incomplete comparison. Both readers gave
-identical verdicts and question counts across all three comparisons.
+The registration for scoping_ext.dk explicitly expects error 900.
+Only that contract lets an exact match pass as a file control. The
+derived result stays NotRead. An unexpected missing module still makes
+the comparison incomplete.
 
-The comparison applies the flags of each registered invocation. Applying
-eta to other files can also change the result. For example, an explicit
-eta expansion in EtaInConstraints_MoreEta_183.dk lets the eta program
-use the equality obtained under the binder. The reference refuses this
-rule with either setting. Both default checkers refuse it.
+The comparison applies the flags of each registered invocation. In
+EtaInConstraints_MoreEta_183.dk both programs refuse the rule even
+when eta is enabled. Its result needs a solution at bare X. The
+solution under the binder requires an argument. Switching the
+expansion to the right side supplies that argument.
 
-The negative Church numeral example compares powers of two at different
-exponents. It remains undecided at the default retry limit and is refused
-with 25600000 on the base program and 32000000 on the pattern program.
-A larger search can use much more memory.
+The unregistered prod_meta.dk is an input to dk meta --quoting prod.
+The quotation step supplies prod. Checking it as a standalone proof
+file leaves that module missing. In the two uniform profiles the
+reference also lacks object files for three cases. Its default
+subject reduction check reports an unimplemented case for SR_unsat.dk.
+The registered call uses --type-lhs and both programs refuse the rule.
+For SR_OK_2.dk, SR_OK_3.dk and SR_OK_4.dk, the reference needs the
+registered --sr-check 2, 3 and 4 respectively to find the solution.
+The derived program already solves those constraints.
+
+The positive Church numeral example compares powers of two with
+exponents four times five and five times four. Congruence avoids
+constructing both million-step results. The negative example uses
+different exponents. At the default retry limit the file is refused at
+the type of z. With --retry-budget 100000 the same question remains
+undecided. A larger search can use much more memory.
 A divergent alternative may still leave a question undecided.
 
 What a verdict rests on

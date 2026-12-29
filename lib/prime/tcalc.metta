@@ -28,6 +28,8 @@
 (= (tcalc:space-cache-stats $space $head) (function (case (__cetta_lib_tcalc_space_cache_stats $space $head) (($result (return $result))))))
 (: tcalc:open (-> Atom %Undefined% %Undefined%))
 (= (tcalc:open $program $profile) (function (case (__cetta_lib_tcalc_open $program $profile) (($result (return $result))))))
+(: tcalc:input (-> %Undefined% Atom %Undefined%))
+(= (tcalc:input $session $operation) (function (case (__cetta_lib_tcalc_input $session $operation) (($result (return $result))))))
 (: tcalc:terms (-> %Undefined% Atom Atom Atom %Undefined%))
 (= (tcalc:terms $session $table $first $entries) (function (case (__cetta_lib_tcalc_terms $session $table $first $entries) (($result (return $result))))))
 (: tcalc:release (-> %Undefined% Atom Atom %Undefined%))

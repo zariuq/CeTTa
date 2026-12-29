@@ -20,6 +20,8 @@
 ;   (Verified N)                    the kernel accepted its declarations, N of them
 ;   (Verified N (Assuming NAMES))   the same, with these axioms, which are none of the library's
 ;   (Declined N (AxiomPolicy NAME)) the next axiom is well formed and excluded by the request
+;   (Declined N (Conversion WHY))   the requested release policy excludes an observation
+;                                   and leaves this declaration undecided
 ;   (Unproved N KIND NAME)          N declarations were accepted, and this one is not proved
 ;   (Refused N LINE)                N declarations were accepted, and LINE is malformed or
 ;                                   contradicts the admitted context. End marks an incomplete file.
@@ -27,7 +29,7 @@
 (= (check:verdict $lines $source) (check:with-policy "open" $lines $source))
 (= (check:with-policy $policy $lines $source)
    (let $_ (kernel:start)
-     (if (case $policy (("open" true) ("standard" true) ("sealed" true) ($_ false)))
+     (if (case (kernel:axiom-policy $policy) (("open" true) ("standard" true) ("sealed" true) ($_ false)))
          (case $lines
            (((cons $line $more)
              (case (collapse (check:header (check:decoded $line)))
@@ -59,13 +61,14 @@
    (case $lines
      ((() (check:end $n))
       ((cons $line $more)
-       (case (collapse (kernel:hear (Record (check:as-record (check:decoded $line)))))
+       (case (collapse (kernel:hear-with $policy (Record (check:as-record (check:decoded $line)))))
          (((cons Stored ()) (check:lines $policy $more $n $source))
           ((cons $goal ())
            (case (collapse (check:proof $policy $goal $source))
              (((cons (Proved $rest) ()) (check:lines $policy $more (+ $n 1) $rest))
               ((cons Refuted ()) (Refused $n $line))
               ((cons (Barred $c) ()) (Declined $n (AxiomPolicy (check:spelled $c))))
+              ((cons (Restricted $why) ()) (Declined $n (Conversion $why)))
               ($_ (case (collapse (kernel:conflict $goal))
                     (((cons true ()) (Refused $n $line))
                      ($_ (Unproved $n (check:kind $goal) (check:name $goal)))))))))
@@ -87,6 +90,7 @@
          (case $left
            ((Refuted Refuted)
             ((Barred $c) (Barred $c))
+            ((Restricted $why) (Restricted $why))
             ($_ (check:proof $policy $left $rest)))))))
 
 ; What is left to be proved of GOAL after WITNESS. Nothing else is said to the kernel.
@@ -95,7 +99,9 @@
 ; the arithmetic or the bindings of an earlier one.
 (= (check:after $policy $witness $goal)
    (case $witness
-     (((Step $_step) (let (cons $_line ()) (collapse (kernel:hear-with $policy $witness)) $goal))
+     (((Step $_step)
+       (let $line (kernel:only (collapse (kernel:hear-with $policy $witness)))
+         (case $line (((Restricted $why) (Restricted $why)) ($_ $goal)))))
       ((Laws $_name $_roles) (let (cons $_licence ()) (collapse (kernel:hear-with $policy $witness)) $goal))
       ((Types $_lines) (kernel:hear-with $policy $witness))
       ((Fields $_constructors $_containers) (kernel:hear-with $policy $witness))
