@@ -85,11 +85,26 @@ static void scope(void) {
     refuse("Module M { Theory T { Types { A; } Terms { A ::= \"Begin\" | \"Stop\"; } "
            "Judgments { path(A) ~>* (A); } Inferences { Fake: path(Begin,Stop); } } }",
            "cannot have an inference");
-    refuse("Module M { Theory T { Types { A; } Judgments { same(A,A,A); } "
+    const char formed[]="Module M { Theory T { Types { A; } Judgments { same(A,A,A); } "
            "Formation { A : same; } Terms { A ::= \"F\" | \"G\"; } Equations { "
-           "\"Collapse\" . |- \"F\" = \"G\"; } } }","typed conversion");
-    refuse("Module M { Theory T { Types { A; } Terms { A ::= \"F\" | \"G\"; } "
-           "Judgments { ok(A); } Equations { E: if ok(F) then F = G; } } }","conditional");
+           "\"Collapse\" . |- \"F\" = \"G\"; } } }";
+    source=(CettaGsltSource){"Formed.module",formed,sizeof(formed)-1};
+    g=cetta_gslt_open_sources(&source,1,NULL,(CettaGsltReading){0},stderr);
+    CHECK(g && strstr(cetta_gslt_program(g),
+        "(infer \"Collapse\" (($index0 \"A\")) (same (\"F\") (\"F\") $index0) "
+        "(same (\"G\") (\"G\") $index0) --- (same (\"F\") (\"G\") $index0))"));
+    CHECK(!strstr(cetta_gslt_program(g),"(equation \"Collapse\""));
+    cetta_gslt_close(g);
+    refuse("Module M { Theory T { Types { A; B; } Judgments { same(A,A,A); } "
+           "Formation { A : same; } Terms { A ::= \"F\"; B ::= \"G\"; } Equations { "
+           "\"Collapse\" . |- \"F\" = \"G\"; } } }","wrong sort");
+    const char guarded[]="Module M { Theory T { Types { A; } Terms { A ::= \"F\" | \"G\"; } "
+           "Judgments { ok(A); } Equations { E: if ok(F) then F = G; } } }";
+    source=(CettaGsltSource){"Conditional.module",guarded,sizeof(guarded)-1};
+    g=cetta_gslt_open_sources(&source,1,NULL,(CettaGsltReading){0},stderr);
+    CHECK(g && strstr(cetta_gslt_program(g),
+        "(equation \"E\" (at \"A\" (\"F\") = (\"G\") (when (relation \"ok\" (sorts \"A\") (\"F\")))))"));
+    cetta_gslt_close(g);
     refuse("Module M { Theory T { Types { A; } Terms { A ::= \"F\"; } "
            "Judgments { same(A,A); } Inferences { same ::= _ ≡ _; } "
            "Inferences { W: F ≡ F; } } }","unknown judgment");
@@ -135,11 +150,16 @@ static void notation(void) {
     refuse("Module M { Theory T { Terms { X ::= \"A\" | \"B\"; "
            "priorities left A; priorities right B, A; } } }","both sides");
     refuse("Module M { Theory T { Terms { X ::= \"A\"; priorities A > Z; } } }","in scope");
-    refuse("Module M { Theory T { Terms { token Word letter+; } } }","lexical automaton");
+    refuse("Module M { Theory T { Terms { token Word letter+; token Word digit; } } }","conflicting token");
     /* Compiling the conditional law cannot license an observer to
      * discard the outer constructor before examining its guard. */
-    refuse("Module M { Theory T { Terms { A . |- : X; Box . x:X |- : X; } "
-           "Equations { Unbox . x:X | x ~> x |- \"Box\"(x) = x; } } }","conditional conversion");
+    const char law[]="Module M { Theory T { Terms { A . |- : X; Box . x:X |- : X; } "
+           "Equations { Unbox . x:X | x ~> x |- \"Box\"(x) = x; } } }";
+    CettaGsltSource guarded={"Unbox.module",law,sizeof(law)-1};
+    CettaGslt *unbox=cetta_gslt_open_sources(&guarded,1,NULL,(CettaGsltReading){0},stderr);
+    CHECK(unbox && strstr(cetta_gslt_program(unbox),
+        "(equation \"Unbox\" (at \"X\" (\"Box\" $x) = $x (when (step \"X\" $x $x))))"));
+    cetta_gslt_close(unbox);
     refuse("Module M { Theory T { Types { X; } } Family F {} Family F {} }","duplicate family");
 
     const char text[]="Module M { Theory A { Types { X; } Terms { Stop . |- \"stop\" : X; Box . p:X |- : X; "
@@ -151,6 +171,25 @@ static void notation(void) {
     CHECK(g && !strcmp(cetta_gslt_name(g),"B"));
     CHECK(strstr(cetta_gslt_program(g),"(\"Box\" $stop) ~> $stop"));
     CHECK(strstr(cetta_gslt_program(g),"(\"Abs\" (stop. stop)) ~> (\"Stop\")"));
+    cetta_gslt_close(g);
+}
+
+static void indexed(void) {
+    const char *path="tests/gslt/IndexedFibre.module";
+    CettaGslt *g=cetta_gslt_open(path,"Products",(CettaGsltReading){0},stderr);
+    CHECK(g);
+    size_t i=index_of(g,"Pair","(\"Pair_\" A B)",4), count;
+    const char *type=NULL;
+    CHECK(cetta_gslt_telescope(g,i,&type,&count) && count==2);
+    CHECK(strstr(type,"(Pi \"Sort\" (A.") && strstr(type,"(result (\"Pair_\" A B))"));
+    CHECK(!cetta_gslt_telescope(g,index_of(g,"Sun","Shade",0),&type,&count));
+    CHECK(!cetta_gslt_telescope(g,cetta_gslt_constructors(g),NULL,NULL));
+    cetta_gslt_close(g);
+    g=cetta_gslt_open(path,"Blocks",(CettaGsltReading){0},stderr);
+    CHECK(g);
+    i=index_of(g,"Bind","Expr",1);
+    CHECK(cetta_gslt_variadic(g,i,0) && !cetta_gslt_variadic(g,i,1));
+    CHECK(!cetta_gslt_variadic(g,index_of(g,"Pairing","Expr",1),0));
     cetta_gslt_close(g);
 }
 
@@ -174,6 +213,7 @@ int main(void) {
     compact();
     scope();
     grouped();
+    indexed();
     collection_domains();
     notation();
     puts("Typed GSLT ports, lexical scope, simultaneous rule labels and refusal controls passed");

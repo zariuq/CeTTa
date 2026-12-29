@@ -18,6 +18,7 @@ typedef struct CettaGslt CettaGslt;
 typedef struct {
     const char *allocate;
     const char *reflect;
+    CettaGsltLibrary library;
 } CettaGsltReading;
 
 /* Empty theory selects the module's entry. A catalog of texts is closed
@@ -42,6 +43,13 @@ size_t cetta_gslt_constructors(const CettaGslt *language);
 bool cetta_gslt_constructor(const CettaGslt *language, size_t index, const char **name,
                             const char **result, size_t *arity);
 bool cetta_gslt_port(const CettaGslt *language, size_t index, size_t argument, CettaGsltPort *port);
+/* An indexed declaration has a telescope in Transform syntax. Its
+ * leading sort parameters are included in the argument count. */
+bool cetta_gslt_telescope(const CettaGslt *language, size_t index, const char **type,
+                          size_t *sort_parameters);
+/* A variadic port has a block of zero or more binders at domains[0].
+ * Any remaining domains describe the function returned by that block. */
+bool cetta_gslt_variadic(const CettaGslt *language, size_t index, size_t argument);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,5 @@
 #include "eval.h"
+#include "library.h"
 #include "parser.h"
 #include "petta_semantics.h"
 #include "prepared_pure_machine.h"
@@ -176,6 +177,146 @@ static CettaPreparedPureAnswersResult run(Fixture *fixture,
             interrupt, fixture, &answers, tail_calls);
     assert(answers == fixture->answers);
     return result;
+}
+
+static bool cold_bounds(Fixture *f, Atom *call, CettaPreparedPureBranching *fact) {
+    return cetta_prepared_pure_direct_occurrences(&f->space, call,
+        atom_bool, atom_expr, cetta_prepared_pure_constructs_expression_always,
+        NULL, NULL, NULL, NULL, NULL, true,
+        (CettaMatchDecisionSemanticIdentity){
+            .compiler_identity = cetta_match_decision_compiler_identity()}, fact);
+}
+
+static void check_direct_bounds(Fixture *f, Atom *call, CettaPreparedOccurrences n,
+                                bool one_target) {
+    CettaPreparedPureBranching warm, cold;
+    bool known = n != CETTA_PREPARED_OCCURRENCES_UNKNOWN;
+    assert(cold_bounds(f, call, &cold) == known);
+    assert(cetta_prepared_pure_program_occurrences(f->program, &f->space, call, &warm) == known);
+    assert(warm.occurrences == n && cold.occurrences == n);
+    bool single = known && n != CETTA_PREPARED_OCCURRENCES_MANY;
+    assert(cetta_prepared_pure_single_occurrence(&cold, &f->space, call) == single);
+    assert(cetta_prepared_pure_single_occurrence(&warm, &f->space, call) == single);
+    assert(warm.at_most_one_target == one_target && cold.at_most_one_target == one_target);
+    assert(!cetta_prepared_pure_branching_current(&cold, &f->space, parse(&f->source, "(reply b)")));
+}
+
+static void test_occurrence_bounds(void) {
+    const char *equations[][3] = {
+        {"(= (reply a) blue)", "(= (reply b) orange)"},
+        {"(= (reply $x) blue)", "(= (reply $y) blue)"},
+        {"(= (reply $x) blue)", "(= (reply $y) orange)"},
+        {"(= (reply $x) (choose $x))", "(= (choose $x) blue)", "(= (choose $x) orange)"},
+        {"(= (reply $x) (Tag $x))"},
+    };
+    for (unsigned index = 0u; index < 5u; ++index) {
+        Fixture f;
+        init(&f, equations[index], index == 3u ? 3u : index == 4u ? 1u : 2u, "(reply a)");
+        SymbolId reply = atom_symbol(&f.source, "reply")->sym_id;
+        Atom *call = parse(&f.source, "(reply a)");
+        CettaPreparedPureBranching fact;
+        assert(cetta_prepared_pure_program_branching(f.program, &f.space, reply, 1u, &fact));
+        bool single = index == 0u || index == 4u;
+        assert(fact.at_most_one_match == (single || index == 3u));
+        assert(fact.at_most_one_target == (single || index == 1u));
+        assert(fact.at_most_one_occurrence == single && fact.value_bodies == (index != 3u));
+        assert(cetta_prepared_pure_single_occurrence(&fact, &f.space, call) == single);
+        assert(!cetta_prepared_pure_single_occurrence(&fact, &f.space, parse(&f.source, "(reply a b)")));
+        assert(!cetta_prepared_pure_single_occurrence(&fact, &f.space, parse(&f.source, "(other a)")));
+        check_direct_bounds(&f, call, index == 3u ? CETTA_PREPARED_OCCURRENCES_UNKNOWN :
+            single ? CETTA_PREPARED_OCCURRENCES_ONE : CETTA_PREPARED_OCCURRENCES_MANY,
+            single || index == 1u);
+        if (index == 0u)
+            check_direct_bounds(&f, parse(&f.source, "(reply missing)"),
+                                CETTA_PREPARED_OCCURRENCES_NONE, true);
+        check_direct_bounds(&f, parse(&f.source, "(reply $open)"),
+                            CETTA_PREPARED_OCCURRENCES_UNKNOWN, false);
+        SymbolTable *prior = g_symbols;
+        SymbolTable replacement;
+        symbol_table_init(&replacement);
+        g_symbols = &replacement;
+        assert(!cetta_prepared_pure_branching_current(&fact, &f.space, call));
+        assert(!cetta_prepared_pure_program_branching(f.program, &f.space, reply, 1u, &fact));
+        g_symbols = prior;
+        symbol_table_free(&replacement);
+        assert(cetta_prepared_pure_program_branching(f.program, &f.space, reply, 1u, &fact));
+        uint64_t tail_calls = 0u;
+        assert(run(&f, &tail_calls) == CETTA_PREPARED_PURE_ANSWERS_COMPLETE);
+        assert(f.answers == (single ? 1u : 2u));
+        assert(space_admit_atom(&f.space, &f.source,
+            parse(&f.source, "(= (reply a) green)")));
+        assert(!cetta_prepared_pure_single_occurrence(&fact, &f.space, call));
+        assert(!cetta_prepared_pure_program_branching(f.program, &f.space, reply, 1u, &fact));
+        assert(!fact.at_most_one_occurrence && !fact.at_most_one_target);
+        destroy(&f);
+    }
+    /* Two patterns overlap only on a subfamily of concrete arguments. */
+    const char *overlap[] = {
+        "(= (reply (Pair $x $x)) $x)", "(= (reply (Pair $x red)) red)",
+    };
+    Fixture f;
+    init(&f, overlap, 2u, "(reply (Pair red red))");
+    check_direct_bounds(&f, parse(&f.source, "(reply (Pair red red))"),
+                        CETTA_PREPARED_OCCURRENCES_MANY, true);
+    check_direct_bounds(&f, parse(&f.source, "(reply (Pair blue red))"),
+                        CETTA_PREPARED_OCCURRENCES_ONE, true);
+    check_direct_bounds(&f, parse(&f.source, "(reply (Pair blue blue))"),
+                        CETTA_PREPARED_OCCURRENCES_ONE, true);
+    check_direct_bounds(&f, parse(&f.source, "(reply (Pair blue green))"),
+                        CETTA_PREPARED_OCCURRENCES_NONE, true);
+    destroy(&f);
+    puts("cold and prepared matches, answer occurrences, equal targets and theory revisions passed");
+}
+
+static void test_numeric_occurrences(void) {
+    CettaLibraryContext *prior = eval_current_library_context();
+    const CettaProfile *profiles[] = {
+        cetta_profile_he_formal(), cetta_profile_he_compat(), cetta_profile_petta_extended(),
+    };
+    for (unsigned lane = 0u; lane < 3u; ++lane) {
+        CettaLibraryContext *lib = calloc(1u, sizeof(*lib));
+        assert(lib);
+        cetta_library_context_init_for_language_profile(lib,
+            lane == 2u ? CETTA_LANGUAGE_PETTA : CETTA_LANGUAGE_HE, profiles[lane]);
+        eval_set_library_context(lib);
+        for (unsigned large = 0u; large < 2u; ++large) {
+            const char *eqs[] = {
+                large ? "(= (reply 9007199254740992) A)" : "(= (reply 1) A)",
+                large ? "(= (reply 9007199254740993) B)" : "(= (reply 1.0) B)",
+            };
+            const char *query = large ? (lane == 2u ? "(reply 9007199254740992)" :
+                "(reply 9007199254740992.0)") : "(reply 1)";
+            bool overlap = large ? lane == 1u : lane != 2u;
+            Fixture f;
+            init(&f, eqs, 2u, query);
+            Atom *call = parse(&f.source, query);
+            CettaPreparedPureBranching fact;
+            assert(cetta_prepared_pure_program_branching(
+                f.program, &f.space, atom_head_symbol_id(call), 1u, &fact));
+            assert(fact.at_most_one_match == !overlap && fact.at_most_one_occurrence == !overlap);
+            check_direct_bounds(&f, call, overlap ? CETTA_PREPARED_OCCURRENCES_MANY :
+                                CETTA_PREPARED_OCCURRENCES_ONE, !overlap);
+            eval_set_library_context(prior);
+            assert(!cetta_prepared_pure_branching_current(&fact, &f.space, call));
+            assert(!cetta_prepared_pure_program_occurrences(f.program, &f.space, call, &fact));
+            eval_set_library_context(lib);
+            uint64_t tail = 0u;
+            assert(run(&f, &tail) == CETTA_PREPARED_PURE_ANSWERS_COMPLETE);
+            assert(f.answers == (overlap ? 2u : 1u));
+            if (overlap) {
+                CettaPreparedPureProgram *scalar = cetta_prepared_pure_program_compile_closed(
+                    &f.space, call, CETTA_GSLT_PURE_CALL_EAGER, atom_bool, atom_expr,
+                    cetta_prepared_pure_constructs_expression_always, NULL, NULL, NULL, NULL, NULL,
+                    true, true, (CettaMatchDecisionSemanticIdentity){0}, NULL);
+                assert(!scalar);
+            }
+            destroy(&f);
+        }
+        eval_set_library_context(prior);
+        cetta_library_context_free(lib);
+        free(lib);
+    }
+    puts("numeric overlap, rounding witnesses and profile changes passed");
 }
 
 static void test_completed_occurrences(void) {
@@ -2477,6 +2618,8 @@ int main(void) {
     test_temporary_space_lifetime();
     test_temporary_space_cycles();
     test_completed_occurrences();
+    test_occurrence_bounds();
+    test_numeric_occurrences();
     test_intrinsic_boolean_representation();
     test_intrinsic_result_roles();
     test_boolean_representation_admission();

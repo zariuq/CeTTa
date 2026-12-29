@@ -2940,6 +2940,7 @@ typedef struct {
     const JudgmentEntry *set;   /* the store, if it is a set and commands change it */
     const bool *instances_at;   /* the steps of a derivation that have to hold at all values of their names, if some do */
     JudgmentAsking asking;
+    tc_call_evidence *checked;
 } JudgmentSites;
 
 static void judgment_asking_free(JudgmentAsking *asking) {
@@ -4946,8 +4947,19 @@ static bool judgment_record_premise(void *data, const tc_premise_instance_view *
 typedef struct {
     JudgmentObservationRecord observations;
     JudgmentComputation *computations;
+    tc_call_evidence *checked;
     size_t count;
 } JudgmentReading;
+
+static bool judgment_record_absence(void *data, size_t at, const tc_call_absence *absence) {
+    JudgmentSites *sites = data;
+    tc_call_evidence *step = sites->checked + at;
+    tc_call_absence *more = tc_memory(step->absences, step->nabsences + 1, sizeof(*more));
+    if (!more) return false;
+    step->absences = more;
+    more[step->nabsences++] = *absence;
+    return true;
+}
 
 static void judgment_reading_free(JudgmentReading *reading) {
     JudgmentObservationRecord *record = &reading->observations;
@@ -5401,7 +5413,7 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
                                        const tc_assumption *scope, size_t nscope, uint64_t *budget,
                                        JudgmentReading *reading) {
     tc_replay_observer observer = {0};
-    if (reading) {
+    if (reading && !reading->checked) {
         reading->count = count;
         reading->observations.instances = judgment_room(terms, count, sizeof(*reading->observations.instances));
         if (program->computations) reading->computations = judgment_room(terms, count, sizeof(*reading->computations));
@@ -5423,10 +5435,15 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     for (size_t i = 0; marked && status == TR_ADMITTED && i < count; ++i)
         if (marked[i]) status = judgment_structural_body(program, terms, formation, rules, nsites, &proof[i], 1, true, true);
     sites.instances_at = marked;
+    TcInputViews views = judgment_views(&sites);
+    if (reading && reading->checked) {
+        sites.checked = reading->checked;
+        views.checked_absence = judgment_record_absence;
+    }
     if (status == TR_ADMITTED)
         status = tc_replay_with_views(frame, rules, nsites, proof, table, contexts, names, count, scope, nscope,
                           tc_set_providers, tc_set_nproviders, judgment_replay_computation,
-                          &replay, &work, &observer, judgment_views(&sites), true);
+                          &replay, &work, &observer, views, true);
     free(marked);
     *budget = work;
     judgment_asking_free(&sites.asking);

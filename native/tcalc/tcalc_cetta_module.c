@@ -5487,7 +5487,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         if (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES) {
             bool ask = op == OP_PLANNED_OUTCOMES;
             TcalcRunOptions options = {
-                .planner = ask && cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
+                .planner = cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
                 .workers = ask ? (uint32_t)args[2]->ground.ival : 1,
                 .interrupted = eval_native_interrupted
             };

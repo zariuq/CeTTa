@@ -1,0 +1,178 @@
+Indexed languages and binder blocks
+===================================
+
+A family denotes one sort for each admissible tuple of indices. For
+example, Word Bit Zero has just the empty word. Word Bit (Succ Zero)
+has two words, one for each letter. The type of a stamp mentions the
+word itself. Asking for a stamp on another word changes the question.
+
+    source=tests/gslt/IndexedFibre.module
+    runtime/oslf --ask "$source" '(countOf 2 w (Word Bit (Succ Zero)) top)'
+    runtime/oslf --ask "$source" '(countOf 3 w (Word Bit (Succ Zero)) top)'
+    runtime/oslf --ask "$source" \
+      '(forall w (Word Bit (Succ Zero)) (exists s (Stamp Bit (Succ Zero) (var w)) top))'
+
+These answers are established, refuted and established. A malformed
+application such as (Word Bit On) is refused during formation. Numeric
+indices in this example are terms of the declared Nat family.
+
+An inductive declaration, an operation and a judgment share the same
+representation for ordered parameters. Each later domain can refer to
+an earlier argument. A section can additionally refer to its local
+binders. Opening the section substitutes whole terms at the bound
+positions, including the references inside result types.
+
+Quantification starts from the requested sort. The checker compares
+each constructor result to that sort and fixes any arguments determined
+by matching the indices. It then enumerates the remaining typed fields
+in order. Repeated indices must agree. For example, Same(x) inhabits
+Diagonal On On and cannot inhabit Diagonal On Off. A universal answer
+requires coverage of the entire fibre. A witness can settle an
+existential question even when a recursive or open domain prevents a
+coverage proof. Incomplete enumeration, unresolved conversion and
+exhausted work can all lead to suspension.
+
+Sort parameters
+---------------
+
+A parameterized declaration such as Pair[A,B] has two leading arguments
+for the sort codes. A module clause can supply them explicitly or let
+the enclosing applications, typed declarations, premises and endpoints
+determine them. Each occurrence gets its own fresh arguments. A single
+use must satisfy all its constraints. The retained Transform program
+includes the inferred arguments.
+
+OSLF term syntax includes these arguments. The ordinary notation of
+the source language remains available at sort positions. In Products,
+the constructor Pair and the sort family Pair have the same spelling.
+The generated signature gives the family a distinct code Pair_.
+The --ntt fields sort_universe and sort_codes expose the translation.
+Positions in a rule include any leading sort arguments. For example,
+the object inside Turn(X,Y,p) is field 2.
+
+    runtime/oslf --ask "$source#Products" '(countOf 4 p (Pair Shade Gate) top)'
+    runtime/oslf "$source#Exchange" \
+      '(dia (rule Flip) (is (Pair Gate Shade Shut Sun)))' \
+      '(Turn Shade Gate (Pair Shade Gate Sun Shut))'
+    runtime/oslf "$source#Exchange" \
+      '(dia (rule Admit) (is Open))' '(Both Shade (Pair Shade Shade Sun Moon))'
+
+The two factors have two members each. Flip exchanges the coordinates
+and their sorts. Admit needs evidence of agreement and cannot fire
+on Sun and Moon. A quantifier over the whole sort universe can be open
+because structural type constructors also produce sort codes.
+
+A sort argument occurring only on the result side of a transition
+needs an actual value. The elaborator inserts an inhabitance premise.
+For example, NewSort allows an arbitrary choice of the code used to
+pack a seed. A finite search can find Pack(E,Seed) and still lack
+coverage for the question asking about every possible successor.
+
+    runtime/oslf "$source#NewSort" '(dia (is (Pack E Seed)))' Seed 4 work=2500
+    runtime/oslf "$source#NewSort" '(atLeast 999 top)' Seed 4 work=2500
+
+The first query succeeds. The second suspends. The work allowance
+limits how many of the possible sorts the listing can construct.
+
+Formation and conversion
+------------------------
+
+In tests/tcalc/formation_equations.module, the formation of an Expr
+at index i means convertible(x,x,i). Each equation between expressions
+becomes an inference of convertible. The conditions of the equation
+and both diagonal judgments at the very same index must all hold.
+
+    base=tests/tcalc/formation_equations.module
+    runtime/oslf "$base" '(judges (convertible ? Right Here))' Left
+    runtime/oslf "$base" '(judges (convertible ? Other Here))' Left
+    runtime/oslf "$base" '(is Right)' Left
+
+The first query succeeds. Left and Other have different formation
+indices, so the second fails. The last query asks about equality in
+the underlying syntax. The conversion rule leaves that syntax intact.
+The --ntt output locates the source, typed premises and generated
+Transform inference under inferences.
+
+A collection literal can have several readings in a formation
+judgment. Each use in an inference can select any matching operation
+visible at its declaration. If both ends of an equation are literals
+they must select the same operation. The structural collection retains
+its own equation when it also supplies a well-sorted reading.
+
+Generated predicates
+--------------------
+
+The generated predicate module uses one predicate sort for a whole
+family. In the example, a predicate of PredWord can inspect words at
+any length. The typed test in the query still compares all indices.
+A field whose sort is itself an argument ranges over the total space
+of objects. The as: and valueAs: constructors select a family for a
+predicate or a judgment argument. The indexed_predicates entry gives
+the generated total-space name.
+
+    runtime/oslf "$source" \
+      '(built:Push built:Bit built:Zero (as:Bit built:On) (built:Empty built:Bit))' \
+      '(Push Bit Zero On (Empty Bit))'
+
+Generated sentences
+-------------------
+
+A domain constructor takes its parameters and indices before the
+binder. For a count, the threshold still comes first. The same value
+can occur in the index of a later domain and in its predicate.
+
+    runtime/oslf --ask "$source" \
+      '(countOf:Word 2 value:Bit (value:Succ value:Zero) (lam w (at:Word w top:Word)))'
+    runtime/oslf --ask "$source" \
+      '(forall:Bit (lam a (exists:Diagonal a a (lam p (equal:Diagonal p (value:Same a))))))'
+
+Both claims hold. The generated module checks the family of each
+argument. The observer also checks the actual parameters and indices
+in the original declaration, including those below a local binder.
+For example, (equal:Word (value:Empty value:Bit) (value:Empty value:Nat))
+is refused because the two words have different element types.
+
+The generated total space takes one explicit code at a domain position.
+A local sort argument can itself provide this code. In Products, the
+two letters of Gate have four possible subsets. An arrow on Gate admits
+the identity and two constant functions. Additional definable functions
+may exist, so finding these three functions does not prove an upper bound.
+
+    runtime/oslf --ask "$source#Products" \
+      '(countOf:AnySubject 4 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))'
+    runtime/oslf --ask "$source#Products" \
+      '(exists:Sort (lam A (exists:AnySubject A (lam x (rel:maps A A (lam y y) x)))))'
+
+The code: names denote structural type operators. They remain distinct
+from guest constructor names. A typed domain may use Arrow, HashBag,
+HashSet or Vec. Multi marks the variable-width domain of an Arrow.
+The use of valueAs: injects an ordinary family into the total space.
+For a named function or decimal already using valueAs: to construct
+its own values, inject: supplies that extra injection.
+
+Binder blocks
+-------------
+
+An arrow Key* -> Expr takes a block of any finite number of binders.
+The term (@bind k body) contains exactly k leading lambdas belonging
+to this block. A function-valued result can have further lambdas. The
+width is part of the argument. In particular (@bind 0 End) preserves
+the empty block. The ordinary body modality opens one layer, either
+the block wrapper or a lambda. Only lambdas introduce bound indices.
+Generated predicates use the width written in their own block.
+
+    runtime/oslf "$source#Blocks" '(dia (is End))' '(Bind (@bind 0 End))'
+    runtime/oslf "$source#Blocks" '(atLeast 2 top)' \
+      '(Bind (@bind 2 (lam x (lam y (Link x y)))))'
+    runtime/oslf "$source#Blocks" \
+      '(built:Bind (@bind 2 (lam a (lam b (built:Link (bound:Key a) (bound:Key b))))))' \
+      '(Bind (@bind 2 (lam x (lam y (Link x y)))))'
+
+The second query has two different next states. One rule produces a
+fixed telescope. The other exchanges the two variables in the body.
+Changing binder spelling leaves both answers intact. Changing a bound
+occurrence in the third question can refute it.
+
+All these questions use the same evidence and replay interface described
+in oslf-replay.txt. Run tests/oslf/indexed.py with runtime/oslf, or with
+./cetta --host, for the matching positive and negative controls.

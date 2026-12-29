@@ -6,6 +6,7 @@ import tempfile
 
 from spatial import bag, batch
 from structural import run, subst
+from proof import ask as checked, replay
 
 ROOT = Path("tests/tcalc/modules/gslt")
 BASE, EXT = ROOT / "Rho.module", ROOT / "RhoWithNew.module"
@@ -516,6 +517,166 @@ def ownership(cmd, folder):
     print("Lexical and supplied owners agree on reuse, shadowing, races, early free, illegal writes and leaks")
 
 
+def substitutions(command):
+    root = "tests/gslt/Positions.module#"
+    term = "(Three (lam a (lam b (lam c (Pair a (Pair b c))))))"
+    # Each leaf of the input names a different binder. Reading only
+    # the outer head would miss a transposition or a captured argument.
+    cases = {
+        "Near":   "(Pair p (Pair q W))",
+        "Middle": "(Pair p (Pair W q))",
+        "Far":    "(Pair W (Pair p q))",
+        "Swap":   "(Pair q (Pair W p))",
+        "Reuse":  "(Pair p (Pair q q))",
+    }
+    for label, body in cases.items():
+        target = f"(Two (lam p (lam q {body})))"
+        checked(command, root+"ThreeSlots", f"(dia (rule {label}) (is {target}))", term, "established")
+        other = "Near" if label != "Near" else "Middle"
+        checked(command, root+"ThreeSlots", f"(dia (rule {other}) (is {target}))", term, "refuted")
+    for stage in ("Renamed", "Nameless"):
+        target = "(Two (lam p (lam q (Pair p (Pair W q)))))"
+        checked(command, root+stage, f"(dia (is {target}))", term, "established")
+    checked(command, root+"RetainedSpelling", "(dia (is (One (lam t (Pair t W)))))",
+            "(Two (lam i (lam j (Pair i j))))", "established")
+    for stage in ("Outside", "UnderMore", "WrongSort", "MissingCapture", "ConstantBody"):
+        assert "refused" in run(command, "--ntt", root+stage, ok=False)
+    print("Substitution consumes the selected capture, including at a renamed or anonymous occurrence")
+
+
+def applications(command):
+    root = "examples/oslf/Consensus.module#"
+    instance = root + "Tests(Q.Family(Q.Membership()))"
+    assert run(command, "--transform", instance) == run(command, "--transform", root + "Three")
+    for required, answer in ((2, "established"), (3, "refuted")):
+        formula = f"(holds (Pair East North) (atLeast {required} top))"
+        checked(command, instance, formula, "", answer)
+    for selection in ("Tests(Q.Family())", "Tests(Missing)", "Tests(Q.Family(Q.Membership())) tail",
+                      "Tests(Q.Membership(),Q.Membership())", "Tests(Q.Family(Q.Membership())"):
+        assert "refused" in run(command, "--ntt", root + selection, ok=False)
+
+    p = "tests/oslf/Selectors.module#Use"
+    assert "refuted at Facts" in run(command, "--ntt", p + "(Facts)", ok=False)
+    goal = "(equal (Has Right Ben) Yes)"
+    conditional = checked(command, p+"(Stated)", goal, "", "established")
+    discharged = checked(command, p+"(Total)", goal, "", "established")
+    assert any(r["law"] == "RightLaw" for r in conditional["assuming"])
+    assert all(r["law"] != "RightLaw" for r in discharged["assuming"])
+    replay(command, p+"(Total)", goal, "", conditional, accepted=False)
+    print("Nested selections preserve the argument scope and carry their own equational premises")
+
+
+def library_resolution(command, folder):
+    module = folder / "Page.module"
+    module.write_text('import "Domain.module" as D Module Page { theory D.Values() }')
+    shape = 'Module Domain { Theory Values { Types { A; } Terms { A ::= "Start" | "Stop"; } %s } }'
+    dirs = [folder / name for name in ("left", "right")]
+    for path, body in zip(dirs, ['Rewrites { Go: Start ~> Stop; }', '']):
+        path.mkdir()
+        (path / "Domain.module").write_text(shape % body)
+    roots = [f"library={path}" for path in dirs]
+    query = "(dia top)"
+    assert "cannot resolve module" in run(command, "--ntt", module, ok=False)
+    p = checked(command, module, query, "Start", "established", flags=roots)
+    checked(command, module, query, "Start", "refuted", flags=roots[::-1])
+    replay(command, module, query, "Start", p, *roots[::-1], accepted=False)
+    local = folder / "Domain.module"
+    local.write_text(shape % "")
+    checked(command, module, query, "Start", "refuted", flags=roots)
+    local.write_text("invalid")
+    assert "refused" in run(command, "--ntt", module, *roots, ok=False)
+    # A disjoint sort with a constant equation does not invalidate
+    # the structural argument for exchanging private names.
+    module = "tests/tcalc/carrier_growth.module#PiEquations"
+    roots = ("library=tests/tcalc/modules/gslt", "library=tests/tcalc/modules/oslf")
+    checked(command, module, "(equal Before After)", "", "established", flags=roots)
+    left = "(PiNu (lam (PiNu (lam (PiOut (bvar 0) (bvar 1))))))"
+    right = "(PiNu (lam (PiNu (lam (PiOut (bvar 1) (bvar 0))))))"
+    row = checked(command, module, f"(is {right})", left, "established", flags=roots)
+    assert dict(theory="PiEquations", law="Notes") in row["assuming"]
+    print("Imports retain directory precedence and the independent equations of a joined theory")
+
+
+def collection_ends(command):
+    root = "tests/gslt/Endpoints.module#"
+    for term in ("(as SetOfItem (set A B))", "(Pack A B)"):
+        checked(command, root+"Take", "(atLeast 2 top)", term, "established")
+        checked(command, root+"Take", "(atLeast 3 top)", term, "refuted")
+    checked(command, root+"Take", "(dia:Offer:Item top:Item)", "(set A B)", "established")
+    checked(command, root+"Take", "(dia:Offer top:Item)", "(Pack A B)", "established")
+    for goal in ("(atLeast 2 top)", "(dia:Deposit top:Bin)", "(dia:Deposit:SetOfItem top:SetOfItem)"):
+        checked(command, root+"Put", goal, "A", "established")
+    checked(command, root+"Put", "(atLeast 3 top)", "A", "refuted")
+    checked(command, root+"EmptyTo", "(atLeast 2 top)", "A", "established")
+    checked(command, root+"EmptyTo", "(atLeast 3 top)", "A", "refuted")
+    for sort in ("SetOfItem", "SetOfBin"):
+        checked(command, root+"EmptyFrom", "(dia (is A))", f"(as {sort} (set))", "established")
+    checked(command, root+"EmptyFrom", "(dia top)", "(Pack)", "refuted")
+    tied = "tests/tcalc/collection_alternatives.module"
+    for value, count in (("(Group Seed)", 2), ("(More Seed)", 1), ("Both", 1), ("Cross", 0)):
+        checked(command, tied, f"(atLeast {count+1} top)", value, "refuted")
+        if count:
+            checked(command, tied, f"(atLeast {count} top)", value, "established")
+    # The named heads compete at the same result sort. In a step to
+    # another sort their common raw reading contributes one firing.
+    source = root+"Alternatives"
+    row = checked(command, source, "(atLeast 3 (rule Deposit) top)", "A", "refuted")
+    assert len(row["observations"][0]["edges"]) == 5
+    checked(command, source, "(dia:Deposit:BagOfItem top:BagOfItem)", "A", "established")
+    for container in ("Group", "More"):
+        row = checked(command, source, "(dia (rule Replace) top)", f"({container} A)", "established")
+        targets = row["observations"][0]["targets"]
+        assert f'("{container}" ("B"))' in targets and len(targets) == 2, targets
+    row = checked(command, source, "(dia (rule Replace:BagOfItem) top)",
+                  "(as BagOfItem (bag A))", "established")
+    assert len(row["observations"][0]["edges"]) == 2
+    print("Literal inputs and results preserve both named and structural carrier choices")
+
+
+def indexed_ends(command):
+    root = "tests/tcalc/modules/ordered/IndexedTransitions.module#"
+    starts = [
+        ("Read", "FromNatToTagValue", "(lam i (Tag i))", "(lam j (value:Tag j))"),
+        ("ReadPair", "FromNatToFromNatToIndexedPair", "(lam i (lam j (Both i j)))",
+         "(lam u (lam v (value:Both u v)))"),
+        ("ReadOuter", "FromNatToFromNatToOuterOnly", "(lam i (lam j (Keep i j)))",
+         "(lam u (lam v (value:Keep u v)))"),
+        ("ReadGroup", "FromNatToFromBlockNatToOuterOnly", "(lam i (@bind 2 (lam x (lam y (Keep i x)))))",
+         "(lam a (@bind 2 (lam b (lam c (value:Keep a b)))))"),
+        ("ReadConstant", "FromNatToOuterOnly", "(lam i (Keep Zero i))", "(lam j (value:Keep value:Zero j))")
+    ]
+    for stage in ("Direct", "Reversed"):
+        module = root+stage
+        for label, sort, term, value in starts:
+            subject = f"(as {sort} {term})"
+            checked(command, module, "(dia top)", subject, "established")
+            checked(command, module, f"(dia (rule {label}) (is Zero))", subject, "established")
+            checked(command, module, f"(dia:{label} top:Nat)", term, "established")
+            checked(command, module, f"(is:{sort} (valueAs:{sort} {value}))", term, "established")
+        grouped = starts[3][2]
+        checked(command, module, "(dia:ReadGroup top:Nat)", grouped.replace("i x)", "i y)"), "refuted")
+        for term in (grouped.replace("Keep i x", "Keep x i"), grouped.replace("2", "3")):
+            assert "refused" in run(command, module, "(dia:ReadGroup top:Nat)", term, ok=False)
+        assert "refused" in run(command, module, "(dia:ReadPair top:Nat)",
+                                "(lam i (lam j (Both j i)))", ok=False)
+    assert "escapes" in run(command, "--ntt", root+"DependsOnMember", ok=False)
+    print("Indexed function labels preserve binding positions across named, grouped and dependent arguments")
+
+
+def written_values(command, folder):
+    module = "tests/gslt/Endpoints.module#Text"
+    target = folder / "Words.module"
+    target.write_text(run(command, "--ntt-module", module))
+    assert json.loads(run(command, "--ntt", target))["theory"] == "Predicates"
+    checked(command, module, r'("dia:fancy ✅" ("is:Word" "value:line\nbreak"))', "clean", "established")
+    checked(command, module, r'(dia (is "line\\nbreak"))', "clean", "refuted")
+    checked(command, module, "(dia (is clean))", r'"line\nbreak"', "established")
+    checked(command, module, "(dia top)", r'"line\\nbreak"', "refuted")
+    checked(command, module, r'(dia (is "c\\d"))', r'"a\"b"', "established")
+    checked(command, module, '(dia (is "λ💛"))', r'"c\\d"', "established")
+    print("UTF-8, quotes, backslashes and embedded line breaks survive generation, search and replay")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oslf", type=Path)
@@ -528,7 +689,13 @@ def main():
     rows = allocation(command)
     old_forward(command)
     collection_arguments(command)
+    substitutions(command)
+    applications(command)
+    collection_ends(command)
+    indexed_ends(command)
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
+        library_resolution(command, Path(directory))
+        written_values(command, Path(directory))
         variants(command, Path(directory), rows)
         dependencies(command, Path(directory))
         guarded_replies(command, Path(directory))

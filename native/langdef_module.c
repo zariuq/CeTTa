@@ -4462,7 +4462,7 @@ static Atom *authored_parser_parse_bytes(
                 LANGDEF_DEFAULT_REPLAY_DEPTH, authored_parser_work_limit(len),view);
             if (tree) {
                 view->used=true;
-                if (view->compiled) { result=tree; goto done; }
+                if (view->declared) { result=tree; goto done; }
                 Atom *args[] = {atom_symbol(arena, resource->name),
                     atom_string(arena, resource->compiled.binding_sha256),
                     atom_string(arena, input_sha256), atom_expr(arena, &tree, 1u)};
@@ -8121,15 +8121,15 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
             return langdef_error(arena, head, "module reading needs a live parser and source text");
         CettaGsltProjection view={0};
         if (!atom_is_symbol(args[3],"syntax")) {
-            if (!args[3] || args[3]->kind!=ATOM_GROUNDED || args[3]->ground.gkind!=GV_STRING ||
-                memchr(args[3]->ground.sval,0,args[3]->ground.slen))
+            if (!args[3] || (args[3]->kind!=ATOM_EXPR && (args[3]->kind!=ATOM_GROUNDED ||
+                args[3]->ground.gkind!=GV_STRING || memchr(args[3]->ground.sval,0,args[3]->ground.slen))))
                 return langdef_error(arena,head,"expected syntax or a module entry");
-            view.entry=args[3]->ground.sval;
+            view.entry=args[3];
         }
         Atom *parsed = authored_parser_parse_bytes(resource, (const uint8_t *)args[2]->ground.sval,
             args[2]->ground.slen, false, 0u, arena, head, args[1], &view);
         if (!parsed || atom_is_error(parsed)) return parsed;
-        Atom *fields[] = {atom_symbol(arena,view.compiled?"declared":view.used?"cesta":"authored"),parsed};
+        Atom *fields[] = {atom_symbol(arena,view.declared?"declared":view.used?"cesta":"authored"),parsed};
         return cetta_langdef_return(arena, langdef_expr(arena, "gslt:module-read", fields, 2u));
     }
 

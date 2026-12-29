@@ -3244,7 +3244,7 @@ static bool drive_calls(run *root, bool test_absence) {
 
 /* Whether nothing answers the question of this premise. The search for it is done a second time as that of a question
  * is (`again` in TcInputViews): the step can come from there. */
-static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_derivation *d) {
+static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_derivation *d, size_t at) {
   request child;
   tc_assumption *assumed = NULL;
   size_t nassumed = 0;
@@ -3281,7 +3281,12 @@ static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_der
     if (!found && !spent && probe.bound) r->bound = probe.bound;
     r->cut |= !found && !spent && probe.cut;
     r->undecided |= !found && (doubt || spent);
-    return !found && !probe.cut && !doubt;
+    if (found || probe.cut || doubt) return false;
+    if (!views.checked_absence) return true;
+    tc_call_absence checked = {f->next, child.judgment, child.input, child.context->entries, child.context->count};
+    if (views.checked_absence(views.data, at, &checked)) return true;
+    r->undecided = true;
+    return false;
   }
 }
 

@@ -1,0 +1,5 @@
+(Receive
+  (Frame "Lamp" ("Button" "Color" "Empty")
+    (("A" "Button") ("B" "Button") ("C" "Button") ("Red" "Color") ("Blue" "Color"))
+    (("A1" "A" "Red") ("A2" "A" "Blue") ("A3" "A" "Red") ("B1" "B" "Blue")))
+  (Expect "(forall x Button (at (var x) (box (typed Color))))" "" 4 "established"))

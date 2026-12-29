@@ -6,8 +6,8 @@
 
 typedef struct {
     /* A null entry requests the authored syntax tree. */
-    const char *entry;
-    bool used, compiled;
+    Atom *entry;
+    bool used, declared;
 } CettaGsltProjection;
 
 /* Either a unique labelled tree, the declared program requested

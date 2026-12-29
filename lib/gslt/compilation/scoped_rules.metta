@@ -1226,13 +1226,14 @@
    (gslt:compile-selected-as Firings $path $theory $library () ()))
 
 (= (gslt:compile-selected-as $target $path $theory $library $observations $notation)
-; A compiled projection already denotes the ordinary inference program.
-; Firing targets require the declarations and their scoped continuations.
+; A declaration projection can supply this target's inference program.
+; Firing targets require the clauses and their scoped continuations.
    (let $view (if (and (== $target Inferences)
-                       (and (== (get-type $theory) String) (and (== $notation ()) (== $observations ()))))
+                       (and (or (== (get-type $theory) String) (== (get-metatype $theory) Expression))
+                            (and (== $notation ()) (== $observations ()))))
                   $theory syntax)
     (case (gslt:read-projection $path $theory $library $view)
-     (((Compiled $rules $frames $text) (Compiled $rules $frames $text))
+     (((Declared $rules $frames $text) (Compiled $rules $frames $text))
       ((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value $notation)
          (((Presentation $language $named)

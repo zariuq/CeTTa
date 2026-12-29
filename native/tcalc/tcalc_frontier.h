@@ -206,6 +206,10 @@ typedef struct {
     /* Whether the proof behind this inference uses this premise, counted among
      * its goals, below more assumptions or names than the inference has. */
     bool (*deeper)(void *data, size_t inference, size_t premise);
+    /* A negative premise is reconstructed from the rule during replay.
+     * The observation borrows the effective context. Use it only after
+     * replay admits every node of the derivation. */
+    bool (*checked_absence)(void *data, size_t node, const tc_call_absence *absence);
     /* NULL: the table keeps all terms as long as a run goes on. */
     TcTermRoom *room;
 } TcInputViews;

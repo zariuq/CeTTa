@@ -30,10 +30,10 @@ bool oslf_read_predicate_module(Oslf *o, Theory *predicates) {
 
 CettaGslt *oslf_read_language(const char *file, CettaGsltReading reading, FILE *err) {
     const char *sep=strrchr(file,'#');
-    if (!sep) return cetta_gslt_open(file,NULL,reading,err);
+    if (!sep) return cetta_gslt_open_checked((GsltInput){.path=file},reading,oslf_check_arguments,err);
     char *path=strndup(file,(size_t)(sep-file));
     if (!path) { fputs("oslf: cannot allocate module path\n",err); return NULL; }
-    CettaGslt *result=cetta_gslt_open(path,sep+1,reading,err);
+    CettaGslt *result=cetta_gslt_open_checked((GsltInput){.path=path,.theory=sep+1},reading,oslf_check_arguments,err);
     free(path);
     return result;
 }
@@ -93,6 +93,16 @@ static void allocation_image(Oslf *o, FILE *out) {
             root?"true":"false",among?"true":"false");
 }
 
+static void declaration_image(Oslf *o, CeTree *source, FILE *out) {
+    char *data=NULL;
+    size_t bytes=0;
+    FILE *row=open_memstream(&data,&bytes);
+    if (!row) return;
+    ce_tree_encode(&o->grammar,source,row);
+    if (!fclose(row)) { fputs(",\"declaration\":",out); oslf_json(out,data); }
+    free(data);
+}
+
 static void judgment_image(Oslf *o, Theory *t, FILE *out) {
     if (!t->njudgments) return;
     fputs(",\"judgments\":[",out);
@@ -102,6 +112,18 @@ static void judgment_image(Oslf *o, Theory *t, FILE *out) {
         fputs("{\"name\":",out); oslf_json(out,j->name);
         if (j->formation) { fputs(",\"formation\":",out); oslf_json(out,j->formation); }
         if (j->observation) { fputs(",\"observation\":",out); oslf_json(out,j->observation); }
+        if (j->telescope) { fputs(",\"telescope\":",out); oslf_json(out,j->telescope->text); }
+        if (j->telescope && j->telescope->hidden)
+            fprintf(out,",\"sort_parameters\":%zu",j->telescope->hidden);
+        bool carried=false;
+        if (t->handed && !j->telescope) for (size_t k=0;k<j->arity;++k) if (j->ports[k].name) {
+            fputs(carried?",":",\"handed\":[",out);
+            fprintf(out,"{\"position\":%zu,\"name\":",k);
+            oslf_json(out,j->ports[k].name);
+            fputc('}',out);
+            carried=true;
+        }
+        if (carried) fputc(']',out);
         fprintf(out,",\"inputs\":%zu,\"local_hypotheses\":%s,\"ports\":[",j->inputs,j->assumed?"true":"false");
         for (size_t k=0;k<j->arity;++k) {
             if (k) fputc(',',out);
@@ -115,6 +137,13 @@ static void judgment_image(Oslf *o, Theory *t, FILE *out) {
         if (i) fputc(',',out);
         fputs("{\"name\":",out); oslf_json(out,r->name);
         fputs(",\"conclusion\":",out); oslf_json(out,r->conclusion->name);
+        if (r->origin) {
+            if (r->from_equation && r->conclusion->formation) {
+                fputs(",\"formation\":",out); oslf_json(out,r->conclusion->formation);
+            }
+            declaration_image(o,r->origin,out);
+            fputs(",\"transform\":",out); oslf_json(out,r->text);
+        }
         fprintf(out,",\"premises\":%zu}",r->premises);
     }
     fputs("]",out);
@@ -122,22 +151,26 @@ static void judgment_image(Oslf *o, Theory *t, FILE *out) {
 
 /* A position and the original redex uniquely specify both the one-hole
  * context and its pattern. Paths never identify two equal occurrences. */
-static void holes(Oslf *o, CeTree *p, const char *sort, const char *path, bool *first, FILE *out) {
+static void holes(Oslf *o, const Rule *rule, CeTree *p, const char *sort, const char *path, bool *first, FILE *out) {
     GsltReader reader=reader_for(o);
     GsltOperands ops;
-    if (!cetta_gslt_operands(&reader,&o->guest,p,sort,&ops)) return;
+    if (!cetta_gslt_operands(&reader,&o->guest,rule->block,p,sort,&ops) || !ops.arguments) return;
     Constructor *c=ops.head;
-    CeTree *args=ops.arguments;
-    if (!ops.collection && c->kind) {
-        holes(o,child(child(args,0),0),c->sort,path,first,out);
-        return;
+    size_t hidden=c->telescope?c->telescope->hidden:0;
+    const char *const *prefix=gslt_sort_arguments(rule,p);
+    const char **actual=NULL;
+    if (prefix) {
+        actual=ce_alloc(&o->arena,c->arity*sizeof(*actual));
+        memcpy(actual,prefix,hidden*sizeof(*actual));
     }
+    CeTree *args=ops.arguments;
     for (size_t i=0;i<args->len;++i) {
-        const char *sub=ce_format(&o->arena,"%s%s%zu",path,*path?",":"",i);
+        const char *sub=ce_format(&o->arena,"%s%s%zu",path,*path?",":"",i+hidden);
         if (!*first) fputc(',',out);
         *first=false;
         fprintf(out,"{\"path\":[%s],\"sort\":",sub);
-        Slot slot=c->args[ops.collection?0:i];
+        Slot slot=c->args[ops.collection?0:i+hidden];
+        if (actual) slot=gslt_instance_slot(&o->arena,&o->guest,slot,actual,NULL);
         const char *parameter=c->wrapped?c->wrapped->sort:slot.sort;
         oslf_json(out,ops.collection?c->sort:parameter);
         if (ops.collection) {
@@ -150,12 +183,30 @@ static void holes(Oslf *o, CeTree *p, const char *sort, const char *path, bool *
         }
         if (slot.binder) { fputs(",\"binder_name\":",out); oslf_json(out,slot.binder); }
         fputc('}',out);
-        holes(o,child(child(args,i),0),parameter,sub,first,out);
+        holes(o,rule,child(child(args,i),0),parameter,sub,first,out);
     }
 }
 
 void oslf_print_reading(Oslf *o, FILE *out) {
     Theory *t=&o->guest;
+    if (t->all_objects) {
+        fputs(",\"indexed_predicates\":{\"domain\":\"family\",\"all_objects\":",out);
+        oslf_json(out,t->all_objects);
+        fputc('}',out);
+    }
+    if (t->universe) {
+        fputs(",\"sort_universe\":",out); oslf_json(out,t->universe);
+        fputs(",\"sort_codes\":[",out);
+        for (size_t i=0;i<t->nkinds;++i) {
+            const SortEntry *k=t->kinds+i;
+            if (i) fputc(',',out);
+            fputs("{\"name\":",out); oslf_json(out,k->source);
+            fputs(",\"code\":",out); oslf_json(out,k->code);
+            fprintf(out,",\"arity\":%zu}",k->arity);
+        }
+        fputc(']',out);
+    }
+    if (t->explicit_equations) fputs(",\"conversion\":\"representatives\"",out);
     if (o->via) { fputs(",\"relation_step\":",out); oslf_json(out,o->via); }
     if (o->tables) fputs(",\"tables\":true",out);
     if (o->allocate) allocation_image(o,out);
@@ -168,11 +219,26 @@ void oslf_print_reading(Oslf *o, FILE *out) {
     }
 }
 
+void oslf_print_assumptions(const Oslf *o, FILE *out) {
+    if (!o->guest.nassumptions) return;
+    fputs(",\"assuming\":[",out);
+    for (size_t i=0;i<o->guest.nassumptions;++i) {
+        const CettaGsltLaw *a=o->guest.assumptions+i;
+        if (i) fputc(',',out);
+        fputs("{\"theory\":",out); oslf_json(out,a->theory);
+        fputs(",\"law\":",out); oslf_json(out,a->law);
+        fputc('}',out);
+    }
+    fputc(']',out);
+}
+
 void oslf_print_image(Oslf *o, FILE *out) {
     Theory *t=&o->guest;
     fputs("{\"format\":\"oslf-native-types/1\",\"theory\":",out);
     oslf_json(out,t->name);
     oslf_print_reading(o,out);
+    oslf_print_assumptions(o,out);
+    oslf_print_laws(o,out);
     judgment_image(o,t,out);
     if (t->nexports) {
         fputs(",\"exports\":[",out);
@@ -190,13 +256,51 @@ void oslf_print_image(Oslf *o, FILE *out) {
             fputs(",\"parameter\":",out); oslf_json(out,i->parameter);
             fputs(",\"required\":",out); oslf_json(out,i->required);
             if (i->argument) { fputs(",\"argument\":",out); oslf_json(out,i->argument); }
-            fputs(",\"admitted_by\":",out); oslf_json(out,i->inherited?"origin":"inclusion");
+            fputs(",\"admitted_by\":",out);
+            oslf_json(out,i->obligations?"checked-laws":i->inherited?"origin":"inclusion");
+            if (i->obligations) {
+                fputs(",\"checks\":[",out);
+                for (Obligation *p=i->obligations;p;p=p->next) {
+                    if (p!=i->obligations) fputc(',',out);
+                    fputs("{\"law\":",out); oslf_json(out,p->law->name);
+                    fputs(",\"query\":",out); oslf_json(out,p->goal);
+                    fprintf(out,",\"argument\":%s,\"extension\":%s}",p->evidence,p->extended);
+                }
+                fputc(']',out);
+            }
             fputc('}',out);
         }
         fputc(']',out);
     }
-    if (t->string_sort) { fputs(",\"string_sort\":",out); oslf_json(out,t->string_sort); }
-    if (t->integer_sort) { fputs(",\"integer_sort\":",out); oslf_json(out,t->integer_sort); }
+    if (literal_sort(t,"String",NULL)) { fputs(",\"string_sort\":",out); oslf_json(out,t->string_sort); }
+    if (literal_sort(t,"Integer",NULL)) { fputs(",\"integer_sort\":",out); oslf_json(out,t->integer_sort); }
+    if (literal_sort(t,"Bool",NULL)) { fputs(",\"boolean_sort\":",out); oslf_json(out,t->boolean_sort); }
+    if (literal_sort(t,"Double",NULL)) { fputs(",\"decimal_sort\":",out); oslf_json(out,t->decimal_sort); }
+    if (t->string_sort || t->integer_sort || t->boolean_sort || t->decimal_sort) {
+        fputs(",\"literal_sorts\":[",out);
+        bool first=true;
+        for (size_t i=0;i<t->nsorts;++i) if (t->scalar[i]) {
+            if (!first) fputc(',',out);
+            first=false;
+            fputs("{\"sort\":",out); oslf_json(out,t->sorts[i]);
+            fputs(",\"kind\":",out); oslf_json(out,t->scalar[i]);
+            fputc('}',out);
+        }
+        fputc(']',out);
+    }
+    if (t->tokens) {
+        fputs(",\"tokens\":[",out);
+        bool first=true;
+        for (size_t i=0;i<t->nsorts;++i) {
+            const GsltToken *p=token_at(t,t->sorts[i]);
+            if (!p) continue;
+            if (!first) fputc(',',out);
+            first=false;
+            fputs("{\"sort\":",out); oslf_json(out,p->sort);
+            fprintf(out,",\"states\":%zu}",p->count);
+        }
+        fputc(']',out);
+    }
     fputs(",\"relations\":[",out);
     for (External *r=t->relations;r;r=r->next) {
         if (r!=t->relations) fputc(',',out);
@@ -210,6 +314,7 @@ void oslf_print_image(Oslf *o, FILE *out) {
         if (r->via) { fputs(",\"via\":",out); oslf_json(out,r->via->name); }
         if (r->negative) { fputs(",\"complement_of\":",out); oslf_json(out,r->negative->name); }
         if (r->supplied && !r->negative) {
+            fprintf(out,",\"closed\":%s",r->closed?"true":"false");
             fputs(",\"rows\":[",out);
             for (Tuple *row=r->first;row;row=row->next) {
                 if (row!=r->first) fputc(',',out);
@@ -233,7 +338,7 @@ void oslf_print_image(Oslf *o, FILE *out) {
             fputs(",\"carrier\":",out); oslf_json(out,op->sort);
             fprintf(out,",\"collection\":\"%s\",\"multiplicity\":%s,\"ordered\":%s,\"flatten\":%s",
                     collection_word(op->kind),op->kind==SET?"false":"true",
-                    op->kind==VECTOR?"true":"false",op->unit?"true":"false");
+                    op->kind==VECTOR?"true":"false",op->flatten?"true":"false");
             if (op->unit) { fputs(",\"unit\":",out); oslf_json(out,op->unit); }
             fputc('}',out);
         }
@@ -284,6 +389,10 @@ void oslf_print_image(Oslf *o, FILE *out) {
         if (i) fputc(',',out);
         fputs("\n  {\"head\":",out); oslf_json(out,c->name);
         fputs(",\"result\":",out); oslf_json(out,c->sort);
+        if (c->telescope) { fputs(",\"telescope\":",out); oslf_json(out,c->telescope->text); }
+        if (c->telescope && c->telescope->hidden)
+            fprintf(out,",\"sort_parameters\":%zu",c->telescope->hidden);
+        if (c->policy) { fputs(",\"evaluation_policy\":",out); oslf_json(out,c->policy); }
         if (!same(c->name,c->representative)) {
             fputs(",\"representative\":",out);
             oslf_json(out,c->representative);
@@ -299,6 +408,7 @@ void oslf_print_image(Oslf *o, FILE *out) {
             fputs(",\"sort\":",out); oslf_json(out,c->wrapped?c->wrapped->sort:c->args[j].sort);
             if (c->args[j].levels) {
                 fputs(",\"binds\":",out); oslf_json(out,c->args[j].domains[0]);
+                if (c->args[j].variadic) fputs(",\"variadic\":true",out);
                 if (c->args[j].levels>1) {
                     fputs(",\"domains\":[",out);
                     for (size_t d=0;d<c->args[j].levels;++d) {
@@ -331,12 +441,13 @@ void oslf_print_image(Oslf *o, FILE *out) {
         fputs(",\"kind\":",out); oslf_json(out,r->context?"congruence":r->equation?"equation":"transition");
         if (r->from) { fputs(",\"source\":",out); oslf_json(out,r->from); }
         if (r->nforms) {
+            if (r->to) { fputs(",\"target\":",out); oslf_json(out,r->to); }
             fputs(",\"targets\":[",out);
             for (size_t j=0;j<r->nforms;++j) {
                 const RuleSorts *form=r->forms+j;
                 if (j) fputc(',',out);
                 fputs("{\"sort\":",out); oslf_json(out,form->to);
-                if (!r->from) { fputs(",\"source\":",out); oslf_json(out,form->from); }
+                if (!r->from || !same(r->from,form->from)) { fputs(",\"source\":",out); oslf_json(out,form->from); }
                 fputs(",\"label\":",out); oslf_json(out,form->label);
                 fputc('}',out);
             }
@@ -344,19 +455,12 @@ void oslf_print_image(Oslf *o, FILE *out) {
         } else { fputs(",\"target\":",out); oslf_json(out,r->to); }
         if (!r->equation) fprintf(out,",\"step_premise\":%s",r->step_premise?"true":"false");
         if (r->law) { fputs(",\"structural_law\":",out); oslf_json(out,r->law); }
-        char *data=NULL;
-        size_t bytes=0;
-        FILE *row=open_memstream(&data,&bytes);
-        if (row) {
-            ce_tree_encode(&o->grammar,r->declaration,row);
-            if (!fclose(row)) { fputs(",\"declaration\":",out); oslf_json(out,data); }
-            free(data);
-        }
+        declaration_image(o,r->declaration,out);
         if (!r->projected) { fputs(",\"transform\":",out); oslf_json(out,r->text); }
         if (r->inverse) { fputs(",\"inverse\":",out); oslf_json(out,r->inverse); }
         fputs(",\"holes\":[",out);
         bool first=true;
-        if (!r->context && !r->equation) holes(o,r->source,r->from,"",&first,out);
+        if (!r->context && !r->equation) holes(o,r,r->source,r->from,"",&first,out);
         fputs("]}",out);
     }
     fputs("],\"formers\":[\"reach\",\"built\",\"everyBuilt\"",out);

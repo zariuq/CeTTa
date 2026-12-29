@@ -1,0 +1,92 @@
+-- A family is a finite sort of groups with membership steps to voters.
+-- Pair has one successor per common voter. Two derivations that end in
+-- the same voter give a single witness to a numerical lower bound.
+import "Quorums.module" as Q
+Module Consensus {
+  Theory Tests(base: Q.Membership) {
+    base
+    Types { PairSort; Missing; }
+    Terms {
+      Pair . a:Group, b:Group |- : PairSort;
+      Off . people:HashSet(Voter) |- : Missing;
+    }
+    Rewrites {
+      Common . a:Group, b:Group, v:Voter | a ~> v, b ~> v |- "Pair"(a,b) ~> v;
+      Absent . v:Voter, rest:HashSet(Voter) |- #{v, ...rest} ~> v;
+    }
+  }
+  -- Every group here includes Cid.
+  Theory Three { Tests(Q.Family(Q.Membership())) }
+  -- The fourth group can serve when Cid is unavailable.
+  Theory AllFour {
+    Three
+    Terms { South . |- : Group; }
+    Rewrites { SouthAnn: South ~> Ann; SouthBen: South ~> Ben; SouthDot: South ~> Dot; }
+  }
+  Theory Poll {
+    AllFour
+    Types { Ballot; }
+    Terms { Ballot ::= "Yes" | "No"; }
+    Rewrites { First: Ann ~> Yes; Second: Ben ~> Yes; Fourth: Dot ~> No; }
+  }
+  Theory Accepted { Poll Rewrites { Third: Cid ~> Yes; } }
+  Theory Refused  { Poll Rewrites { Third: Cid ~> No; } }
+  Theory Conflicting { Accepted Rewrites { Other: Cid ~> No; } }
+  Theory Channel {
+    Types { Report; }
+    Terms { Report ::= "Sent" | "Delivered" | "Lost"; }
+    Rewrites { Arrive: Sent ~> Delivered; Drop: Sent ~> Lost; }
+  }
+
+  Family Conditions {
+    -- Use k = f+1 for overlap. The diagonal tests each group itself.
+    common = law(^k.and(someOf("Group",top()),everyOf("PairSort",atLeast(k,top()))));
+    -- With fewer than k missing, some group has all its votes.
+    -- Use k = f+u+1 for faults and additional unavailable voters.
+    service = law(^k.forall(where("Missing",not(atLeast(k,top()))),^s.
+      exists("Group",^q.forall("Voter",^v.not(and(at(q,dia(is(v))),at(s,dia(is(v)))))))));
+    few = stage("Three");
+    full = stage("AllFour");
+    ask overlap = few, common;
+    ask available = few, service;
+    ask thresholdOverlap = full, common;
+    ask thresholdAvailable = full, service;
+  }
+
+  Family Votes {
+    -- The lower cut holds when a group has no negative vote.
+    -- The upper cut additionally requires each member to have voted.
+    possible = someOf("Group",box(box(is("Yes"()))));
+    certain = someOf("Group",box(and(dia(top()),box(is("Yes"())))));
+    decision = law(value(["No","Pending","Yes"],possible,certain));
+    ask waiting = stage("Poll"), decision;
+    ask accepted = stage("Accepted"), decision;
+    ask refused = stage("Refused"), decision;
+  }
+
+  Family Ballots {
+    -- One voter can supply two incompatible reports. Silence, support,
+    -- opposition and conflict are ordered by inclusion of reports.
+    reports = order(["Silent","For","Against","Both"],["Silent","For"],["Silent","Against"],
+                    ["For","Both"],["Against","Both"]);
+    support = dia(is("Yes"()));
+    oppose = dia(is("No"()));
+    record = law(holds("Cid"(),value(reports,top(),support,oppose,and(support,oppose))));
+    ask silent = stage("Poll"), record;
+    ask positive = stage("Accepted"), record;
+    ask negative = stage("Refused"), record;
+    ask conflict = stage("Conflicting"), record;
+  }
+
+  Family Delivery {
+    -- The first coordinate includes the second. The second requires
+    -- delivery along every maximal path, including any dead ends.
+    likelihood = mu(["may",or("must",dia("may"))],
+                    ["must",or(is("Delivered"()),and(dia(top()),box("must")))]);
+    channel = stage("Channel");
+    ask sent = channel, law(holds("Sent"(),value(["Never","Possible","Certain"],likelihood)));
+    ask lost = channel, law(holds("Lost"(),value(["Never","Possible","Certain"],likelihood)));
+    ask arrived = channel, law(holds("Delivered"(),value(["Never","Possible","Certain"],likelihood)));
+  }
+  theory Three
+}

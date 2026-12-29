@@ -2,10 +2,11 @@
 # and by the module compiler in the host.
 GSLT_MODULE_DIR = runtime/gslt-build/$(BUILD_OBJ_TAG)
 GSLT_CESTA = $(addprefix $(CESTA_SOURCE)/src/,base.c digest.c atom.c grammar.c dfa.c forest.c lr.c scope.c tree.c)
-GSLT_MODULE_SOURCES = native/gslt/parse.c native/gslt/module.c native/gslt/gslt.c $(GSLT_CESTA)
+GSLT_MODULE_SOURCES = native/gslt/parse.c native/gslt/module.c native/gslt/gslt.c native/gslt/token.c \
+		experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c $(GSLT_CESTA)
 GSLT_MODULE_OBJ = $(patsubst %.c,$(GSLT_MODULE_DIR)/%.o,$(GSLT_MODULE_SOURCES))
 GSLT_MODULE_LIB = $(GSLT_MODULE_DIR)/libgslt.a
-GSLT_MODULE_INCLUDES = -I$(CESTA_SOURCE)/src -I$(GSLT_MODULE_DIR)
+GSLT_MODULE_INCLUDES = -I$(CESTA_SOURCE)/src -I$(GSLT_MODULE_DIR) -Isrc
 
 SRC += native/gslt/cetta_parser.c
 native/gslt/cetta_parser.%.o: private CFLAGS += -I$(CESTA_SOURCE)/src
@@ -23,6 +24,12 @@ $(GSLT_MODULE_DIR)/structural.h: native/gslt/Structural.module native/gslt/embed
 
 $(GSLT_MODULE_DIR)/native/gslt/parse.o: $(GSLT_MODULE_DIR)/module_grammar.h
 $(GSLT_MODULE_DIR)/native/gslt/module.o: $(GSLT_MODULE_DIR)/structural.h
+$(GSLT_MODULE_DIR)/native/gslt/token.o: $(GSLT_MODULE_DIR)/token_rules.h
+$(GSLT_MODULE_DIR)/token_rules.h: langdef/bnf/lbnf_source_v1.metta native/gslt/embed.py \
+		langdef/bnf/bnfc_lexical_policy_v1.metta langdef/bnf/regular_token_value_compiler_v1.metta \
+		$(GSLT_IDENTIFIERS) tools/gslt2parse_schema_v1.py
+	@mkdir -p $(@D)
+	python3 -B native/gslt/embed.py token_rules=$< >$@.new && mv $@.new $@
 $(filter $(GSLT_MODULE_DIR)/$(CESTA_SOURCE)/%,$(GSLT_MODULE_OBJ)): private CFLAGS := $(subst -O3,-O2,$(CFLAGS))
 $(GSLT_MODULE_OBJ): $(GSLT_MODULE_DIR)/%.o: %.c native/gslt/build.mk | $(if $(filter 1,$(CESTA_BUILD)),$(CESTA))
 	@mkdir -p $(@D)
@@ -83,11 +90,20 @@ test-gslt-short: $(BIN) tests/tcalc/short_forms.metta tests/tcalc/short_forms.ex
 	done
 
 # Independent comparison on ordinary theories across the checkout.
-.PHONY: test-gslt-agreement
+.PHONY: test-gslt-agreement gslt-projections
+$(GSLT_MODULE_DIR)/projections: tests/gslt/projections.c $(GSLT_MODULE_LIB)
+	$(CC) $(CFLAGS) $(GSLT_MODULE_INCLUDES) -Inative/gslt $^ -Wl,--gc-sections -o $@
+
+gslt-projections: $(GSLT_MODULE_DIR)/projections
+	$<
+
+GSLT_MODULE_PAGES = tests/tcalc tests/langdef/notation tests/gslt tests/oslf examples langdef lib
+GSLT_AGREEMENT = \
+	find $(GSLT_MODULE_PAGES) -name '*.module' -type f -print0 \
+	  | LC_ALL=C sort -z | xargs -0 -r -n 12 $(BIN) --no-results --lang petta tests/gslt/agreement.metta
+
 test-gslt-agreement: $(BIN) tests/gslt/agreement.metta tests/gslt/declarations.metta test-gslt-short
-	@set -e -o pipefail; \
-	find tests/tcalc tests/langdef/notation tests/gslt tests/oslf examples langdef lib -name '*.module' -type f -print0 \
-	  | LC_ALL=C sort -z | xargs -0 -r -n 12 $(BIN) --no-results --lang petta tests/gslt/agreement.metta \
-	  | awk '/^shared / { shared++; next } /^general / { general++; next } { print; bad=1 } \
-	    END { print shared+0, "native programs agree with the authored compiler,", general+0, "general readings"; \
+	@set -e -o pipefail; $(GSLT_AGREEMENT) \
+	  | awk '/^shared / { shared++; next } /^general / { general++; next } /^declined / { declined++; next } { print; bad=1 } \
+	    END { print shared+0, "shared,", general+0, "authored only,", declined+0, "without a program"; \
 	          if (!shared || bad) exit 1 }'

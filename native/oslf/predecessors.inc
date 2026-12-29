@@ -18,8 +18,9 @@ static Node *parameter(Proposal *p, const char *sort, size_t depth, Scope *outer
         return intern(g,(Node){.text=ce_format(&g->arena,"^%zu",depth),.bound=true,.index=depth,
                                 .open=depth+1,.sort=sort});
     if (same(sort,p->goal->sort)) return p->goal;
-    if (same(sort,t->string_sort)) {
+    if (same(scalar_kind(t,sort),"String")) {
         const char *literal=t->nliterals?t->literals[0]:"a";
+        if (typed_strings(t)) return intern(g,(Node){.text=quote(&g->arena,literal),.sort=sort});
         while (constructor(t,literal)) literal=ce_format(&g->arena,"%sa",literal);
         return intern(g,(Node){.text=ce_format(&g->arena,"(%s)",quote(&g->arena,literal)),
                                .sort=sort,.literal=literal});
@@ -89,7 +90,7 @@ typedef struct {
 
 static bool try_at_sort(Proposal *p, const Rule *r, Destination dest, const char *sort) {
     Graph *g=p->g;
-    Node *x=instantiate(p,r->input,sort,0);
+    Node *x=instantiate(p,rule_input_at(r,sort),sort,0);
     if (!x || g->incomplete) return false;
     if (p->local) {
         if (!same(x->sort,dest.frame->sort)) return false;
@@ -106,7 +107,7 @@ static bool try_at_sort(Proposal *p, const Rule *r, Destination dest, const char
 }
 
 static bool try_instance(Proposal *p, const Rule *r, Destination dest) {
-    if (r->from) return try_at_sort(p,r,dest,r->from);
+    if (r->from && !r->structural) return try_at_sort(p,r,dest,r->from);
     for (size_t i=0;i<r->nforms && p->g->remaining && !p->g->failed;++i) {
         RuleSorts pair=r->forms[i];
         if (same(pair.to,p->goal->sort) && try_at_sort(p,r,dest,pair.from)) return true;
@@ -172,7 +173,7 @@ static bool instance_predecessor(Graph *g, Node *goal, CeAtom *label) {
     Node *target=goal;
     const char *local=NULL;
     if (frame) {
-        if (frame->each && frame->unit) frame=NULL;
+        if (frame->each && (frame->unit || frame->flatten)) frame=NULL;
         else if (frame==t->restriction && has_laws(t,RESTRICT_ZERO|EXTRUDE))
             local=frame->args[0].domains[0];
         else if (frame==goal->head && !frame->element && !frame->args[wanted->slot].levels)
@@ -185,7 +186,7 @@ static bool instance_predecessor(Graph *g, Node *goal, CeAtom *label) {
         if (wanted && !wanted->context && r!=wanted) continue;
         if (!r->input || r->equation || r->context || !rule_returns(t,r,target->sort)) continue;
         memset(p.ports,0,(t->ports+1)*sizeof(*p.ports));
-        suggest(&p,r->output,target);
+        suggest(&p,rule_output_at(r,target->sort),target);
         Destination dest={goal,label,frame,wanted?wanted->slot:0};
         if (try_instance(&p,r,dest) || (r->queries && guided(&p,r,dest,r->queries,0))) return true;
     }

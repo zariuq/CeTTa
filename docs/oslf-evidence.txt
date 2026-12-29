@@ -1,11 +1,16 @@
 Executable OSLF evidence
 ========================
 
-There are two clients. Transform can use a checked order to enumerate
-final states. Relay can check a proof that a concrete quorum family
-excludes conflicting decisions under explicit hypotheses. Both clients
-take the declarations as input. A claim in the input has no authority
-by itself.
+Transform uses checked orders to enumerate final states. The evaluator
+uses the occurrence bound in src/he_occurrence.h to decide when a call
+can avoid building a collection of alternatives. Two rules can produce
+the same value and still contribute two answers. A bound on occurrences
+does not establish termination, purity or ownership.
+
+Relay checks proofs in the consensus example under explicit hypotheses.
+For checking an individual native type judgment, including a refutation,
+see docs/oslf-replay.txt. An asserted equation sets the context in which
+the answer holds. A claim about a supplied model needs separate evidence.
 
 Scheduling in the Transform compiler
 -------------------------------------
@@ -16,20 +21,23 @@ Run these commands from the repository root.
     ./cetta --lang tcalc examples/oslf/channels.tcalc
     ./cetta --lang tcalc --oslf-schedule examples/oslf/channels.tcalc
     ./cetta --lang tcalc@0.1 --oslf-schedule --num-threads 3 examples/oslf/channels.tcalc
+    ./cetta --lang tcalc --no-oslf-schedule examples/oslf/channels.tcalc
+    ./cetta --lang tcalc --profile oslf=reference examples/oslf/channels.tcalc
 
-The two runs with --oslf-schedule ask for a schedule in memory.
-The ordinary Transform reader elaborates the input once.
+The host automatically asks for a checked schedule on compatible
+final-outcome requests. The ordinary Transform reader elaborates the input once.
 After profile overrides, the planner proposes driver ranks and, when
 needed, key fields and groups. The checker reconstructs dependencies,
 key membership and termination obligations directly from that program.
-No evidence file is read or written. An accepted schedule is reported
-on stderr. The outcome format is unchanged.
+No evidence file is read or written. Use --oslf-schedule to report the
+decision and its cost on stderr. The outcome format is unchanged.
+Use --no-oslf-schedule or the profile setting oslf=reference to observe
+the reference search, including state counts and its own budget frontier.
 
 The example has 24 reachable stores. A checked search visits six and
 still returns both ways to deliver a message on north. With enough
 processors, east, west and south can run concurrently in private pools.
-Without the flag Transform keeps its ordinary search. Without a worker
-count the flag requests one worker.
+Without an explicit worker count the host uses one worker.
 
     ./cetta --lang tcalc --oslf-schedule --profile observe=run examples/oslf/channels.tcalc
     ./cetta --lang tcalc --oslf-schedule --profile step=all examples/oslf/channels.tcalc
@@ -42,20 +50,57 @@ explicit space engines use the existing paths. So do checks of
 tcalc.shortcuts, non-C kernels and requests for runtime or kernel
 statistics. Command programs retain their own thread policy.
 
-If analysis is inconclusive, a check fails or the staged search cannot
-finish within its allowance, the configured explorer gets the original
-program and work budget. This includes the host's default native space
-for eligible scoped inputs. An incomplete ordinary search still reports
-its own limit. Allocation failures returned to the planner can be
-recovered this way. The underlying runtime's fatal errors and a failed
-output stream can still stop the run.
+If analysis is inconclusive or a check fails, the configured explorer
+gets the original program and any remaining execution allowance. This
+includes the host's default native space for eligible scoped inputs.
+Allocation failures reported by the planner can be recovered this way.
+The underlying runtime's fatal errors and a failed output stream can
+still stop the run.
+
+    ./cetta --lang tcalc --oslf-schedule --profile budget=9 examples/oslf/parallel.tcalc
+    ./cetta --lang tcalc --oslf-schedule --profile budget=10 examples/oslf/parallel.tcalc
+
+The checked prefix spends seven units. Finishing the two competing
+requests takes three more. The first run returns finished false and no
+staged answer. The second returns both winners. Reference exploration
+visits 192 states under a sufficient allowance.
+
+For execution allowance B the automatic planner has a separate limit
+of 96 times B inspections, saturated at the largest unsigned 64-bit
+integer. The C function cetta_oslf_transform_planning_limit returns
+this limit. One coordinator pays for all proposals, rechecks, worker
+preparation and merges. No retry or thread adds to the allowance.
+An interrupted check invalidates the plan. Unused execution work
+remains available to ordinary exploration. Manual --ntt and explicit
+proof replay remain available independently of this planning limit.
+This ratio admits both the delivery example at ten units and the
+keyed join in examples/oslf/counters.tcalc at four units.
+
+The planning counter measures inspected rules, ports, terms, dependency
+candidates, key trials and ranking obligations, including failed attempts.
+The planner reserves known traversal sizes before starting a table scan.
+For example, if it cannot afford to inspect every rule, it can decline
+on the table size alone. An unsuccessful reservation costs one inspection
+when room remains. Transfers count newly visited vertices and edges of
+both native term and spelling graphs, plus full 64-byte payload blocks.
+These units exclude parsing, formatting, memory management and work
+internal to machine primitives such as interning and hash lookups.
+They provide a deterministic inspection allowance. They cannot bound
+elapsed time.
+
+Execution sums Transform work for all parallel jobs, serial prefixes,
+residual searches and ordinary exploration. The discarded field
+reports work spent on rejected attempts. It is already included in
+the sum. The indexed counter measures direct key probes during checked
+execution. The skipped counter counts visits to declarations saved
+by reuse of a failed match after a step.
 
 Compiling a final-space observation
 -----------------------------------
 
     ./cetta --no-results --lang petta tools/compile_module.metta runtime/mail.tcalc \
         examples/oslf/Deliveries.module Mail --outcomes examples/oslf/Deliveries.term 3
-    ./cetta --quiet --lang tcalc runtime/mail.tcalc
+    ./cetta --quiet --lang tcalc --no-oslf-schedule runtime/mail.tcalc
     runtime/oslf --ntt runtime/mail.tcalc
 
 The first command compiles a theory with its initial term, asks the host
@@ -86,12 +131,14 @@ With lib/tcalc_gslt_transform.metta loaded, use
 
     (gslt:compile-outcomes PATH THEORY LIBRARY INITIAL-TEXT)
     (gslt:planned-outcomes PATH THEORY LIBRARY INITIAL-TEXT PROFILE WORKERS)
+    (tcalc:outcomes PROGRAM PROFILE)
     (tcalc:planned-outcomes PROGRAM PROFILE WORKERS)
 
-The last operation takes any compiled Transform program as text or
-forms. It uses the embedding host's optional planner. The output follows
-tcalc:outcomes, including the finished flag. One worker permits order
-reduction. Additional workers permit independent groups to run together.
+Both tcalc operations accept Transform text or forms and use the host's
+optional planner. The first uses one worker. The second accepts a
+positive team size including the caller. In either operation the profile
+"oslf=reference" keeps ordinary exploration. Hosts without a planner
+continue to run all requests through Transform's own store.
 
 Saving and replaying evidence
 -----------------------------
@@ -164,8 +211,9 @@ permission to split a store. Three forms of separation are available.
 
 The coordinator copies native terms, binder operations, indices and
 occurrence spellings into independent pools. The source stays with the
-coordinator. Each worker uses the ordinary Transform explorer on its
-own program. After a wave completes, the coordinator imports successful
+coordinator. It computes the local activation masks before a wave
+starts. Each worker uses the ordinary Transform explorer on its own
+program. After a wave completes, the coordinator imports successful
 results in input-group order into a private destination. It checks the
 returning carriers and keys and accounts for the shared read copies.
 The original read-only occurrences enter the combined store once. The
@@ -184,11 +232,13 @@ state in each. Consequently the work figure can rise for small jobs,
 or fall when local matching avoids a large unrelated store.
 
 Inapplicable separation, pool setup failure, a failed job or an
-incomplete wave discard the private result. The serial checked path
-then uses the original allowance. It can in turn decline to ordinary
-search. Only the published search is reported. The command can spend
-more in total on discarded attempts. Commands for traces or derivations
-never enter the worker path.
+incomplete wave discard the private result. The coordinator charges
+every job at the barrier, including later jobs in a rejected wave.
+The serial checked path and any ordinary fallback then share the rest.
+For a tight cap the host can avoid a wave whose per-group visits leave
+too little for the residual. A late planning refusal can exhaust a
+budget that would have completed an immediate reference run. Traces
+and derivations retain their own paths.
 
 Reading an order proof
 ----------------------
@@ -210,6 +260,74 @@ atom can change a negative or counting test. On sets it can even turn a
 previously unchanged update into a step. The value "all" leaves every
 rule eligible for reconsideration.
 
+For closed stores the planner indexes possible dependencies by operand
+role, head and width. A rigid literal can separate a column further.
+A variable or a binder that could change the field stays on the broader
+list. Every candidate still passes through the overlap check. A missing
+index allows a full scan if the inspection allowance suffices. Ranking
+visits candidate consumers of a producer when that producer leaves the
+pending set. A ready queue preserves the choices of the original
+declaration-order passes, including on a reversed chain.
+
+Automatic discovery can also stop early if every reachable rule has
+a rival taking an identical pattern. A second occurrence of one
+representative does not count as a rival. Under the current proof
+conditions neither a whole-rule prefix nor a key projection could
+select a driver in this case.
+A mixed family can still schedule its independent rules.
+
+The component analysis uses the same head and width as its key.
+Positions of rules and occurrences remain in source order. Each trial
+of a key column touches just the carriers of that declaration. For
+each distinct key the runtime merges its ordered positions with the
+positions of the shared inputs. Rechecking the combined selection
+still uses the full initial store. When a worker returns native terms
+the coordinator uses a fresh index in the receiving table. The index
+borrows no handles across requests, edits or changes in equality.
+
+For a multiset the checker can prove that a writer leaves a store
+test unchanged. It pairs every affected take with one product and
+checks the reverse direction, including copies. Equal written fields
+share the writer's substitution. A count such as
+
+    (count 1 (v. (counter $scope v)))
+
+observes the scope and ignores the value. Replacing the value within
+that scope leaves the count unchanged. A repeated bound variable
+tests equality, and a nested pattern tests shape. Neither allows the
+checker to ignore a field. A dynamic operator keeps the full dependency.
+In a set two products can merge, so those
+dependencies stay active. A changed scope, extra copy or unbalanced
+removal still wakes a reader. The original abstraction always reaches
+the native matcher. This argument proves stability of the test. The
+separate key check below determines whether each scope has one cell.
+
+The checked path uses these dependencies to avoid repeated failed
+matches in guarded, scoped and set programs. It probes all declarations
+at the first state and retains every declaration with any match. After
+choosing a successor it also wakes all declarations affected by its
+writer. A missing writer or an unsupported view resets the selection.
+There is one 64-bit mask per writer. A program with more than 64
+declarations groups adjacent declarations, which can add extra probes.
+The plain positive multiset agenda already tracks individual insertions.
+The residual exploration, trace observers and reference runs use their
+ordinary procedures.
+
+An optional unreachable_rules array lists declaration indices excluded
+by their positive inputs. A worklist starts with the occurrences in
+the initial store. Each one visits the waiting take and read positions
+of its head and width, waking those with compatible rigid fields.
+When all positive positions of a declaration have been seen, the
+worklist adds its possible products. A circular dependency with no
+input remains inactive. Ignoring substitutions, multiplicity and guards
+makes this an overestimate. Neither the order
+checker nor the runtime drops a declaration based on absence, counts
+or a single failed match. Both in-memory and saved evidence reconstruct
+this closure before scheduling. The projected execution keeps source
+order, higher-order terms and individual occurrence spellings.
+If every declaration is unreachable, the initial store is terminal.
+Only that case admits a drivers list consisting entirely of nulls.
+
 The .module logic image includes these effects for its generated
 Transform text. Contextual rules can fire inside another term. Their
 root patterns describe a conservative dependency analysis. They do
@@ -223,6 +341,19 @@ rule. It uses those invariants to determine other inputs from one
 shared take. The separate at_most_one_firing field is true only with a
 stronger single-occurrence argument. A null value leaves the question
 open. Counting one distinct target does not establish one firing.
+
+The same invariant licenses a direct lookup in a checked join,
+an absence test or a count. A counted abstraction still opens a fresh
+query slot. Only another field with a fixed key can select a row.
+Transform keeps one atom per key in a temporary directory for the
+current state. It validates all occupied slots against the actual store
+and checks that the queried key is fixed. Multiple copies, duplicate
+keys, binder-dependent keys or a changing outer shape keep ordinary
+matching. The ordinary solver still checks a returned candidate's
+payload and occurrence constraints. A hit on the key alone cannot
+refute absence if the payload differs. A change of state invalidates
+the directory. Worker tables and their corresponding key handles
+are private, and a racing residual keeps its full occurrence store.
 
 An order_proof of null supplies no choice of schedule. Otherwise the
 law tells the client which conditions to check.
@@ -248,9 +379,12 @@ law tells the client which conditions to check.
   groups in keys. The substore contains its own checked order proof.
   Shared read-only occurrences cross the cut once. No part of a racing
   key can be selected in isolation.
+  When unreachable_rules is present, the substore's declarations follow
+  original source order after removing just those indices. Both the
+  independent groups and the racing residual use this projection.
 
 In the first two laws the drivers array aligns with rules. A null row
-leaves that rule to exhaustive search. A row [take, level, field]
+leaves a reachable rule to exhaustive search. A row [take, level, field]
 selects one consumed position and a positive level. Every new occurrence
 that could drive a rule must be lower. Equal levels require a strict
 syntactic subterm in a measured field and a binder-free term table.
@@ -258,6 +392,62 @@ Field zero uses just the level. Positive field numbers count arguments
 from one, omitting the head of the expression. One driver may create
 several lower ones. The checker validates the proposed ranking directly.
 Other correct assignments can also pass.
+
+Branching in the HE and PeTTa evaluators
+----------------------------------------
+
+The two evaluators use the same local fact at a closed pure call.
+Before a program is cached the host compiles just the direct clauses
+into a temporary matcher. It executes no body and releases that
+analysis immediately. For prepared code it reads the existing matcher
+under its lease. Both paths use the same closed-argument pattern
+instructions, including repeated variables and constructor patterns.
+
+The check distinguishes zero, one and several applicable equations
+for this invocation, plus an unknown result. An equation returning a
+data value supplies one occurrence per match. A body with calls may
+itself branch. Even two equations yielding the same literal retain
+two occurrences. Only direct data clauses authorize these decisions.
+
+The HE evaluator uses the occurrence bound when deciding whether to
+collect an argument's alternatives. Its shared execution machine uses
+the bound for value bodies at producer boundaries. PeTTa normally
+checks a demanded destination before evaluating an equation body.
+For a closed call with a literal destination and no matching clause,
+the ordinary PeTTa relation fails immediately. HE may instead return
+the call itself. With one matching data clause the machine can try a
+prepared value first and check the destination on delivery. A mismatch
+still fails. Several matches keep ordinary alternatives. These checks
+also run when a PeTTa query supplies its arguments as borrowed slots.
+
+These are local decisions. They do not establish termination,
+independence between calls or permission to reorder effects. The host
+checks the program revision, language, profile, library capabilities,
+operand readiness and source interpretation. The invocation-specific
+fact is borrowed only during this check. It carries no execution
+result. A change of authority requires a fresh check. Unknown bounds,
+open inputs, unsupported patterns, bounded execution, tabled calls,
+active firing observers and counting contexts keep their ordinary
+procedures.
+
+The current profile also determines whether numeric patterns can
+overlap. HE can match both 1 and 1.0 at the same input. Under he-compat
+two distinct integers can even match the same rounded float. A
+single-answer program must rule out such common inputs. PeTTa keeps
+number kinds distinct for these patterns.
+
+    make BUILD=core test-prepared-pure-answer-producer test-prepared-query-invocation
+    make BUILD=core test-native-conditional-context test-he-producer-completion
+
+The conditional-context test reports twelve paired decisions per
+evaluator. It changes only the occurrence callback while evaluating
+the same closed calls, including misses, a repeated-variable pattern,
+duplicate equations and an additional distinct answer. It checks every
+returned occurrence in order. For HE it also compares a typed Number
+argument's actual batch bit with the syntax test used on refusal. For
+PeTTa it counts visits to the alternative equation lookup. Choice
+snapshots and resumes are counted separately. A simpler decision
+can leave both counts unchanged.
 
 Scope and failure behaviour
 ---------------------------
@@ -267,9 +457,11 @@ under the final-outcomes observation. It uses native scoped matching.
 Direct pattern variables and applications of a variable to distinct
 bound parameters are supported. The analysis requires determined
 products, fixed carrier heads and no tells, early halt, special region,
-contextual equality or ambient proof search. A failed side condition
-leaves the ordinary explorer in charge. The analysis is sufficient and
-incomplete. It cannot infer every useful invariant or ranking.
+contextual equality or ambient proof search. Active terms that install
+rules, packed binary numerals, general collection matching and typed
+port judgments keep ordinary exploration. A failed side condition
+leaves the ordinary explorer in charge. The analysis is sufficient
+and incomplete. It cannot infer every useful invariant or ranking.
 
 The semantic order argument concerns terminal states up to the
 machine's equality, including alpha equivalence. Before publishing a
@@ -285,12 +477,13 @@ malformed or inapplicable evidence also leaves normal search enabled.
 The checker expects the emitted field order and spelling, and allows
 changes to indentation. No certificate bytes are evaluated as code.
 
-A selected prefix and its residual share a work allowance. An incomplete
-attempt publishes no partial result. In that case the ordinary explorer
-starts with the original allowance, and the reported work is for that
-search. The two attempts can therefore cost more in total than the
-reported search. A completed reduction can settle more within a given
-allowance. Inspect the finished and cycle flags on every result.
+The work allowance applies to every attempt together. If no work
+remains, the runner reports finished false without another exploration.
+State counts describe the published search. On exhaustion before
+publication they count states visited by the discarded attempts, which
+can include a shared boundary state more than once. A completed
+reduction can settle more within a given allowance. Inspect the finished
+and cycle flags on every result.
 The standalone and hosted OSLF commands use the Transform core store.
 Running --lang tcalc separately can select CeTTa's native space, which
 has its own work costs and choice of representative for equal terms.
@@ -299,54 +492,73 @@ alpha-equal binders named guestA and guestB. Even an unmodified residual
 search can pick a different name when run on a different store.
 The checked explorer observes scoped products in each private pool
 before equal states merge. It compares their spellings with each other
-and with matching input occurrences. Ambiguity discards the attempt,
-including any work by other threads. Keeping the winner in the reply
+and with matching input occurrences. Ambiguity discards the attempted
+answers and retains all work charges. Keeping the winner in the reply
 can distinguish the same two functions and permit the reduction.
 
 A conditional agreement proof in Relay
 --------------------------------------
 
-    make BUILD=core cetta
-    runtime/oslf --quorum examples/oslf/Quorums.module faults=1 > runtime/overlap.json
-    runtime/oslf --quorum-relay examples/oslf/Quorums.module runtime/overlap.json faults=1 |
-        ./cetta --quiet --lang relay /dev/stdin
-    runtime/oslf --quorum-relay examples/oslf/Quorums.module faults=2 |
-        ./cetta --quiet --lang relay /dev/stdin
+Consensus.module imports the example membership theory. All the
+observations are ordinary laws of this module.
 
-Expect [Checked] for one fault and [Rejected] for two. Without a JSON
-file the emitter searches for witnesses itself. Its output is ordinary
-Relay source. Only Relay's answer indicates whether that source checked.
-The standalone emitter requires no MeTTa evaluator.
+    make BUILD=core oslf cetta
+    runtime/oslf --ask examples/oslf/Consensus.module '(law Conditions overlap 2)' 1
+    runtime/oslf --ask examples/oslf/Consensus.module '(law Conditions available 2)' 1
+    runtime/oslf --ask examples/oslf/Consensus.module#AllFour '(law Conditions thresholdAvailable 2)' 1
+    runtime/oslf --ask examples/oslf/Consensus.module#Poll '(law Votes waiting)' 2
 
-The module must present two finite sorts with nullary constructors and
-at least one direct ground membership step. The source sort of the
-steps enumerates quorums, the target sort voters. Every step must have
-that orientation. The reader rejects conditional membership, equations
-and nonconstant constructors. It counts multiple edges between the same
-two vertices as one member. The fault allowance defaults to zero and
-ranges up to the number of voters.
+A Pair has a step to a voter whenever both groups have a step to
+that voter. Counting distinct targets tests intersection. The first
+example asks for at least two such voters in each ordered pair, including
+the diagonal. It succeeds. The second asks whether fewer than two
+missing voters always leave an entire group available. It fails because
+all three groups need Cid. Adding the fourth group changes the answer.
+Here the model of absence is a set. Two occurrences of one voter never
+increase the allowance. For an overlap of more than f use f+1. For
+service under f faults and u further unavailable voters use f+u+1.
 
-The oslf-quorum/1 image lists both domains, membership edges and the
-smallest intersection with an attaining pair. Every ordered pair,
-including a quorum paired with itself, requires f+1 different common
-voters. Each cell of witnesses is an increasing list. Its rows give the
-voter index, the two membership edge indices and the gap above the
-next permitted voter index. That lower bound starts at zero and rises
-to one beyond the last voter used.
+The final question reads the chain No, Pending, Yes. A group can still
+vote yes if no member has voted no. It has already voted yes if every
+member has voted yes and no member has voted no. Each threshold takes
+the disjunction over groups of the conjunction over their members.
+The third voter has yet to reply. This is a settled Pending value.
+Running the same question at zero rounds leaves the search suspended.
 
-The emitter reconstructs the family from the actual module. It cannot
-take new constructors from the evidence. Relay checks the supplied
-memberships and gaps. Two eliminations cover every ordered pair.
-Missing rows or out-of-range references can be refused before emission.
-An insufficient list has a smaller length than the requested type.
-The generated symbols q0, v0 and m0 are the first quorum, voter and
-membership proof in the JSON tables. Numbering keeps arbitrary guest
-names separate from Relay syntax.
+To check agreement, grant the two source texts to Relay.
 
-In native/oslf/quorum.metta, markOverlap turns a checked overlap into
-an increasing list of faulty voters if two conflicting votes are both
-certified. The hypotheses say that signing both votes makes a voter
-faulty and that there is no such list of f+1 faulty voters.
+    ./cetta --quiet --lang relay \
+        --relay-fs spec examples/oslf/Consensus.module \
+        --relay-fs family examples/oslf/Quorums.module \
+        examples/oslf/consensus.metta Three 1
+
+The result is [(Result 2 Checked)]. The first number is the minimum
+intersection. The final argument is the allowed number of faulty
+voters. Changing it to 2 gives [(Result 2 Rejected)]. Select AllFour
+instead of Three to check the extended family. The application expects
+two finite nonempty sorts of nullary constructors, Group and Voter.
+
+Relay reads two checked observations, one for membership and one for
+pairs. It obtains the member types from the former, and chooses an
+increasing list from the latter. The client in examples/oslf/fibres.metta
+uses declaration positions to give the elements distinct names. Two
+eliminations require a proof for every ordered pair. For each distinct
+voter the proof must supply both memberships and the correct difference
+above the next eligible index. All these terms are checked by Relay.
+
+Append print to inspect the proposed cover. To check a supplied term,
+grant its text with --relay-fs witness FILE. Supply whole OSLF answer
+records with --relay-fs members FILE and --relay-fs common FILE. The
+questions for those records, at depth one, are respectively
+
+    (everyOf Group (box (typed Voter)))
+    (everyOf PairSort (box (typed Voter)))
+
+A changed target, missing row or forged coverage must fail replay.
+In examples/oslf/consensus.metta, markOverlap turns a checked overlap
+into an increasing list of faulty voters if two conflicting votes are
+both certified. The hypotheses say that signing both votes makes a
+voter faulty and that there is no such list of f+1 faulty voters.
 excludeConflict applies the resulting contradiction to any two
 certifying quorums. This is conditional safety. Delivery, progress and
 a concrete deployment's actual fault behaviour are separate questions.
@@ -370,17 +582,21 @@ override, or a Transform profile such as "step=one;budget=500".
 Its fallback uses Transform's own store.
 Concurrent callers must provide independent streams and keep their
 input buffers unchanged until return.
-cetta_oslf_quorum takes a .module path, fault allowance and output mode.
 A zero status means the requested output was produced, including an
 ordinary fallback or a negative answer. Invalid input and I/O failures
 use nonzero statuses. The host accepts the standalone evidence commands
-after --oslf. In-memory scheduling uses --lang tcalc --oslf-schedule.
+after --oslf. The --lang tcalc route asks in memory by default.
 
 Frontends that use native/tcalc/tcalc_cli.h can set
-TcalcRunOptions.planner to cetta_oslf_transform_planner() for
+TcalcRunOptions.planner to cetta_oslf_transform_default() for
 tcalc_run_text_options or cetta_tcalc_run_file_options. NULL keeps
 ordinary execution with no dependency on OSLF in the Transform core.
-An optional TcalcExplorer supplies the usual store on refusal.
+An optional TcalcExplorer supplies the usual store on refusal. The
+cetta_oslf_transform_planner() variant includes diagnostics. For a
+single fixed policy, set TcalcRunOptions.receipt to a TcalcWork pointer
+to obtain the counters even on refusal. tcalc_work_spent computes
+execution alone. Every planner and explorer must report the work spent
+even when declining. The next one receives only the remaining budget.
 
 A frontend holding a TcProgram and its effective TcInterpretation can
 call the same planner directly for a single final-outcome observation.
@@ -388,12 +604,18 @@ call the same planner directly for a single final-outcome observation.
     const TcalcPlanner *planner = cetta_oslf_transform_planner();
     TcalcPlan plan = {0};
     bool accepted = planner->try_run(program, how, workers, &plan, err);
+    uint64_t paid = plan.report.work;
     if (accepted) consume(&plan.report);
     planner->release(&plan);
-    if (!accepted) explore_as_usual(program, how);
+    if (!accepted && paid < how->budget) {
+        TcInterpretation next = *how;
+        next.budget -= paid;
+        explore_as_usual(program, &next, paid);
+    } else if (!accepted) report_incomplete(paid);
 
-The caller supplies the two application-specific functions consume
-and explore_as_usual. The borrowed program remains unchanged. Keep it
+The caller supplies consume, explore_as_usual and report_incomplete.
+Include paid in any total reported after fallback.
+The borrowed program remains unchanged. Keep it
 alive during the attempt, pass a positive worker count, and consume
 the result using report.terms and report.spellings before release.
 The host must keep its own restrictions on trace, proof and command
@@ -410,7 +632,9 @@ uses two independent higher-order jobs, including a returned abstraction.
 
 The client tests count elaborations and inject incomplete proposals,
 invalid choices and allocation failures during discovery and replay,
-including complete and truncated evidence. They also check buffered
+including complete and truncated evidence. The planning tests interrupt
+discovery and replay at every inspection limit on small examples and
+exercise refusals before and after a worker wave. They also check buffered
 and unbuffered destinations that cannot hold an entire answer. On a multiprocessor
 host two explorers rendezvous with distinct term tables. The same test
 refuses thread creation and fails a job after an earlier wave finished.
@@ -422,14 +646,29 @@ four simultaneous C callers using shared inputs and private streams.
     python3 -B tests/oslf/evidence.py runtime/oslf --relay ./cetta
     python3 -B tests/oslf/evidence.py runtime/oslf --cases 1000 --key-cases 400 --seed 1094
     python3 -B tests/oslf/evidence.py runtime/oslf --budget-sweep 300
+    python3 -B tests/oslf/evidence.py runtime/oslf --count-model
+
+The count model independently predicts all terminal stores for 504
+edits. It varies which field a reader observes, the requested count,
+equal fields, repeated copies and collisions in a set. It also checks
+that a writer changing the count wakes the reader.
 
 The benchmark runs as a MeTTa program with CeTTa's PeTTa profile.
 
     make BUILD=core bench-oslf
     make BUILD=core bench-oslf OSLF_BENCH_ARGS="--kind clocks --groups 4 --items 16 --workers 2 4"
     ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta runtime/oslf --groups 8 --items 32
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta ./cetta --compiler \
+        --kind counters --idle 600 --groups 4 --items 16 --workers 2 4 --include-legacy
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta ./cetta --compiler \
+        --kind guarded --groups 4 --items 64 --workers 2 4 --include-legacy
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta ./cetta --compiler \
+        --kind counted --groups 4 --items 16 --workers 2 4 --include-legacy
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta ./cetta --compiler \
+        --kind reversed --groups 2 --items 640 --workers 2 --include-legacy
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta ./cetta --planning 640 1 4 3
 
-The benchmark generates the program and order evidence once, alternates
+The replay benchmark generates the program and order evidence once, alternates
 the order of the team sizes and measures complete process runs with a
 monotonic clock. It checks every result against the expected multiset,
 checks the actual worker count and requires byte-identical output from
@@ -438,6 +677,24 @@ Use --repeat N to change the number of runs per team size. Include
 --include-legacy to measure the serial chosen order
 over the entire store. That comparison also changes the decomposition,
 so any gain cannot be attributed to extra threads alone.
+With --compiler, each run includes discovery on the ordinary
+--lang tcalc route. The counters workload requires repeated updates
+to one unique cell in each group. The counted variant also tests the
+number of cells before every update. The guarded workload advances one
+participant per group through successive stages. The reversed variant
+declares the same chain backwards. The fields variant uses a single head
+with a literal stage number. --idle N adds unrelated declarations. The
+output separates inspected obligations, execution work, direct key probes,
+skipped rule visits and elapsed time.
+
+The --planning mode takes a size, execution allowance, worker count and
+number of pairs. For each of four families it alternates automatic and
+reference runs on the same input. It measures idle declarations, a
+reversed chain, competing rules and competing senders on distinct keys.
+The last family has a shared stop so the reference state graph stays
+small. The reported medians include process startup and reading the
+source. Compare the planning and discarded counters directly across
+worker counts and allowances.
 
 The finite reference model in tests/oslf/order_model.py compares
 terminal states, cycles, rule dependencies and invariants on bounded

@@ -5105,8 +5105,12 @@ The file compiler can infer omitted parameter sorts for local authors.
 
 With the workshop grant, the result is (Reply zero True).
 guest:book resolves the supplied modules once and returns a procedure
-for selecting theories. Call it with (Compile ENTRY) for the emitted
-program or (Open ENTRY) for the local service. guest:compile and
+for selecting theories. Call it with (Presentation ENTRY) for
+(Presented NAME LANGUAGE DECLARATIONS), (Compile ENTRY) for the emitted
+program or (Open ENTRY) for the local service. A presentation retains
+declared sorts even when no constructor produces one. Its presence says
+that the declarations were read. Compilation and checks on their use
+are separate operations. guest:compile and
 guest:open take TEXT and ENTRY directly. No entry is installed in the
 global theory list. A selection starts a fresh instantiation. The
 parser is closed before the selector is returned.

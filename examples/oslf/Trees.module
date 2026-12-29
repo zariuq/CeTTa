@@ -1,0 +1,39 @@
+-- There are infinitely many finite trees and no finite value of Cycle.
+-- The two children of Fork may be equal. Left and right have distinct
+-- positions, so reversing different children gives a different tree.
+Module Trees {
+  Theory Forest {
+    Types { Tree; Colour; Cycle; }
+    Terms {
+      Colour ::= "Red" | "Blue";
+      Leaf . shade:Colour |- : Tree;
+      Fork . left:Tree, right:Tree |- : Tree;
+      Around . rest:Cycle |- : Cycle;
+    }
+  }
+  Theory Grown {
+    Forest
+    Terms { Bud . |- : Tree; }
+  }
+  Theory MoreColours {
+    Forest
+    Terms { Colour ::= "Green"; }
+  }
+  Theory Alternating {
+    Types { Even; Odd; }
+    Terms {
+      Root . |- : Even;
+      Up . x:Even |- : Odd;
+      Down . y:Odd |- : Even;
+    }
+  }
+  Family Shape {
+    forest = stage("Forest");
+    ask painted = forest, law(everyOf("Tree", mu(^all.
+      or(built("Leaf", or(is("Red"()), is("Blue"()))), built("Fork", all, all)))));
+    ask pairs = forest, law(atLeast(4,"Tree",^t.
+      at(t,built("Fork",built("Leaf",top()),built("Leaf",top())))));
+    ask cycle = forest, law(someOf("Cycle",top()));
+  }
+  theory Forest
+}

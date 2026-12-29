@@ -1,0 +1,44 @@
+-- A read of a handle yields its owner. A second proof of the same
+-- association must not manufacture a second owner.
+Module Registers {
+  Theory Assignment {
+    Types { Handle; Person; Stage; Void; }
+    Terms {
+      Handle ::= "Red" | "Blue";
+      Person ::= "Ada" | "Bea" | "Cal";
+      Stage ::= "Idle" | "Returned";
+      "Borrow" . h:Handle, p:Person |- : Stage;
+      "Request" . h:Handle, p:Person |- : Stage;
+    }
+    Rewrites {
+      Assigned : Red ~> Ada;
+      Also : Red ~> Ada;
+      Other : Blue ~> Bea;
+      Release : (Borrow h p) ~> Returned;
+      Permit . h:Handle, p:Person | "Grant"(h,p) |- "Request"(h,p) ~> "Borrow"(h,p);
+    }
+    Judgments { records(Handle, Person); }
+    Inferences {
+      First : records(Red,Ada);
+      Next : records(Blue,Bea);
+    }
+  }
+  Theory Shared {
+    Assignment
+    Rewrites { Share : Blue ~> Cal; }
+  }
+  Theory WithNames {
+    Assignment
+    Types { Alias; }
+    Terms { "Seal" . ^b:[Person -> Person] |- : Alias; }
+  }
+  Family Duties {
+    local = stage("Assignment");
+    ask owners = local, law(^n.forall("Handle",^h.atLeast(n,"Person",^p.at(h,dia(is(p))))));
+    ask returns = local, law(forall("Handle",^h.forall("Person",^p.
+      at("Borrow"(h,p),mu(^x.or(is("Returned"()),and(dia(top()),box(x))))))));
+    ask same = stage("WithNames"), law(exists("Person",^p.
+      equal("Seal"(^x.p),"Seal"(^y."Ada"()))));
+  }
+  theory Assignment
+}

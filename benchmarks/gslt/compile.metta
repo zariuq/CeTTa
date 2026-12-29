@@ -34,7 +34,7 @@
 
 (= (timing:case $parser $file $entry)
    (case (gslt:project-module-text $parser (fs:read-text $file) $entry)
-     (((gslt:module-read declared (Compiled $rules $frames $code))
+     (((gslt:module-read declared (Declared $rules $frames $code))
        (let* (($expected (Compiled $rules $frames $code))
               ($_warm (timing:pair $file $entry $expected (declarations shared)))
               ($pairs (map-atom (0 1 2 3 4) $i

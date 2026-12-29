@@ -226,6 +226,8 @@
     {"__cetta_lib_oslf_image", 3, 0, 0},
     {"__cetta_lib_oslf_predicates", 3, 0, 0},
     {"__cetta_lib_oslf_program", 3, 0, 0},
+    {"__cetta_lib_oslf_refine", 3, 0, 0},
+    {"__cetta_lib_oslf_replay", 6, 0, 0},
     {"__cetta_lib_parser_compile", 2, 0, 0},
     {"__cetta_lib_parser_info", 1, 0, 0},
     {"__cetta_lib_parser_load_baked", 1, 0, 0},

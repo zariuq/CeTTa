@@ -1174,6 +1174,12 @@ static TcStoreStatus premise_answers_in(TcTerms *terms, PartCursor *read, TcTerm
             return member_answers(terms, read, goal, proof, scope, remaining);
         if (tc_form_head(terms, table, "relation-step"))
             return step_relation_answers(terms, read, goal, table, proof, scope, remaining);
+        /* A list of facts licenses each listed witness. Further answers
+         * can arrive, so exhausting the list cannot establish absence. */
+        if (!proof && tc_form_head(terms, table, "relation-facts")) {
+            if (!store->table) return TC_STORE_INTERRUPTED;
+            tc_premise_unresolved(store->table);
+        }
         return proof ? replay_answer(terms, read, goal, proof, scope, remaining) :
             relation_answers(terms, read, goal, table, scope, remaining);
     }

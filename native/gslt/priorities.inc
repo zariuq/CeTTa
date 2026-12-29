@@ -28,6 +28,14 @@ static Priority *priority_root(Priority *p) {
 
 static bool priority_line(GsltReader *o, Theory *t, CeTree *row, size_t block,
                           Priority *levels, Tighter **edges) {
+    if (ce_is(child(row,0)->spelling,"soft")) {
+        CeTree *groups=child(row,1);
+        if (groups->len==1 && tag(o,child(groups,0),"PGroup")) {
+            CeTree *names=child(child(groups,0),0);
+            if (names->len==1 && tag(o,child(names,0),"PCore")) return true;
+        }
+        return ce_error(o->error,row->offset,"a soft keyword needs one quoted word");
+    }
     if (!ce_is(child(row,0)->spelling,"priorities"))
         return ce_error(o->error,row->offset,"expected priorities");
     CeTree *groups=child(row,1);

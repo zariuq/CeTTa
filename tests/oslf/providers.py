@@ -157,7 +157,7 @@ def parallel_pool(cmd, folder, layer, provider):
     """Each complete assignment has six orders for three distinct requests.
     The declared world is a list, so those orders remain separately visible."""
     table = folder / "parallel.table"
-    table.write_text("".join(f"(PoolName (fvar {x}))\n" for x in "abc"))
+    table.write_text("closed PoolName\n" + "".join(f"(PoolName (fvar {x}))\n" for x in "abc"))
     tasks = [(0, 1, 2), (0, 0, 0), (0, 1, 2, 3), (0, 1)]
     handles = {f"var:{x}" for x in "abc"}
 
@@ -192,7 +192,7 @@ def pool(cmd, folder):
         (folder / source.name).write_bytes(source.read_bytes())
     layer = folder / "fresh_pool.module"
     table = folder / "pool.table"
-    table.write_text("# Two public handles\n(PoolName (fvar a))\n(PoolName (fvar b))\n")
+    table.write_text("# Two public handles\nclosed PoolName\n(PoolName (fvar a))\n(PoolName (fvar b))\n")
     facts = f"tables={table}"
     provider = "via=FreshAtom:FreshAt"
     parallel_pool(cmd, folder, layer, provider)
@@ -233,7 +233,7 @@ def pool(cmd, folder):
         proof = folder / "pool.tcalc"
         proof.write_text(image["transform"] + f"(check-proof {edge})\n")
         assert run(cmd[:1], "--lang", "tcalc", proof).startswith("(proof checked ")
-        table.write_text("(PoolName (fvar a))\n")
+        table.write_text("closed PoolName\n(PoolName (fvar a))\n")
         program = run(cmd, "--transform", layer, facts, provider)
         proof.write_text(program + f"(check-proof {edge})\n")
         assert run(cmd[:1], "--lang", "tcalc", proof).startswith("(proof invalid-witness ")
@@ -274,6 +274,9 @@ def closures(cmd, folder):
     a, b = "(Pending Alice)", "(Pending Bob)"
     table.write_text("(Permit Alice)\n")
     batch(cmd, src, [("(dia (is Yes))", a, True), ("(box (is Yes))", a, None),
+                     ("(inRelation Permit)", "Bob", None), ("(notInRelation Permit)", "Bob", None),
+                     ("(rel Permit Alice)", "Bob", True), ("(rel Permit Bob)", "Alice", None),
+                     ("(box (rule Good) bot)", b, None),
                      ("(box bot)", b, None), ("(notInRelation Deny)", "Alice", None)], settings)
     table.write_text("closed Permit Deny\n(Permit Alice)\n")
     batch(cmd, src, [("(box (is Yes))", a, True), ("(dia (is No))", b, True),
@@ -300,12 +303,12 @@ def binder_guard(cmd, folder):
     table = folder / "guards.table"
     flags = f"tables={table}"
     outer = "(Lam (lam outer (f (bvar 0))))"
-    table.write_text("(InspectUnder (Lam (lam inner (bvar 0))))\n")
+    table.write_text("closed InspectUnder\n(InspectUnder (Lam (lam inner (bvar 0))))\n")
     # The actual guard has index one under its added abstraction.
     # Capturing the index would make this unrelated identity row match.
     answer, = batch(cmd, source, [("(dia top)", outer, False)], flags)
     assert "outer" in answer["input"]["subject"]
-    table.write_text("(InspectUnder (Lam (lam inner a)))\n")
+    table.write_text("closed InspectUnder\n(InspectUnder (Lam (lam inner a)))\n")
     batch(cmd, source, [("(dia top)", "(f a)", True),
                         ("(dia top)", "(Lam (lam outer (f a)))", True),
                         ("(dia top)", outer, False)], flags)

@@ -12,116 +12,324 @@ static Formula *judgment_test(Graph *g, Formula *f, CeAtom *app) {
     if (!j || app->len!=j->arity+1) return NULL;
     f->judgment=j;
     f->targets=ce_alloc(&g->arena,j->arity*sizeof(*f->targets));
+    const char **values=j->telescope?ce_alloc(&g->arena,j->arity*sizeof(*values)):NULL;
     for (size_t i=0;i<j->arity;++i) {
         CeAtom *x=app->items[i+1];
         Slot *port=j->ports+i;
         if (x->kind==CE_ATOM_SYMBOL && same(atom_text(x),"?")) {
-            if (f->focus && !same_slot(*f->focus,*port)) return NULL;
+            if (f->focus && !values && !same_slot(*f->focus,*port)) return NULL;
             f->focus=port;
+            if (values) values[i]="$subject";
             continue;
         }
-        Node *n=port->levels?read_abstraction(g,x,*port,NULL,NULL,false):
-                              read_term(g,x,port->sort,NULL,NULL,false);
+        Slot slot=gslt_instance_slot(&g->arena,&g->o->guest,*port,values,NULL);
+        /* A later argument may refer to this question's subject. Read
+         * its intrinsic type first and check the dependency at that value. */
+        const char *expected=values && strstr(slot.sort,"$subject")?NULL:slot.sort;
+        Node *n=slot.levels?read_abstraction(g,x,slot,NULL,NULL,false):
+                              read_term(g,x,expected,NULL,NULL,false);
         if (!n || n->open) return NULL;
         f->targets[i]=n;
+        if (values) values[i]=index_argument(g,n);
     }
-    return f->focus?f:NULL;
+    /* A sentence supplies every port. Only an object predicate may
+     * refer to its subject and must name at least one such occurrence. */
+    return (f->focus!=NULL)!=same(f->op,"rel")?f:NULL;
+}
+
+static CeAtom *last_status(Graph *g, const char *report, const char **position) {
+    const char *end=*position;
+    while (end!=report && end[-1]=='\n') --end;
+    const char *last=end;
+    while (last!=report && last[-1]!='\n') --last;
+    *position=last;
+    CeAtom *status=NULL;
+    return end>last && ce_atom_read(&g->arena,ce_text(&g->arena,last,(size_t)(end-last)),
+                                   &status,&g->o->error)?status:NULL;
 }
 
 static Truth question_result(Graph *g, const char *name, const char *report) {
     const char *end=report+strlen(report);
-    while (end!=report && end[-1]=='\n') --end;
-    const char *last=end;
-    while (last!=report && last[-1]!='\n') --last;
-    CeAtom *status;
-    if (!ce_atom_read(&g->arena,ce_text(&g->arena,(const unsigned char *)last,(size_t)(end-last)),
-                      &status,&g->o->error) ||
-        !form(status,"queried",2) || !same(atom_text(status->items[1]),name)) {
+    CeAtom *status=last_status(g,report,&end);
+    const char *limit=NULL;
+    if (status && form(status,"limit",1)) {
+        limit=atom_text(status->items[1]);
+        status=last_status(g,report,&end);
+    }
+    if (!status || !form(status,"queried",2) || !same(atom_text(status->items[1]),name)) {
         fail(g,"missing Transform judgment status");
         return OPEN;
     }
     const char *value=atom_text(status->items[2]);
     if (same(value,"answered")) return YES;
     if (same(value,"refused")) return NO;
+    if (same(value,"incomplete")) {
+        unsigned reason=same(limit,"nesting")?LIMIT_STACK:same(limit,"size")?LIMIT_TERM:
+                        same(limit,"number")?LIMIT_NUMBER:same(limit,"memory")?LIMIT_MEMORY:LIMIT_WORK;
+        return suspended(g,LIMIT_JUDGMENT|reason);
+    }
+    if (!same(value,"undecided") && !same(value,"stale"))
+        fail(g,"unrecognized Transform judgment status");
     return OPEN;
 }
 
-/* Interpret the sorted judgment arguments at a closed subject. Local
- * binders keep their indices. The outermost binder denotes the subject,
- * so a use below d further binders has index d. Rebuild applications
- * with the guest's equations only after supplying this value. */
-static Node *claim_value(Graph *g, Node *value, Slot slot, Node *subject, size_t depth) {
+/* A generated family sort accepts all its fibres. The converse is not
+ * true. Once a field has an index, every use must keep that index. */
+static bool fits_value(Theory *t, const char *port, const char *actual) {
+    if (!port || !actual) return false;
+    if (same(port,actual) || same(port,t->all_objects)) return true;
+    Constructor *head=constructor(t,port);
+    return gslt_sort_head(head) && head->arity && same(port,family_sort(t,actual));
+}
+
+/* The generated value grammar keeps the family. Recheck the indices
+ * of each field in the guest telescope, lifting local domains through
+ * any intervening binders. Above the locals are an optional subject
+ * and the lexical parameters of the surrounding sentence. */
+typedef struct {
+    Formula *owner;
+    Node *subject;
+    Scope *locals;
+    size_t depth;
+} ClaimScope;
+
+static Node *claim_under(Graph *g, Node *value, Slot slot, ClaimScope env) {
     Theory *t=&g->o->guest;
+    slot.sort=object_sort(g,slot.sort);
+    if (!slot.levels && value->group) {
+        const FunctionSort *fn=function_sort(t,slot.sort);
+        if (fn && !fn->alias && fn->slot.variadic) slot=fn->slot;
+    }
+    if (slot.variadic) {
+        if (!value->group) return NULL;
+        Slot expanded=expanded_block(g,slot,value->index);
+        if (!expanded.sort) return NULL;
+        Node *body=claim_under(g,value->parts[0],expanded,env);
+        return body?binder_block(g,slot_type(&g->arena,slot,0,NULL),value->index,body):NULL;
+    }
     if (slot.levels) {
         for (size_t i=0;i<slot.levels;++i) {
-            if (!value->lambda) return NULL;
+            if (!value->lambda || value->group) return NULL;
+            Scope *local=ce_alloc(&g->arena,sizeof(*local));
+            *local=(Scope){.sort=object_sort(g,slot.domains[i]),.outer=env.locals};
+            env.locals=local;
+            ++env.depth;
             value=value->parts[0];
         }
         Slot body=slot;
         body.levels=0;
-        Node *n=claim_value(g,value,body,subject,depth+slot.levels);
+        Node *n=claim_under(g,value,body,env);
         for (size_t i=slot.levels;n && i;--i)
             n=abstraction(g,slot_type(&g->arena,slot,i-1,NULL),n);
         return n;
     }
     if (value->bound) {
-        if (value->index==depth) return same(slot.sort,subject->sort)?subject:NULL;
-        if (value->index>depth) return NULL;
-        return intern(g,(Node){.text=value->text,.sort=slot.sort,.bound=true,
+        if (value->index==env.depth && env.subject)
+            return fits_value(t,slot.sort,env.subject->sort)?env.subject:NULL;
+        if (value->index>=env.depth) {
+            size_t i=value->index-env.depth;
+            if (i<env.owner->inner_binders) return NULL;
+            Quantifier *binding=env.owner->scope;
+            for (i-=env.owner->inner_binders;i && binding;--i) binding=binding->outer;
+            if (!binding) return NULL;
+            if (env.subject)
+                return binding->value && fits_value(t,slot.sort,binding->value->sort)?binding->value:NULL;
+            if (!fits_value(t,slot.sort,binding->sort)) return NULL;
+            Node *port=ce_alloc(&g->arena,sizeof(*port));
+            *port=(Node){.sort=binding->sort,.parameter=binding};
+            return port;
+        }
+        Scope *local=env.locals;
+        for (size_t i=0;i<value->index;++i) local=local->outer;
+        const char *actual=gslt_open_indices(&g->arena,t,local->sort,NULL,0,value->index+1);
+        if (!fits_value(t,slot.sort,actual)) return NULL;
+        return intern(g,(Node){.text=value->text,.sort=actual,.bound=true,
                                .index=value->index,.open=value->index+1});
     }
     if (value->atom)
         return binding_sort(t,slot.sort)?free_name(g,slot.sort,value->atom):NULL;
     if (!value->head) {
-        if (!same(slot.sort,t->integer_sort) && !same(slot.sort,t->string_sort)) return NULL;
+        if (!scalar_kind(t,slot.sort) && !token_at(t,slot.sort)) return NULL;
+        if ((!typed_strings(t) && same(slot.sort,t->string_sort)) || token_at(t,slot.sort)) {
+            CeAtom *literal;
+            if (!ce_atom_read(&g->arena,ce_cstr(&g->arena,value->text),&literal,&g->o->error)) return NULL;
+            return read_term(g,literal,slot.sort,NULL,NULL,false);
+        }
         const char *text=value->literal?quote(&g->arena,value->literal):value->text;
         return intern(g,(Node){.text=text,.sort=slot.sort});
     }
     Constructor *c=NULL;
     const char *name=value->head->name;
+    bool inject=!strncmp(name,"inject:",7);
+    if (inject || !strncmp(name,"valueAs:",8)) {
+        const char *alias=name+(inject?7:8);
+        if (value->n!=1) return NULL;
+        if (same(slot.sort,t->all_objects)) slot.sort=concrete_sort(t,alias);
+        if (!slot.sort || (!same(alias,family_sort(t,slot.sort)) && !same(alias,named_sort(t,slot.sort))))
+            return NULL;
+        const FunctionSort *function=function_sort(t,slot.sort);
+        if (function && !inject) slot=function->slot;
+        return claim_under(g,value->parts[0],slot,env);
+    }
     if (!strncmp(name,"value:",6)) c=constructor(t,name+6);
-    else if (!strncmp(name,"values:",7)) c=collection_at(t,value->head->kind,slot.sort);
-    if (!c || !same(c->sort,slot.sort) || (!c->element && c->arity!=value->n)) return NULL;
+    else if (!strncmp(name,"code:",5)) c=sort_operator(t,name+5);
+    else if (!strncmp(name,"values:",7)) c=collection_for(g,value->head->kind,slot.sort);
+    if (!c || (!c->telescope && !fits_value(t,slot.sort,c->sort)) || (!c->element && c->arity!=value->n))
+        return NULL;
     Node **parts=ce_alloc(&g->arena,value->n*sizeof(*parts));
+    const char **values=c->telescope?ce_alloc(&g->arena,value->n*sizeof(*values)):NULL;
     for (size_t i=0;i<value->n;++i) {
-        Slot p=c->args[c->element?0:i];
+        Slot p=gslt_instance_slot(&g->arena,t,c->args[c->element?0:i],values,NULL);
         if (c->wrapped) p.sort=c->wrapped->sort;
-        parts[i]=claim_value(g,value->parts[i],p,subject,depth);
+        parts[i]=claim_under(g,value->parts[i],p,env);
         if (!parts[i]) return NULL;
+        if (values) values[i]=index_argument(g,parts[i]);
     }
     Node *n=application(g,c,parts,value->n);
+    if (!fits_value(t,slot.sort,n->sort)) return NULL;
     return c==t->quotation && n->head==c && n->open?NULL:n;
+}
+
+static Node *claim_value(Graph *g, Node *value, Slot slot, Node *subject, Formula *owner) {
+    return claim_under(g,value,slot,(ClaimScope){.subject=subject,.owner=owner});
+}
+
+/* The checker always constructs the expected goal from the caller's
+ * question. Only the derivation is supplied by the witness. The answer,
+ * labels and parent positions are rendered again from the checked root. */
+static bool selected_derivation(const char *report, TcText *term) {
+    for (const char *line=report;*line;) {
+        size_t length=strcspn(line,"\n");
+        if (!strncmp(line,"(derivation ",12)) {
+            if (term->bytes) return false;
+            *term=(TcText){line,length};
+        }
+        line+=length+(line[length]=='\n');
+    }
+    return true;
+}
+
+static bool submitted_derivation(Graph *g, const char *goal, TcText *term) {
+    Answer *item=g->submitted;
+    if (!item || !same(item->goal,goal)) return fail(g,"missing judgment or different judgment goal");
+    g->submitted=item->next;
+    return selected_derivation(item->report,term) || fail(g,"repeated judgment derivation");
+}
+
+static int check_derivation(Graph *g, const char *goal, TcText proof, FILE *out, FILE *err) {
+    if (!g->checking) {
+        int status=1;
+        const char *program=g->o->guest.program;
+        const char *profile=ce_format(&g->arena,"budget=%zu",g->replay_work?g->replay_work:g->work);
+        g->checking=tcalc_session_open(program,strlen(program),profile,out,err,&status);
+        if (!g->checking || status) return 1;
+    }
+    TcVerdict verdict;
+    TcSyntaxError error={0};
+    if (!tc_session_prove_report(tcalc_session_judgments(g->checking),
+            (TcText){goal,strlen(goal)},proof,&verdict,out,&error)) {
+        if (g->replay_work) fail(g,error.message[0]?error.message:"cannot read judgment derivation");
+        return 1;
+    }
+    if (verdict!=TC_CHECKED) {
+        if (g->replay_work) fail(g,verdict==TC_INCOMPLETE?
+            "judgment checking allowance exhausted":"judgment derivation did not check");
+        return 1;
+    }
+    return 0;
+}
+
+/* A change of program makes the old proof a proposal. Replay it in
+ * the current signature, rechecking even the implicit absence premises.
+ * A failure of this attempt requires a fresh query of the new program. */
+static void revalidate(Graph *g, Observation *old, const char *goal) {
+    TcText proof={0};
+    const char *candidate=old->candidate;
+    old->candidate=NULL;
+    if (!selected_derivation(candidate,&proof) || !proof.bytes) return;
+    char *bytes=NULL, *errors=NULL;
+    size_t size=0, len=0;
+    FILE *out=open_memstream(&bytes,&size), *err=open_memstream(&errors,&len);
+    int status=out && err?check_derivation(g,goal,proof,out,err):1;
+    if (out && fclose(out)) status=1;
+    if (err && fclose(err)) status=1;
+    if (!status && size) {
+        remember_result(g,old,bytes,true);
+        ++g->advance->reuse.reused;
+        --g->advance->reuse.computed;
+    } else {
+        tcalc_session_close(g->checking);
+        g->checking=NULL;
+    }
+    free(bytes);
+    free(errors);
 }
 
 /* Each query graph has its own session. Observations in the same graph
  * share a signature, a work bound and the same closed declarations.
  * Neither a suspended search nor a malformed request proves negation. */
 static Truth asks_judgment(Graph *g, Formula *f, Node *subject) {
-    if (!same(subject->sort,slot_type(&g->arena,*f->focus,0,NULL))) return NO;
-    if (subject->open && (!f->claim || f->claim->open)) return suspended(g,LIMIT_JUDGMENT);
     Judgment *j=f->judgment;
+    if (f->focus && !j->telescope &&
+        !fits_value(&g->o->guest,slot_type(&g->arena,*f->focus,0,NULL),subject->sort)) return NO;
+    if (subject->open && (!f->claim || f->claim->open)) return suspended(g,LIMIT_JUDGMENT);
+    const char **values=j->telescope?ce_alloc(&g->arena,j->arity*sizeof(*values)):NULL;
     const char *goal=ce_format(&g->arena,"(%s",j->name);
     for (size_t i=0;i<j->arity;++i) {
-        Node *arg=f->claim?claim_value(g,f->claim->parts[i],j->ports[i],subject,0):
-                              f->targets[i]?f->targets[i]:subject;
+        Slot port=gslt_instance_slot(&g->arena,&g->o->guest,j->ports[i],values,NULL);
+        Node *arg=f->claim?claim_value(g,f->claim->parts[i],port,subject,f):
+                              f->targets[i]?instance(g,f->targets[i]):subject;
+        if (!arg && f->claim && g->o->guest.indexed) return NO;
         if (!arg || arg->open) {
             fail(g,"a judgment argument is not a closed value of its port");
             return OPEN;
         }
+        if (values) {
+            const char *expected=object_sort(g,slot_type(&g->arena,port,0,NULL));
+            /* A section can depend on a law variable in its type
+             * alone. The closed identity has exactly the same body at
+             * every instantiation. Check that body in the new domain. */
+            if (!same(arg->sort,expected) && !f->claim && f->targets[i] && f->scope &&
+                port.levels && arg->lambda) {
+                CeAtom *body=NULL;
+                if (!ce_atom_read(&g->arena,ce_cstr(&g->arena,arg->text),&body,&g->o->error)) return NO;
+                arg=read_abstraction(g,body,port,NULL,NULL,true);
+            }
+            if (!arg || !same(arg->sort,expected)) return NO;
+            values[i]=arg->text;
+        }
         goal=ce_format(&g->arena,"%s %s",goal,arg->text);
     }
     goal=ce_format(&g->arena,"%s)",goal);
-    for (Answer *a=g->answers;a;a=a->next) if (same(a->goal,goal))
-        return a->truth==OPEN?suspended(g,LIMIT_JUDGMENT):a->truth;
+    for (Answer *a=g->answers;a;a=a->next) if (same(a->goal,goal)) {
+        if (a->truth!=OPEN) return a->truth;
+        question_result(g,j->name,a->report);
+        return suspended(g,LIMIT_JUDGMENT);
+    }
+    Observation *saved=remember(g,false,true,goal);
+    if (saved && saved->candidate) revalidate(g,saved,goal);
+    if (saved && saved->report) {
+        Truth result=question_result(g,j->name,saved->report);
+        Answer *a=ce_alloc(&g->arena,sizeof(*a));
+        *a=(Answer){goal,saved->report,result,g->answers};
+        g->answers=a;
+        return result==OPEN?suspended(g,LIMIT_JUDGMENT):result;
+    }
+    TcText proof={0};
+    if (g->replay_work && !submitted_derivation(g,goal,&proof)) return OPEN;
     char *data=NULL, *errors=NULL;
     size_t bytes=0, len=0;
     FILE *out=open_memstream(&data,&bytes), *err=open_memstream(&errors,&len);
     int status=1;
-    if (out && err) {
+    if (out && err && proof.bytes) status=check_derivation(g,goal,proof,out,err);
+    else if (out && err) {
         if (!g->session) {
             const char *program=g->o->guest.program;
             const char *profile=ce_format(&g->arena,"budget=%zu",g->work);
             g->session=tcalc_session_open(program,strlen(program),profile,out,err,&status);
+            if (g->session && (g->proof || g->advance) &&
+                !tc_session_show_selected(tcalc_session_judgments(g->session),true))
+                fail(g,"cannot observe the selected derivation");
         }
         if (g->session) {
             const char *command=ce_format(&g->arena,"(query %s)",goal);
@@ -131,9 +339,16 @@ static Truth asks_judgment(Graph *g, Formula *f, Node *subject) {
     if (out && fclose(out)) status=1;
     if (err && fclose(err)) status=1;
     Truth result=OPEN;
-    if (status || !data) fail(g,errors && len?errors:"judgment request failed");
+    if (status || !data) {
+        if (!g->failed) fail(g,errors && len?errors:"judgment request failed");
+    }
     else {
         result=question_result(g,j->name,data);
+        if (result==YES && g->replay_work && !proof.bytes) {
+            fail(g,"missing judgment derivation");
+            result=OPEN;
+        }
+        remember_result(g,saved,data,result!=OPEN);
         Answer *a=ce_alloc(&g->arena,sizeof(*a));
         *a=(Answer){goal,ce_format(&g->arena,"%s",data),result,g->answers};
         g->answers=a;

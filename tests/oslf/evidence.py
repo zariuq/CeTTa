@@ -1,7 +1,7 @@
-"""Check order proofs and quorum evidence at their public interfaces."""
+"""Check order proofs and work accounting at their public interfaces."""
 import argparse
 from copy import deepcopy
-from itertools import combinations
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 from order_model import programs, enumerate_graph, interactions
 
 
-def run(cmd, *args, stdin=None, status=0):
-    p = subprocess.run([*cmd, *args], input=stdin, text=True, capture_output=True, timeout=90)
+def run(cmd, *args, stdin=None, status=0, env=None):
+    p = subprocess.run([*cmd, *args], input=stdin, text=True, capture_output=True, timeout=90, env=env)
     assert p.returncode == status, (cmd, args, p.returncode, p.stdout[:400], p.stderr[:400])
     return p
 
@@ -25,10 +25,64 @@ def outcomes(p):
     return [s for s in p.stdout.splitlines() if s.startswith("(outcome")]
 
 
+def work(p):
+    return int(re.search(r"\(work (\d+)\)", p.stdout).group(1))
+
+
+def receipt(p):
+    match = re.search(r"^oslf: (planning=\d+ execution=\d+ parallel=\d+ prefix=\d+ "
+                      r"residual=\d+ ordinary=\d+ discarded=\d+ indexed=\d+ skipped=\d+)$", p.stderr, re.M)
+    if not match:
+        return None
+    counts = {k: int(v) for k, v in (pair.split("=") for pair in match[1].split())}
+    assert counts["execution"] == work(p) == sum(counts[k] for k in ("parallel", "prefix", "residual", "ordinary")), p
+    assert counts["planning"] > 0 and counts["discarded"] <= counts["execution"], p
+    if "--lang" in p.args and "--oslf-schedule" in p.args:
+        budget = int(re.search(r"\(budget (\d+)\)", p.stdout).group(1))
+        limit = min(2**64 - 1, 96 * budget)
+        assert counts["planning"] <= limit and counts["execution"] <= budget, p
+        if "planning limit=" in p.stderr:
+            assert f"planning limit={limit})" in p.stderr and "checked terminating" not in p.stderr, p
+    return counts
+
+
+def visible(p):
+    return re.sub(r"\(work \d+\)", "(work)", p.stdout)
+
+
+def fallback(normal, checked):
+    charges = receipt(checked)
+    if not charges or not charges["discarded"]:
+        # Refused proof, stale digest or unavailable helper, before a step.
+        assert normal.stdout == checked.stdout, (normal, checked)
+    elif "(finished true)" in checked.stdout:
+        assert visible(normal) == visible(checked), (normal, checked)
+        assert charges["ordinary"] == work(normal) and charges["execution"] == work(normal) + charges["discarded"]
+    else:
+        assert not outcomes(checked) and "(finished false)" in checked.stdout, checked
+
+
 def clocks(n):
     return ("(step one)\n(observe outcomes)\n"
             "(rule tick (take (clock $i)) (make (done $i)))\n"
             + "".join(f"(clock {i})\n" for i in range(n)))
+
+
+def check_unreachable(rules, initial, excluded):
+    """Independently saturate concrete positive ground instances."""
+    offered = set(initial)
+    remaining = set(range(len(rules)))
+    assert excluded == sorted(set(excluded)) and set(excluded) <= remaining
+    while True:
+        before = len(offered)
+        for i, rule in enumerate(rules):
+            for take, read, _, make in rule.instances():
+                if set(take) <= offered and set(read) <= offered:
+                    remaining.discard(i)
+                    offered.update(make)
+        if len(offered) == before:
+            break
+    assert set(excluded) <= remaining
 
 
 class Check:
@@ -47,7 +101,7 @@ class Check:
         self.program.write_text(text)
         normal = run(self.cmd, "--run", self.program)
         if self.relay:
-            direct = run([self.relay], "--quiet", "--lang", "tcalc", self.program)
+            direct = run([self.relay], "--quiet", "--lang", "tcalc", "--no-oslf-schedule", self.program)
             if normal.stdout != direct.stdout:
                 # The default host can keep a scoped program in a native
                 # space. A probe of that store has a different work cost.
@@ -57,7 +111,7 @@ class Check:
                     def observations(p):
                         return re.sub(r"\(work \d+\)", "(work)", p.stdout)
                     assert observations(normal) == observations(direct), (text, normal, direct)
-                core = run([self.relay], "--quiet", "--lang", "tcalc", "--num-threads", "2", self.program)
+                core = run([self.relay], "--quiet", "--lang", "tcalc", "--no-oslf-schedule", "--num-threads", "2", self.program)
                 assert normal.stdout == core.stdout, (text, normal, core)
         return normal
 
@@ -78,7 +132,7 @@ class Check:
             self.checked += 1
         else:
             assert "checked terminating" not in actual.stderr, (text, actual)
-            assert normal.stdout == actual.stdout, (text, normal, actual)
+            fallback(normal, actual)
             self.kept += 1
         if want is not None:
             assert sorted(outcomes(actual)) == sorted(want), (text, want, actual)
@@ -93,6 +147,8 @@ class Check:
             # -j the fallback also uses the exact same Transform store.
             scheduled = run(self.compiler, "--oslf-schedule", "-j", "2", self.program)
             assert scheduled.stdout == threaded.stdout, (text, scheduled, threaded)
+            default = run(self.compiler, "-j", "2", self.program)
+            assert default.stdout == scheduled.stdout and "oslf:" not in default.stderr, (text, default, scheduled)
             assert ("checked terminating" in scheduled.stderr) == fast
             if fast:
                 one = run(self.compiler, "--oslf-schedule", self.program)
@@ -105,7 +161,13 @@ class Check:
         if groups is not None and os.sysconf("SC_NPROCESSORS_ONLN") >= 2:
             assert match and int(match.group(1)) == groups, (facts, threaded)
         if not match:
-            assert serial.stdout == threaded.stdout, (facts, serial, threaded)
+            if serial.stdout != threaded.stdout:
+                counters = receipt(threaded)
+                assert counters and counters["discarded"] and counters["execution"] <= facts["budget"]
+                if "(finished true)" in threaded.stdout:
+                    assert visible(serial) == visible(threaded)
+                else:
+                    assert not outcomes(threaded)
             return threaded
         assert int(match.group(2)) == 2 and int(match.group(1)) >= 2, match
         assert "(finished true)" in threaded.stdout and "(finished true)" in normal.stdout
@@ -126,9 +188,10 @@ class Check:
         host = self.compiler
 
         def ordinary(file, *options, status=0):
-            normal = run(host, *options, file, status=status)
+            normal = run(host, "--no-oslf-schedule", *options, file, status=status)
             attempt = run(host, "--oslf-schedule", *options, file, status=status)
             assert attempt.stdout == normal.stdout, (options, normal, attempt)
+            assert run(host, *options, file, status=status).stdout == normal.stdout
             assert "checked terminating" not in attempt.stderr, (options, attempt)
             if status:
                 assert normal.stderr == attempt.stderr
@@ -137,38 +200,71 @@ class Check:
         # external proof (or file next to the source) participates.
         self.program.write_text(clocks(14).replace("(step one)", "(step round)"))
         start = set(self.work.iterdir())
-        normal = run(host, "--profile", "step=one", self.program)
+        normal = run(host, "--no-oslf-schedule", "--profile", "step=one", self.program)
         checked = run(host, "--oslf-schedule", "--profile", "step=one", self.program)
         assert states(normal) == 16384 and states(checked) == 15
         assert outcomes(checked) == outcomes(normal) and "checked terminating" in checked.stderr
+        assert run(host, "--profile", "step=one", self.program).stdout == checked.stdout
+        assert run(host, "--profile", "step=one,oslf=reference", self.program).stdout == normal.stdout
+        assert run(host, "--oslf-schedule", "--profile", "step=one,oslf=reference", self.program).stdout == normal.stdout
+        assert receipt(checked)["prefix"] == 15
+        run(host, "--oslf-schedule", "--no-oslf-schedule", self.program, status=2)
+        for axis in ("oslf=unknown", "oslf=auto,oslf=reference"):
+            run(host, "--profile", axis, self.program, status=2)
         versioned = run([*host[:-1], "tcalc@0.1"], "--oslf-schedule", "--profile", "step=one", self.program)
         assert versioned.stdout == checked.stdout and "checked terminating" in versioned.stderr
         unknown = [*host[:-1], "tcalc@99"]
         assert run(unknown, "--oslf-schedule", self.program, status=2).stderr == \
             run(unknown, self.program, status=2).stderr
         assert start == set(self.work.iterdir())
+        deliveries = Path("examples/oslf/parallel.tcalc")
+        winners = outcomes(run(host, "--no-oslf-schedule", deliveries))
+        assert len(winners) == 2
+        for cap in (9, 10):
+            self.program.write_text(deliveries.read_text() + f"\n(budget {cap})")
+            for n in ("1", "2", "4"):
+                settings = ("-j", n, "--profile", f"budget={cap}")
+                implicit = run(host, *settings, deliveries)
+                explicit = run(host, "--oslf-schedule", *settings, deliveries)
+                assert implicit.stdout == explicit.stdout == run(host, "-j", n, self.program).stdout
+                assert not implicit.stderr and "(finished false)" in run(host, "--no-oslf-schedule", *settings, deliveries).stdout
+                charges = receipt(explicit)
+                assert charges["prefix"] == 7 and charges["residual"] == cap - 7 and work(explicit) == cap
+                assert charges["discarded"] == (9 if cap == 9 else 0)
+                assert outcomes(implicit) == (winners if cap == 10 else [])
+                assert f"(finished {'true' if cap == 10 else 'false'})" in implicit.stdout
+        # These fixtures compare the exact reference state graph in the
+        # Transform suite. Check its observable answers under scheduling.
+        for name in ("independent_cycle", "independent_set_store", "petri_buffer", "turing_increment"):
+            source = Path("tests/tcalc") / (name + ".tcalc")
+            profile = re.match(r"; profile: (.*)", source.read_text())
+            mode = ["--profile", profile[1]] if profile else []
+            normal = run(host, "--no-oslf-schedule", *mode, source)
+            assert normal.stdout == source.with_suffix(".expected").read_text()
+            scheduled = run(host, *mode, source)
+            assert "(finished true)" in scheduled.stdout and outcomes(normal) == outcomes(scheduled)
+            assert ("(cycle true)" in normal.stdout) == ("(cycle true)" in scheduled.stdout)
+            assert states(scheduled) <= states(normal)
         inputs = Path("examples/oslf/channels.tcalc")
         for n in (1, 2, 4):
             for settings in ("step=all", "step=unique", "observe=run;schedule=rotating",
-                             "observe=run", "budget=2", "internal=equational"):
+                             "observe=run", "internal=equational"):
                 ordinary(inputs, "--num-threads", str(n), "--profile", settings)
         # A failed wave can still leave enough for a checked serial
         # answer. If both attempts decline, the configured store must
-        # see every original occurrence and its entire allowance.
-        def work(process):
-            return int(re.search(r"\(work (\d+)\)", process.stdout).group(1))
-
+        # see every original occurrence and only its remaining allowance.
         complete = run(host, inputs)
         thresholds = [work(run(host, "--oslf-schedule", "-j", n, inputs)) for n in ("1", "2")]
         for cap in sorted({k + delta for k in thresholds for delta in (-1, 0, 1)}):
             for n in ("1", "2"):
                 options = ("--profile", f"budget={cap}", "-j", n, inputs)
                 attempt = run(host, "--oslf-schedule", *options)
-                assert work(attempt) <= cap, attempt
+                assert receipt(attempt)["execution"] <= cap, attempt
+                assert attempt.stdout == run(host, *options).stdout
                 if "checked terminating" in attempt.stderr:
                     assert "(finished true)" in attempt.stdout and outcomes(attempt) == outcomes(complete)
                 else:
-                    assert attempt.stdout == run(host, *options).stdout
+                    assert "(finished false)" in attempt.stdout and not outcomes(attempt), attempt
         for options in (("--space-engine", "native"), ("--check", "tcalc.shortcuts=reference"),
                         ("--check", "tcalc.shortcuts=checked"), ("--kernel-stats",),
                         ("--emit-runtime-stats",)):
@@ -183,10 +279,205 @@ class Check:
         run([host[0]], "--lang", "petta", "--oslf-schedule", self.program, status=2)
         print("Transform requested checked schedules and preserved profile and command behavior.")
 
+    def planning_limits(self):
+        if not self.compiler:
+            return
+        # An action may be unreachable, the only move in a long chain,
+        # or one of hundreds competing on the very same occurrence.
+        n = 640
+        shapes = [
+            "(lane east 0)" + "".join(
+                f"(rule idle{i} (take (other{i} $k)) (make (done $k)))" for i in range(n)),
+            "(lane east 0)" + "".join(
+                f"(rule go{i} (take (lane $k {i})) (absent (stop $k)) (make (lane $k {i+1})))"
+                for i in reversed(range(n))),
+            "(lane east 0)" + "".join(
+                f"(rule race{i} (take (lane $k 0)) (make (won $k {i})))" for i in range(n)),
+            "(stop)(rule race (take (job $k $x) (slot $k)) (absent (stop)) (make (done $k $x)))" +
+            "".join(f"(job k{i} a)(job k{i} b)(slot k{i})" for i in range(n)),
+            # A large payload can exhaust planning during private transfer
+            # even if the signature has only one shallow rule.
+            "(rule go (take (lane $x)) (make (result $x)))(lane (" + "x " * 4096 + "))",
+        ]
+        for i, shape in enumerate(shapes):
+            self.program.write_text("(step one)" + shape)
+            for cap in (1, 8, 24):
+                counts = []
+                for nworkers in ("1", "4"):
+                    settings = ("--profile", f"budget={cap}", "-j", nworkers, self.program)
+                    reference = run(self.compiler, "--no-oslf-schedule", *settings)
+                    scheduled = run(self.compiler, "--oslf-schedule", *settings)
+                    paid = receipt(scheduled)
+                    counts.append(paid["planning"])
+                    assert "planning limit=" in scheduled.stderr, (i, cap, scheduled.stderr)
+                    assert not paid["discarded"] and paid["ordinary"] == work(reference)
+                    assert reference.stdout == scheduled.stdout
+                assert counts[0] == counts[1], (i, cap, counts)
+
+        # A checked join on a preserved key has a higher setup cost per
+        # firing than independent deliveries. One worker can finish at
+        # four units. Worker requests must also keep that boundary when
+        # there is too little work to launch separate searches.
+        counters = Path("examples/oslf/counters.tcalc")
+        expected = outcomes(run(self.compiler, "--no-oslf-schedule", counters))
+        for cap, nworkers in product(range(3, 10), ("1", "2", "4")):
+            p = run(self.compiler, "--oslf-schedule", "-j", nworkers,
+                    "--profile", f"budget={cap}", counters)
+            paid = receipt(p)
+            assert ("(finished true)" in p.stdout) == (cap >= 4), p
+            assert outcomes(p) == (expected if cap >= 4 else [])
+            if cap >= 4:
+                assert paid["indexed"] and not paid["ordinary"] and not paid["discarded"], p
+
+        # A family whose active rules all consume the same token has
+        # no checked prefix. Several copies of one representative are
+        # a different case. A separate productive component is eligible
+        # even beside a race.
+        conflict = "(rule win{} (take (lane $k 0)) (make (won $k {})))"
+        seed = "(step one)(lane east 0)"
+        for size in (32, 64):
+            source = seed + "".join(conflict.format(i, i) for i in range(size))
+            self.program.write_text(source)
+            actual = run(self.compiler, "--oslf-schedule", self.program)
+            assert actual.stdout == run(self.compiler, "--no-oslf-schedule", self.program).stdout
+            assert len(outcomes(actual)) == size and "checked terminating" not in actual.stderr
+            assert "planning limit=" not in actual.stderr and receipt(actual)["planning"] < 64*size
+        self.program.write_text(seed + "".join(conflict.format(i, 0) for i in range(24)))
+        repeated = run(self.compiler, "--oslf-schedule", self.program)
+        assert "checked terminating" in repeated.stderr and outcomes(repeated) == ["(outcome (won east 0))"]
+        self.program.write_text(source + "(start)(rule next (take (start)) (make (done)))")
+        mixed = run(self.compiler, "--oslf-schedule", self.program)
+        assert "checked terminating" in mixed.stderr
+        assert outcomes(mixed) == outcomes(run(self.compiler, "--no-oslf-schedule", self.program))
+
+        # Refuse the merge *after* a wave has run. Work already consumed
+        # remains spent when the ordinary search resumes. Some budgets
+        # suffice to finish that search and some yield no complete answer.
+        def wide(k):
+            products = "".join(f"(done{i} $i)" for i in range(k))
+            return f"(step one)(rule tick (take (clock $i)) (make {products}))(clock 0)(clock 1)"
+
+        self.program.write_text(wide(6))
+        generous = run(self.compiler, "--oslf-schedule", "-j", "2", "--profile",
+                       f"budget={2**64-1}", self.program)
+        assert receipt(generous) and len(outcomes(generous)) == 1
+        if "independent groups" in generous.stderr:
+            late = set()
+            for width in range(2, 13):
+                self.program.write_text(wide(width))
+                for cap in range(5, 14):
+                    settings = ("--profile", f"budget={cap}", "-j", "2", self.program)
+                    actual = run(self.compiler, "--oslf-schedule", *settings)
+                    paid = receipt(actual)
+                    if "planning limit=" not in actual.stderr or not paid["parallel"]:
+                        continue
+                    assert paid["discarded"] == paid["parallel"] == 4 and paid["ordinary"] <= cap - 4
+                    fallback(run(self.compiler, "--no-oslf-schedule", *settings), actual)
+                    late.add("(finished true)" in actual.stdout)
+                if len(late) == 2:
+                    break
+            assert late == {False, True}, late
+        print("Automatic planning stayed proportional across sparse, dense, keyed and late refusals.")
+
+    def branch_facts(self):
+        if not self.compiler:
+            return
+        # Warm a positive fact in both evaluators, add an equal clause,
+        # add a distinct clause, then introduce an observable effect.
+        source = self.work / "branches.metta"
+        source.write_text("""
+(= (branch-route red) 10)
+(= (branch-route blue) 20)
+!(branch-route red)
+!(branch-route blue)
+!(let 10 (branch-route red) match-ok)
+!(let 20 (branch-route red) wrong)
+!(let $x (branch-route red) (+ $x 1))
+!(collapse (branch-route $which))
+(= (branch-route red) 10)
+!(collapse (branch-route red))
+!(collapse (let 10 (branch-route red) same))
+(= (branch-route red) 30)
+!(collapse (branch-route red))
+!(collapse (let $x (branch-route red) (+ $x 1)))
+(= (branch-route red) (let $_ (println! touched) 40))
+!(collapse (branch-route red))
+""")
+        for lane in ("he", "petta"):
+            command = [self.compiler[0], "--lang", lane]
+            actual = run(command, source)
+            reference = run(command, source, env=dict(os.environ,
+                CETTA_PREPARED_PURE_REFERENCE="1", CETTA_OPEN_EQUATIONS_REFERENCE="1"))
+            assert actual.stdout == reference.stdout and not actual.stderr, (lane, actual, reference)
+            assert [line.strip("[]") for line in actual.stdout.splitlines()] == [
+                "touched", "10", "20", "match-ok", "11", "(10 20)", "(10 10)", "(same same)",
+                "(10 10 30)", "(11 11 31)", "(10 10 30 40)"]
+        # The exact destination enters via a borrowed query in PeTTa.
+        # A case over an open result exercises HE's shared producer.
+        source.write_text("""
+(= (branch-route red) 10)
+(= (branch-route blue) 20)
+(= (judge $x) (case (branch-route red) ((10 $x) ($z no))))
+!(judge $input)
+!(let 10 (branch-route red) (println! valid))
+!(let 10 (branch-route green) (println! missed))
+!(let 10 (branch-route blue) (println! wrong))
+!(collapse (branch-route green))
+(= (branch-route red) 10)
+!(judge $input)
+!(let 10 (branch-route red) (println! valid))
+!(collapse (let 20 (branch-route blue) independent))
+(= (branch-route red) 30)
+!(judge $input)
+!(let 10 (branch-route red) (println! valid))
+(= (branch-pair (Pair $x $x)) $x)
+(= (branch-pair (Pair $x red)) red)
+!(collapse (let red (branch-pair (Pair red red)) same))
+!(collapse (let red (branch-pair (Pair blue red)) yes))
+!(collapse (let red (branch-pair (Pair blue blue)) wrong))
+!(collapse (let red (branch-pair (Pair blue green)) wrong))
+""")
+        for lane in ("he", "petta"):
+            command = [self.compiler[0], "--lang", lane]
+            actual = run(command, source)
+            reference = run(command, source, env=dict(os.environ,
+                CETTA_PREPARED_PURE_REFERENCE="1", CETTA_OPEN_EQUATIONS_REFERENCE="1"))
+            assert actual.stdout == reference.stdout and not actual.stderr, (lane, actual, reference)
+            answers = [line.strip("[]") for line in actual.stdout.splitlines()]
+            assert answers[:5] == ["valid"] * 5 and not {"missed", "wrong"}.intersection(answers)
+            assert ("((branch-route green))" in answers) == (lane == "he")
+            assert "(independent)" in answers and answers[-4:] == ["(same same)", "(yes)", "()", "()"]
+        # A floating input can match two integer patterns in he-compat,
+        # even though the integers are distinct. PeTTa keeps number kinds.
+        source.write_text("""
+(= (branch-number 1) i)
+(= (branch-number 1.0) f)
+(= (branch-large 9007199254740992) a)
+(= (branch-large 9007199254740993) b)
+!(collapse (branch-number 1))
+!(collapse (branch-number 1.0))
+!(collapse (branch-large 9007199254740992.0))
+""")
+        for lane, profile, expected in (
+                ("he", "he", ["(i f)", "(i f)", "(a)"]),
+                ("he", "he-dtt", ["(i f)", "(i f)", "(a)"]),
+                ("he", "he-compat", ["(i f)", "(i f)", "(a b)"]),
+                ("petta", "extended", ["(i)", "(f)", "()"])):
+            command = [self.compiler[0], "--lang", lane, "--profile", profile]
+            actual = run(command, source)
+            reference = run(command, source, env=dict(os.environ,
+                CETTA_PREPARED_PURE_REFERENCE="1", CETTA_OPEN_EQUATIONS_REFERENCE="1"))
+            assert actual.stdout == reference.stdout and not actual.stderr, (lane, actual, reference)
+            assert [line.strip("[]") for line in actual.stdout.splitlines()] == expected
+        print("HE and PeTTa retained cold misses, ordered duplicates, destination checks, updates and effects.")
+
     def parallel(self):
         for f, n in {"parallel": 6, "channels": 3, "dispatch": 2, "counters": 2}.items():
             text = Path(f"examples/oslf/{f}.tcalc").read_text()
             _, ordinary, serial = self.compare(text, True, groups=n)
+            if f in ("counters", "channels", "dispatch"):
+                assert receipt(serial)["indexed"] > 0
+                assert receipt(run(self.cmd, "--run", self.program, self.proof, "threads=4"))["indexed"] > 0
             one = run(self.cmd, "--run", self.program, self.proof, "threads=1")
             assert (one.stdout, one.stderr) == (serial.stdout, serial.stderr)
             missing = run(self.cmd, "--run", self.program, "threads=4")
@@ -257,6 +548,218 @@ class Check:
                 assert single.stdout == many.stdout and "independent groups" not in many.stderr
         print("Worker counts, closed components, shared tests, scoped transport and budgets passed.")
 
+    def positive_inputs(self):
+        resting = "(step one)(rule spin (take (loop $x)) (make (loop $x))) (idle)"
+        proof, _, state = self.compare(resting, True, want=["(outcome (idle))"])
+        assert proof["unreachable_rules"] == [0] and proof["order_proof"]["drivers"] == [None]
+        assert work(state) == 1 and states(state) == 1 and "(cycle false)" in state.stdout
+        running = resting + "(loop live)"
+        self.compare(running, False, proof)
+        _, _, loop = self.compare(running, False)
+        assert "(cycle true)" in loop.stdout
+        # A cycle of offered heads needs its first positive occurrence.
+        # An absent input excludes the first writer even if it competes
+        # with an enabled take. Keep the original declaration numbers.
+        source = ("(step one)"
+                  "(rule divert (take (queued $i)) (read (permit)) (make (lost $i)))"
+                  "(rule unlock (take (lock)) (make (permit)))"
+                  "(rule lock (take (permit)) (make (lock)))"
+                  "(rule deliver (take (queued $i)) (make (confirmed $i)))"
+                  "(queued a)(queued b)")
+        proof, _, serial = self.compare(source, True, groups=2,
+                                        want=["(outcome (confirmed a) (confirmed b))"])
+        assert proof["unreachable_rules"] == [0, 1, 2] and proof["order_proof"]["drivers"][:3] == [None] * 3
+        assert "positive inputs reach 1 of 4" in serial.stderr
+        for mutate in ("absent", "invent", "rank"):
+            bad = deepcopy(proof)
+            if mutate == "absent":
+                del bad["unreachable_rules"]
+            elif mutate == "invent":
+                bad["unreachable_rules"].append(3)
+            else:
+                bad["order_proof"]["drivers"][0] = [0, 1, 0]
+            self.compare(source, False, bad)
+        activated = source + "(lock)"
+        actual, _, full = self.compare(activated, False)
+        assert "unreachable_rules" not in actual and "(cycle true)" in full.stdout
+        self.compare(activated, False, proof)
+        # A matching outer carrier alone is insufficient. Leave its
+        # incompatible ports waiting for later products, even across a
+        # cycle, and treat a dynamic product field conservatively.
+        same = ("(step one)"
+                "(rule select (take (job $x)) (make (reply $x)))"
+                "(rule override (take (job cold)) (make (hidden)))"
+                "(job hot)(job warm)")
+        blocked, _, _ = self.compare(same, True, groups=2)
+        assert blocked["unreachable_rules"] == [1]
+        for transition in ("(rule send (take (gate)) (make (job cold))) (gate)",
+                           "(rule send (take (gate $k)) (make (job (@apply $k unit)))) (gate (z. cold))"):
+            wakes, _, result = self.compare(same + transition, True)
+            assert "unreachable_rules" not in wakes and len(outcomes(result)) == 2
+            assert any("(hidden)" in x for x in outcomes(result))
+        # An active higher-order output can wake a later rule. One
+        # inert copy of a different width does not supply the missing input.
+        pipeline = ("(step one)"
+                    "(rule sink (take (pending $id $v)) (make (out $id $v)))"
+                    "(rule blocked (take (wait $x)) (make (pending $x ignored)))"
+                    "(rule open (take (go $id $k)) (make (pending $id (@apply $k unit))))"
+                    "(go a (x. (inner. (pair x inner)))) (go b (v. (box v))) (wait)")
+        facts, _, checked = self.compare(pipeline, True, groups=2)
+        assert facts["unreachable_rules"] == [1] and "(out a (inner. (pair unit inner)))" in checked.stdout
+        assert "(out b (box unit))" in checked.stdout and "(wait)" in checked.stdout
+        if self.compiler:
+            # A large number of unrelated declarations should incur
+            # only linear planning work when the active fragment is fixed.
+            costs = []
+            for n in (100, 200, 400):
+                inactive = "".join(f"(rule r{i} (take (block{i} $x)) (make (ghost{i} $x)))" for i in range(n))
+                self.program.write_text(pipeline + inactive)
+                result = run(self.compiler, "--oslf-schedule", self.program)
+                assert result.stdout == checked.stdout and f"positive inputs reach 2 of {n+3}" in result.stderr
+                costs.append(receipt(result)["planning"])
+            assert 0 < costs[1]-costs[0] and costs[2]-costs[1] == 2 * (costs[1]-costs[0])
+        print("Positive inputs woke only supported declarations and retained binder spellings and live races.")
+
+    def slots(self):
+        source = ("(step one)"
+                  "(rule unused (take (stale $i)) (make (cell $i idle)))"
+                  "(rule serve (take (job $i $value) (cell $i $k)) (make (reply $i (@apply $k $value))))"
+                  "(job east alpha)(job west beta)"
+                  "(cell east (x. (inner. (pair x inner)))) (cell west (v. (box v)))")
+        proof, _, fast = self.compare(source, True, groups=2,
+            want=["(outcome (reply east (inner. (pair alpha inner))) (reply west (box beta)))"])
+        assert proof["unreachable_rules"] == [0] and receipt(fast)["indexed"] > 0
+        assert any(k["head"] == "cell" and k["argument"] == 0 for k in proof["at_most_one_per_key"])
+        # A second cell invalidates the slot in the whole program. Its
+        # alternatives must remain visible alongside the independent key.
+        conflict = source + "(cell west (w. (other w)))"
+        facts, ordinary, checked = self.compare(conflict, True)
+        assert len(outcomes(checked)) == 2 and outcomes(checked) == outcomes(ordinary)
+        assert not any(k["head"] == "cell" and k["argument"] == 0 for k in facts["at_most_one_per_key"])
+        bad = deepcopy(facts)
+        bad["at_most_one_per_key"] = proof["at_most_one_per_key"]
+        self.compare(conflict, False, bad)
+        self.compare(conflict, False, proof)
+        # An application can produce a different key. The residual must
+        # see all rows and perform ordinary scoped matching in that case.
+        changed = source.replace("(reply $i", "(reply (@apply (z. west) $i)")
+        changed += "(rule consume (take (reply $i $arg) (token $i)) (make (seen $arg))) (token west)"
+        _, _, both = self.compare(changed, True)
+        assert len(outcomes(both)) == 2
+        print("Checked singleton probes retained scoped arguments and both outcomes of a key collision.")
+
+    def wakeups(self):
+        # Every stage is reachable but only one is ready at a time.
+        # Cross both boundaries at which adjacent declarations share
+        # conservative activation bits.
+        for n in (3, 63, 64, 65, 128, 129):
+            source = "(step one)(p0)" + "".join(
+                f"(rule r{i} (take (p{i})) (absent (stop)) (make (p{i+1})))" for i in range(n))
+            proof, _, fast = self.compare(source, True, want=[f"(outcome (p{n}))"])
+            counts = receipt(fast)
+            assert states(fast) == n + 1 and counts["skipped"] >= n-1, (n, counts)
+            assert "unreachable_rules" not in proof
+            assert proof["effects"]["rules"][0]["reconsider"] == [0, 1]
+            if n == 65:
+                # Deleting a wake edge must invalidate the whole image.
+                proof["effects"]["rules"][0]["reconsider"] = [0]
+                self.compare(source, False, proof)
+        # Every local chain uses its own masks over its own key. Both
+        # ordered answers and the names of the supplied continuations survive.
+        staged = ("(step one)"
+                  "(rule start (take (job $i $k)) (make (pending $i $k)))"
+                  "(rule relay (take (pending $i $k)) (make (ready $i $k)))"
+                  "(rule send (take (ready $i $k)) (make (sent $i (@apply $k unit))))"
+                  "(job east (x. (inner. (pair x inner)))) (job west (y. (box y)))")
+        _, _, checked = self.compare(staged, True, groups=2,
+            want=["(outcome (sent east (inner. (pair unit inner))) (sent west (box unit)))"])
+        assert receipt(checked)["skipped"] > 0
+        parallel = run(self.cmd, "--run", self.program, self.proof, "threads=2")
+        assert receipt(parallel)["skipped"] > 0
+        # A counted abstraction observes only its rigid carrier. Count
+        # physical duplicates and preserve every authored binder.
+        counted = ("(step one)"
+                   "(rule submit (take (job $s $k)) (count 2 (v. (vote $s v))) (make (pending $s $k)))"
+                   "(rule send (take (pending $s $k)) (absent (stop $s)) (make (sent $s (@apply $k unit))))"
+                   "(job east (x. (inner. (pair x inner)))) (job west (y. (box y)))"
+                   "(vote east ann) (vote east ann) (vote west bob) (vote west clara)")
+        facts, _, checked = self.compare(counted, True, groups=2,
+            want=["(outcome (sent east (inner. (pair unit inner))) (sent west (box unit))"
+                  " (vote east ann) (vote east ann) (vote west bob) (vote west clara))"])
+        assert facts["effects"]["rules"][1]["reconsider"] == [1] and receipt(checked)["skipped"]
+        _, _, blocked = self.compare(counted + "(stop east)", True, groups=2)
+        assert "(pending east (x. (inner. (pair x inner))))" in outcomes(blocked)[0]
+        _, _, merged = self.compare("(store set)" + counted, True, groups=2)
+        assert "(job east (x. (inner. (pair x inner))))" in outcomes(merged)[0]
+        # Both indexed reads below are tests. The single candidate of
+        # a negative read still has to match its remaining payload.
+        single = (counted.replace("(count 2 ", "(count 1 ")
+                  .replace("(stop $s)", "(stop $s bad)")
+                  .replace("(vote east ann) (vote east ann)", "(vote east ann)")
+                  .replace("(vote west clara)", "(stop east good) (stop west bad)"))
+        proof, _, fast = self.compare(single, True, groups=2,
+            want=["(outcome (pending west (y. (box y))) (sent east (inner. (pair unit inner)))"
+                  " (stop east good) (stop west bad) (vote east ann) (vote west bob))"])
+        assert receipt(fast)["indexed"] and receipt(run(
+            self.cmd, "--run", self.program, self.proof, "threads=2"))["indexed"]
+        duplicate = single + "(vote east ann)"
+        facts, _, observed = self.compare(duplicate, True, groups=2)
+        assert "(job east (x. (inner. (pair x inner))))" in outcomes(observed)[0]
+        assert all(k["head"] != "vote" for k in facts["at_most_one_per_key"])
+        facts["at_most_one_per_key"] = proof["at_most_one_per_key"]
+        self.compare(duplicate, False, facts)
+        # A conflicting insert or removal can invalidate the count.
+        # The bound index can match any value in its position.
+        for update in ("(take (signal)) (make (vote east bob))",
+                       "(take (signal) (vote east ann))"):
+            hazard = ("(step one)(rule count (take (job)) (count 2 (v. (vote east v))) (make (ok)))"
+                      f"(rule edit {update}) (vote east ann) (vote east ann) (signal) (job)")
+            conflicts, _, result = self.compare(hazard, False)
+            assert 0 in conflicts["effects"]["rules"][1]["reconsider"] and len(outcomes(result)) == 2
+        # A writer can preserve every count in a field even while
+        # replacing the data stored in that field.
+        counters = Path("examples/oslf/counters.tcalc").read_text().replace(
+            "(make (counter", "(count 1 (v. (counter $scope v))) (make (counter")
+        proof, _, fast = self.compare(counters, True, groups=2,
+            want=["(outcome (counter client (succ (succ zero))) (counter server (succ zero)))"])
+        assert proof["at_most_one_per_key"] and receipt(fast)["indexed"] > 0
+        self.compare(counters.replace("(make (counter $scope", "(make (counter client"), False)
+        absence = ("(step one)(rule check (take (job)) (absent (stop east)) (make (accepted)))"
+                   "(rule tick (take (signal) (stop east)) (make (stop east) (ready)))"
+                   "(job) (signal) (stop east)")
+        facts, _, _ = self.compare(absence, True, want=["(outcome (job) (ready) (stop east))"])
+        assert facts["effects"]["rules"][1]["reconsider"] == [1]
+        changed = absence.replace("(make (stop east)", "(make (stop west)")
+        facts, _, _ = self.compare(changed, False)
+        assert facts["effects"]["rules"][1]["reconsider"] == [0, 1]
+        # Test each premise of the count argument, including occurrences
+        # merged by a set and a value transported across the observed key.
+        for pattern, before, made, unique, independent in (
+                ("east v", "east east", "(vote east west)", False, True),
+                ("east v", "east east", "(vote east (f. (inside f)))", False, True),
+                ("v v", "east east", "(vote east west)", False, False),
+                ("east (wrap v)", "east (wrap east)", "(vote east west)", False, False),
+                ("east v", "east east", "(vote (@apply (x. west) east) west)", False, False),
+                ("east v", "east east", "(vote east west) (vote east north)", False, False),
+                ("east v", "east east", "(vote east west)", True, False)):
+            store, extra, n = ("set", "(vote east west)", 2) if unique else ("multiset", "", 1)
+            program = (f"(step one)(store {store})"
+                       f"(rule examine (take (go)) (count {n} (v. (vote {pattern}))) (make (ok)))"
+                       f"(rule change (take (vote {before})) (make {made}))"
+                       f"(go) (vote {before}) {extra}")
+            facts, _, observed = self.compare(program, independent)
+            assert (0 not in facts["effects"]["rules"][1]["reconsider"]) == independent
+            assert len(outcomes(observed)) == (1 if independent else 2)
+        # A dynamically supplied operator can change the observation
+        # itself. A bare index there never proves a fixed projection.
+        for port in ("($h v)", "(@apply $h v)"):
+            dynamic = ("(step one)"
+                       f"(rule check (take (go $h)) (count 1 (v. {port})) (make (accepted)))"
+                       "(rule change (take (row a)) (make (row b))) (go row) (row a)")
+            image, _, _ = self.compare(dynamic, False)
+            assert 0 in image["effects"]["rules"][1]["reconsider"]
+        print("Activation rechecked affected rules at each step across independent guarded and scoped paths.")
+
 
 
     def budget_sweep(self, last):
@@ -272,14 +775,19 @@ class Check:
             self.proof.write_text(run(self.cmd, "--ntt", self.program).stdout)
             serial = run(self.cmd, "--run", self.program, self.proof)
             two, four = [run(self.cmd, "--run", self.program, self.proof, f"threads={n}") for n in (2, 4)]
-            assert two.stdout == four.stdout, (cap, two, four)
-            assert int(re.search(r"\(work (\d+)\)", two.stdout).group(1)) <= cap
+            for result in (serial, two, four):
+                counts = receipt(result)
+                assert counts["execution"] <= cap
+                if "(finished false)" in result.stdout:
+                    assert not outcomes(result) and counts["discarded"] == counts["execution"]
+                else:
+                    assert outcomes(result) == expected
+            assert ("(finished true)" in two.stdout) == ("(finished true)" in four.stdout)
             if "independent groups" in two.stderr:
                 accepted += 1
                 assert "(finished true)" in two.stdout and outcomes(two) == expected
                 extra += "(finished false)" in serial.stdout
-            else:
-                assert two.stdout == serial.stdout
+                assert two.stdout == four.stdout
         print(f"Over {last} work allowances, {accepted} completed partitions and {extra} extra decisions.")
 
     def orders(self):
@@ -410,6 +918,24 @@ class Check:
                 f"(step one)(rule a (take (p)) {guard} (make (yes)))"
                 "(rule b (take (q)) (make (stop)))(p)(q)", False)
             assert len(outcomes(results)) == 2
+        # A packed numeral can materialize more terms when read.
+        # Its table therefore stays with the ordinary explorer.
+        digits = ("(binary-digits zero even odd) (step one)"
+                  "(rule fire (take (job $n)) (make (reply $n)))"
+                  "(job (even (odd zero))) (job (odd zero))")
+        image, _, _ = self.compare(digits, False,
+            want=["(outcome (reply (even (odd zero))) (reply (odd zero)))"])
+        assert image["effects"]["dependency_scope"] == "all" and not image["order_proof"]
+        # Collections and sort judgments inspect more than a positive
+        # port. Their images must remain readable and conservative.
+        for kind, source in (
+                ("collect", "(step one)(rule gather (take (go)) (collect (x. (a x)) $rows)"
+                            " (make (list $rows))) (go) (a 7)"),
+                ("formed", "(step one)(rule well (take (job $x)) (check (formed $x Nat))"
+                           " (make (ok $x))) (job 4)")):
+            facts, _, _ = self.compare(source, False)
+            assert facts["effects"]["dependency_scope"] == "all"
+            assert facts["effects"]["rules"][0]["checks"][0]["kind"] == kind
         for program in [
             "(step one)(rule a (take (p)) (read (q)) (make (yes)))(rule b (take (q)))(p)(q)",
             "(step one)(rule a (take (p)) (make (yes)))(rule b (take (p)) (make (no)))(p)",
@@ -418,8 +944,14 @@ class Check:
             clocks(3) + "(halt (done 1))",
             clocks(3) + "(clock $unknown)",
             clocks(3).replace("(step one)", "(step maximal)"),
+            clocks(2) + "(await (take (clock 0)) (make (stolen)))",
+            clocks(2) + "(whenever (take (clock 1)) (make (stolen)))",
+            clocks(2) + '(@scope "T" (x. (watch x)))',
+            clocks(2) + "(rule deploy (take (token)) (make (await (take (clock 0)) (make (stolen))))) (token)",
         ]:
-            self.compare(program, False)
+            declined, _, _ = self.compare(program, False)
+            if any(word in program for word in ("(await ", "(whenever ", "(@scope ")):
+                assert declined["effects"]["dependency_scope"] == "all"
         bounded = clocks(4) + "(budget 2)"
         incomplete = self.plain(bounded)
         assert "(finished false)" in incomplete.stdout
@@ -620,14 +1152,14 @@ class Check:
                 self.proof.write_text(image)
                 ordinary = run(self.cmd, "--run", self.program)
                 checked = run(self.cmd, "--run", self.program, self.proof)
-                assert checked.stdout == ordinary.stdout, (ordinary, checked)
+                fallback(ordinary, checked)
                 assert "observable binder spellings" in checked.stderr, checked
                 if self.relay:
                     # Independent stores can choose different members of one
                     # alpha class. The core store must preserve every byte.
-                    direct = run([self.relay], "--quiet", "--lang", "tcalc", "--num-threads", "2", self.program)
-                    assert checked.stdout == direct.stdout
-                    native = run([self.relay], "--quiet", "--lang", "tcalc", self.program)
+                    direct = run([self.relay], "--quiet", "--lang", "tcalc", "--no-oslf-schedule", "--num-threads", "2", self.program)
+                    fallback(direct, checked)
+                    native = run([self.relay], "--quiet", "--lang", "tcalc", "--no-oslf-schedule", self.program)
                     def named(p):
                         line, = outcomes(p)
                         labels = re.findall(r"\((guest[AB])\. \(pack \1 unit\)\)", line)
@@ -658,11 +1190,12 @@ class Check:
             normal = run(self.cmd, "--run", self.program)
             for n in (1, 2):
                 actual = run(self.cmd, "--run", self.program, self.proof, f"threads={n}")
-                assert actual.stdout == normal.stdout and "observable binder spellings" in actual.stderr
+                fallback(normal, actual)
+                assert "observable binder spellings" in actual.stderr
                 if self.compiler:
-                    ordinary = run(self.compiler, "-j", str(n), self.program)
+                    ordinary = run(self.compiler, "--no-oslf-schedule", "-j", str(n), self.program)
                     checked = run(self.compiler, "-j", str(n), "--oslf-schedule", self.program)
-                    assert checked.stdout == ordinary.stdout, (source, ordinary, checked)
+                    fallback(ordinary, checked)
                     assert "observable binder spellings" in checked.stderr
 
         # Keeping the winning identity preserves both labels and the
@@ -715,6 +1248,9 @@ class Check:
             facts = json.loads(run(self.cmd, "--ntt", self.program).stdout)
             proof = facts["order_proof"]
             try:
+                excluded = facts.get("unreachable_rules", [])
+                if excluded:
+                    check_unreachable(rules, initial, excluded)
                 terminals, cycle, size = enumerate_graph(rules, initial, facts)
                 _, normal, actual = self.compare(text, bool(proof), proof=facts, want=terminals)
                 assert states(normal) == size and ("(cycle true)" in actual.stdout) == cycle
@@ -722,12 +1258,123 @@ class Check:
                 raise AssertionError((seed, i, text, facts)) from error
             reached += size
             accepted += bool(proof)
-            mixed += bool(proof and ("selected" in proof or None in proof["drivers"]))
+            mixed += bool(proof and ("selected" in proof or any(
+                d is None and j not in excluded for j, d in enumerate(proof["drivers"]))))
             cyclic += cycle
         if cases:
             store = "Set" if sets else "Multiset"
             print(f"{store} oracle agreed on {cases} programs, {reached} states, {cyclic} cyclic, "
                   f"{accepted} accepted schedules including {mixed} mixed.")
+
+    def dependency_index(self):
+        # A declaration with a constant field and a declaration with
+        # a constant head describe the same chain. Reverse the source
+        # order to check that readiness still chooses the same ranks.
+        for fields, reverse in product((False, True), repeat=2):
+            previous = parallel = None
+            for n in (32, 64):
+                def row(i):
+                    return f"(stage east {i})" if fields else f"(stage{i} east)"
+
+                order = list(reversed(range(n))) if reverse else list(range(n))
+                position = {i: k for k, i in enumerate(order)}
+                text = "(step one)" + row(0) + "".join(
+                    f"(rule advance{i} (take {row(i)}) (absent (stop)) (make {row(i+1)}))"
+                    for i in order)
+                facts, _, checked = self.compare(text, True, want=[f"(outcome {row(n)})"])
+                assert facts["order_proof"]["drivers"] == [[0, n-i, 0] for i in order]
+                for i, effect in zip(order, facts["effects"]["rules"]):
+                    targets = [position[i]] + ([position[i+1]] if i+1 < n else [])
+                    assert effect["reconsider"] == sorted(targets)
+                current = receipt(checked)["planning"]
+                if previous is not None:
+                    assert current < 3 * previous, (fields, reverse, previous, current)
+                previous = current
+                # Expose two actual keys under either encoding. A scan
+                # of the full mutable-carrier list per rule or per trial
+                # would cost four times as much on the second chain.
+                body = text[text.index("(rule"):].replace("east", "$key")
+                source = "(step one)" + row(0) + row(0).replace("east", "west") + body
+                self.program.write_text(source)
+                self.proof.write_text(run(self.cmd, "--ntt", self.program).stdout)
+                both = run(self.cmd, "--run", self.program, self.proof, "threads=2")
+                assert states(both) == 2*n + 1 and outcomes(both) == [
+                    f"(outcome {row(n)} {row(n).replace('east', 'west')})"], both
+                assert os.cpu_count() == 1 or "2 independent groups" in both.stderr
+                current = receipt(both)["planning"]
+                if parallel is not None:
+                    assert current < 3 * parallel, (fields, reverse, parallel, current)
+                parallel = current
+        # Each component has two mutable keys. All read one permission
+        # and a separate race keeps both outcomes. This graph has over
+        # 2**32 interleavings, so check the resulting multisets directly.
+        n = 17
+        source = ("(step one)(budget 10000)(permit)(free)(request east)(request west)"
+                  "(rule claim (take (free) (request $k)) (make (owner $k)))" +
+                  "".join(f"(rule r{i} (take (task{i} $k)) (read (permit)) (make (done{i} $k)))"
+                          f"(task{i} east)(task{i} west)" for i in reversed(range(n))))
+        self.program.write_text(source)
+        self.proof.write_text(run(self.cmd, "--ntt", self.program).stdout)
+        results = [run(self.cmd, "--run", self.program, self.proof, f"threads={w}") for w in (1, 2, 4)]
+        for i, result in enumerate(results):
+            assert states(result) == 2*n + 3 and len(outcomes(result)) == 2
+            if i and os.cpu_count() != 1:
+                assert f"{2*n} independent groups" in result.stderr
+            assert outcomes(result) == outcomes(results[0])
+            assert all(result.stdout.count(f"(owner {k})") == result.stdout.count(f"(request {k})") == 1
+                       for k in ("east", "west"))
+            for terminal in outcomes(result):
+                assert terminal.count("(permit)") == 1 and terminal.count("(done") == 2*n
+                assert all(terminal.count(f"(done{j} {k})") == 1
+                           for j in range(n) for k in ("east", "west"))
+        print("Sparse dependencies and rank choices agreed across reordered heads and literal fields.")
+
+    def count_model(self):
+        """One edit, one counted reader, all small two-column stores."""
+        rows = list(product(("east", "west"), repeat=2))
+        patterns = [("east v", lambda a, b: a == "east"),
+                    ("v east", lambda a, b: b == "east"),
+                    ("v v", lambda a, b: a == b)]
+        checked = scheduled = races = 0
+
+        def atom(row):
+            return f"(row {row[0]} {row[1]})"
+
+        def elements(bag, store):
+            return sorted(set(bag) if store == "set" else bag)
+
+        edits = [(old, new, extra) for old, new in product(rows, repeat=2)
+                 for extra in dict.fromkeys((old, new))]
+        for store, (pattern, sees), (old, new, extra), n in product(
+                ("set", "multiset"), patterns, edits, range(3)):
+            before = elements([old, extra], store)
+            after = before.copy()
+            after.remove(old)
+            after = elements(after + [new], store)
+            first = sum(sees(*row) for row in before)
+            last = sum(sees(*row) for row in after)
+            # The edit must run at some point. An enabled reader can
+            # precede it. A reader still enabled at the end must run.
+            markers = ["(ok)"] if n in (first, last) else []
+            if n != last:
+                markers.append("(go)")
+            final = " ".join(map(atom, after))
+            want = [f"(outcome {marker} {final})" for marker in markers]
+            source = (f"(step one)(store {store})"
+                      f"(rule reader (take (go)) (count {n} (v. (row {pattern}))) (make (ok)))"
+                      f"(rule writer (take (edit) {atom(old)}) (make {atom(new)}))"
+                      f"(go) (edit) {atom(old)} {atom(extra)}")
+            self.program.write_text(source)
+            facts = json.loads(run(self.cmd, "--ntt", self.program).stdout)
+            fast = facts["order_proof"] is not None
+            if first != last:
+                assert 0 in facts["effects"]["rules"][1]["reconsider"], (source, facts)
+            self.compare(source, fast, proof=facts, want=want)
+            checked += 1
+            scheduled += fast
+            races += len(markers) > 1
+        assert checked == 504 and scheduled and races
+        print(f"Counted reads agreed on {checked} edits, {scheduled} schedules and {races} races.")
 
     def key_model(self, seed, count):
         reachable = visited = finals = 0
@@ -742,93 +1389,6 @@ class Check:
             print(f"Higher-order pairing oracle agreed on {count} inputs, {finals} outcomes, "
                   f"{reachable} reachable states and {visited} visited with evidence.")
 
-    def check_relay(self, module, faults, data, valid):
-        proof = self.work / "votes.json"
-        proof.write_text(json.dumps(data, indent=2))
-        source = run(self.cmd, "--quorum-relay", module, proof, f"faults={faults}").stdout
-        if self.relay:
-            verdict = run([self.relay], "--quiet", "--lang", "relay", "/dev/stdin", stdin=source)
-            assert verdict.stdout.strip() == ("[Checked]" if valid else "[Rejected]"), (data, verdict)
-        return source
-
-    def groups(self):
-        source = Path("examples/oslf/Quorums.module")
-        for f in (0, 1, 2):
-            facts = json.loads(run(self.cmd, "--quorum", source, f"faults={f}").stdout)
-            assert facts["minimum_intersection"] == 2
-            assert facts["answer"] == ("established" if f < 2 else "refuted")
-            decoded = self.check_relay(source, f, facts, f < 2)
-            assert decoded == run(self.cmd, "--quorum-relay", source, f"faults={f}").stdout
-            if self.relay and f == 1:
-                # The induction needs both different membership proofs.
-                mutation = decoded.replace("(App (App (App both v) left) right)",
-                                           "(App (App (App both v) left) left)")
-                assert mutation != decoded
-                negative = run([self.relay], "--quiet", "--lang", "relay", "/dev/stdin", stdin=mutation)
-                assert negative.stdout.strip() == "[InvalidSignature]", negative
-        facts = json.loads(run(self.cmd, "--quorum", source, "faults=1").stdout)
-        # East and North share Ben and Cid. An edge for another voter or
-        # group, the same voter twice and a missing witness must all fail.
-        for change in ("voter", "edge", "gap", "repeated", "short"):
-            forged = deepcopy(facts)
-            pair = forged["witnesses"][0][1]
-            if change == "voter":
-                pair[0][0] = 0
-            elif change == "edge":
-                pair[0][2] = 1
-            elif change == "gap":
-                pair[1][3] += 1
-            elif change == "repeated":
-                pair[1] = list(pair[0])
-            else:
-                pair.pop()
-            self.check_relay(source, 1, forged, False)
-        alternate = deepcopy(facts)
-        alternate["witnesses"][0][0] = [[1, 1, 1, 1], [2, 2, 2, 0]]
-        self.check_relay(source, 1, alternate, True)
-
-        invalid = self.work / "invalid.json"
-        for change in ("missing-row", "missing-cell", "edge", "faults", "trailing"):
-            malformed = deepcopy(facts)
-            if change == "missing-row":
-                malformed["witnesses"].pop()
-            elif change == "missing-cell":
-                malformed["witnesses"][1].pop()
-            elif change == "edge":
-                malformed["witnesses"][0][0][0][1] = 10 ** 30
-            elif change == "faults":
-                malformed["faults"] = 0
-            invalid.write_text(json.dumps(malformed) + ("[]" if change == "trailing" else ""))
-            assert not run(self.cmd, "--quorum-relay", source, invalid, "faults=1", status=2).stdout
-        run(self.cmd, "--quorum", "tests/tcalc/modules/oslf/Coins.module", status=2)
-        run(self.cmd, "--quorum", source, "faults=-1", status=2)
-        run(self.cmd, "--quorum", source, "faults=5", status=2)
-
-        # Vary all pairs of distinct subsets, including empty and disjoint
-        # groups. Repeated derivations do not increase the intersection.
-        module = self.work / "Groups.module"
-        seen = 0
-        members = ["a", "b", "c"]
-        for left, right in combinations(range(8), 2):
-            x, y = [{v for i, v in enumerate(members) if mask & (1 << i)} for mask in (left, right)]
-            rows = [(g, v) for g, items in (("x", x), ("y", y)) for v in sorted(items)]
-            rows.append(rows[0])
-            rules = "".join(f'R{i} : "{g}" ~> "{v}";' for i, (g, v) in enumerate(rows))
-            module.write_text('Module Groups { Theory G() { Types { A; B; }'
-                              ' Terms { "a" . |- : A; "b" . |- : A; "c" . |- : A;'
-                              ' "x" . |- : B; "y" . |- : B; } Rewrites { '
-                              + rules + ' } } theory G() }')
-            f = seen % 2
-            evidence = json.loads(run(self.cmd, "--quorum", module, f"faults={f}").stdout)
-            expected = len(x & y)
-            assert evidence["minimum_intersection"] == expected
-            assert evidence["answer"] == ("established" if expected > f else "refuted"), evidence
-            if (left, right) in ((0, 1), (1, 2), (1, 3), (3, 7)):
-                self.check_relay(module, f, evidence, expected > f)
-            seen += 1
-        print(f"Quorum evidence checked {seen} different families and the fault boundary."
-              + (" Relay checked the indexed witness matrices." if self.relay else ""))
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -837,6 +1397,7 @@ def main():
     parser.add_argument("--host", action="store_true")
     parser.add_argument("--cases", type=int, default=32)
     parser.add_argument("--key-cases", type=int, default=8)
+    parser.add_argument("--count-model", action="store_true")
     parser.add_argument("--budget-sweep", type=int, default=0)
     parser.add_argument("--seed", type=int, default=8359)
     args = parser.parse_args()
@@ -844,14 +1405,21 @@ def main():
     with TemporaryDirectory() as work:
         check = Check(command, Path(work), args.relay.resolve() if args.relay else None)
         check.compiler_modes()
+        check.planning_limits()
+        check.branch_facts()
         check.parallel()
+        check.positive_inputs()
+        check.slots()
+        check.wakeups()
         check.mixed()
         check.channels()
         check.spellings()
         check.budget_sweep(args.budget_sweep)
         check.sets()
         check.orders()
-        check.groups()
+        check.dependency_index()
+        if args.count_model:
+            check.count_model()
         check.key_model(args.seed, args.key_cases)
         check.model(args.seed, args.cases)
         check.model(args.seed, args.cases, sets=True)

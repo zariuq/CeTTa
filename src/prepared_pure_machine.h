@@ -3,6 +3,7 @@
 
 #include "owned_execution.h"
 #include "lang.h"
+#include "eval.h"
 
 #include "match_decision.h"
 #include "prepared_pure_native.h"
@@ -420,6 +421,80 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_closed_answers(
 
 bool cetta_prepared_pure_program_is_current(
     CettaPreparedPureProgram *program);
+
+/* The number of applicable direct data equations, saturating at two.
+ * NONE concerns the rules. A dialect can still return the unmatched
+ * call itself. UNKNOWN covers both missing and inconclusive evidence. */
+typedef enum {
+    CETTA_PREPARED_OCCURRENCES_UNKNOWN = 0,
+    CETTA_PREPARED_OCCURRENCES_NONE,
+    CETTA_PREPARED_OCCURRENCES_ONE,
+    CETTA_PREPARED_OCCURRENCES_MANY,
+} CettaPreparedOccurrences;
+
+/* Bounds for one closed, eager call with ready operands. Each false
+ * field means unknown. A matching equation may itself branch. Distinct
+ * equation occurrences may return equal values. This summary carries
+ * neither a termination claim nor permission to execute a cached call. */
+typedef struct {
+    SpaceTheoryToken source;
+    CettaPettaPlanAuthority authority;
+    uint64_t modules;
+    CettaLanguageId language;
+    bool scoped_types;
+    SymbolId head;
+    CettaExprLen arity;
+    bool at_most_one_match;
+    bool at_most_one_occurrence;
+    bool at_most_one_target;
+    bool value_bodies;
+    /* A non-NULL subject restricts the result to this borrowed invocation.
+     * It never enters a cache. Retain neither subject nor fact beyond
+     * the scope in which the caller owns this expression. */
+    const Atom *subject;
+    CettaPreparedOccurrences occurrences;
+} CettaPreparedPureBranching;
+
+bool cetta_prepared_pure_branching_current(
+    const CettaPreparedPureBranching *fact, Space *space, const Atom *call);
+
+/* A value bound cannot license the elimination of a choice point in a
+ * machine observing occurrences. The empty fact always declines. */
+static inline bool cetta_prepared_pure_single_occurrence(
+        const CettaPreparedPureBranching *fact, Space *space, const Atom *call) {
+    return cetta_prepared_pure_branching_current(fact, space, call) &&
+        fact->at_most_one_match && fact->at_most_one_occurrence &&
+        fact->at_most_one_target && fact->occurrences != CETTA_PREPARED_OCCURRENCES_MANY;
+}
+
+/* Inspect the existing program under a live observation of its Space.
+ * The host must also check its dialect, capabilities and source view.
+ * Use the result only within that observation and authority. */
+bool cetta_prepared_pure_program_branching(
+    CettaPreparedPureProgram *program, Space *space, SymbolId head,
+    CettaExprLen arity, CettaPreparedPureBranching *out);
+
+/* Inspect ready data clauses for this actual call. The same compiled
+ * pattern machine checks cold and warm invocations. The cold path owns
+ * its temporary analysis. It never evaluates a body, publishes code
+ * or retains an operand. The host supplies the ordinary admission
+ * evidence and keeps the Space and its authority stable throughout. */
+bool cetta_prepared_pure_program_occurrences(
+    CettaPreparedPureProgram *program, Space *space, Atom *call,
+    CettaPreparedPureBranching *out);
+bool cetta_prepared_pure_direct_occurrences(
+    Space *space, Atom *call,
+    CettaPreparedPureBooleanValue boolean_value,
+    CettaPreparedPureConstructValue construct_value,
+    CettaPreparedPureConstructsExpression constructs_expression,
+    CettaPreparedPureOpaqueValue opaque_value,
+    CettaPreparedPureRegisterViewFn register_view,
+    CettaPreparedPureExpressionViewFn expression_view,
+    CettaPreparedPurePatternViewFn pattern_view,
+    const CettaPreparedPureSourceView *source_view,
+    bool total_structural_equality,
+    CettaMatchDecisionSemanticIdentity match_decision_semantics,
+    CettaPreparedPureBranching *out);
 
 /* Revalidate an immutable compiled program against `space` using its recorded
  * per-head dependency set.  Unrelated edits (data writes, definitions or

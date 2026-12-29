@@ -713,6 +713,12 @@ typedef struct {
      * that no decline is known. */
     bool (*prepared_pure_call_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
+    /* A current proof about a closed pure call with ready operands.
+     * The ordinary machine remains responsible for dispatch, evaluation
+     * and completion. A refusal preserves every alternative. */
+    bool (*prepared_pure_branching)(
+        void *context, Space *space, Arena *scratch, Atom *call,
+        CettaPreparedPureBranching *fact);
     /* A revision-keyed program fact: the relation has declined compilation
      * of its ordered answers (collect_closed_answers).  False means only
      * that no decline is known. */

@@ -9,6 +9,7 @@
 #include "invocation_plan.h"
 #include "open_equation_machine.h"
 #include "petta_search_machine.h"
+#include "he_occurrence.h"
 #include "var_index.h"
 
 #include "fallible_alloc.h"
@@ -24663,6 +24664,8 @@ static size_t petta_machine_prune_empty_guard_candidates(
 static bool petta_machine_execute_prepared_call(
         PettaMachineImpl *machine, Atom *call, Atom *expected,
         CettaCallOutcome *outcome);
+static bool petta_machine_prepared_call_blocked(
+        PettaMachineImpl *machine, Atom *call);
 static bool petta_machine_execute_prepared_query(
         PettaMachineImpl *machine, const PettaSpaceQueryView *query,
         Atom *expected, CettaCallOutcome *outcome);
@@ -24930,13 +24933,48 @@ static bool petta_machine_push_completion(PettaMachineImpl *machine,
     return true;
 }
 
+/* Both completion and demanded delivery need at most one data answer.
+ * The host revalidates the prepared cache and the operand interpretation.
+ * Only an invocation-specific NONE can establish a miss. */
+static bool petta_machine_at_most_one_data_answer(PettaMachineImpl *machine, Atom *call,
+                                                 CettaPreparedPureBranching *fact) {
+    const CettaObservationContract *observer = machine->host.observation_contract;
+    if (!machine->host.prepared_pure_branching || !observer ||
+        observer->algebra != CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES ||
+        machine->observation_algebra != CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES ||
+        machine->answer_limit || machine->table_generator != PETTA_TABLE_ENTRY_NONE ||
+        machine->bypass_root_table || machine->publishes_table_answers ||
+        petta_machine_trace_enabled() || petta_machine_firing_observed(machine) ||
+        petta_machine_first_witness_call(machine) ||
+        (observer->demand.completion != CETTA_OBSERVATION_ORDERED_STREAM &&
+         observer->demand.completion != CETTA_OBSERVATION_COMPLETE_BAG) ||
+        machine->host.admit_branch_capture || machine->host.measure_stats ||
+        machine->host.classify_may_override ||
+        machine->place_state.env.used || petta_machine_delay_holds(machine) ||
+        petta_machine_prepared_call_blocked(machine, call) ||
+        atom_has_vars(call) || atom_structural_may_have_list_carrier(call))
+        return false;
+    return machine->host.prepared_pure_branching(machine->host.context, machine->space,
+            &machine->heap, call, fact) && fact->value_bodies &&
+        cetta_prepared_pure_single_occurrence(fact, machine->space, call);
+}
+
+static bool petta_machine_data_destination(PettaMachineImpl *machine, Atom *expected) {
+    return expected && machine->host.source_output_constraints &&
+        !machine->host.eager_argument_faults && machine->host.prepared_pure_branching &&
+        machine->host.execute_prepared_pure_call && !machine->place_state.env.used &&
+        !petta_machine_delay_holds(machine) && !atom_has_registry_refs(expected) &&
+        (expected->kind == ATOM_SYMBOL || (expected->kind == ATOM_GROUNDED &&
+            atom_ground_kind_has_exact_key(expected->ground.gkind)));
+}
+
 /* Whether evaluating `term` may give more than one answer under HE: it
  * reaches, outside a collection, a superpose, a match, or a call of a head
  * the program gives equations.  A collapse gives one tuple, the atom an
  * add-atom or a remove-atom stores is not evaluated, and a value gives
  * itself. */
-static bool petta_machine_he_may_branch(const PettaMachineImpl *machine,
-                                        const Atom *term, uint32_t depth) {
+static bool petta_machine_he_may_branch(PettaMachineImpl *machine,
+                                        Atom *term, uint32_t depth) {
     if (!term || term->kind != ATOM_EXPR || term->expr.len == 0u)
         return false;
     if (depth >= 64u)
@@ -24944,18 +24982,17 @@ static bool petta_machine_he_may_branch(const PettaMachineImpl *machine,
     const Atom *head = term->expr.elems[0];
     if (head->kind == ATOM_SYMBOL) {
         SymbolId id = head->sym_id;
-        if (petta_machine_is_reify_head(machine, id) ||
-            id == g_builtin_syms.quote ||
-            id == g_builtin_syms.add_atom || id == g_builtin_syms.remove_atom)
-            return false;
-        if (id == g_builtin_syms.superpose || id == g_builtin_syms.match ||
-            id == g_builtin_syms.get_atoms)
-            return true;
+        HeOccurrenceBound bound = he_intrinsic_occurrences(
+            id, petta_machine_is_reify_head(machine, id));
+        if (bound != HE_OCCURRENCES_UNDECIDED)
+            return bound == HE_OCCURRENCES_KEEP_CHOICES;
         if (petta_semantics_form(id) == PETTA_FORM_NONE &&
             id != g_builtin_syms.let && id != g_builtin_syms.let_star &&
             id != g_builtin_syms.case_text && id != g_builtin_syms.chain &&
-            petta_machine_has_equations(machine, id))
-            return true;
+            petta_machine_has_equations(machine, id)) {
+            CettaPreparedPureBranching fact;
+            return !petta_machine_at_most_one_data_answer(machine, term, &fact);
+        }
     }
     for (CettaExprIndex index = head->kind == ATOM_SYMBOL ? 1u : 0u;
          index < term->expr.len; index++) {
@@ -24974,7 +25011,7 @@ static bool petta_machine_he_may_branch(const PettaMachineImpl *machine,
  * an enclosing completion or the root of a machine whose answers are taken
  * whole. */
 static bool petta_machine_he_completes_evaluation(
-    const PettaMachineImpl *machine, const PettaGoal *goal) {
+    PettaMachineImpl *machine, const PettaGoal *goal) {
     if (!machine->host.eager_argument_faults ||
         machine->host.completion_streams_successes ||
         goal->kind != PETTA_GOAL_SOLVE || !goal->second || !goal->first ||
@@ -25005,6 +25042,18 @@ static bool petta_machine_stream_admitted(PettaMachineImpl *machine,
 }
 
 #include "petta_result_template.inc"
+
+static bool petta_machine_finish_prepared_query(
+        PettaMachineImpl *machine, CettaCallOutcome returned, Atom *expected, uint32_t barrier) {
+    PettaMachineStep failure = PETTA_MACHINE_STEP_EXHAUSTED;
+    bool answered = petta_machine_deliver_prepared_return(
+        machine, returned, expected, barrier, false, &failure);
+    if (!answered && failure != PETTA_MACHINE_STEP_EXHAUSTED) {
+        machine->terminal = true;
+        machine->terminal_step = failure;
+    }
+    return answered;
+}
 
 static bool petta_machine_start_space_query(
     PettaMachineImpl *machine, const PettaSpaceQueryView *query,
@@ -25071,12 +25120,18 @@ static bool petta_machine_start_space_query(
      * alike; a decline leaves the query and its alternatives intact.  A
      * relation that is not determinate may still be a finite-answer
      * producer; see the choice point below. */
-    /* A demanded destination bounds the search in PeTTa: an equation's
-     * exposed output meets it before the body runs.  The closed tiers
-     * compute a value first, so such a call goes to the open tier, which
-     * passes the destination, whenever that tier takes it. */
+    /* A demanded destination meets an equation's exposed output before
+     * the body runs. Only a checked direct data call can move a literal
+     * destination test to delivery. A refusal retains the open query. */
     bool value_result_admitted =
         petta_machine_value_result_admitted(machine, expected);
+    if (!value_result_admitted && evaluate_result && !count_collection_result &&
+        !unmatched_is_value && !list_query && petta_machine_data_destination(machine, expected) &&
+        petta_machine_space_query_closed(machine, query)) {
+        CettaCallOutcome returned;
+        if (petta_machine_execute_prepared_query(machine, query, expected, &returned))
+            return petta_machine_finish_prepared_query(machine, returned, expected, barrier);
+    }
     bool open_candidate =
         !count_collection_result && !unmatched_is_value &&
         expected &&
@@ -25123,16 +25178,8 @@ static bool petta_machine_start_space_query(
             petta_machine_space_query_closed(machine, query)) {
             CettaCallOutcome returned;
             if (petta_machine_execute_prepared_query(
-                    machine, query, expected, &returned)) {
-                PettaMachineStep failure = PETTA_MACHINE_STEP_EXHAUSTED;
-                bool answered = petta_machine_deliver_prepared_return(
-                    machine, returned, expected, barrier, false, &failure);
-                if (!answered && failure != PETTA_MACHINE_STEP_EXHAUSTED) {
-                    machine->terminal = true;
-                    machine->terminal_step = failure;
-                }
-                return answered;
-            }
+                    machine, query, expected, &returned))
+                return petta_machine_finish_prepared_query(machine, returned, expected, barrier);
             bool taken = false;
             bool answered = petta_machine_collect_closed_answers(
                 machine, query, expected, barrier, &taken);
@@ -35663,13 +35710,8 @@ static bool petta_machine_space_query_closed(
     return view->closed_state == PETTA_QUERY_CLOSED_YES;
 }
 
-static bool petta_machine_execute_prepared_call(
-        PettaMachineImpl *machine, Atom *call, Atom *expected,
-        CettaCallOutcome *outcome) {
-    if (!machine->host.execute_prepared_pure_call ||
-        !petta_machine_value_result_admitted(machine, expected) ||
-        petta_machine_prepared_call_blocked(machine, call))
-        return false;
+static bool petta_machine_run_prepared_call(
+        PettaMachineImpl *machine, Atom *call, CettaCallOutcome *outcome) {
     if (__builtin_expect(machine->place_state.env.used != 0u, 0) &&
         petta_atom_may_have_place_closure(call)) {
         call = petta_machine_freeze_atom(machine, &machine->heap, call);
@@ -35685,6 +35727,32 @@ static bool petta_machine_execute_prepared_call(
         &invocation, call, outcome);
 }
 
+static bool petta_machine_execute_prepared_call(
+        PettaMachineImpl *machine, Atom *call, Atom *expected,
+        CettaCallOutcome *outcome) {
+    if (!machine->host.execute_prepared_pure_call) return false;
+    if (petta_machine_value_result_admitted(machine, expected))
+        return !petta_machine_prepared_call_blocked(machine, call) &&
+            petta_machine_run_prepared_call(machine, call, outcome);
+    /* A demanded destination normally meets each output before its body
+     * computes. For a closed value tree there is no intervening call or
+     * effect to prune. Check a ground destination at delivery and retain
+     * the ordinary choice path for every other case. Hold the same Space
+     * observation through the checked invocation. */
+    if (!petta_machine_data_destination(machine, expected)) return false;
+    CETTA_SCOPED_SPACE_OBSERVE(checked_invocation, machine->space);
+    CettaPreparedPureBranching fact;
+    if (!petta_machine_at_most_one_data_answer(machine, call, &fact)) return false;
+    if (fact.occurrences == CETTA_PREPARED_OCCURRENCES_NONE) {
+        /* An ordinary PeTTa equation call fails if nothing matches.
+         * A dialect returning the call itself owns that decision. */
+        if (machine->host.unmatched_call_is_value) return false;
+        *outcome = cetta_call_failure();
+        return true;
+    }
+    return petta_machine_run_prepared_call(machine, call, outcome);
+}
+
 /* Query coordinates are borrowed until the callee returns. Resolve them once
  * through the existing binding service; only a callee which needs source
  * syntax materializes the whole invocation. */
@@ -35694,8 +35762,9 @@ static bool petta_machine_execute_prepared_query(
     if (query->whole)
         return petta_machine_execute_prepared_call(
             machine, query->whole, expected, outcome);
+    bool demanded = !petta_machine_value_result_admitted(machine, expected);
     if (!machine->host.execute_prepared_pure_call ||
-        !petta_machine_value_result_admitted(machine, expected) ||
+        (demanded && !petta_machine_data_destination(machine, expected)) ||
         !query->head || query->head->kind != ATOM_SYMBOL ||
         petta_machine_prepared_head_blocked(
             machine, query->head->sym_id, query->operands.count))
@@ -35721,6 +35790,12 @@ static bool petta_machine_execute_prepared_query(
     if (!cetta_invocation_resolve_arguments(&machine->heap,
             search_context_bindings(&machine->search), &invocation, true, &resolved))
         return false;
+    if (demanded) {
+        /* A transient envelope over resolved operands supplies the exact
+         * invocation to the occurrence checker. No borrowed view escapes. */
+        Atom *call = cetta_invocation_materialize(&machine->heap, &resolved);
+        return call && petta_machine_execute_prepared_call(machine, call, expected, outcome);
+    }
     if (__builtin_expect(machine->place_state.env.used != 0u, 0) &&
         resolved.supplied.atoms && resolved.supplied.count > 0u) {
         Atom **frozen = NULL;

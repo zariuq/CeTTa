@@ -1079,10 +1079,10 @@
    (foldl-atom $docs none $hit ($k $v) (if (== $key $k) (some $v) $hit)))
 (= (gslt:import-path $docs $key $file)
    (if (== (guest:lookup $docs $file) none) none (some $file)))
-(= (gslt:parse-module-file (Documents $parser $docs) $key)
+(= (gslt:parse-module-file (Documents $parser $docs) $key $env)
    (let (some $text) (guest:lookup $docs $key)
      (case (guest:parse $parser $text)
-       (((gslt:parsed-document $module LNil) (gslt:parsed $module))
+       (((gslt:parsed-document $module LNil) (gslt:parsed $module $env))
         ((gslt:parsed-document $module $blocks) (Refused attached-strategy))
         ($bad $bad)))))
 ; A guest grants the stated inference parameters. Inferring another
@@ -1140,7 +1140,8 @@
 (= (guest:entry $env $scope $module $job)
    (if (not (theory:closed $job)) (Outside open)
      (case $job
-       (((Compile $entry) (guest:build $env $scope $module $entry))
+       (((Presentation $entry) (guest:build $env $scope $module $entry Presentation))
+        ((Compile $entry) (guest:build $env $scope $module $entry))
         ((Firings $entry) (guest:build $env $scope $module $entry Firings))
         ((Firings $entry Proofs) (guest:build $env $scope $module $entry ProofFirings))
         ((Route $name $entry $links)
@@ -1291,7 +1292,9 @@
      (case (gslt:entry-in $env $scope $module $entry)
        (((gslt:theory-value $name $value)
          (case (gslt:read-presentation $name $value)
-           (((Presentation $lang $named) (gslt:compile-judgment-theory $target $lang $named LNil LNil))
+           (((Presentation $lang $named)
+             (if (== $target Presentation) (Presented $name $lang $named)
+                 (gslt:compile-judgment-theory $target $lang $named LNil LNil)))
             ($bad $bad))))
         ($bad $bad)))))
 

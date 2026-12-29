@@ -13,25 +13,20 @@
 (= (gslt:value-instances (gvalue $i $e $o $b $d)) $o)
 ; ---- instances: an argument is an instance of a parameter's theory T when the identity on names is
 ; a typing morphism from T applied to the argument into the argument, T's equations and rewrites
-; among the argument's (IdentityInterface.signatureFits): the argument holds every sort, every
-; constructor's profile (label, category, parameters, representation), every equation, every
-; rewrite and every lexical rule that T applied to it declares.  An argument built from T holds them
-; by construction. ----
-(= (gslt:same-equation (equation $n1 $c1 $ps1 $l1 $r1 $b1) (equation $n2 $c2 $ps2 $l2 $r2 $b2))
-   (and (== $ps1 $ps2) (and (== $l1 $l2) (== $r1 $r2))))
-(= (gslt:same-rewrite (rewrite $n1 $c1 $ps1 $l1 $r1 $b1) (rewrite $n2 $c2 $ps2 $l2 $r2 $b2))
-   (and (== $n1 $n2) (and (== $ps1 $ps2) (and (== $l1 $l2) (== $r1 $r2)))))
-(= (gslt:same-profile (grule $l1 $c1 $p1 $a1 $r1) (grule $l2 $c2 $p2 $a2 $r2))
-   (and (== $l1 $l2) (and (== $c1 $c2) (and (== $p1 $p2) (== $r1 $r2)))))
+; among the argument's. The bodies already resolve local variables and
+; constants. Keep the whole typed declaration, including binding contexts,
+; collection laws, indexed results, guards and judgment ports. Origins and
+; display notation live outside the body. An equation can have a different
+; name, while rewrite and inference names identify observable steps. ----
+(= (gslt:law-body (equation $_name $ctx $ps $l $r $b))
+   (law-body $ctx $ps $l $r $b))
 (= (gslt:holds-declaration LNil $body) False)
 (= (gslt:holds-declaration (LCons (item $o $l $b) $rest) $body)
-   (if (case (Pt $b $body)
-         (((Pt (dsort $n1 $c1) (dsort $n2 $c2)) (and (== $n1 $n2) (== $c1 $c2)))
-          ((Pt (dterm $r1) (dterm $r2)) (gslt:same-profile $r1 $r2))
-          ((Pt (dequation $e1) (dequation $e2)) (gslt:same-equation $e1 $e2))
-          ((Pt (drewrite $w1) (drewrite $w2)) (gslt:same-rewrite $w1 $w2))
-          ((Pt (dgrammar $g1) (dgrammar $g2)) (== $g1 $g2))
-          ($different False)))
+   (if (or (== $b $body)
+         (case (Pt $b $body)
+           (((Pt (dequation $e1) (dequation $e2))
+             (== (gslt:law-body $e1) (gslt:law-body $e2)))
+            ($_ False))))
        True
        (gslt:holds-declaration $rest $body)))
 (= (gslt:fits LNil $items) True)

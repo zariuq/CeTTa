@@ -39,6 +39,11 @@ void tc_spelling_close(TcSpellingView *);
  * signals refusal for a nonzero argument. */
 typedef struct TcTransfer TcTransfer;
 TcTransfer *tc_transfer_open(const TcTerms *source, TcTerms *target);
+/* Optional per-transfer allowance. Called on first visiting a node,
+ * for that node and its edges, plus one per full 64 bytes of payload.
+ * A false return refuses the copy. The callback and context are
+ * borrowed until close and must leave the two tables untouched. */
+void tc_transfer_meter(TcTransfer *, bool (*reserve)(void *, uint64_t), void *context);
 TcTerm tc_transfer_term(TcTransfer *transfer, TcTerm term);
 TcSpelling tc_transfer_spelling(TcTransfer *transfer, TcSpelling tree);
 void tc_transfer_close(TcTransfer *transfer);
