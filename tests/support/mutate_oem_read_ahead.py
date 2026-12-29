@@ -31,7 +31,7 @@ elif kind in ("root-reorder", "root-collapse"):
 elif kind == "child-reorder":
     start = source.index("static Atom *oem_collect_atom(")
     end = source.index("/* A slot vector's copy:", start)
-    old = "            result = atom_expr(collect->to,\n"
+    old = "            result = (item->atom->structural_facts &\n"
     new = ("            if (item->atom->expr.len > 1u) {\n"
            "                Atom *first = cursor->resolve_results[item->base];\n"
            "                cursor->resolve_results[item->base] = cursor->resolve_results[results - 1u];\n"
