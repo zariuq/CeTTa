@@ -45898,7 +45898,7 @@ static bool petta_machine_launch_place_body(
 static bool petta_machine_invoke_place_closure(
         PettaMachineImpl *machine, const PettaPlaceClosureView *cv,
         Atom *const *args, CettaExprLen nargs, Atom *expected,
-        uint32_t barrier, PettaMachineStep *failure) {
+        uint32_t barrier, const PettaPlanNode *plan, PettaMachineStep *failure) {
     if (cv->owner_id != machine->place_state.owner_id ||
         (cv->scope != 0u &&
          cetta_mam_place_row(&machine->place_state.env, cv->scope) == 0u)) {
@@ -45933,6 +45933,12 @@ static bool petta_machine_invoke_place_closure(
         }
         machine->place_state.has_live_pclosure = true;
         return petta_machine_unify(machine, extended, expected);
+    }
+    /* A place closure enters its body here, bypassing LAMBDA_READY.
+     * Install the same handler after the arguments and before the body. */
+    if (!petta_machine_push_dispatch_handler(machine, plan, barrier)) {
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
     }
     CettaMamPlaceScope scope = cv->scope;
     CettaExprLen taken = npar >= cv->applied_len ? npar - cv->applied_len : 0u;
@@ -51358,12 +51364,6 @@ static bool petta_machine_dispatch_goal(
             return petta_machine_unify(machine, first, second);
         }
         Atom *head = first->expr.elems[0];
-        PettaPlaceClosureView place_cv;
-        if (petta_place_closure_view(head, &place_cv)) {
-            return petta_machine_invoke_place_closure(
-                machine, &place_cv, first->expr.elems + 1u,
-                first->expr.len - 1u, second, goal.barrier, failure);
-        }
         /* A callable that the text names is called; one found at run time is
          * dispatched, under a handler. */
         PettaValueCall call = goal.direct_call ||
@@ -51372,6 +51372,12 @@ static bool petta_machine_dispatch_goal(
         const PettaPlanNode *unplanned = call == PETTA_VALUE_CALL_DIRECT
             ? &petta_machine_direct_application
             : &petta_machine_unplanned_callable_application;
+        PettaPlaceClosureView place_cv;
+        if (petta_place_closure_view(head, &place_cv)) {
+            return petta_machine_invoke_place_closure(
+                machine, &place_cv, first->expr.elems + 1u,
+                first->expr.len - 1u, second, goal.barrier, unplanned, failure);
+        }
         Atom *arrows = petta_semantics_result_arrows(head);
         if (arrows)
             return petta_machine_apply_function(machine, first, arrows, second,
