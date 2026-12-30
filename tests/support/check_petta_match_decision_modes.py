@@ -15,6 +15,9 @@ both's.  A run has to end within the timeout, in seconds of processor time.
 A program whose output varies between two default runs (a clock, an address)
 is compared on the lines that do not vary, where both runs have as many
 lines; one whose line count varies is reported as unsteady and not compared.
+Where branches run in parallel, the one that ends first can differ from run to
+run: a program that does not agree is compared again on one thread, which runs
+them in order, and what it shows there counts.
 
 With --corpus, the PeTTa example corpus (scripts/petta_corpus_manifest.py)
 runs too, in both profiles under every setting, as its own targets run it:
@@ -22,7 +25,8 @@ each example must be judged under each setting as under the default, with
 the same output where its oracle does not pass it.
 
 usage: check_petta_match_decision_modes.py --cetta BIN [--jobs N]
-           [--timeout S] [--corpus PETTA_DIR [--corpus-out DIR]] [PROGRAM...]
+           [--timeout S] [--skip PROGRAM]
+           [--corpus PETTA_DIR [--corpus-out DIR]] [PROGRAM...]
 Without programs, every tests/petta program with such a text beside it; a
 named program without one runs in both profiles.
 Exit status 0 when every run ends and every setting agrees with the default,
@@ -157,6 +161,16 @@ def check_program(cetta, program, timeout):
     return results
 
 
+def check_in_order(cetta, program, timeout):
+    """check_program, on one thread where the program does not agree."""
+    results = check_program(cetta, program, timeout)
+    if all(verdict == "agrees" for _, _, verdict, _ in results):
+        return results
+    return [(name, profile, verdict, f"{detail}, on one thread")
+            for name, profile, verdict, detail in check_program(
+                [*cetta, "--num-threads", "1"], program, timeout)]
+
+
 def corpus_run(cetta, petta_dir, out, setting):
     environment = os.environ.copy()
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -232,6 +246,7 @@ def main():
     parser.add_argument("--cetta", required=True, nargs="+")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--skip", type=Path, action="append", default=[])
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--corpus-out", type=Path)
     parser.add_argument("programs", nargs="*")
@@ -240,15 +255,20 @@ def main():
     programs = [Path(p).resolve() for p in arguments.programs] or sorted(
         path for path in (ROOT / "tests/petta").glob("*.metta")
         if written_for(path))
+    skipped = {path.resolve() for path in arguments.skip}
+    for program in [path for path in programs if path in skipped]:
+        programs.remove(program)
+        print(f"SKIP: {program.name}")
     counts = {"agrees": 0, "differs": 0, "unsteady": 0, "no end": 0}
     failures = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         for results in pool.map(
-                lambda program: check_program(cetta, program,
-                                              arguments.timeout), programs):
+                lambda program: check_in_order(cetta, program,
+                                               arguments.timeout), programs):
             for program, profile, verdict, detail in results:
                 counts[verdict] += 1
-                if verdict == "agrees" and "varying" not in detail:
+                if verdict == "agrees" and "," not in detail and \
+                        "varying" not in detail:
                     continue
                 name = program.relative_to(ROOT) \
                     if program.is_relative_to(ROOT) else program

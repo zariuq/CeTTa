@@ -29555,6 +29555,7 @@ test-petta-match-decision-modes: $(BIN) tests/support/check_petta_match_decision
 		python3 tests/support/check_petta_match_decision_modes.py \
 		--cetta "$(CETTA_SCRIPT_BIN)" --jobs $(PETTA_MATCH_DECISION_MODES_JOBS) \
 		--timeout $(PETTA_MATCH_DECISION_MODES_TIMEOUT) \
+		$(if $(filter 1,$(LIB_PROLOG_ENABLED)),,--skip tests/petta/rational_terms.metta) \
 		$(if $(strip $(PETTA_CORPUS_ROOT)),--corpus "$(PETTA_CORPUS_ROOT)")
 
 .PHONY: test-petta-memoization
