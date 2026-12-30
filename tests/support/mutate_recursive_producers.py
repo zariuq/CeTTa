@@ -46,13 +46,13 @@ def main():
             b"probe.denied_admissions > 0u"),
         "retry-partial-capture-after-allocation-failure": (
             "petta_search_machine",
-            "shared->producer_reads_failed || !entry->tarjan_on_stack",
-            "!entry->tarjan_on_stack",
+            "shared->producer_reads_failed || entry->rank >= shared->open.length",
+            "entry->rank >= shared->open.length",
             b"failed.table_generator_rounds_reused == 0u"),
         "forget-static-root-read-window": (
             "petta_search_machine",
-            "shared->mutation_epoch = space_global_mutation_epoch();\n        shared->root_leased = true;",
-            "(void)shared;\n        shared->root_leased = true;",
+            "drop_dead(shared, host, space);\n    shared->mutation_epoch = space_global_mutation_epoch();",
+            "drop_dead(shared, host, space);",
             b"fresh.table_generator_rounds_reused > 0u"),
         "omit-producer-publication-wakes": (
             "petta_search_machine", "if (*changed) {", "if (false) {",
