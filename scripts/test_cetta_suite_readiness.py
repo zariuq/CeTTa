@@ -259,6 +259,16 @@ test-main-corpus-default:
         self.assertEqual(self.run_suite(stage="correctness", jobs=3)[0], 0)
         self.assertEqual((self.root / "seen").read_text().split(), ["default", "extra"])
 
+    def test_configuration_builds_share_requested_jobs(self):
+        (self.state / "logs").mkdir(parents=True)
+        groups = {(name, "0"): [(((), (), ()), ["shared.o", name + ".o"])]
+                  for name in ("left", "right")}
+        with patch.object(os, "cpu_count", return_value=16), patch.object(subprocess, "run") as make:
+            make.return_value.returncode = 0
+            self.assertEqual(runner.build_configurations(self.root, self.state, "test", groups, 4), [])
+        self.assertEqual({call.args[0][-1]: call.args[0][3] for call in make.call_args_list},
+                         {"shared.o": "-j4", "left.o": "-j2", "right.o": "-j2"})
+
     def test_memory_and_build_admission(self):
         from cetta_suite_schedule import choose, job_for, Job
         a = job_for("cfg1", 8, {"cfg1"}, {})

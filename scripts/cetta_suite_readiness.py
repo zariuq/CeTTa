@@ -615,7 +615,8 @@ def build_configurations(root, state, stage, groups, jobs):
             for name in needed:
                 owners[name].add(objects)
     shared = {name for name, objects in owners.items() if len(objects) > 1}
-    cpus = os.cpu_count() or 2
+    # The caller already chose the stage's parallelism. Shared files
+    # get all its slots, concurrent configurations divide the same set.
     width = max(1, min(jobs, len(groups)))
 
     def make(index, configuration, files, parallel):
@@ -635,7 +636,7 @@ def build_configurations(root, state, stage, groups, jobs):
             files = [name for name in needed if name in shared]
             if files:
                 index += 1
-                status, seconds, log = make(index, configuration, files, cpus)
+                status, seconds, log = make(index, configuration, files, jobs)
                 shared -= set(files)
                 if status != 0:
                     failed.append(f"{stage}-build-{index}")
@@ -659,7 +660,7 @@ def build_configurations(root, state, stage, groups, jobs):
         outcome = []
         for step_index, configuration, files in steps:
             status, seconds, log = make(step_index, configuration, files,
-                                        max(1, cpus // width))
+                                        max(1, jobs // width))
             name = objects[0] + ("-runtime-stats" if objects[1] == "1" else "")
             print(f"BUILT {name} ({len(files)} files) in {seconds:.1f}s"
                   + (f" FAILED: see {log.relative_to(root)}" if status else ""), flush=True)
