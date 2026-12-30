@@ -92,7 +92,7 @@ def check_endpoints(binary, declarations, case):
 def compile_case(case, library, destination):
     path, entry, folder, subject, output = map(json.dumps, (case.module, case.theory, library, case.term, destination))
     return f'''!(let* (((gslt:language $lang) (gslt:read-module-in by-sort {path} {entry} (LCons {folder} LNil)))
-      ((Compiled $rules $frames $text) (gslt:transform-language $lang))
+      ((Compiled $rules $frames $text) (gslt:inference-language $lang))
       ($source (gslt:read-term (gslt:pattern-reader) $lang {subject}))
       ($input (gslt:transform-object-at $lang {case.sort} {case.free} $source))
       ($program (format-args "{{}}{{}}\\n" ($text $input)))

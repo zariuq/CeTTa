@@ -660,18 +660,32 @@
       ($bad $bad))))
 
 (= (ind:hop-action $here $there $written $library $profile)
+   (ind:action tree $here $there $written $library $profile))
+(= (ind:receipt-action $here $there $written $library $profile)
+   (ind:action indexed $here $there $written $library $profile))
+
+(= (ind:action $format $here $there $written $library $profile)
    (let* (((Ok $a $s $inputs) (gslt:stage-specification $here))
           ((Ok $b $t $outputs) (gslt:stage-specification $there))
-          ($mode (gslt:probe-strength (gslt:receipt-fields relations $inputs)))
+          ($strength (gslt:probe-strength (gslt:receipt-fields relations $inputs)))
+          ($mode (if (== $format indexed) (receipts $strength) $strength))
           ($map (gslt:probe-action ($a $s) ($b $t) $written $library (gslt:route-profile $profile) $mode)))
      (case $map
        (((CompiledRoute $_ $_2 $_3) (Action $map $inputs $outputs))
         ((TheoryMapWitnesses $_4 $_5 $_6 $_7) (Action $map $inputs $outputs))
         ($bad $bad)))))
 
+; The receipt selects a reader, never an authority. Each receiver
+; checks the sent proof at the positions of its own declarations.
+(= (ind:proof-format $claim)
+   (case $claim
+     (((compatible $body) (ind:proof-format $body))
+      ((prove $_ $_1 $_2 $_3 (recorded $_4)) tree)
+      ((derivation (conclusion $_5) (by $_6)) tree)
+      ($other indexed))))
 (= (ind:carry-hop $kind $here $there $written $proof $library $profile)
    (if (ind:identity-map $here $there $written) (Transported $proof)
-       (case (ind:hop-action $here $there $written $library $profile)
+       (case (ind:action (ind:proof-format $proof) $here $there $written $library $profile)
          (((Action $map $inputs $outputs)
            (ind:proof-image $kind $map $inputs $outputs $proof $profile))
           ($bad $bad)))))

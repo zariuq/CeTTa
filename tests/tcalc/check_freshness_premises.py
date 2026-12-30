@@ -45,8 +45,8 @@ def check_application_roles(binary, work, library):
     for role in ("invoke", "open-body"):
         for head in (role, json.dumps(role)):
             notation = f'((definition {head} ("f" "x") "x"))'
-            commands.append(f'!(case (gslt:compile-transform-using-notation {json.dumps(str(source))} '
-                            f'"Operators" LNil {notation}) '
+            commands.append(f'!(case (gslt:compile-inferences {json.dumps(str(source))} '
+                            f'(using "Operators" {notation}) LNil) '
                             '(((Compiled $n $k $text) (ok $n $k)) ($error $error)))')
     driver = work / "applications.metta"
     driver.write_text("\n".join(commands) + "\n")

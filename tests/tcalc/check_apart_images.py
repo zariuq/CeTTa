@@ -144,17 +144,33 @@ def check_apart_obligations(binary, service, work):
         ("Always", "Hard", None),
         ("Always", "Parent", None),
         ("Applied", "Applied", None),
+        ("Always", "Alternate", None),
+        ("Always", "Deeper", None),
     ]
-    text = f'''!(import! &self {json.dumps(str(service))})
+
+    def questions(operation, cases):
+        return f'''!(import! &self {json.dumps(str(service))})
 (= (guard:file) {json.dumps(str(file))})
 (= (guard:map $from $to)
-   (gslt:check-transform-map ((guard:file) $from) ((guard:file) $to) LNil
+   ({operation} ((guard:file) $from) ((guard:file) $to) LNil
       (interpret (sorts) (operators) (judgments)) "budget=32000"))
 (= (guard:status $from $to)
     (case (guard:map $from $to)
        (((TheoryMapWitnesses $_ $_ $_ $_) (map-ok)) ($err $err))))
-'''
-    text += "".join(f'!(guard:status "{a}" "{b}")\n' for a, b, _ in cases)
+''' + "".join(f'!(guard:status "{a}" "{b}")\n' for a, b, _ in cases)
+
+    def verify(cases, answers):
+        for (src, dest, pending), observed in zip(cases, answers, strict=True):
+            expected = f'(TransportPending apartness-image "{pending}")' if pending else "(map-ok)"
+            assert observed == expected, (src, dest, observed)
+
+    # Check the proof tree and the indexed receipt on the same obligations.
+    tree = work / "schema-tree.metta"
+    tree.write_text(questions("gslt:check-transform-map", cases))
+    loaded, *answers = run(binary, tree).splitlines()
+    assert loaded == "true", loaded
+    verify(cases, answers)
+    text = questions("gslt:check-inference-map", cases)
     # The source diagonal is a real derivation. The first target has
     # no such proof. A second target has a different, stable rule.
     # Deeper adds a proof only at rank four. Ranks two and three
@@ -162,7 +178,7 @@ def check_apart_obligations(binary, service, work):
     text += '''(= (guard:diagonal $name)
             (let* (((TheoryMapWitnesses (MapSource $syntax $source $rules $boundary $images) $second $obs $proofs)
                       (guard:map "Always" $name))
-                    ((Compiled $_ $_ $first) (gslt:compile-transform (guard:file) "Distinct" LNil))
+                    ((Compiled $_ $_ $first) (gslt:compile-inferences (guard:file) "Distinct" LNil))
                     ($ask (derive rel ("A") ("A")))
                     ((some $original) (gslt:image-proof-reading
                       (gslt:tuple-list (gslt:run-stage-goal $source $ask "budget=32000"))))
@@ -179,15 +195,13 @@ def check_apart_obligations(binary, service, work):
 !(let (TheoryMapWitnesses $_ $_ $observer $_) (guard:map "Always" "Deeper")
    (map-atom (2 3 4) $height
      (gslt:run-stage-goal $observer (derive (Image0) (proofs $height)) "budget=32000")))
-!(gslt:check-transform-map ((guard:file) "Always") ((guard:file) "Deeper") LNil
+!(gslt:check-inference-map ((guard:file) "Always") ((guard:file) "Deeper") LNil
    (interpret (sorts) (operators) (judgments)) "budget=1")
 '''
     driver.write_text(text)
     loaded, *answers, diagonal, deeper, ranks, short = run(binary, driver).splitlines()
     assert loaded == "true", loaded
-    for (a, b, pending), observed in zip(cases, answers, strict=True):
-        expected = f'(TransportPending apartness-image "{pending}")' if pending else "(map-ok)"
-        assert observed == expected, (a, b, observed)
+    verify(cases, answers)
     assert diagonal == "(diagonal (status refused) true)", diagonal
     assert deeper == diagonal, deeper
     for height in (2, 3):
@@ -254,7 +268,7 @@ def main():
         preamble
         + f"""
 (= (mapping)
-   (gslt:check-transform-map ({source} "Source") ({source} "Target") LNil
+   (gslt:check-inference-map ({source} "Source") ({source} "Target") LNil
      (interpret (sorts) (operators {images}) (judgments)) ""))
 !(let $map (mapping)
     ((gslt:instantiate-transform-image $map "Distinct" (("P") ("Q")) (derivation) () "")

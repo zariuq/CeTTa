@@ -55,7 +55,7 @@ def main():
     driver = work / "transport-computations.metta"
     maps = f'''{imports}
 (= (mapping $source $target $operators $judgments)
-   (gslt:check-transform-map ({location} $source) ({location} $target) LNil
+   (gslt:check-inference-map ({location} $source) ({location} $target) LNil
      (interpret (sorts) $operators $judgments) "budget=6000"))
 (= (comparison)
    (mapping "ComparisonSource" "ComparisonTarget" (operators {heads}) (judgments ("sourceEq" "targetEq"))))

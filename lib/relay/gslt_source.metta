@@ -3689,6 +3689,16 @@
 (= (gslt:emit $body $declaration) (str:concat $body (gslt:declaration-line $declaration)))
 (= (gslt:declaration-line (CongruencePort $head $port $parameter $type)) (gslt:format "(congruence {} {} {}{})\n" (repr $head) $port (gslt:transform-type $type) (gslt:congruence-body $parameter $type)))
 (= (gslt:declaration-line (CollectionSort $head $kind $element $flatten $unit)) (gslt:format "(collection {} {} (rest {}){}{})\n" (repr $head) $kind (gslt:transform-type (tcoll $kind $element)) (if $flatten " flatten" "") (gslt:unit-suffix $unit)))
+; gslt/compilation/inferences.metta
+(= (gslt:declaration-line (ContextPort $head $position none)) (format-args "(context {} {})\n" ($head $position)))
+(= (gslt:declaration-line (ContextPort $head $position (some $domain))) (gslt:format "(context {} {} (body {}))\n" $head $position (gslt:transform-type $domain)))
+(= (gslt:declaration-line (ResultSort $head $category)) (gslt:format "(result-sort {} {})\n" (repr $head) (repr $category)))
+(= (gslt:declaration-line (ConstructorTelescope $head $type)) (gslt:format "(telescope {} {})\n" (repr $head) $type))
+(= (gslt:declaration-line (CollectionSort $head $kind $element $category $flatten $unit)) (gslt:format "(collection {} {} (rest {}) (sort {}){}{})\n" (repr $head) $kind (gslt:transform-type (tcoll $kind $element)) (repr $category) (if $flatten " flatten" "") (gslt:unit-suffix $unit)))
+(= (gslt:declaration-line (Cancellation $name $left $right)) (gslt:format "(equation {} {} = {})\n" (repr $name) (gslt:transform-text $left) (gslt:transform-text $right)))
+(= (gslt:declaration-line (ScopedRule $name $instances)) (gslt:format "(rewrite {}{})\n" (repr $name) (gslt:instances-text $instances)))
+(= (gslt:declaration-line (ScopedLaw $name $instances)) (gslt:format "(equation {}{})\n" (repr $name) (gslt:instances-text $instances)))
+; gslt/compilation/direct_output.metta
 (= (gslt:unit-suffix none) "")
 (= (gslt:unit-suffix (some $label)) (gslt:format " (unit ({}))" (repr $label)))
 (= (gslt:binder-domain (tarrow $domain $codomain)) $domain)
@@ -4034,7 +4044,7 @@
 (= (support:bound-arity (LCons (grule $_ $_1 $ps $_2 $_3) $more)) (gslt:max (support:field-arity $ps) (support:bound-arity $more)))
 (= (support:applications $arity $tail) (if (== $arity 0) $tail (let $body (gslt:format "(take (without $n (@apply (bound){}) $k)) (make (* {}))" (support:arguments $arity) (support:visits $arity)) (LCons ((gslt:format "arguments.{}" $arity) $body) (support:applications (- $arity 1) $tail)))))
 (= (support:collection $head $label $guard $empty) (let $one (gslt:format "(take (without $n ({} $part (@rest $tail)) $k)){} (make (without $n $part (@ (without $n $tail $k))))" $head $guard) (LCons ((str:concat "member." $label) $one) (if $empty (LCons ((str:concat "empty." $label) (gslt:format "(take (without $n ({}) $k)) (make (* $k))" $head)) LNil) LNil))))
-(= (support:rules $prefix $terms) (gslt:step-lines (str:concat $prefix "support.") (gslt:append (gslt:tuple-list (("independent" "(take (independent (x. $v) $k)) (make (* $k))") ("start" "(take (apart-from ((Free $type) $n) $t $k)) (make (without $n $t $k))") ("different" "(take (without $n ((Free $sort) $x) $k)) (check (/= $n $x)) (make (* $k))") ("open" "(take (without $n (x. (@apply $p x)) $k)) (make (without $n (@apply $p (bound)) $k))") ("local" "(take (without $n (bound) $k)) (make (* $k))"))) (support:applications (support:bound-arity $terms) (gslt:dedup (gslt:fold-rules support:fixed support:collection False $terms)))) LNil))
+(= (support:rules $prefix $terms) (gslt:step-lines (str:concat $prefix "support.") (gslt:append (gslt:tuple-list (("independent" "(take (independent (x. $v) $k)) (make (* $k))") ("start" "(take (apart-from ((Free $type) $n) $t $k)) (make (without $n $t $k))") ("different" "(take (without $n ((Free $sort) $x) $k)) (absent (support-parameter $n)) (absent (support-parameter $x)) (check (/= $n $x)) (make (* $k))") ("open" "(take (without $n (x. (@apply $p x)) $k)) (make (without $n (@apply $p (bound)) $k))") ("local" "(take (without $n (bound) $k)) (make (* $k))"))) (support:applications (support:bound-arity $terms) (gslt:dedup (gslt:fold-rules support:fixed support:collection False $terms)))) LNil))
 ; gslt/compilation/image.metta
 (= (image:unused $text $stem) (case (str:find $text $stem) (((TextNotFound $_) $stem) ($_ (image:unused $text (str:concat $stem "_"))))))
 (= (image:replace $text $before $after) (str:join $after (str:split $before $text)))
@@ -4361,7 +4371,7 @@
 (= (join:used LNil) False)
 (= (join:used (LCons (dinference $_ $_1 $ps $_2) $more)) (if (gslt:has-claim $ps) True (join:used $more)))
 (= (join:plan $lang $terms $items $laws $layer $carrier $queries) (if (or $carrier (or (not (== $layer none)) (not (== (conversion:partition $items) LNil)))) LNil (if (join:used $queries) (join:eligible $lang $terms $items $laws) LNil)))
-; gslt/interpretation/signature_terms.metta
+; gslt/compilation/signature_terms.metta
 (= (signature:telescope $bound $scope LNil LNil $result) (gslt:format "(result {})" (gslt:transform-sort-term $result $bound $scope)))
 (= (signature:telescope $bound $scope (LCons $name $names) (LCons $type $types) $result) (let* (($v (gslt:transform-name (some $name) $scope)) ($domain (gslt:transform-sort-term $type $bound $scope)) ($body (signature:telescope (LCons $name $bound) (LCons $v $scope) $names $types $result))) (gslt:format "(Pi {} ({}. {}))" $domain $v $body)))
 (= (signature:terms LNil $text) $text)
@@ -4380,7 +4390,7 @@
 (= (admit:public $names (LCons (JudgmentPorts $j $tel $in $out $mode) $rest)) (let $tail (admit:public $names $rest) (if (gslt:member $j $names) (LCons (JudgmentPorts $j $tel $in $out $mode) $tail) $tail)))
 (= (admit:entries $prefix $layer $first LNil) LNil)
 (= (admit:entries $prefix $layer $first (LCons (JudgmentPorts $j $tel $in $out $mode) $rest)) (let* (($order (gslt:append $in $out)) (($inputs $outputs) (gslt:cut (gslt:length $in) (admit:fields $tel $order))) ((form (LCons (token $key) LNil)) (gslt:premise-call (form (LCons (token $j) LNil)))) ((form (LCons (token $op) LNil)) (gslt:step-call (form (LCons (token $key) LNil)))) ($name (gslt:written (str:concat $prefix $j))) ($call (gslt:format "({}{})" $op (gslt:entry-fields (gslt:length $order)))) ($action (if (== $layer none) (gslt:format "(under (e. {}) $k)" $call) (gslt:format "(run normal ({} (e. {}) (@ (done $k))))" (if (gslt:first-at $first $key) "first-call" "under") $call))) ($line (gslt:format "(transform {} (take (goal {} $k)) (ports (0 1) (in {}) (out {})) (make {}))" $name $call (gslt:transform-join $inputs) (gslt:transform-join $outputs) $action))) (LCons (token $line) (admit:entries $prefix $layer $first $rest))))
-(= (admit:header $lang $items) (let $terms (signature:terms (gslt:language-terms $lang) "") (gslt:format "{}{}\n" $terms (repr (gslt:object-signature $items)))))
+(= (admit:header $lang $items) (let* (($terms (signature:terms (gslt:language-terms $lang) "")) ($signature (gslt:object-signature $items))) (gslt:format "{}{}\n" $terms (repr $signature))))
 ; gslt/compilation/steps.metta
 (= (gslt:membership-only $items $world $element $bag LNil) True)
 (= (gslt:membership-only $items $world $element $bag (LCons $j $rest)) (if (or (space-program:membership $items $world $element $bag $j) (space-program:negative-membership $items $world $element $bag $j)) (gslt:membership-only $items $world $element $bag $rest) False))
@@ -4849,6 +4859,15 @@
 (= (gslt:claim-sort $signature $lang $text) (if (== (compiler:type $text) String) (case (gslt:category-reader "TypeExpr") (((gslt:reader $parser) (let* (($result (langdef:parser-parse-text $parser $text)) ($closed (langdef:close-authored-parser $parser))) (case $result (((ParserAcceptedV1 ($tree) $_span) (gslt:claim-sort-code $signature $lang (gslt:type $tree))) ($other (gslt:bad "a claim sort does not parse" $text)))))) ((gslt:invalid $why $where) (gslt:bad $why $where)))) (gslt:bad "a claim sort is written in the module notation" $text)))
 (= (gslt:claim-sorts $signature $lang LNil) LNil)
 (= (gslt:claim-sorts $signature $lang (LCons $text $more)) (LCons (gslt:claim-sort $signature $lang $text) (gslt:claim-sorts $signature $lang $more)))
+; gslt/compilation/inferences.metta
+(= (gslt:instances-text LNil) "")
+(= (gslt:instances-text (LCons (Instance $sort $from $to $goals $schema) $rest)) (gslt:instance-text $sort "~>" $from $to $goals $rest))
+(= (gslt:instances-text (LCons (EquationInstance $type $views $from $to $goals $schema) $rest)) (gslt:instance-text (gslt:transform-type $type) "=" $from $to $goals $rest))
+(= (gslt:instance-text $sort $relation $from $to $goals $rest) (gslt:format " (at {} {} {} {}{}){}" $sort (gslt:transform-text $from) $relation (gslt:transform-text $to) (gslt:premise-suffix $goals) (gslt:instances-text $rest)))
+(= (gslt:declaration-premises LNil) LNil)
+(= (gslt:declaration-premises (LCons $goal $rest)) (let $one (case $goal (((form (LCons (token "form-input") $fields)) (form (LCons (token "inhabited") $fields))) ($other $other))) (LCons $one (gslt:declaration-premises $rest))))
+(= (gslt:premise-suffix LNil) "")
+(= (gslt:premise-suffix (LCons $goal $rest)) (let $fields (gslt:declaration-premises (LCons $goal $rest)) (gslt:format " {}" (gslt:transform-text (form (LCons (token "when") $fields))))))
 ; gslt/compilation/hypotheses.metta
 (= (hyp:prefix $p $names) (if (gslt:rule-prefix-used $p $names) (hyp:prefix (str:concat $p "_") $names) $p))
 (= (hyp:labels LNil) LNil)

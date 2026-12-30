@@ -276,11 +276,11 @@ def run(command, **options):
 
 def compiled(binary, theories, work):
     """The programs of the theories, each in a file beside its module"""
-    lines = [f'!(import! &self {json.dumps(str(ROOT / "lib/tcalc_gslt_transform.metta"))})', "!(import! &self (library fs))"]
+    lines = [f'!(import! &self {json.dumps(str(ROOT / "lib/tcalc_gslt_inference.metta"))})', "!(import! &self (library fs))"]
     for i, theory in enumerate(theories):
         module, program = work / f"random-{i}.module", work / f"random-{i}.tcalc"
         module.write_text(module_text(theory))
-        lines.append(f'''!(case (gslt:compile-transform {json.dumps(str(module))} "Drawn" LNil)
+        lines.append(f'''!(case (gslt:compile-inferences {json.dumps(str(module))} "Drawn" LNil)
   (((Compiled $rules $frames $text) (let $_ (fs:write {json.dumps(str(program))} $text) (println! (made {i}))))
    ($other (println! ({i} $other)))))''')
     driver = work / "random.metta"

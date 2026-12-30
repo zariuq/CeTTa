@@ -68,5 +68,6 @@
                   $name $call (gslt:transform-join $inputs) (gslt:transform-join $outputs) $action)))
      (LCons (token $line) (admit:entries $prefix $layer $first $rest))))
 (= (admit:header $lang $items)
-   (let $terms (signature:terms (gslt:language-terms $lang) "")
-     (gslt:format "{}{}\n" $terms (repr (gslt:object-signature $items)))))
+   (let* (($terms (signature:terms (gslt:language-terms $lang) ""))
+          ($signature (gslt:object-signature $items)))
+     (gslt:format "{}{}\n" $terms (repr $signature))))

@@ -31,30 +31,31 @@ def main():
     open_pool = '("Want" ("Cells" ("Open") ("B")))'
     hidden_pool = '("Want" ("Cells" ("Hidden" ("A")) ("B")))'
     symmetric_pool = f'(prove "Term" {open_pool} = {hidden_pool})'
+    # Disclose checks the input's sort after the Inspect step.
     inspect = ('(premises (step (sorts "Reading" "Ticket") ("Inspect" ("A")) ("Pass") '
-               '(witness (rewrite "InspectA" (at) ("Pass")))))')
+               '(witness (rewrite "InspectA" (at) ("Pass")))) (inhabitant ("A")))')
     # The source of a symmetry is the normalized Hidden pool. Its
     # selected member moves after the constructor rename in Repaint.
     symmetric_witness = ('(witness (symmetry ("Want" ("Cells" ("B") ("Hidden" ("A")))) '
                          f'(forward "Disclose" (at 0 1) ("Want" ("Cells" ("B") ("Open"))) {inspect})))')
     driver.write_text(f'''!(import! &self {json.dumps(str(lib))})
-!(case (gslt:compile-transform {json.dumps(str(module))} "" LNil)
+!(case (gslt:compile-inferences {json.dumps(str(module))} "" LNil)
    (((Compiled $rules $frames $text)
       (let $saved (fs:write {json.dumps(str(source))} $text) (compiled $rules $frames)))
     ($bad $bad)))
-!(case (gslt:compile-transform {json.dumps(str(wrong_module))} "" LNil)
+!(case (gslt:compile-inferences {json.dumps(str(wrong_module))} "" LNil)
    (((Compiled $rules $frames $text) unexpected-compile)
     ($bad scope-refused)))
-!(case (gslt:compile-transform {json.dumps(str(module))} "Checked" LNil)
+!(case (gslt:compile-inferences {json.dumps(str(module))} "Checked" LNil)
    (((Compiled $rules $frames $text)
       (let $saved (fs:write {json.dumps(str(checked_source))} $text) (compiled-checks $rules $frames)))
     ($bad $bad)))
 !(let* (((CompiledRoute $map $before $after)
-          (gslt:compile-transform-route {json.dumps(str(module))} "" "Repaint" LNil))
+          (gslt:compile-inference-route {json.dumps(str(module))} "" "Repaint" LNil))
          (($witness (proof proved (work $w))) (gslt:run-stage-goal $before {symmetric_pool} "")))
    (gslt:transport-transform-proof (CompiledRoute $map $before $after)
      (prove "Term" {open_pool} = {hidden_pool} $witness) ""))
-!(let $route (gslt:compile-transform-route {json.dumps(str(module))} "" "Repaint" LNil)
+!(let $route (gslt:compile-inference-route {json.dumps(str(module))} "" "Repaint" LNil)
    (gslt:transport-transform-proof $route
      (prove "Term" {open_pool} = {hidden_pool} {symmetric_witness}) ""))
 ''')
@@ -175,6 +176,8 @@ def main():
     assert observe("unlicensed-fact", goals["fact"][0], witnesses["fact"], declarations=program)[0].startswith("(proof invalid-witness ")
     inverse = f'(witness (symmetry ("Hidden" ("A")) (forward "Disclose" (at) ("Open") {inspect})))'
     assert observe("symmetry", symmetric, inverse)[0].startswith("(proof checked ")
+    missing_input = inverse.replace(' (inhabitant ("A"))', '')
+    assert observe("missing-input", symmetric, missing_input)[0].startswith("(proof invalid-witness ")
     assert observe("symmetry-at-place", symmetric_pool, symmetric_witness)[0].startswith("(proof checked ")
     invented_input = witnesses["guarded-reverse"].replace('("Hidden" ("A"))', '("Hidden" ("B"))')
     assert observe("invented-input", symmetric.replace('("A")', '("B")'), invented_input)[0].startswith(

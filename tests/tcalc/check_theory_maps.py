@@ -18,7 +18,7 @@ def check_shared_parameter(binary, work, fixtures, opening):
     driver = work / "shared-parameter.metta"
     driver.write_text(f'''{opening}
 (= (links $to)
-   (gslt:check-transform-map ({source} "Links") ({source} $to) LNil
+   (gslt:check-inference-map ({source} "Links") ({source} $to) LNil
      (interpret (sorts) (operators) (judgments)) "budget=3200"))
 (= (move-links $to)
    (let* (($map (links $to))
@@ -79,7 +79,7 @@ def check_indexed_images(binary, work, here, opening):
     driver = work / "indexed-images.metta"
     driver.write_text(f'''{opening}
 (= (d:map $file $name)
-   (gslt:check-transform-map ($file $name) ($file $name) LNil
+   (gslt:check-inference-map ($file $name) ($file $name) LNil
      (interpret (sorts) (operators) (judgments)) "budget=32000"))
 !(let* (($m (d:map "{here}/judgment_telescopes.module" "Data"))
         ((TheoryMapWitnesses (MapSource $_ $source $_ $_ $_) $target $_ $_) $m)
@@ -124,7 +124,7 @@ def check_retained_scopes(binary, work, fixtures, opening, examples):
          (image $q (gslt:run-stage-goal $target (read-judgment $q (instances scopes)) "budget=50000"))))
       ($bad $bad))))
 (= (check $mode $file $theory)
-   (gslt:check-transform-map-in $mode ($file $theory) ($file $theory) LNil
+   (gslt:check-transform-map-in (receipts $mode) ($file $theory) ($file $theory) LNil
      (interpret (sorts) (operators) (judgments)) "budget=32000"))
 ''']
     for path, name, query_text, _, _ in calls:
@@ -133,7 +133,7 @@ def check_retained_scopes(binary, work, fixtures, opening, examples):
     # its sort. The witness for w must still refer to the outer name.
     origin = json.dumps(str(calls[0][0]))
     receiving = work / "extended-assumptions.tcalc"
-    lines.append(f'''!(let* (($m (gslt:check-transform-map ({origin} "Inherited")
+    lines.append(f'''!(let* (($m (gslt:check-inference-map ({origin} "Inherited")
             ({origin} ("Extend" "Inherited")) LNil
             (interpret (sorts ("Point" "Position")) (operators) (judgments)) "budget=32000"))
         ((TheoryMapWitnesses $_ $target $_ $_) $m)
@@ -186,11 +186,11 @@ def check_fresh_images(binary, work, source, opening):
     script = work / "fresh-images.metta"
     lines = [opening, f'''(= (scope:file) {json.dumps(str(source))})
 (= (scope:read $name)
-   (let (Compiled $_ $_ $program) (gslt:compile-transform (scope:file) $name LNil)
+   (let (Compiled $_ $_ $program) (gslt:compile-inferences (scope:file) $name LNil)
      (gslt:image-proof-reading (gslt:tuple-list
        (gslt:run-stage-goal $program (derive every) "budget=32000")))))
 (= (scope:probe $mode $a $b $carry)
-   (let $m (gslt:check-transform-map-in $mode ((scope:file) $a) ((scope:file) $b) LNil
+   (let $m (gslt:check-transform-map-in (receipts $mode) ((scope:file) $a) ((scope:file) $b) LNil
         (interpret (sorts) (operators) (judgments)) "budget=32000")
      (case $m
        (((TheoryMapWitnesses (MapSource $_ $source $_ $_ $_) $target $_ $_)
@@ -243,7 +243,7 @@ def check_step_and_path_images(binary, work, examples, opening):
              (gslt:transport-theory-path $map (prove "T" $term ~> ("A") $w) "budget=60000")))
       (moved $path (gslt:run-stage-goal $target (check-proof $path) "budget=60000"))))
 (= (image:inspect $from $to $name $kind)
-   (let $map (gslt:check-transform-map-in $kind ($from $name) ($to $name) LNil
+   (let $map (gslt:check-transform-map-in (receipts $kind) ($from $name) ($to $name) LNil
         (interpret (sorts) (operators) (judgments)) "budget=60000")
      (case $map
        (((TheoryMapWitnesses (MapSource $_ $source $_ $_ (ComputationImages $_ $_ $_ $_ (RewriteImages $mode $rows))) $target $_ $_)
@@ -305,7 +305,7 @@ def check_renamed_formals(binary, work, fixtures, opening):
     for f, body in zip(files, (small, swapped, swapped.replace("y == x", "y == y")), strict=True):
         f.write_text(body)
     lines = [opening, '''(= (inspect $mode $a $b $theory)
-   (gslt:check-transform-map-in $mode ($a $theory) ($b $theory) LNil
+   (gslt:check-transform-map-in (receipts $mode) ($a $theory) ($b $theory) LNil
      (interpret (sorts) (operators) (judgments)) "budget=60000"))
 (= (direct $m)
    (case $m
@@ -344,7 +344,7 @@ def check_map_syntax(binary, work, opening, source):
     cases = [*(("Reusing", item) for item in malformed),
              *(("Steps", f"(interpret (sorts) (operators) (judgments {entry}))") for entry in entries)]
     commands = [
-        f'!(collapse (gslt:check-transform-map-in {mode} ({source} "{origin}") '
+        f'!(collapse (gslt:check-transform-map-in (receipts {mode}) ({source} "{origin}") '
         f'({source} "Steps") LNil {item} "budget=3200"))'
         for mode in ("steps", "paths") for origin, item in cases
     ]
@@ -419,9 +419,9 @@ def main():
        (uses (gslt:instantiate-transform-image $mapping "TwoNames" () (derivation) () "budget=6000")
              (gslt:instantiate-transform-image $mapping "OneName" () (derivation) () "budget=6000")))
       ($bad $bad))))
-!(point-uses (gslt:check-transform-map ({points} "Points") ({points} "Points") LNil
+!(point-uses (gslt:check-inference-map ({points} "Points") ({points} "Points") LNil
    (interpret (sorts) (operators) (judgments)) ""))
-!(point-uses (gslt:check-transform-map ({points} "Points") ({points} "Points") LNil
+!(point-uses (gslt:check-inference-map ({points} "Points") ({points} "Points") LNil
    (interpret (sorts ("Point" "Point") ("Other" "Other"))
     (operators ("Left" "\"Left\"()") ("Right" "\"Left\"()") ("Outside" "\"Outside\"()"))
     (judgments ("separate" "separate") ("scoped" "scoped") ("same" "same"))) ""))
@@ -435,7 +435,7 @@ def main():
     doubling = '''(interpret (sorts ("Even" "Nat"))
        (operators ("Zero" "\\"Nil\\"()") ("Twice" "\\"Step\\"(\\"Step\\"(x))"))
        (judgments ("even" "nat")))'''
-    good = f'(gslt:check-transform-map ({source_path} "Reusing") ({source_path} "Steps") LNil (doubling) "")'
+    good = f'(gslt:check-inference-map ({source_path} "Reusing") ({source_path} "Steps") LNil (doubling) "")'
     refused = good.replace('"Steps"', '"EmptyStep"')
     binder_map = '''(interpret (sorts ("Even" "Nat") ("Body" "Scope"))
        (operators ("Zero" "\\"Nil\\"()") ("Twice" "\\"Step\\"(\\"Step\\"(x))") ("Pack" "\\"Bind\\"(^x.?f[x])"))
@@ -444,7 +444,7 @@ def main():
     preamble = f'''{open_module}
 (= (doubling) {doubling})
 (= (checked) {good})
-(= (under-binder) (gslt:check-transform-map ({source_path} "UnderBinder")
+(= (under-binder) (gslt:check-inference-map ({source_path} "UnderBinder")
    ({source_path} "UnderTargetBinder") LNil {binder_map} ""))
 '''
     driver.write_text(preamble + f'''
@@ -539,7 +539,7 @@ def main():
 
     witness_driver = work / "transport-source.metta"
     witness_driver.write_text(preamble + f'''
-(= (ticks) (gslt:check-transform-map ({source_path} "Steps") ({source_path} "Ticks") LNil
+(= (ticks) (gslt:check-inference-map ({source_path} "Steps") ({source_path} "Ticks") LNil
    (interpret (sorts ("Nat" "Time"))
      (operators ("Nil" "\\"Start\\"()") ("Step" "\\"Tick\\"(\\"Tick\\"(x))"))
      (judgments ("nat" "time"))) ""))
@@ -549,31 +549,31 @@ def main():
 !(let (Transported $four) (gslt:transport-theory-proof (checked) {original} "")
    (gslt:transport-theory-proof (ticks) $four ""))
 !(gslt:transport-theory-proof (under-binder) {original_binder} "")
-!(gslt:check-transform-map ({source_path} "OpenRule") ({source_path} "AtZero") LNil
+!(gslt:check-inference-map ({source_path} "OpenRule") ({source_path} "AtZero") LNil
    (interpret (sorts) (operators) (judgments)) "")
-!(let $map (gslt:check-transform-map ({source_path} "SeparatePremises") ({source_path} "CoincidentPremises") LNil
+!(let $map (gslt:check-inference-map ({source_path} "SeparatePremises") ({source_path} "CoincidentPremises") LNil
             (interpret (sorts) (operators ("A" "\\"Only\\"()") ("B" "\\"Only\\"()")) (judgments)) "")
    (gslt:transport-theory-proof $map {original_distinct} ""))
-!(case (gslt:check-transform-map ({source_path} "ScopedSource") ({source_path} "ScopedTarget") LNil
+!(case (gslt:check-inference-map ({source_path} "ScopedSource") ({source_path} "ScopedTarget") LNil
           (interpret (sorts) (operators) (judgments)) "")
    (((TheoryMapWitnesses $map $target $observer (LCons ("Finish" (ImageWitness $first $count $proof $computations)) LNil))
      (let ($target-ok $observer-ok) ((fs:write {json.dumps(str(work / "scoped-target.tcalc"))} $target)
                                    (fs:write {json.dumps(str(work / "scoped-observer.tcalc"))} $observer))
        (scope-proof $proof)))
     ($bad $bad)))
-!(gslt:check-transform-map ({source_path} "ScopedSource") ({source_path} "WrongLocal") LNil
+!(gslt:check-inference-map ({source_path} "ScopedSource") ({source_path} "WrongLocal") LNil
    (interpret (sorts) (operators) (judgments)) "")
-!(case (gslt:check-transform-map ({source_path} "ScopedProofAtSeed") ({source_path} "ScopedProofTarget") LNil
+!(case (gslt:check-inference-map ({source_path} "ScopedProofAtSeed") ({source_path} "ScopedProofTarget") LNil
           (interpret (sorts) (operators) (judgments)) "")
    (((TheoryMapWitnesses $map $target $observer $proofs)
      (gslt:transport-theory-proof (TheoryMapWitnesses $map $target $observer $proofs) {source_scope} ""))
     ($bad $bad)))
-!(gslt:check-transform-map ({source_path} "WithInversion") ({source_path} "Steps") LNil
+!(gslt:check-inference-map ({source_path} "WithInversion") ({source_path} "Steps") LNil
    (interpret (sorts) (operators) (judgments)) "")
 !(gslt:transport-theory-proof
-   (gslt:check-transform-map ({source_path} "Steps") ({source_path} "NewSeed") LNil
+   (gslt:check-inference-map ({source_path} "Steps") ({source_path} "NewSeed") LNil
      (interpret (sorts) (operators) (judgments)) "") {four} "")
-!(gslt:check-transform-map ({source_path} "ScopedProofSource") ({source_path} "ScopedProofTarget") LNil
+!(gslt:check-inference-map ({source_path} "ScopedProofSource") ({source_path} "ScopedProofTarget") LNil
    (interpret (sorts) (operators) (judgments)) "")
 ''')
     results = run(binary, witness_driver).splitlines()

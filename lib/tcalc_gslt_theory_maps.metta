@@ -15,3 +15,4 @@
 !(import! &self "gslt/interpretation/proof_maps.metta")
 !(import! &self "gslt/interpretation/premise_functions.metta")
 !(import! &self "gslt/interpretation/theory_maps.metta")
+!(import! &self "gslt/interpretation/receipt_maps.metta")

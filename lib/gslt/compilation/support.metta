@@ -71,7 +71,7 @@
      (gslt:append (gslt:tuple-list (
        ("independent" "(take (independent (x. $v) $k)) (make (* $k))")
        ("start" "(take (apart-from ((Free $type) $n) $t $k)) (make (without $n $t $k))")
-       ("different" "(take (without $n ((Free $sort) $x) $k)) (check (/= $n $x)) (make (* $k))")
+       ("different" "(take (without $n ((Free $sort) $x) $k)) (absent (support-parameter $n)) (absent (support-parameter $x)) (check (/= $n $x)) (make (* $k))")
        ("open" "(take (without $n (x. (@apply $p x)) $k)) (make (without $n (@apply $p (bound)) $k))")
        ("local" "(take (without $n (bound) $k)) (make (* $k))")
      )) (support:applications (support:bound-arity $terms)

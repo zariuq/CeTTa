@@ -48,6 +48,7 @@ compares, and every other answer is lost.
 | --- | --- | --- |
 | [tcalc_gslt_read.metta](../tcalc_gslt_read.metta) | `(gslt:read-module PATH)` | Entry theory with declaration origins, or a diagnostic for malformed input |
 | [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Space transforms for goals, higher-order contexts and reactions |
+| [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-inferences PATH THEORY LIBRARY)` | Declarations for `query`, `derive`, `prove` and replay by declaration position |
 | [tcalc_gslt.metta](../tcalc_gslt.metta) | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | Clauses for demand-driven evaluation |
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
 | [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
@@ -60,6 +61,24 @@ The [module compiler](compilation/steps.metta) produces a program of
 with continuations, or the initial rows of a reaction space. See
 [compiling a module](../../docs/tcalc.md#11-compiling-a-gslt-module-to-space-transforms)
 for the command-line example.
+
+For a proof that cites numbered inferences, use the declaration view of
+the same checked theory. This example asks which kind the rules assign
+to a name that the table does not list.
+
+```sh
+mkdir -p runtime
+./cetta --no-results --lang petta tools/compile_module.metta \
+  runtime/names.tcalc tests/tcalc/absent_judgments.module Table --inferences
+printf '\n(query kindOf ("C"))\n' >> runtime/names.tcalc
+./cetta --lang tcalc runtime/names.tcalc
+```
+
+The answer includes `("Other")`. When transporting such a receipt, use
+`gslt:compile-inference-route` for a theory extension or
+`gslt:check-inference-map` for an interpretation. Each end rechecks
+the receipt against its own declarations. A successful test on a fresh
+name alone cannot justify applying a rule to every name.
 
 An unrecognized request remains unevaluated. A malformed declaration
 can return `(gslt:invalid REASON DETAIL)`. A bounded search can run out

@@ -34,8 +34,8 @@
       ((LCons (reached (prove "Net" $_ ~>* ("Compromised") $_2)) $rest) True)
       ((LCons $_ $rest) (s:has-compromised $rest)))))
 
-!(let* (((Compiled $r1 $f1 $safe) (gslt:compile-transform (s:mod) "SafeProtocol" LNil))
-        ((Compiled $r2 $f2 $leaky) (gslt:compile-transform (s:mod) "LeakyProtocol" LNil))
+!(let* (((Compiled $r1 $f1 $safe) (gslt:compile-inferences (s:mod) "SafeProtocol" LNil))
+        ((Compiled $r2 $f2 $leaky) (gslt:compile-inferences (s:mod) "LeakyProtocol" LNil))
         ((proved $deliver-check $_dw) (s:prove-path $safe (s:start) (s:delivered) "budget=200000"))
         ($safe-stage (stage (s:mod) "SafeProtocol"))
         ($locked-obs (gslt:observe-transform-modal declared (at $safe-stage "Net" (s:locked)) (box bot) LNil 30000))

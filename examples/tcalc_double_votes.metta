@@ -27,8 +27,8 @@
           ($obs (gslt:observe-transform-modal declared $pt (box (not (is (point "Audit" $slash)))) LNil 30000)))
      (gslt:check-transform-modal declared $pt (box (not (is (point "Audit" $slash)))) $obs LNil 30000)))
 
-!(let* (((Compiled $r1 $f1 $good) (gslt:compile-transform (dv:mod) "ValueDoubleVote" LNil))
-        ((Compiled $r2 $f2 $bad)  (gslt:compile-transform (dv:mod) "UnguardedSlash" LNil))
+!(let* (((Compiled $r1 $f1 $good) (gslt:compile-inferences (dv:mod) "ValueDoubleVote" LNil))
+        ((Compiled $r2 $f2 $bad)  (gslt:compile-inferences (dv:mod) "UnguardedSlash" LNil))
         ($slash (lang:parse dv "slash alice"))
         ($clear (lang:parse dv "clear alice"))
         ($same-bag (lang:parse dv "audit alice votes block{ pay-alice, pay-bob } and block{ pay-bob, pay-alice }"))

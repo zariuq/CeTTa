@@ -344,7 +344,7 @@
            (if (== $phase final) (classes:result $site $past $answer) pending))
           ($other pending)))))
 (= (classes:site-proof $program $chosen $open $goal $profile)
-   (let* (((UnderProgram $code $given) (suppose:program $program $open))
+   (let* (((UnderProgram $code $given) (suppose:program (mapping:body-text $program) $open))
           ($text (stage:program (UnderProgram $code $given) "" $goal))
           ($prefix (image:unused $code "stage.")))
      (classes:visit $text $prefix (Selected $chosen) (LCons (start LNil) LNil) LNil
@@ -557,7 +557,7 @@
                      ((Pair none none) (case $declaration
                              ((($_11 ($_12 $_13 $_14 LNil $_15 $_16 $_17)) none)
                               ($other (gslt:contextual-image (Through $map $source $declaration $profile)
-                                        $mode $target $program $candidate $mapped)))))
+                                        $mode $target (mapping:body-text $program) $candidate $mapped)))))
                      ((Pair $_18 $direct) $direct)))))
      (case $image
        (((some $rule) (Ok (LCons $rule LNil)))
@@ -678,10 +678,22 @@
    (let $open (schematic (gslt:tagged parameters $names) $premises)
      (gslt:derive-under $program $label $open $claim $profile)))
 
+(= (mapping:body-text $program)
+   (case $program (((IndexedPage $text $_) $text) ($raw $raw))))
+
+(= (gslt:replay-under $program $label $open $claim $profile)
+   (case $program
+     (((IndexedPage $_ $text) (receipt:replay-under $text $label $open $claim $profile))
+      ($body (mapping:replay-under $body $label $open $claim $profile)))))
+(= (gslt:derive-under $program $label $open $claim $profile)
+   (case $program
+     (((IndexedPage $_ $text) (receipt:derive-under $text $label $open $claim $profile))
+      ($body (mapping:derive-under $body $label $open $claim $profile)))))
+
 ; A schematic derivation uses the usual path program, with temporary
 ; rules for just the supplied premises. Replay in that same scope is
 ; required before a derivation can stand for a rule image.
-(= (gslt:replay-under $program $label $open (prove $s $x $op $y $witness) $profile)
+(= (mapping:replay-under $program $label $open (prove $s $x $op $y $witness) $profile)
    (let $claim (prove $s $x $op $y)
      (if (gslt:map-section witness $witness)
          (case (cited:resolve $program $open $claim $witness $profile)
@@ -698,7 +710,7 @@
         ((Exhausted $_3) (gslt:bad "the target does not replay the image of the rule" ($label invalid-witness)))
         ($rest (TransportPending rule-image $label))))))
 
-(= (gslt:derive-under $program $label $open (prove $type $a $direction $b) $profile)
+(= (mapping:derive-under $program $label $open (prove $type $a $direction $b) $profile)
    (let $text (suppose:program $program $open)
      (case (stage:search $text "" (prove $type $a $direction $b) $profile)
        (((Found reached $proof $_1)

@@ -56,7 +56,7 @@ def lower_goal(goal, modules, output, *, module_path=None, theory="",
     target_sort = json.dumps(goal.target_sort or goal.sort)
     written_sort = json.dumps(sort if sort == target_sort else f"(sorts {sort} {target_sort})")
     return f'''!(let* (((gslt:language $lang) (gslt:read-module-in by-sort {module} {entry} (LCons {library} LNil)))
-   ((Compiled $rules $frames $text) (gslt:transform-language $lang))
+   ((Compiled $rules $frames $text) (gslt:inference-language $lang))
    ($free {free})
    ($reader (gslt:pattern-reader))
    ($source (gslt:transform-object-at $lang (tbase {sort}) $free (gslt:read-term $reader $lang {source})))

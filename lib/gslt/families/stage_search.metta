@@ -269,7 +269,9 @@
 ; A route can act on a term, a proof or both. Retain the checked
 ; interpretation with the signature map so both uses share one reading.
 (= (gslt:probe-action ($file $from) $to (extend $name) $library $profile $strength)
-   (gslt:compile-transform-route $file $from $name $library))
+   (case $strength
+     (((receipts $_) (gslt:compile-inference-route $file $from $name $library))
+      ($other (gslt:compile-transform-route $file $from $name $library)))))
 (= (gslt:probe-action $from $to (interpret $s $o $j) $library $profile $strength)
    (gslt:check-transform-map-in $strength $from $to $library (interpret $s $o $j) $profile))
 (= (gslt:probe-action $from $to (interpret $s $o $j $r) $library $profile $strength)

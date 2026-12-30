@@ -120,7 +120,7 @@ EXCHANGE = """(step one)
 (object-signature)
 """
 COMPILATION = (
-    ('(let (Compiled 1 0 $program) (gslt:compile-transform '
+    ('(let (Compiled 1 0 $program) (gslt:compile-inferences '
      '"tests/tcalc/modules/gslt/GuardedPermutingRule.module" "" LNil) '
      f'(== $program {json.dumps(EXCHANGE)}))', 'True'),
 )
@@ -160,8 +160,8 @@ IMAGES = (
     ('(gslt:discharge-use (LCons x (LCons y LNil)) LNil '
      '(each-at bag (hypothesis 2) (hypothesis 1)))', '(each-proof y x)'),
     ('(gslt:rigid-arguments 3)', '(^2 ^1 ^0)'),
-    ('(classes:write-row ~> (Operands "Term" ("P") ("Q") (LCons (requires ("Mark")) LNil)))',
-     json.dumps(' (at "Term" ("P") ~> ("Q") (when (requires ("Mark"))))')),
+    ('(== (classes:write-row "test" 0 drewrite (Operands "Term" ("P") ("Q") (LCons (requires ("Mark")) LNil))) '
+     + json.dumps('(transform "0.test" (take (drewrite "Term" ("P") ("Q") (requires ("Mark")))) (make))\n') + ')', 'True'),
 )
 FAMILY = (
     ('(case (gslt:with-relation-providers "(step one)\\n" '

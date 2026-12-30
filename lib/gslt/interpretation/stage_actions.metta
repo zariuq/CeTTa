@@ -211,7 +211,21 @@
              (case (gslt:compile-declarations $lang (gslt:with-internal $mode $page) LNil)
                (((Compiled $_4 $_5 $image) (Ok $image)) ($bad $bad)))))))))
 
+; Judgment commands consume declarations. A path request still consumes
+; the scoped Transform program. Both are projections of the same page.
 (= (stage:observe $source $lang $page $rows $goal $profile)
+   (if (and (== $rows "") (stage:judgment-command $goal))
+       (case (gslt:inference-program $lang $page LNil)
+         (((Compiled $_ $_1 $program) (gslt:run-written-goal $program $goal $profile))
+          ($bad $bad)))
+       (stage:observe-path $source $lang $page $rows $goal $profile)))
+(= (stage:judgment-command $goal)
+   (if (and (== (get-metatype $goal) Expression) (!= $goal ()))
+       (gslt:member (car-atom $goal)
+         (gslt:tuple-list (query derive form-judgment derive-sequent form-sequent form-term read-judgment read-sequent)))
+       False))
+
+(= (stage:observe-path $source $lang $page $rows $goal $profile)
    (case $goal
      (((canonical $type $value) (stage:formed $lang $page $type $value $profile))
       ($request

@@ -9,8 +9,9 @@ from check_contextual_gslt import run
 
 
 def compile_theory(source, theory, output):
+    """Compile declarations for the query, derive and prove commands."""
     path, entry, destination = map(json.dumps, map(str, (source, theory, output)))
-    return f'''!(case (gslt:compile-transform {path} {entry} LNil)
+    return f'''!(case (gslt:compile-inferences {path} {entry} LNil)
       (((Compiled $rules $frames $text)
         (let $written (fs:write {destination} $text) (compiled {entry} $rules $frames)))
        ($error $error)))'''

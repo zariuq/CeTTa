@@ -287,6 +287,26 @@
                (((gslt:bad $reason $detail) (gslt:invalid $reason $detail)) ($answer $answer)))))
           ($refused $refused)))))))
 
+; A declaration receipt indexes rules by position. Compile both pages
+; in the same order used to assign their positions, once per route.
+(= (gslt:compile-inference-route $path $from $to $library)
+   (case (gslt:compile-transform-route $path $from $to $library)
+     (((CompiledRoute $map $source $target)
+       (case (stage:declarations $source)
+         (((Ok $before)
+           (case (stage:declarations $target)
+             (((Ok $after) (CompiledRoute $map $before $after))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+(= (stage:declarations $program)
+   (case $program
+     (((StageActions $_ $lang $page "")
+       (case (gslt:inference-program $lang $page LNil)
+         (((Compiled $_1 $_2 $text) (Ok $text)) ($bad $bad))))
+      ((StageActions $_3 $_4 $_5 $rows) (TransportPending relation-program $rows))
+      ($text (Ok $text)))))
+
 (= (gslt:stage-lookup $entries $label)
    (gslt:get-or (gslt:lookup-type $entries $label) $label))
 
