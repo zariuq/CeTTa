@@ -249,12 +249,14 @@ def test_operations(binary, work):
     assert wrong.startswith('(gslt:invalid "the maps have different actions'), wrong
     left, right, right_alt = evaluate("under-parameter",
         "(order:try (order:step))", "(order:try (order:next))", "(order:try (order:next-alt))")
+    field = r'compatible.in.\"Under\".1'
+    project = f'(2 "{field}") (1 "compatible.arrow") (0 "compatible.root") (0 "Project")'
     for result, expected_term in (
         (left, '("Under" ("B0") (lam ("L" ("B0") ^0)))'),
         (right, '("Under" ("B0") (u. ("L" ("B0") u)))'),
         (right_alt, '("Under" ("B0") (w. ("L" ("B0") w)))'),
     ):
-        assert result.startswith("(found ") and '(rewrite "Project" (at 1 0) ' in result, result
+        assert result.startswith("(found ") and project in result, result
         assert expected_term in result, result
 
     def observed_expr(result):
@@ -270,7 +272,8 @@ def test_operations(binary, work):
         raise AssertionError(result)
 
     obs_left, obs_right, obs_alt = observed_expr(left), observed_expr(right), observed_expr(right_alt)
-    changed = right.replace('(at 1 0)', '(at 0 0)')
+    changed = right.replace(field, r'compatible.in.\"Under\".0', 1)
+    assert changed != right
     verify = "(gslt:check-transform-family (fixed (order:next)) (order:claim)"
     verify_alt = "(gslt:check-transform-family (fixed (order:next-alt)) (order:claim)"
     eq_lr, eq_ra, checked, checked_alt, refused = evaluate("permutation-readback",
@@ -497,7 +500,8 @@ def test_indexed_gate(evaluate):
     for result in (plain, moved):
         assert result.startswith("(found ") and "(routes (word 0) (word))" in result, result
         assert sequence(result, "Inside", "Second", "Call", "provided:view.0") == 1, result
-        assert sequence(result, "stage.provider.0.step", "Wrap", "stage.provider.0.reply") == 1, result
+        assert sequence(result, "stage.provider.0.step", "reading.outside",
+                        "Wrap", "stage.provider.0.reply") == 1, result
         assert '(by ("proof:Finish" ("Job")))' in result, result
     # A claim of an arbitrary path at the new stage is insufficient.
     [packet] = forms(moved)

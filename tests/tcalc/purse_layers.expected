@@ -5,7 +5,7 @@
 (same "Counting" "CountingByHand" 4)
 (same "Tolled" "TolledByHand" 3)
 (same "Folded" "FoldedByHand" 22)
-(same "Paid" "PaidByHand" 44)
+(same "Paid" "PaidByHand" 47)
 (same "Purse" "PurseByHand" 1)
 (theory "Paid")
 (("Paid" ("A") ("None")) (complete))

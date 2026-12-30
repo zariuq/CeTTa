@@ -93,7 +93,8 @@ def constructor_transfers(binary, work):
     assert '("$$map" ("$$$eval" ^0 ^0) ("$eval" ^0 ^0))' in proof, proof
     assert '("Scope" (lam ("$$map" ^0 ^1)))' in proof, proof
     assert '("$$map" ("$eval" ^0 ^0) ^0)' in proof, proof
-    assert '(rewrite "Top"' in proof and '(rewrite "Body"' in proof, proof
+    for rule in ("Top", "Body"):
+        assert f'(0 "compatible.root") (0 "{rule}")' in proof, proof
     alias = proof.replace('"$$map"', '"$map"', 1)
     captured = proof.replace('("$$map" ^0 ^1)', '("$$map" ^0 ^0)', 1)
     ok, wrong, moved = evaluate("constructor-replay",
@@ -150,16 +151,16 @@ def signature_transfers(binary, work):
     assert late.startswith("(found ") and late.count("(at-probe ") == 2, late
     assert '("Scope" (lam ("Keep" ("Wrap" ("Scope" (w. ^1))) ^0)))' in late, late
     assert '(observed declared same "T" ("C") ("C") reflexive)' in late, late
-    assert late.count('(rewrite "Here"') == 1, late
-    other = late.replace('(rewrite "Here"', '(rewrite "Again"', 1)
+    assert late.count('(0 "Here")') == 1, late
+    other = late.replace('(0 "Here")', '(0 "Again")', 1)
     renamed = late.replace('("Scope" (w. ^1))', '("Scope" (q. ^1))', 1)
     captured = late.replace('("Scope" (w. ^1))', '("Scope" (w. ^0))', 1)
-    forged = late.replace('(rewrite "Here"', '(rewrite "Unknown"', 1)
+    forged = late.replace('(0 "Here")', '(0 "Unknown")', 1)
     assert renamed != late and captured != late, (renamed, captured)
     seen, different, alpha_ok, invalid, lost = evaluate("signature-proof",
         *(f"(sig:check {proof})" for proof in (late, other, renamed, forged, captured)))
     assert seen.startswith("(Ok (together ") and different.startswith("(Ok (together "), (seen, different)
     assert alpha_ok.startswith("(Ok (together "), alpha_ok
-    assert '(rewrite "Here"' in seen and '(rewrite "Again"' in different, (seen, different)
+    assert '(0 "Here")' in seen and '(0 "Again")' in different, (seen, different)
     assert invalid.startswith("(gslt:invalid ") and lost.startswith("(gslt:invalid "), (invalid, lost)
     print("Interpretations commute on declared syntax, preserve binding and distinguish two proof origins.")
