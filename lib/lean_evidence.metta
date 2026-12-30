@@ -1447,8 +1447,12 @@
           ((Typed $_t $p) (lean:fit (lean:by-parts $x $y) $t)))
      (Under ($y $x) $p)))
 
+; In a historical export two neutral applications can agree through
+; the same eta constructor. Reconstruct the two sides at fresh locals,
+; compare their fields and specialize only that checked equation.
 (= (lean:from-unique $a $b)
-   (let* ((true (lean:features)) ((Typed $t $p) (lean:exposed (lean:infer $a)))
+   (let* (((Typed $t $p) (lean:exposed (lean:infer $a)))
+          (true (if (lean:features) true (lean:eta-record $t)))
           ((Some $law) (lean:try (Unique $t))) ((Typed $_t $q) (lean:check $b $t)))
      (Typed $t (lean:specialize $law ($p $q)))))
 

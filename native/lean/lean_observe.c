@@ -494,35 +494,58 @@ static Cell *global_value(Observation *o, LeanTerm identity, LeanTerm body) {
     return force(o, o->definitions[i-1]);
 }
 
+/* The numeral that many steps after another one. */
+static Cell *successor(Observation *o, const Cell *v, int64_t steps) {
+    Cell *sum = number(o);
+    if (sum && (!cetta_big_set_i64(&sum->number, steps) ||
+                !cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, &sum->number, &sum->number, &v->number))) {
+        release(o, sum);
+        lean_fail(o->k, LEAN_RESOURCE, "successor sum");
+        return NULL;
+    }
+    return sum;
+}
+
 /* Numeric demand consumes a value and returns its compact form. Leave
  * succ as a constructor until this point so that a recursor can use
  * its head without computing the predecessor. An explicit spine can
- * be arbitrarily deep. Accumulate its length on the way down. */
+ * be arbitrarily deep. Accumulate its length on the way down. A counter
+ * adds one successor per step, so the predecessor keeps its number and
+ * the next step does not count from the start. */
 static Cell *compact(Observation *o, Cell *v) {
     LeanKernel *k = o->k;
     if (!v || v->kind != HEAD || !o->naturals) return v;
     LeanTerm s = mono(k, k->nat_succ);
     int64_t extra = 0;
+    Cell *predecessor = NULL;
     while (v && v->kind == HEAD && v->term == s && length(v->arg) == 1) {
         if (extra == INT64_MAX || !lean_tick(k)) {
+            release(o, predecessor);
             release(o, v);
             lean_fail(k, LEAN_RESOURCE, "successor chain");
             return NULL;
         }
-        ++extra;
+        if (!extra++) predecessor = keep(v->arg->arg);
         Cell *previous = force(o, v->arg->arg);
         release(o, v);
         v = previous;
     }
-    if (!extra || !v) return v;
-    Cell *sum = v->kind == NUMBER ? number(o) : NULL;
-    if (sum && (!cetta_big_set_i64(&sum->number, extra) ||
-                !cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, &sum->number, &sum->number, &v->number))) {
-        release(o, sum);
-        sum = NULL;
-        lean_fail(k, LEAN_RESOURCE, "successor sum");
+    Cell *sum = v;
+    if (extra && v) {
+        sum = v->kind == NUMBER ? successor(o, v, extra) : NULL;
+        if (sum && extra > 1 && predecessor->kind == READY) {
+            Cell *known = successor(o, v, extra-1);
+            if (known) {
+                release(o, predecessor->arg);
+                predecessor->arg = known;
+            } else {
+                release(o, sum);
+                sum = NULL;
+            }
+        }
+        release(o, v);
     }
-    release(o, v);
+    release(o, predecessor);
     return sum;
 }
 
@@ -1030,11 +1053,16 @@ void lean_end_evaluation(LeanKernel *k) {
 static bool same_data(Observation *o, Cell *a, Cell *b) {
     LeanKernel *k = o->k;
     if (!lean_tick(k)) return false;
-    while (a && a->kind == READY) a = a->arg;
-    while (b && b->kind == READY) b = b->arg;
-    if (a && b && a->kind == UNKNOWN && b->kind == UNKNOWN && a->term && a->term == b->term)
+    const Cell *p = a, *q = b;
+    while (p && p->kind == READY) p = p->arg;
+    while (q && q->kind == READY) q = q->arg;
+    if (p && q && p->kind == UNKNOWN && q->kind == UNKNOWN && p->term && p->term == q->term)
         return true;
-    Cell *x = compact(o, force(o, a)), *y = x ? compact(o, force(o, b)) : NULL;
+    /* Own both values before either is computed further. Counting one
+     * chain of successors replaces values that the other may be part of. */
+    Cell *x = force(o, a), *y = x ? force(o, b) : NULL;
+    if (y) x = compact(o, x);
+    if (y && x) y = compact(o, y);
     bool equal = false;
     if (!x || !y || x->kind != y->kind) goto done;
     if (x->kind == NUMBER) {

@@ -174,6 +174,7 @@
           ($_made (remove-atom &statement:made (Form $_e $_m)))
           ($_thin (remove-atom &statement:made (Thinned $_e1 $_d1 $_gap1 $_r1)))
           ($_waiting (remove-atom &statement:waiting (Waits $_table $_n $_c)))
+          ($_uses (remove-atom &statement:waiting (Uses $_decl $_op)))
           ($_some (change-state! &statement:some-wait false))
           ($_level (add-atom &statement:terms (Level 0 Zero)))
           ($_to (change-state! &statement:to $to))
@@ -924,17 +925,35 @@
       ((cons $c $more)
        (let $_kept (add-atom &statement:waiting (Waits $table $n $c))
          (statement:keep-waiting $table $n $more))))))
+; An entry can also depend on a primitive whose defining equations the
+; file does not provide. Carry its name through the same links as a forward
+; reference. The declaration itself is available for typing.
+(= (statement:dependency $c)
+   (if (statement:is-published $c) (match &statement:waiting (Uses $c $op) $op) $c))
+(= (statement:dependencies $table $n)
+   (let $c (match &statement:waiting (Waits $table $n $c) $c)
+     (statement:dependency $c)))
+(= (statement:missing $entry)
+   (if (get-state &statement:some-wait)
+       (case $entry
+         (((of $table $n)
+           (case (collapse (let $c (match &statement:waiting (Waits $table $n $c) $c)
+                             (match &statement:waiting (Uses $c $op) $op)))
+             ((() none) ((cons $op $_more) $op))))
+          ($_ none)))
+       none))
+
 ; The names that this form of an entry of TABLE waits for. A number stands for an entry of TABLE.
 (= (statement:waits-for $table $form)
    (case $form
-     (((of in $c) (if (statement:is-published $c) (empty) $c))
-      ((of $other $n) (statement:awaited $other $n))
+     (((of in $c) (statement:dependency $c))
+      ((of $other $n) (statement:dependencies $other $n))
       ((name $_v) (empty))
       ((bound $_i) (empty))
       ((integer $_x) (empty))
       ((cons $x $more)
        (superpose ((statement:waits-for $table $x) (statement:waits-for $table $more))))
-      ($_ (if (== (get-type $form) Number) (statement:awaited $table $form) (empty))))))
+      ($_ (if (== (get-type $form) Number) (statement:dependencies $table $form) (empty))))))
 (= (statement:awaited $table $n)
    (let $c (match &statement:waiting (Waits $table $n $c) $c)
      (if (statement:is-published $c) (empty) $c)))
@@ -949,10 +968,8 @@
 ; A name has parts that are names, and a level has levels. So of the records of a group first
 ; the names are told, then the levels, and then the terms. So many of each there are now, and
 ; those that are told already are counted in &statement:entered.
-!(bind! &statement:new-terms (new-state 0))
 (= (statement:enter $names $levels $terms)
    (let* ((($n $l $e) (get-state &statement:entered)) ($_names (statement:go-on in $n $names))
-          ($_count (change-state! &statement:new-terms (- $terms $e)))
           ($_levels (statement:go-on il $l $levels)) ($_terms (statement:go-on ie $e $terms)))
      (change-state! &statement:entered ($names $levels $terms))))
 ; At most 256 entries are told at once: a long list would have to be moved in memory often.
@@ -1246,8 +1263,14 @@
         ($_ (statement:refuse (NotOneConstructor $text)))))))
 
 ; ---- What is stated. A declaration says for all levels what the entry M is.
-(= (statement:publish $c $m)
-   (let $_grounded (statement:grounded $m) (statement:say (publish (of in $c) (of made $m)))))
+(= (statement:publish $c $m) (statement:issue $c $m (of made $m)))
+(= (statement:issue $c $m $retained)
+   (let* (($_grounded (statement:grounded $m))
+          ($_said (statement:say (publish (of in $c) (of made $m)))))
+     (statement:inherit $c $retained)))
+(= (statement:inherit $c $entry)
+   (case (statement:missing $entry)
+     ((none true) ($op (add-atom &statement:waiting (Uses $c $op))))))
 (= (statement:also $ps $form)
    (let* (($m (statement:chain $form (statement:level-links $ps ())))
           ($_grounded (statement:grounded $m)))
@@ -1359,16 +1382,40 @@
    (let* (($type (statement:thin $t $d $gap)) ($body (statement:thin $b (+ $d 1) $gap)))
      (statement:as-entry (app "@tuple" $kind $type (lam $body)))))
 
+; The stock kernel may compute these literal operations by name when
+; an export declares them opaque or as axioms. The name grants no
+; equation here. It only restricts what can be concluded from failure.
+(= (statement:external-operation $c)
+   (let ($p $x) (statement:parts $c)
+     (if (or (== $c 0) (== $p 0)) false
+         (case (statement:parts $p)
+           (((0 "Nat") (statement:among $x ("add" "sub" "mul" "pow" "gcd" "mod" "div" "beq" "ble"
+                                            "land" "lor" "xor" "shiftLeft" "shiftRight")))
+            ((0 "ByteArray") (and (== (get-state &statement:release) Lean438)
+                                  (statement:among $x ("size" "getAsNat!"))))
+            ($_ false))))))
+(= (statement:stock $kind $c)
+   (if (or (== $kind "Hidden") (== $kind "Assumed"))
+       (if (statement:external-operation $c)
+           (let $_watch (change-state! &statement:some-wait true)
+             (add-atom &statement:waiting (Uses $c $c)))
+           true)
+       true))
 (= (statement:value $kind $c $ps $t $v)
    (let* ((true (statement:distinct $ps))
           ($value (if (== $v ()) (app "@tuple" $kind) (app "@tuple" $kind (of ie $v))))
           ($m (statement:chain (app "@tuple" "Says" (of ie $t) $value) (statement:level-links $ps ())))
-          ($_early (if (== $kind "Proved") (statement:try-first $t $v $m) true)))
-     (let* (($chosen (statement:short-value $kind $ps $t $v $m))
+          ($complete (== (statement:missing (of made $m)) none))
+          ($_early (if (and $complete (== $kind "Proved")) (statement:try-first $t $v $m) true)))
+     (let* (($chosen (if $complete (statement:short-value $kind $ps $t $v $m) $m))
             ($_pub (if (== $kind "Assumed")
-                       (let $_closed (statement:grounded $chosen)
-                         (statement:say (assumes (of in $c) (of made $chosen) $ps (of ie $t))))
-                       (statement:publish $c $chosen))))
+                       (let* (($_closed (statement:grounded $chosen))
+                              ($_said (statement:say (assumes (of in $c) (of made $chosen) $ps (of ie $t)))))
+                         (statement:inherit $c (of ie $t)))
+                       (if (== $kind "Hidden")
+                           (statement:issue $c $chosen (of ie $t))
+                           (statement:publish $c $chosen))))
+            ($_stock (statement:stock $kind $c)))
        (let $_hint (if (and (== $kind "Proved") (not (== (get-state &statement:release) Lean438)))
                        (statement:hint (earlierProof (app "@tuple" "Declared" (of in $c)) (of made $m)))
                        true)

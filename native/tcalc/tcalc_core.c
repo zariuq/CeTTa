@@ -537,31 +537,70 @@ static inline __attribute__((always_inline)) TcNode build_small_node(
     return made;
 }
 
+static inline __attribute__((always_inline)) void
+overlay_node_small_info(const TcTerms *t, TcTerm id, uint32_t *marks, uint32_t *loose,
+                        uint32_t *slots, uint8_t *bf) {
+    if (id < t->base_nodes && t->base_node) {
+        const TcNode *n = t->base_node + id;
+        memcpy(marks, n, sizeof *marks);
+        *loose = n->loose;
+        *slots = child_support(n);
+        *bf = n->binder_flags;
+    } else {
+        const TcNode *n = t->node + (id - t->base_nodes);
+        memcpy(marks, n, sizeof *marks);
+        *loose = n->loose;
+        *slots = child_support(n);
+        *bf = n->binder_flags;
+    }
+}
+
 static inline __attribute__((always_inline)) TcTerm add_expression_small(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
     TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
     bool is_inline = t->inline_small && ((i0 | i1 | i2) < TC_HALF);
     /* A literal, untracked head contributes no loose indices and no
      * inherited marks. Combine the two children without guessing at
      * an unknown summary or narrowing the top bit of a loose range. */
-    if (count == 3 && is_inline && !t->base_nodes && i0 != t->tracked_head) {
-        uint32_t mh = 0, mx = 0, my = 0;
-        memcpy(&mh, t->node + i0, sizeof mh);
-        memcpy(&mx, t->node + i1, sizeof mx);
-        memcpy(&my, t->node + i2, sizeof my);
-        uint32_t sym = mark_word((NodeMarks){TC_SYMBOL, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
-        uint32_t str = mark_word((NodeMarks){TC_STRING, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
-        if ((mh == sym || mh == str) && !t->node[i0].loose &&
-            (t->node[i1].binder_flags & t->node[i2].binder_flags & TC_INFO_KNOWN) &&
-            !((t->node[i1].binder_flags | t->node[i2].binder_flags) & TC_INFO_RANGE_HIGH)) {
-            uint32_t bits = rigid_marks(mx & my, mx | my);
-            uint32_t left = t->node[i1].loose, right = t->node[i2].loose;
-            uint32_t reach = left > right ? left : right;
-            uint32_t slots = child_support(t->node + i1) | child_support(t->node + i2);
-            TcNode made = {.length = 3, .start = i1 | (mh == sym ? TC_INLINE_HEAD_SYM : 0),
-                           .loose = reach, .value = tc_expression_word(i0, 0),
-                           .head = i2 | TC_INLINE_FLAG, .hash = reach ? slots : hash};
-            memcpy(&made, &bits, sizeof bits);
-            return add_node(t, &made);
+    if (count == 3 && is_inline && i0 != t->tracked_head) {
+        if (!t->base_nodes) {
+            uint32_t mh = 0, mx = 0, my = 0;
+            memcpy(&mh, t->node + i0, sizeof mh);
+            memcpy(&mx, t->node + i1, sizeof mx);
+            memcpy(&my, t->node + i2, sizeof my);
+            uint32_t sym = mark_word((NodeMarks){TC_SYMBOL, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+            uint32_t str = mark_word((NodeMarks){TC_STRING, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+            if ((mh == sym || mh == str) && !t->node[i0].loose &&
+                (t->node[i1].binder_flags & t->node[i2].binder_flags & TC_INFO_KNOWN) &&
+                !((t->node[i1].binder_flags | t->node[i2].binder_flags) & TC_INFO_RANGE_HIGH)) {
+                uint32_t bits = rigid_marks(mx & my, mx | my);
+                uint32_t left = t->node[i1].loose, right = t->node[i2].loose;
+                uint32_t reach = left > right ? left : right;
+                uint32_t slots = child_support(t->node + i1) | child_support(t->node + i2);
+                TcNode made = {.length = 3, .start = i1 | (mh == sym ? TC_INLINE_HEAD_SYM : 0),
+                               .loose = reach, .value = tc_expression_word(i0, 0),
+                               .head = i2 | TC_INLINE_FLAG, .hash = reach ? slots : hash};
+                memcpy(&made, &bits, sizeof bits);
+                return add_node(t, &made);
+            }
+        } else if (t->base_node) {
+            uint32_t mh = 0, mx = 0, my = 0, lh = 0, lx = 0, ly = 0, sh = 0, sx = 0, sy = 0;
+            uint8_t bh = 0, bx = 0, by = 0;
+            overlay_node_small_info(t, i0, &mh, &lh, &sh, &bh);
+            overlay_node_small_info(t, i1, &mx, &lx, &sx, &bx);
+            overlay_node_small_info(t, i2, &my, &ly, &sy, &by);
+            uint32_t sym = mark_word((NodeMarks){TC_SYMBOL, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+            uint32_t str = mark_word((NodeMarks){TC_STRING, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+            if ((mh == sym || mh == str) && !lh &&
+                (bx & by & TC_INFO_KNOWN) && !((bx | by) & TC_INFO_RANGE_HIGH)) {
+                uint32_t bits = rigid_marks(mx & my, mx | my);
+                uint32_t reach = lx > ly ? lx : ly;
+                uint32_t slots = sx | sy;
+                TcNode made = {.length = 3, .start = i1 | (mh == sym ? TC_INLINE_HEAD_SYM : 0),
+                               .loose = reach, .value = tc_expression_word(i0, 0),
+                               .head = i2 | TC_INLINE_FLAG, .hash = reach ? slots : hash};
+                memcpy(&made, &bits, sizeof bits);
+                return add_node(t, &made);
+            }
         }
     }
     size_t start = t->items;

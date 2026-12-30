@@ -46,6 +46,15 @@ same "$proofs" --lang mm0 tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
 same "$proofs" --lang hol-light --profile open tests/hol_light/fixtures/d1-minimal.hrs
 same "$proofs" --lang megalodon tests/megalodon/verdict/checked-identity.mg
 expect=1; same "$proofs" --lang mm0 "$work/small.mmb" tests/mm0/fixtures/hol.mm0
+printf 'N : Type.\nz : N.\ns : N -> N.\ndef add : N -> N -> N.\n[n] add n z --> n.\n[n, m] add n (s m) --> s (add n m).\n' >"$work/numbers.dk"
+printf '#REQUIRE numbers.\ndef two : numbers.N := numbers.add (numbers.s numbers.z) (numbers.s numbers.z).\n#EVAL two.\n' >"$work/right.dk"
+printf '#REQUIRE numbers.\ndef two : numbers.N -> numbers.N := numbers.add numbers.z numbers.z.\n' >"$work/wrong.dk"
+expect=0
+same "$proofs" --lang dedukti --folder "$work" "$work/numbers.dk" "$work/right.dk"
+same "$proofs" --lang dedukti --quiet --guards checked --roots first "$work/numbers.dk"
+same "$proofs" --lang dk "$work/numbers.dk"
+expect=1; same "$proofs" --lang dedukti --folder "$work" "$work/wrong.dk"
+expect=3; same "$proofs" --lang dedukti "$data/../missing.dk"
 
 # misuse COMMAND... : both reject it, and the program says so with a status that no verdict has
 misused=0
@@ -78,6 +87,8 @@ misuse "$proofs" --lang mm0 -j 2 "$work/small.mmb" "$work/small.mm0"
 misuse "$proofs" --lang mm0 "$work/small.mmb"
 misuse "$proofs" --lang hol-light --emit-mmb "$work/x.mmb" tests/hol_light/fixtures/d1-minimal.hrs
 misuse "$proofs" --lang hol-light -j 2 tests/hol_light/fixtures/d1-minimal.hrs
+misuse "$proofs" --lang dedukti
+misuse "$proofs" --lang dedukti --steps few "$work/numbers.dk"
 misuse "$proofs" --lang nothing "$small"
 
 if [ "$failed" -ne 0 ]; then echo "FAIL: $failed of $((count + misused)) cases"; exit 1; fi

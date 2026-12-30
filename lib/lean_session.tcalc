@@ -27,6 +27,30 @@
   (fresh ($x "Expr") (header $n ("Says" (@apply $T $x) ("Defined" (@apply $v $x)))))
   --- (header ("Next" $n)
          ("Says" ("lean:pi" $A (x. (@apply $T x))) ("Defined" ("lean:lam" $A (x. (@apply $v x)))))))
+; When a witness repeats an endpoint, a single argument or a
+; pair of calls with a common operator may explain the comparison.
+; This only chooses a turn. It never asserts that two values differ.
+(mode sharedInput (in 0 1) (out) (sorts "Expr" "Expr"))
+(infer CommonOperator (($f "Expr") ($x "Expr") ($y "Expr"))
+  --- (sharedInput ("lean:app" $f $x) ("lean:app" $f $y)))
+(infer ArgumentHere (($f "Expr") ($x "Expr"))
+  --- (sharedInput ("lean:app" $f $x) $x))
+(infer ArgumentEarlier (($f "Expr") ($x "Expr") ($y "Expr"))
+  (sharedInput $f $y)
+  --- (sharedInput ("lean:app" $f $x) $y))
+(mode alongInput (in 0) (out) (sorts "Scheme"))
+(infer SharedRight (($F "Expr") ($x "Expr") ($y "Expr") ($h "Expr"))
+  (check (apart $x $y)) (sharedInput $x $y)
+  --- (alongInput ("Says" ("lean:app" ("lean:app" $F $x) $y) ("Proved" ("lean:app" $h $y)))))
+(infer SharedLeft (($F "Expr") ($x "Expr") ($y "Expr") ($h "Expr"))
+  (check (apart $x $y)) (sharedInput $y $x)
+  --- (alongInput ("Says" ("lean:app" ("lean:app" $F $x) $y) ("Proved" ("lean:app" $h $x)))))
+(infer SharedUnderBinder (($D "Expr") ($B (Arrow "Expr" "Expr")) ($b (Arrow "Expr" "Expr")))
+  (fresh ($x "Expr") (alongInput ("Says" (@apply $B $x) ("Proved" (@apply $b $x)))))
+  --- (alongInput ("Says" ("lean:pi" $D (x. (@apply $B x))) ("Proved" ("lean:lam" $D (x. (@apply $b x)))))))
+(infer SharedUnderLevels (($S (Arrow "Level" "Scheme")))
+  (fresh ($u "Level") (alongInput (@apply $S $u)))
+  --- (alongInput ("ForLevels" (u. (@apply $S u)))))
 ; A single-field structure with eta reduces comparison to one projection.
 ; For multiple fields a projection can miss the distinguishing field, so
 ; keep the usual disproof search first. Under a product a comparison can
@@ -56,10 +80,18 @@
 (infer CompareIndexed (($F "Expr") ($p "Expr") ($q "Expr") ($v "Expr"))
   (indexedCall $p)
   --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" $v))))
-; Calls of the same function at different inputs can have a short
-; comparison. Only the compiled definition can establish a mismatch.
+; Two calls of the same function can be cheaper to distinguish at
+; their inputs than by expanding a large numeral or another call.
+; For a nullary constructor the usual disproof search gets its turn
+; first. This choice of order supplies no evidence.
+(mode compareTarget (in 0) (out) (sorts "Expr"))
+(infer TargetCall (($f "Expr") ($x "Expr"))
+  --- (compareTarget ("lean:app" $f $x)))
+(infer TargetLiteral (($y "Expr"))
+  (literal $y) --- (compareTarget $y))
 (infer CompareInputs (($F "Expr") ($g "Expr") ($x "Expr") ($y "Expr") ($h "Expr") ($a "Expr"))
   (check (apart $x $a))
+  (compareTarget $y)
   --- (compareFirst ("Says" ("lean:app" ("lean:app" $F ("lean:app" $g $x)) $y)
                    ("Proved" ("lean:app" $h ("lean:app" $g $a))))))
 ; A previously checked declaration may suggest a counterexample at a

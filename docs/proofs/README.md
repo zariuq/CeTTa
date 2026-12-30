@@ -23,11 +23,11 @@ you can try it without installing Lean.
 | [Metamath Zero](#metamath-zero) | Binary proof and specification | Text proof |
 | [HOL Light](#hol-light) | Proof stream | Recorded inferences |
 | [Megalodon](#megalodon) | Proof document | S-expression export |
-| [Dedukti](#dedukti) | — | Dedukti source |
+| [Dedukti](#dedukti) | Dedukti source | The same source |
 
 The **native kernels** are written in C. They support large libraries.
 `cetta-lean` contains the Lean checker, including its MM0 receipt writer.
-For all four native kernels, build the following executable.
+For all five native kernels, build the following executable.
 
 ```bash
 make cetta-proofs
@@ -163,14 +163,16 @@ See [document checking](../megalodon.txt) and
 
 ## Dedukti
 
-The generated checker reads a `.dk` file and resolves its dependencies.
+Both checkers read a `.dk` file and resolve its dependencies.
 
 ```bash
+./cetta-proofs --lang dedukti tests/dedukti/computed_kernel/first.dk
 ./cetta --no-results --lang petta tools/check_dedukti.metta \
     runtime/checkers/dedukti.tcalc tests/dedukti/computed_kernel/first.dk
 ```
 
-See [Dedukti checking](../dedukti_check.txt) for import paths and options.
+See [Dedukti checking](../dedukti_check.txt) for import paths and options,
+and for the places where both deliberately differ from Dedukti itself.
 
 ## From Lean to Metamath Zero
 

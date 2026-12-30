@@ -1,8 +1,8 @@
 # The kernels written in C as programs of their own, without the MeTTa languages. They take the options of
-# cetta --lang lean, mm0, hol-light and megalodon and give the same answers and exit status.
+# cetta --lang lean, mm0, hol-light, megalodon and dedukti and give the same answers and exit status.
 #
 #   make cetta-lean               Lean's kernel, with its proofs for Metamath Zero
-#   make cetta-proofs             the kernels of Lean, MM0, HOL Light and Megalodon
+#   make cetta-proofs             the kernels of Lean, MM0, HOL Light, Megalodon and Dedukti
 #   make test-proof-programs      the same answers as cetta on right and wrong files
 #
 # If a kernel comes to need another file, the link fails until the file stands here.
@@ -13,6 +13,7 @@ LEAN_PROGRAM_SRC = native/proof_main.c $(filter-out native/lean/lean_cetta_modul
 	native/decimal_value_v1.c native/json_direct_v1.c native/rule_module/rc_hole_ledger.c \
 	$(patsubst %,src/%.c,atom binding/frame_identity deep_call native_sha256 scalar_trie string_ops symbol u64_index)
 PROOF_PROGRAM_SRC = $(LEAN_PROGRAM_SRC) native/mm0/mm0_cetta_module.c native/mm0/mm0_semantic.c src/seal.c \
+	$(patsubst %,native/dedukti/dk_%.c,check cli keep read rules) \
 	$(patsubst %,native/hol_light/hol_%.c,api cli core env export gc print qdag stream) \
 	$(patsubst %,native/megalodon/mg_%.c,aby aby_instance cli conv elab front hash library ops pfg profiles proof \
 		reader_instance rules run session sexpr store theory type_megaauto upstream)
@@ -218,6 +219,12 @@ test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 test-all: test-dedukti-profiles
 test-dedukti-profiles: dedukti-profiles
 	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+
+# Dedukti's kernel and the checkers that are computed from the definition, on small theories.
+.PHONY: test-dedukti-kernel
+test-all: test-dedukti-kernel
+test-dedukti-kernel: cetta-proofs dedukti-profiles
+	@python3 -B tests/dedukti/check_kernel.py "$(abspath cetta-proofs)" "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
 
 .PHONY: test-dedukti-comparison
 test-all: test-dedukti-comparison

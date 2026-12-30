@@ -34,6 +34,7 @@ typedef enum {
     CETTA_LANGUAGE_MM0 = 22,
     CETTA_LANGUAGE_MEGALODON = 23,
     CETTA_LANGUAGE_PROLOG = 24,
+    CETTA_LANGUAGE_DEDUKTI = 26,
 } CettaLanguageId;
 
 typedef enum {
@@ -48,6 +49,7 @@ typedef enum {
     CETTA_SYNTAX_MMB = 8,
     CETTA_SYNTAX_MEGALODON = 9,
     CETTA_SYNTAX_PROLOG = 10,
+    CETTA_SYNTAX_DEDUKTI = 11,
 } CettaSyntaxId;
 
 typedef enum {
@@ -101,7 +103,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson") \
     cesta_table_apply_0(CETTA_SYNTAX_MMB, "mmb") \
     cesta_table_apply_0(CETTA_SYNTAX_MEGALODON, "mg") \
-    cesta_table_apply_0(CETTA_SYNTAX_PROLOG, "prolog")
+    cesta_table_apply_0(CETTA_SYNTAX_PROLOG, "prolog") \
+    cesta_table_apply_0(CETTA_SYNTAX_DEDUKTI, "dk")
 
 #define CETTA_LANGUAGE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HE, "he", 1, "Current direct MeTTa/HE evaluator", CETTA_SYNTAX_METTA, 1, 0, 0, 0) \
@@ -129,9 +132,11 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 declaration histories", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_MM0, "mm0", 1, "MM0 proof streams checked against a specification", CETTA_SYNTAX_MMB, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, "megalodon", 1, "Megalodon documents with theorem dependencies", CETTA_SYNTAX_MEGALODON, 0, 0, 0, 0) \
-    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, "prolog", 1, "Native Prolog with ordered, resumable queries", CETTA_SYNTAX_PROLOG, 0, 0, 0, 0)
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, "prolog", 1, "Native Prolog with ordered, resumable queries", CETTA_SYNTAX_PROLOG, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_DEDUKTI, "dedukti", 1, "Dedukti files, types modulo their own rewrite rules", CETTA_SYNTAX_DEDUKTI, 0, 0, 0, 0)
 
 #define CETTA_LANGUAGE_ALIAS_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0("dk", CETTA_LANGUAGE_DEDUKTI) \
     cesta_table_apply_0("hol", CETTA_LANGUAGE_HOL_LIGHT) \
     cesta_table_apply_0("lean4", CETTA_LANGUAGE_LEAN) \
     cesta_table_apply_0("mg", CETTA_LANGUAGE_MEGALODON) \
@@ -149,7 +154,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson") \
     cesta_table_apply_0(CETTA_LANGUAGE_MM0, CETTA_SYNTAX_MMB, ".mmb") \
     cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, CETTA_SYNTAX_MEGALODON, ".mg") \
-    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, CETTA_SYNTAX_PROLOG, ".pl")
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, CETTA_SYNTAX_PROLOG, ".pl") \
+    cesta_table_apply_0(CETTA_LANGUAGE_DEDUKTI, CETTA_SYNTAX_DEDUKTI, ".dk")
 
 #define CETTA_PROFILE_BEFORE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \

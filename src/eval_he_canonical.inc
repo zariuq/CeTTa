@@ -98,6 +98,14 @@ typedef struct HeCanonicalFrame {
     CettaMamPlaceScope place_scope;
     /* Current binding index when HE_CANONICAL_CONTROL drives let* directly. */
     CettaExprIndex let_star_index;
+    /* Shared MAM Region 2 context-strengthening hoist cache on branching let*
+     * frames: 0=uninitialized, 1=probing, 2=cached (value in live[1]),
+     * 3=disabled. */
+    uint8_t hoist_state;
+    bool hoist_active;
+    uint64_t hoist_epoch;
+    uint64_t hoist_impure_clock;
+    struct HeCanonicalFrame *hoist_parent;
     Atom **types;
     uint32_t type_count;
     EvalGcRootFrame lexical_root;
@@ -713,6 +721,11 @@ static inline void he_release_frontier(OutcomeSet *set) {
 
 static void he_canonical_release(HeCanonicalFrame *frame) {
     frame->active = false;
+    if (frame->hoist_active) {
+        frame->hoist_active = false;
+        if (g_he_hoist_active_count > 0u)
+            g_he_hoist_active_count--;
+    }
     he_canonical_match_scan_close(frame);
     if (frame->saved_context) {
         *active_eval_options() = frame->saved_context->options;
@@ -2004,6 +2017,8 @@ static void he_canonical_resume_new_state(HeCanonicalFrame *frame) {
 }
 
 static void he_canonical_resume_state(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (atom_head_symbol_id(frame->atom) == g_builtin_syms.new_state) {
         he_canonical_resume_new_state(frame);
@@ -2120,6 +2135,243 @@ static Atom *he_canonical_undefined_range_demand(const HeCanonicalFrame *frame) 
     return frame->type;
 }
 
+static bool he_hoist_atom_is_ground_value(
+    const Atom *atom, unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 128u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED:
+        switch (atom->ground.gkind) {
+        case GV_INT:
+        case GV_FLOAT:
+        case GV_BOOL:
+        case GV_STRING:
+        case GV_BIGINT:
+        case GV_RATIONAL:
+            return true;
+        default:
+            return false;
+        }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR:
+        for (CettaExprLen i = 0u; i < atom->expr.len; i++) {
+            if (!he_hoist_atom_is_ground_value(
+                    atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool he_hoist_collect_pattern_vars(
+    const Atom *pat, VarId *vars, size_t *len, size_t cap, unsigned depth) {
+    if (!pat || depth > 64u)
+        return false;
+    if (pat->kind == ATOM_VAR) {
+        if (var_id_is_none(pat->var_id))
+            return false;
+        for (size_t i = 0u; i < *len; i++) {
+            if (var_id_eq(vars[i], pat->var_id))
+                return true;
+        }
+        if (*len >= cap)
+            return false;
+        vars[(*len)++] = pat->var_id;
+        return true;
+    }
+    if (pat->kind == ATOM_EXPR) {
+        for (CettaExprLen i = 0u; i < pat->expr.len; i++) {
+            if (!he_hoist_collect_pattern_vars(
+                    pat->expr.elems[i], vars, len, cap, depth + 1u))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool he_hoist_head_is_pure_or_inert(
+    Space *s, Atom *head, uint32_t nargs, bool allow_inert) {
+    if (!head || head->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId hid = head->sym_id;
+    if (grounded_is_plain_scalar_tree_operator(head, nargs)) {
+        bool defined = false;
+        return space_query_effect_for_head(
+                   s, hid, CETTA_RULE_SYNTAX_ORDINARY, &defined) ==
+               CETTA_GSLT_QUERY_EFFECT_PURE;
+    }
+    if (hid == g_builtin_syms.if_text && nargs == 3u)
+        return true;
+    if (petta_semantics_form(hid) != PETTA_FORM_NONE ||
+        is_grounded_op(hid) ||
+        eval_is_reify_head(hid) ||
+        hid == g_builtin_syms.let ||
+        hid == g_builtin_syms.let_star ||
+        hid == g_builtin_syms.case_text ||
+        hid == g_builtin_syms.switch_text ||
+        hid == g_builtin_syms.superpose ||
+        hid == g_builtin_syms.empty ||
+        hid == g_builtin_syms.eval ||
+        hid == g_builtin_syms.chain ||
+        hid == g_builtin_syms.quote ||
+        hid == g_builtin_syms.unquote ||
+        hid == g_builtin_syms.unify ||
+        hid == g_builtin_syms.nop ||
+        hid == g_builtin_syms.bind_bang ||
+        hid == g_builtin_syms.new_state ||
+        hid == g_builtin_syms.get_state ||
+        hid == g_builtin_syms.change_state_bang) {
+        return false;
+    }
+    bool defined = false;
+    CettaGsltQueryEffect eff = space_query_effect_for_head(
+        s, hid, CETTA_RULE_SYNTAX_ORDINARY, &defined);
+    return eff == CETTA_GSLT_QUERY_EFFECT_PURE ||
+           (allow_inert && eff == CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL);
+}
+
+/* An outer variable bound via an Atom-typed parameter or cons-atom can hold
+ * an unevaluated expression such as (read-kb) that is syntactically ground
+ * yet dynamically reads a space or mutable state when re-evaluated. */
+static bool he_hoist_value_is_pure_ground(
+    Space *s, const Atom *atom, unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return he_hoist_atom_is_ground_value(atom, 0u, &vb);
+    }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR: {
+        if (atom->expr.len == 0u)
+            return true;
+        Atom *head = atom->expr.elems[0];
+        CettaExprLen start = 0u;
+        if (head && head->kind == ATOM_SYMBOL) {
+            if (!he_hoist_head_is_pure_or_inert(
+                    s, head, (uint32_t)(atom->expr.len - 1u), true))
+                return false;
+            start = 1u;
+        }
+        for (CettaExprLen i = start; i < atom->expr.len; i++) {
+            if (!he_hoist_value_is_pure_ground(
+                    s, atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool he_hoist_expr_is_pure_rec(
+    Space *s, Arena *a, HeCanonicalFrame *frame, const Atom *expr,
+    const VarId *bound_vars, size_t bound_len,
+    unsigned depth, uint32_t *budget) {
+    if (!expr || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (expr->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return he_hoist_atom_is_ground_value(expr, 0u, &vb);
+    }
+    case ATOM_VAR: {
+        if (var_id_is_none(expr->var_id))
+            return false;
+        for (size_t i = 0u; i < bound_len; i++) {
+            if (var_id_eq(bound_vars[i], expr->var_id))
+                return false;
+        }
+        Atom *resolved = NULL;
+        if (frame->place_scope != 0u && g_he_canonical_driver) {
+            resolved = he_canonical_place_lookup(
+                g_he_canonical_driver, frame->place_scope, expr->var_id);
+        }
+        if (!resolved && !he_environment_vacant(&frame->env)) {
+            resolved = bindings_apply_if_vars(&frame->env, a, (Atom *)expr);
+        }
+        uint32_t vb = 512u;
+        return resolved && resolved != expr && !atom_is_error(resolved) &&
+               he_hoist_value_is_pure_ground(s, resolved, 0u, &vb);
+    }
+    case ATOM_EXPR: {
+        if (expr->expr.len == 0u)
+            return true;
+        Atom *head = expr->expr.elems[0];
+        if (!he_hoist_head_is_pure_or_inert(
+                s, head, (uint32_t)(expr->expr.len - 1u), false))
+            return false;
+        for (CettaExprLen i = 1u; i < expr->expr.len; i++) {
+            if (!he_hoist_expr_is_pure_rec(
+                    s, a, frame, expr->expr.elems[i],
+                    bound_vars, bound_len, depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool he_canonical_hoist_admissible(
+    Space *s, Arena *a, HeCanonicalFrame *frame,
+    Atom *blist, CettaExprIndex next_idx, Atom *rhs) {
+    if (!s || !a || !frame || !blist || blist->kind != ATOM_EXPR ||
+        next_idx == 0u || !rhs || rhs->kind != ATOM_EXPR || rhs->expr.len == 0u)
+        return false;
+    VarId bound_vars[64];
+    size_t bound_len = 0u;
+    for (CettaExprIndex j = 0u; j < next_idx; j++) {
+        Atom *p = blist->expr.elems[j];
+        if (!p || p->kind != ATOM_EXPR || p->expr.len != 2u)
+            return false;
+        if (!he_hoist_collect_pattern_vars(
+                p->expr.elems[0], bound_vars, &bound_len, 64u, 0u))
+            return false;
+    }
+    uint32_t budget = 256u;
+    return he_hoist_expr_is_pure_rec(
+        s, a, frame, rhs, bound_vars, bound_len, 0u, &budget);
+}
+
+static HeCanonicalFrame *he_canonical_let_star_schedule_frame(Space *s, Arena *a,
+    Atom *atom, Atom *type, CettaExprIndex index, int fuel, const Bindings *env,
+    bool preserve, bool query_closed, CettaMamPlaceScope place_scope,
+    OutcomeSet *os) {
+    if (!g_he_canonical_driver || !he_canonical_enabled())
+        return NULL;
+    Atom *blist = expr_arg(atom, 0u);
+    if (!blist || blist->kind != ATOM_EXPR || index >= blist->expr.len)
+        return NULL;
+    Atom *pair = blist->expr.elems[index];
+    if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u)
+        return NULL;
+    HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_CONTROL,
+        s, a, atom, type, fuel, env, preserve, os);
+    if (frame) {
+        cetta_control_operation_decode(atom_head_symbol_id(atom), expr_nargs(atom),
+            &frame->control, &g_builtin_syms);
+        frame->live[0] = pair->expr.elems[1];
+        frame->let_star_index = index;
+        frame->place_scope = place_scope;
+        frame->query_closed |= query_closed;
+    }
+    return frame;
+}
+
 static bool he_canonical_let_star_schedule(Space *s, Arena *a, Atom *atom,
     Atom *type, CettaExprIndex index, int fuel, const Bindings *env,
     bool preserve, bool query_closed, CettaMamPlaceScope place_scope,
@@ -2132,17 +2384,48 @@ static bool he_canonical_let_star_schedule(Space *s, Arena *a, Atom *atom,
     Atom *pair = blist->expr.elems[index];
     if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u)
         return false;
-    HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_CONTROL,
-        s, a, atom, type, fuel, env, preserve, os);
-    if (frame) {
-        cetta_control_operation_decode(atom_head_symbol_id(atom), expr_nargs(atom),
-            &frame->control, &g_builtin_syms);
-        frame->live[0] = pair->expr.elems[1];
-        frame->let_star_index = index;
-        frame->place_scope = place_scope;
-        frame->query_closed |= query_closed;
-    }
+    (void)he_canonical_let_star_schedule_frame(
+        s, a, atom, type, index, fuel, env, preserve, query_closed,
+        place_scope, os);
     return true;
+}
+
+static void he_canonical_let_star_schedule_next(
+    HeCanonicalFrame *frame, Arena *a, Atom *blist,
+    CettaExprIndex next_idx, CettaMamPlaceScope next_scope) {
+    HeCanonicalFrame *child = he_canonical_let_star_schedule_frame(
+        frame->space, a, frame->atom, frame->type, next_idx,
+        frame->fuel, &frame->env, frame->preserve_bindings,
+        frame->query_closed, next_scope, &frame->paths);
+    if (!child || frame->child.len <= 1u)
+        return;
+    if (frame->hoist_state == 0u) {
+        Atom *next_pair = blist->expr.elems[next_idx];
+        if (he_canonical_hoist_admissible(
+                frame->space, a, frame, blist, next_idx,
+                next_pair->expr.elems[1])) {
+            frame->hoist_state = 1u;
+            frame->hoist_epoch = space_global_program_epoch();
+            frame->hoist_impure_clock = g_he_hoist_impure_clock;
+            if (!frame->hoist_active) {
+                frame->hoist_active = true;
+                g_he_hoist_active_count++;
+            }
+            child->hoist_parent = frame;
+        } else {
+            frame->hoist_state = 3u;
+        }
+    } else if (frame->hoist_state == 2u) {
+        child->hoist_parent = frame;
+    } else if (frame->hoist_state == 1u) {
+        frame->hoist_state = 3u;
+        frame->live[1] = NULL;
+        if (frame->hoist_active) {
+            frame->hoist_active = false;
+            if (g_he_hoist_active_count > 0u)
+                g_he_hoist_active_count--;
+        }
+    }
 }
 
 static void he_canonical_control_body_scoped(HeCanonicalFrame *frame,
@@ -2221,6 +2504,30 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
     Arena *a = frame->arena;
     SymbolId head = atom_head_symbol_id(frame->atom);
     if (!frame->phase) {
+        if (head == g_builtin_syms.let_star && frame->hoist_parent) {
+            HeCanonicalFrame *hp = frame->hoist_parent;
+            uint64_t prog_ep = space_global_program_epoch();
+            if (hp->hoist_state == 2u && hp->live[1] &&
+                hp->hoist_epoch == prog_ep) {
+                Bindings empty;
+                bindings_init(&empty);
+                outcome_set_add(&frame->child, hp->live[1], &empty);
+                frame->phase = 2u;
+                frame->has_functions = false;
+                frame->has_non_functions = true;
+                return;
+            }
+            if (hp->hoist_state == 2u) {
+                hp->hoist_state = 1u;
+                hp->live[1] = NULL;
+                hp->hoist_epoch = prog_ep;
+                hp->hoist_impure_clock = g_he_hoist_impure_clock;
+                if (!hp->hoist_active) {
+                    hp->hoist_active = true;
+                    g_he_hoist_active_count++;
+                }
+            }
+        }
         frame->phase = 1u;
         bool refused = false;
         Atom *formal = head == g_builtin_syms.if_text
@@ -2356,6 +2663,39 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         atom_is_error(frame->live[0]) && eval_uses_fork_he_laws();
     if ((frame->control.operation == CETTA_CONTROL_SEQUENCE ||
          head == g_builtin_syms.let_star) && frame->phase == 1u) {
+        if (head == g_builtin_syms.let_star &&
+            frame->hoist_parent &&
+            frame->hoist_parent->hoist_state == 1u) {
+            HeCanonicalFrame *hp = frame->hoist_parent;
+            CettaMamReadClock before = { hp->hoist_epoch };
+            CettaMamReadClock after = { space_global_program_epoch() };
+            bool has_effect = (g_he_hoist_impure_clock != hp->hoist_impure_clock);
+            bool multiplicity_sensitive = (frame->child.len != 1u);
+            bool cached = false;
+            if (cetta_mam_hoist_admissible(
+                    before, after, has_effect, multiplicity_sensitive)) {
+                Outcome *o = &frame->child.items[0];
+                Atom *v = outcome_atom_materialize(a, o);
+                uint32_t budget = 4096u;
+                if (he_environment_vacant(&o->env) && v &&
+                    !atom_is_legacy_empty_sentinel(v) && !atom_is_error(v) &&
+                    he_hoist_atom_is_ground_value(v, 0u, &budget)) {
+                    hp->live[1] = v;
+                    hp->hoist_epoch = after.reads;
+                    hp->hoist_state = 2u;
+                    cached = true;
+                }
+            }
+            if (!cached) {
+                hp->live[1] = NULL;
+                hp->hoist_state = 3u;
+            }
+            if (hp->hoist_active) {
+                hp->hoist_active = false;
+                if (g_he_hoist_active_count > 0u)
+                    g_he_hoist_active_count--;
+            }
+        }
         frame->has_functions = frame->child.len > 0u;
         for (CettaCount i = 0u; i < frame->child.len; i++) {
             Atom *candidate = outcome_atom_materialize(a, &frame->child.items[i]);
@@ -2427,14 +2767,20 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
                     frame->index = 0u;
                     frame->has_functions = false;
                     frame->has_non_functions = false;
+                    frame->hoist_parent = NULL;
+                    frame->hoist_state = 0u;
+                    frame->live[1] = NULL;
+                    if (frame->hoist_active) {
+                        frame->hoist_active = false;
+                        if (g_he_hoist_active_count > 0u)
+                            g_he_hoist_active_count--;
+                    }
                     outcome_set_clear(&frame->child);
                     frame->live[0] = next_pair->expr.elems[1];
                     return;
                 }
-                he_canonical_let_star_schedule(
-                    frame->space, a, frame->atom, frame->type, next_idx,
-                    frame->fuel, &frame->env, frame->preserve_bindings,
-                    frame->query_closed, next_scope, &frame->paths);
+                he_canonical_let_star_schedule_next(
+                    frame, a, blist, next_idx, next_scope);
                 return;
             }
         }
@@ -2504,14 +2850,20 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
                     frame->index = 0u;
                     frame->has_functions = false;
                     frame->has_non_functions = false;
+                    frame->hoist_parent = NULL;
+                    frame->hoist_state = 0u;
+                    frame->live[1] = NULL;
+                    if (frame->hoist_active) {
+                        frame->hoist_active = false;
+                        if (g_he_hoist_active_count > 0u)
+                            g_he_hoist_active_count--;
+                    }
                     outcome_set_clear(&frame->child);
                     frame->live[0] = next_pair->expr.elems[1];
                     return;
                 }
-                he_canonical_let_star_schedule(
-                    frame->space, a, frame->atom, frame->type, next_idx,
-                    frame->fuel, &frame->env, frame->preserve_bindings,
-                    frame->query_closed, next_scope, &frame->paths);
+                he_canonical_let_star_schedule_next(
+                    frame, a, blist, next_idx, next_scope);
                 return;
             }
             Atom *cont = body;
@@ -3698,6 +4050,8 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
 /* Resolve an authored space producer through the same continuation driver.
  * Algebra operands are sequenced without nesting the native resolver in C. */
 static void he_canonical_resume_space(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (!g_registry) {
         he_canonical_pop();
@@ -3784,6 +4138,8 @@ static void he_canonical_match_replan(HeCanonicalFrame *frame) {
 }
 
 static void he_canonical_resume_match(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (!frame->phase) {
         he_canonical_match_initialize(frame);
@@ -4129,6 +4485,8 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
 }
 
 static void he_canonical_resume_provider(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
     if (!frame->phase) {
         frame->provider = malloc(sizeof(*frame->provider));

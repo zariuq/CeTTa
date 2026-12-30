@@ -164,7 +164,7 @@ def recursive_major(valid=True, *, helper="hiddenCase", opaque=False, under_bind
     import inductive_blocks as b
 
     d = b.Library().need("Eq", "Bool", "Nat", "False")
-    d.lines[0] = json.dumps({"meta": {"format": {"version": "3.1.0"}, "lean": {"version": "4.37.1"}}})
+    d.lines[0] = json.dumps({"meta": {"format": {"version": "3.1.0"}, "lean": {"version": "4.36.0"}}})
 
     def at(i):
         return b.call(b.const("Down"), i)

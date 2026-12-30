@@ -22,6 +22,17 @@ Module LeanReduction {
       reduceHead(Expr) -> (Expr);
       reduceAt(Expr, Expr) -> (Expr);
       reduceField(Expr) -> (Expr, Block);
+      fieldHead(Expr) -> (Expr);
+      fieldAt(Expr, Expr) -> (Expr);
+      commonTelescope(Expr, Expr) -> (Expr);
+      fieldProposition(Expr);
+      fieldAligned(Expr, Expr, Expr);
+      fieldJoin(Expr, Expr);
+      fieldParts(Expr, Expr);
+      reachesLocal(Expr, Expr);
+      differsLocally(Expr, Expr);
+      observedApart(Expr, Expr, Expr);
+      visibleHead(Expr);
       reduceMajor(Expr) -> (Expr);
       reduceEquation(Expr, Head, Place) -> (Expr, Expr, Place);
       reduceFields(Expr, Expr) -> (Expr, Expr, Place);
@@ -32,8 +43,18 @@ Module LeanReduction {
       sameSpineAt(Expr, Expr);
       differentParts(Expr, Expr);
       separates(Scheme);
+      diagonalAt(Scheme) -> (Expr, Expr, Expr, Expr);
+      productMismatch(Scheme);
       differentEndpoint(Expr, Expr, Expr, Expr);
+      missingBinary(Name, Expr);
+      literalPair(Name, Expr, Expr, Expr) -> (Digits, Digits, Digits);
+      externalComparison(Name, Scheme) -> (Digits, Digits, Digits);
+      checkedCount(Operation, Digits);
+      externalCount(Name, Operation, Digits, Scheme);
+      externalGap(Operation, Digits, Digits, Digits);
+      externalMismatch(Name, Operation, Scheme);
       productOutside(Expr, Expr, Expr);
+      productGap(Expr, Expr, Expr);
       firstFactor(Head, Expr) -> (Digits);
       betaFactor(Head, Expr) -> (Digits);
       pausedInput(Expr);
@@ -100,26 +121,93 @@ Module LeanReduction {
         sameSpineAt(L, g), betaFactor(h, R, m)
         |- firstFactor(h, "lean:app"(g, a), m);
       -- A multiple of m is zero or at least m. Both strict bounds
-      -- matter. The second operand can remain unevaluated.
+      -- matter. There is no positive number below 1. The second
+      -- operand of the multiplication can remain unevaluated.
       ProductAway . h:Head, y:Expr, a:Expr, N:Expr, Z:Expr, S:Expr, n:Digits, m:Digits |
-        closed(a), firstFactor(h, a, m), closed(y), numerals(h, N, Z, S),
+        closed(a), firstFactor(h, a, m), smaller((Odd (Zero)), m), closed(y), numerals(h, N, Z, S),
         reduceNumber(h, y, n), positive(n), smaller(n, m)
         |- productOutside((Const (Member h (First))), y, a);
-      -- In F x y with a submitted witness of F a a, either x or a
-      -- can expose a factor that rules out the requested endpoint y.
+      -- The conclusion asks for F x y. A proof whose type is F a a
+      -- requires all three terms to agree. Any pair may contain the
+      -- separating factor, even if the other two terms coincide.
+      -- If both sides expose factors, try evaluating the side with
+      -- the smaller factor first. Only the resulting value can rule
+      -- out a multiple of the larger one.
+      SmallerProductFirst . h:Head, x:Expr, y:Expr, m:Digits, n:Digits |
+        [Expr] x /= y, closed(x), closed(y), firstFactor(h, x, m), firstFactor(h, y, n),
+        smaller(m, n), productOutside((Const (Member h (First))), x, y)
+        |- productGap((Const (Member h (First))), x, y);
+      ProductLeft . A:Expr, x:Expr, y:Expr |
+        [Expr] x /= y, productOutside(A, y, x) |- productGap(A, x, y);
+      ProductRight . A:Expr, x:Expr, y:Expr |
+        [Expr] x /= y, productOutside(A, x, y) |- productGap(A, x, y);
       WitnessProduct . A:Expr, x:Expr, y:Expr, a:Expr |
-        productOutside(A, y, a) |- differentEndpoint(A, x, y, a);
+        productGap(A, a, y) |- differentEndpoint(A, x, y, a);
       StatementProduct . A:Expr, x:Expr, y:Expr, a:Expr, X:Expr |
-        productOutside(A, y, x), type(x, X), agree(X, A) |- differentEndpoint(A, x, y, a);
-      ObservedArgument . A:Expr, x:Expr, y:Expr, a:Expr |
-        comparedAt(A, y, a) |- differentEndpoint(A, x, y, a);
-      SeparatedEndpoint . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level,
+        productGap(A, x, y), type(x, X), agree(X, A) |- differentEndpoint(A, x, y, a);
+      OtherProduct . A:Expr, x:Expr, y:Expr, a:Expr, X:Expr |
+        productGap(A, x, a), type(x, X), agree(X, A) |- differentEndpoint(A, x, y, a);
+      CheckedDiagonal . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level,
           c:Name, k:Place, B:Expr, C:Expr |
         typeConstant(F, c, k), type(t, "lean:app"("lean:app"(F, a), a)),
-        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))),
-        [Expr] x /= a, [Expr] y /= a, bareData(A),
-        type(y, B), agree(B, A), type(a, C), agree(C, A), differentEndpoint(A, x, y, a)
-        |- separates((Says "lean:app"("lean:app"(F, x), y) (Proved t)));
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))), bareData(A),
+        type(y, B), agree(B, A), type(a, C), agree(C, A)
+        |- diagonalAt((Says "lean:app"("lean:app"(F, x), y) (Proved t)), A, x, y, a);
+      ProductMismatch . S:Scheme, A:Expr, x:Expr, y:Expr, a:Expr |
+        diagonalAt(S, A, x, y, a), differentEndpoint(A, x, y, a) |- productMismatch(S);
+      SeparatedProduct . S:Scheme | productMismatch(S) |- separates(S);
+      SeparatedEndpoint . S:Scheme, A:Expr, x:Expr, y:Expr, a:Expr |
+        diagonalAt(S, A, x, y, a), [Expr] x /= a, [Expr] y /= a, comparedAt(A, y, a)
+        |- separates(S);
+
+      -- The export may only postulate a primitive. Its name must never
+      -- authorize reduction. For a refusal we can require two independent
+      -- obstructions. The file supplies no equation, and the stock literal
+      -- rule either has an invalid count or yields a different value.
+      MissingAxiom . c:Name, N:Expr |
+        says((Declared c), (Says "lean:pi"(N, ^x."lean:pi"(N, ^y.N)) (Assumed)))
+        |- missingBinary(c, N);
+      MissingOpaque . c:Name, N:Expr, t:Expr |
+        says((Declared c), (Says "lean:pi"(N, ^x."lean:pi"(N, ^y.N)) (Hidden t)))
+        |- missingBinary(c, N);
+      LiteralPair . c:Name, h:Head, N:Expr, Z:Expr, D:Expr, x:Digits, y:Digits, n:Digits |
+        numerals(h, N, Z, D), missingBinary(c, N)
+        |- literalPair(c, N, "lean:app"("lean:app"((Const (Declared c)),
+             "lean:lit"((Number h x))), "lean:lit"((Number h y))), "lean:lit"((Number h n)), x, y, n);
+      LeftOperation . c:Name, S:Scheme, N:Expr, a:Expr, b:Expr, t:Expr, x:Digits, y:Digits, n:Digits |
+        diagonalAt(S, N, a, b, t), literalPair(c, N, a, b, x, y, n)
+        |- externalComparison(c, S, x, y, n);
+      RightOperation . c:Name, S:Scheme, N:Expr, a:Expr, b:Expr, t:Expr, x:Digits, y:Digits, n:Digits |
+        diagonalAt(S, N, a, b, t), literalPair(c, N, b, a, x, y, n)
+        |- externalComparison(c, S, x, y, n);
+      ExternalUnderBinder . c:Name, A:Expr, B:Expr -> Expr, t:Expr -> Expr,
+          u:Level, x:Digits, y:Digits, n:Digits |
+        sorted(A, u), fresh z:Expr with declared(z, A) in {
+          externalComparison(c, (Says ?B[z] (Proved ?t[z])), x, y, n) }
+        |- externalComparison(c, (Says "lean:pi"(A, ^z.?B[z]) (Proved "lean:lam"(A, ^z.?t[z]))), x, y, n);
+
+      -- Exponentiation checks the count even for zero. Shifting zero
+      -- needs no count check. A count error is distinct from inequality.
+      PowerCount . x:Digits |- checkedCount((Pow), x);
+      ShiftCount . x:Digits | positive(x) |- checkedCount((ShiftLeft), x);
+      CountOutside . c:Name, o:Operation, S:Scheme, max:Digits, x:Digits, y:Digits, n:Digits |
+        externalComparison(c, S, x, y, n), checkedCount(o, x), smaller(max, y)
+        |- externalCount(c, o, max, S);
+
+      ExternalSum . x:Digits, y:Digits, n:Digits, m:Digits |
+        sum(x, y, m), [Digits] m /= n |- externalGap((Add), x, y, n);
+      ExternalProduct . x:Digits, y:Digits, n:Digits, m:Digits |
+        product(x, y, m), [Digits] m /= n |- externalGap((Mul), x, y, n);
+      ExternalDifference . x:Digits, y:Digits, n:Digits, m:Digits |
+        difference(x, y, m), [Digits] m /= n |- externalGap((Sub), x, y, n);
+      TruncatedDifference . x:Digits, y:Digits, n:Digits |
+        smaller(x, y), positive(n) |- externalGap((Sub), x, y, n);
+      -- For a positive x, x times 2^y exceeds y. No large shift is built.
+      ExternalShift . x:Digits, y:Digits, n:Digits |
+        positive(x), smaller(n, y) |- externalGap((ShiftLeft), x, y, n);
+      DifferentExternalValue . c:Name, o:Operation, S:Scheme, x:Digits, y:Digits, n:Digits |
+        externalComparison(c, S, x, y, n), externalGap(o, x, y, n)
+        |- externalMismatch(c, o, S);
 
       -- A focused observation for a witness of a diagonal. Look only
       -- at the data field of a one-field record. Reaching no difference
@@ -230,6 +318,8 @@ Module LeanReduction {
       ReducePart . e:Expr, a:Expr, D:Expr, U:Expr, B:Expr -> Block |
         reduceField(e, D, (Former U ^x.?B[x]))
         |- reduceField("lean:app"(e, a), D, (Former U ^x.?B[x]));
+      -- Resolve the projection at the constructor's own parameters.
+      -- Check the field permission before reducing its argument.
       ReduceProjection . c:Name, k:Place, n:Place, e:Expr, v:Expr, D:Expr, I:Block, b:Expr, A:Expr,
           a:Expr, w:Expr |
         reduceHead(e, v), reduceField(v, D, I),
@@ -237,6 +327,113 @@ Module LeanReduction {
         |- reduceHead((Field c k n e), w);
       PreserveProjection . c:Name, k:Place, n:Place, e:Expr |-
         reduceHead((Field c k n e), (Field c k n e));
+
+      -- Large records can present the same type by two different chains
+      -- of fields. Expose only definitions, beta, let and constructor
+      -- projections. A recursor or an opaque value stays in the term.
+      ExposeLet . A:Expr, b:Expr -> Expr, d:Expr, w:Expr |
+        fieldHead(?b[d], w) |- fieldHead("lean:let"(d, A, ^x.?b[x]), w);
+      ExposeDefinition . h:Head, T:Expr, d:Expr, w:Expr |
+        says(h, (Says T (Defined d))), fieldHead(d, w) |- fieldHead((Const h), w);
+      ExposeApplication . f:Expr, a:Expr, g:Expr, w:Expr |
+        fieldHead(f, g), fieldAt(g, a, w) |- fieldHead("lean:app"(f, a), w);
+      ExposeBeta . A:Expr, b:Expr -> Expr, a:Expr, w:Expr |
+        fieldHead(?b[a], w) |- fieldAt("lean:lam"(A, ^x.?b[x]), a, w);
+      KeepApplication . f:Expr, a:Expr |- fieldAt(f, a, "lean:app"(f, a));
+      -- The same field permission applies under the restricted exposure.
+      ExposeField . c:Name, k:Place, n:Place, e:Expr, v:Expr, D:Expr, I:Block, b:Expr, A:Expr,
+          a:Expr, w:Expr |
+        fieldHead(e, v), reduceField(v, D, I),
+        selectField(D, c, k, v, n, b, A), argument(b, v, n, a), fieldHead(a, w)
+        |- fieldHead((Field c k n e), w);
+      KeepHead . x:Expr |- fieldHead(x, x);
+
+      SameInput . x:Expr |- fieldJoin(x, x);
+      CommonPrefix . x:Expr |- fieldParts(x, x);
+      -- The argument of a proof slot is irrelevant only after the
+      -- preceding arguments have established a common telescope.
+      -- Start at a checked constant, agree on the levels, then
+      -- advance both spines by the same substitution.
+      SameNamedTelescope . h:Head, T:Expr |
+        type((Const h), T) |- commonTelescope((Const h), (Const h), T);
+      AlignedTelescope . h:Head, k:Head, T:Expr |
+        [Head] h /= k, same(h, k), type((Const h), T)
+        |- commonTelescope((Const h), (Const k), T);
+      FieldForall . A:Expr, B:Expr -> Expr |
+        fresh x:Expr with declared(x, A) in { fieldProposition(?B[x]) }
+        |- fieldProposition("lean:pi"(A, ^x.?B[x]));
+      FieldPropType . W:Expr, g:Head, k:Place, q:Head -> Expr, l:Level, e:Elimination,
+          r:Recursion, b:Block |
+        family(W, g, k, ^d.?q[d]), says(g, (Inductive l e r b)), levels(l, "lean:zero")
+        |- fieldProposition(W);
+      MatchedArgument . x:Expr, D:Expr |- fieldAligned(D, x, x);
+      MatchedProof . x:Expr, y:Expr, D:Expr |
+        fieldProposition(D) |- fieldAligned(D, x, y);
+      MatchedValue . x:Expr, y:Expr, D:Expr |
+        fieldJoin(x, y) |- fieldAligned(D, x, y);
+      AdvanceTelescope . f:Expr, g:Expr, a:Expr, b:Expr, D:Expr, B:Expr -> Expr |
+        commonTelescope(f, g, "lean:pi"(D, ^x.?B[x])), fieldAligned(D, a, b)
+        |- commonTelescope("lean:app"(f, a), "lean:app"(g, b), ?B[a]);
+      CommonTypedPrefix . f:Expr, g:Expr, x:Expr, y:Expr, D:Expr, B:Expr -> Expr |
+        [Expr] x /= y, commonTelescope(f, g, "lean:pi"(D, ^t.?B[t])), fieldProposition(D)
+        |- fieldParts("lean:app"(f, x), "lean:app"(g, y));
+      CommonConstant . h:Head, k:Head |
+        [Head] h /= k, same(h, k) |- fieldParts((Const h), (Const k));
+      CommonSort . i:Level, j:Level |
+        levels(i, j) |- fieldParts("lean:sort"(i), "lean:sort"(j));
+      FieldsLambdas . A:Expr, D:Expr, f:Expr -> Expr, g:Expr -> Expr |
+        fieldJoin(A, D), fresh x:Expr with declared(x, A) in { fieldJoin(?f[x], ?g[x]) }
+        |- fieldParts("lean:lam"(A, ^x.?f[x]), "lean:lam"(D, ^x.?g[x]));
+      CommonCall . f:Expr, g:Expr, x:Expr, y:Expr |
+        fieldParts(f, g), fieldJoin(x, y)
+        |- fieldParts("lean:app"(f, x), "lean:app"(g, y));
+      CommonField . c:Name, k:Place, i:Place, x:Expr, y:Expr |
+        fieldJoin(x, y) |- fieldParts((Field c k i x), (Field c k i y));
+      WrittenParts . x:Expr, y:Expr |
+        [Expr] x /= y, fieldParts(x, y) |- fieldJoin(x, y);
+      ExposedParts . x:Expr, y:Expr, v:Expr, w:Expr |
+        [Expr] x /= y, fieldHead(x, v), fieldHead(y, w), fieldParts(v, w) |- fieldJoin(x, y);
+
+      -- A shared reduct only certifies conversion once both original
+      -- applications have checked as types at the same universe.
+      TypesThroughFields . f:Expr, x:Expr, g:Expr, y:Expr, u:Level, v:Level |
+        [Expr] "lean:app"(f, x) /= "lean:app"(g, y),
+        fieldJoin("lean:app"(f, x), "lean:app"(g, y)),
+        sorted("lean:app"(f, x), u), sorted("lean:app"(g, y), v), levels(u, v)
+        |- convertible("lean:app"(f, x), "lean:app"(g, y), u);
+
+      -- Two different bound variables can still agree in a type
+      -- with no observable data. Follow the same field or application
+      -- on both sides until a data observation is available.
+      ToLocal . x:Expr, y:Expr, v:Expr, w:Expr |
+        [Expr] x /= y, fieldHead(x, v), fieldHead(y, w), differsLocally(v, w)
+        |- reachesLocal(x, y);
+      TwoLocals . x:Expr, y:Expr, A:Expr, B:Expr |
+        [Expr] x /= y, declared(x, A), declared(y, B), agree(A, B) |- differsLocally(x, y);
+      ViaSlot . x:Expr, y:Expr, c:Name, k:Place, n:Place |
+        reachesLocal(x, y) |- differsLocally((Field c k n x), (Field c k n y));
+      ViaCall . f:Expr, g:Expr, a:Expr |
+        reachesLocal(f, g) |- differsLocally("lean:app"(f, a), "lean:app"(g, a));
+      AtNeutralCarrier . A:Expr, u:Level |
+        neutralType(A), sorted(A, u), within("lean:succ"("lean:zero"), u) |- visibleHead(A);
+      AtDataCarrier . A:Expr | bareData(A) |- visibleHead(A);
+      AtSortCarrier . u:Level |- visibleHead("lean:sort"(u));
+      VisibleTogether . T:Expr, x:Expr, y:Expr, W:Expr |
+        reachesLocal(x, y), fieldHead(T, W), visibleHead(W) |- observedApart(T, x, y);
+      DivergingField . T:Expr, x:Expr, y:Expr, V:Expr, c:Name, k:Place,
+          b:Expr, D:Expr, C:Expr -> Expr, u:Level |
+        [Expr] x /= y, fieldHead(T, V), structure(V, c, k, (WithEta), b, "lean:pi"(D, ^z.?C[z])),
+        sorted(T, u), within("lean:succ"("lean:zero"), u),
+        selectField(V, c, k, x, (First), b, D), selectField(V, c, k, y, (First), b, D),
+        observedApart(D, (Field c k (First) x), (Field c k (First) y)) |- observedApart(T, x, y);
+      DivergingFunction . T:Expr, x:Expr, y:Expr, D:Expr, C:Expr -> Expr |
+        [Expr] x /= y, fieldHead(T, "lean:pi"(D, ^a.?C[a])),
+        fresh a:Expr with declared(a, D) in {
+          observedApart(?C[a], "lean:app"(x, a), "lean:app"(y, a)) }
+        |- observedApart(T, x, y);
+      DistinctVisibleInputs . A:Expr, x:Expr, y:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, observedApart(A, x, y), type(x, B), agree(B, A), type(y, C), agree(C, A)
+        |- comparedAt(A, x, y);
 
       -- Instantiate the authorized equation of a recursor. Its LHS and
       -- RHS are applied in lockstep to the given parameters, motives,
@@ -466,8 +663,12 @@ Module LeanReduction {
     Projections()
     Judgments {
       needsPremise(Expr);
+      premiseOf(Constructors) -> (Expr);
       neutralProof(Expr);
       waitingProof(Expr) -> (Expr);
+      awaitingProof(Expr);
+      waitsForProof(Expr);
+      stableResult(Expr);
     }
     Inferences {
       LastPremise . P:Expr, C:Expr | sorted(P, "lean:zero") |- needsPremise("lean:pi"(P, ^p.C));
@@ -481,14 +682,45 @@ Module LeanReduction {
       WaitingDefinition . a:Expr, v:Expr, T:Expr |
         head(a, v, T), [Expr] a /= v, neutralProof(v) |- neutralProof(a);
       WaitingPrior . a:Expr, v:Expr | proposal(a, v), neutralProof(v) |- neutralProof(a);
+      -- The older reader can mark a sole constructor as projectable
+      -- even without eta. Both encodings retain its proof premise.
+      OrdinaryPremise . C:Expr |- premiseOf((Constructor C (Complete (Done))), C);
+      ProjectablePremise . C:Expr |- premiseOf((Structure (WithoutEta) (Constructor C (Complete (Done)))), C);
       WaitingProof . f:Expr, p:Expr, F:Expr, b:Expr, K:Expr, B:Expr -> Expr,
-          A:Expr, h:Head, k:Place, q:Head -> Expr, r:Recursion, I:Block, C:Expr |
+          A:Expr, h:Head, k:Place, q:Head -> Expr, r:Recursion, I:Block, J:Constructors, C:Expr |
         turn(f, "lean:app"(F, b), "lean:pi"(K, ^t."lean:app"(?B[t], t))),
         family(K, h, k, ^d.?q[d]), says(h, (Inductive "lean:zero" (Inferred (Large)) r I)),
-        familyCases(K, (Constructor C (Complete (Done)))), needsPremise(C),
+        familyCases(K, J), premiseOf(J, C), needsPremise(C),
         type(p, A), agree(A, K), neutralProof(p)
         |- waitingProof("lean:app"(f, p), K);
-      WaitingForIntroduction . e:Expr, K:Expr | waitingProof(e, K) |- inhibited(e);
+      -- A recursor waiting on p and the same recursor on an equal
+      -- proof q can agree, even when only q exposes a constructor.
+      -- Propagate the demand through applications, projections and
+      -- case splits without turning it into a rigid neutral head.
+      WaitingForIntroduction . e:Expr, K:Expr | waitingProof(e, K) |- awaitingProof(e);
+      AwaitingCall . f:Expr, a:Expr | awaitingProof(f) |- awaitingProof("lean:app"(f, a));
+      AwaitingField . c:Name, k:Place, i:Place, e:Expr |
+        waitsForProof(e) |- awaitingProof((Field c k i e));
+      AwaitingCase . f:Expr, x:Expr, F:Expr, a:Expr, K:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, a), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        bareData(K), waitsForProof(x) |- awaitingProof("lean:app"(f, x));
+      WaitingHead . e:Expr, v:Expr, T:Expr |
+        head(e, v, T), awaitingProof(v) |- waitsForProof(e);
+      WaitingMethods . e:Expr | awaitingProof(e) |- suspendedCase(e);
+
+      -- A fixed result on the other side must be visible from the
+      -- original term, without inspecting a proof. A case split on
+      -- data can contribute its checked constructor equation.
+      StableHead . e:Expr, v:Expr | fieldHead(e, v), fixed(v) |- stableResult(e);
+      StableChoice . e:Expr, g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr,
+          v:Expr, L:Expr, C:Expr, R:Expr |
+        fieldHead(e, "lean:app"(g, a)),
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        bareData(D), fieldHead(a, v), reduceFields(v, "lean:app"(F, b), "lean:app"(L, C), R, (First)),
+        sameSpineAt(L, g), stableResult(R) |- stableResult(e);
+      WaitingAgainst . A:Expr, x:Expr, y:Expr, B:Expr, C:Expr, v:Expr |
+        [Expr] x /= y, bareData(A), head(x, v, B), agree(B, A), awaitingProof(v),
+        stableResult(y), type(y, C), agree(C, A) |- waitingAgainst(A, x, y);
       DistinctMajors . e:Expr, f:Expr, K:Expr, H:Expr |
         waitingProof(e, K), waitingProof(f, H), differentIndices(K, H) |- contrast(e, f);
     }

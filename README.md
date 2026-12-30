@@ -26,7 +26,7 @@ make cetta-lean
 ./cetta-lean examples/lean/identity.ndjson
 ```
 
-Use `make cetta-proofs` for all four native kernels. For all five systems,
+Use `make cetta-proofs` for all five native kernels. For each system,
 CeTTa can also [compile a checker from inference rules](docs/proofs/definition/README.md).
 The walkthrough changes one rule of Lean and shows which proof stops checking.
 The [proof guide](docs/proofs/README.md) covers each system and shows how to
@@ -103,6 +103,7 @@ implementation, and a program is written for one of them.
 | `mm0` | the Metamath Zero verifier for a binary proof and its specification | — |
 | `hol-light` | the HOL Light kernel, checking HOLR proof streams | `standard` (default), `open`, `sealed` |
 | `megalodon` | the Megalodon kernel, checking proof documents | — |
+| `dedukti` | the Dedukti kernel, checking types modulo the rewrite rules that a file declares | — |
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
 | `mm2` | MM2 programs, lowered directly and run on MORK | `gslt` |
 
@@ -518,8 +519,8 @@ that a query completed. See the benchmark's input paths before running it.
   dialect entrypoints (`eval.c`), PeTTa search and plans (`petta_*.c`), grounded operations
   (`grounded.c`), readers (`parser.c` and the compiled dialect readers), the
   term universe (`term_universe.c`) and the CLI (`main.c`)
-- `native/`: the native modules, including the Lean, HOL Light, MM0 and
-  Megalodon kernels
+- `native/`: the native modules, including the Lean, HOL Light, MM0,
+  Megalodon and Dedukti kernels
 - `lib/`: the libraries named above, the stdlib (`stdlib.metta`) and the
   per-dialect overlays (`lib/he`, `lib/petta`, `lib/prime`)
 - `langdef/`: language definitions compiled into readers and checkers

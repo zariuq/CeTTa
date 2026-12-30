@@ -38,6 +38,41 @@ The command make dedukti-profiles builds all three and the two readers.
   ./cetta --no-results --lang petta tools/check_dedukti.metta \
         runtime/checkers/dedukti-eta.tcalc FILE
 
+The kernel in C
+---------------
+
+  make cetta-proofs
+  ./cetta-proofs --lang dedukti [--folder DIR]... [--explicit-import BOOL]
+        [--arity functional|strict] [--left-linear BOOL] [--type-lhs BOOL]
+        [--guards conditional|checked] [--roots all|first] [--eta BOOL]
+        [--steps N] [--quiet] FILE.dk...
+
+cetta --lang dedukti takes the same arguments.
+
+native/dedukti is a second checker, written by hand. It never asks the one
+that is computed from the definition, and it needs no PROGRAM. It is the
+one for whole libraries. The options have the same meaning and defaults.
+--eta true stands for the eta program, and --type-lhs and --guards need no
+other program. --steps N limits the work for a file.
+
+There is one line for each file: (dk:accepted "FILE" N) with the number of
+its entries, or (dk:refused "FILE" "WHY") with the line of the entry that
+is wrong. The exit status is that of the worst file:
+
+  0   accepted
+  1   refused
+  2   nothing is known: (dk:undecided ...), (dk:limit ...), or
+      (dk:missing ...) if the file of a module is not found
+  3   (dk:unread ...): FILE cannot be read
+  64  wrong arguments
+
+#EVAL, #INFER, #CHECK and #CHECKNOT print an answer. With --quiet they do
+not, and what #EVAL would show is not computed. In a printed term the bound
+variables are x0, x1 and so on.
+
+make test-dedukti-kernel puts the same small theories to both checkers.
+Where Dedukti says something else, both say the same.
+
 What is asked
 -------------
 
@@ -191,6 +226,37 @@ Two anonymous places are distinct. These checks use the scoped names in
 the original rule before expansion of any associative sum. Each option
 can appear once. All admitted rules still undergo ordinary type checking.
 
+When a pattern variable is repeated, each use of the rewrite rule
+must match the same substitution at every occurrence. For example, in
+
+  [F] take (x => F x) (y => F y) --> a.
+
+the two actual arguments must have equal domains as well as equal
+bodies after renaming. Even a constant body needs this test. Each
+occurrence supplies its own binder types. The checker pairs binders
+by their positions in the arguments of F and compares later domains
+under those earlier pairs. A domain can use a definition that computes
+to the corresponding type on the other side.
+
+In x => y => F y x the argument order for F is y then x. To use the
+domain of y as the first domain of F, it must be independent of x.
+In x => y => F y the domain of y or the result type can depend on x.
+The pattern judgment says whether the type of F is available outside
+that binder. A Has fact still under Each supplies no independent type
+for F. This occurrence must still match the same body, without capturing
+x. If two other occurrences supply independent function types, the
+checker compares those two directly.
+
+For a repeated function the driver asks the compiled pattern judgment
+under the rule's variables and checks that its elaborated left side
+matches the one returned by keeps. It attaches the facts in source
+order before choosing which parts of an associative sum to match first.
+
+At each use, the actual domains needed for this comparison have to
+lose any skipped binders, possibly by computation. The same applies
+when taking a known part of an associative sum or rebuilding a function
+for a partial application on the right.
+
 The default --guards conditional asks for equality at a bracket {t}
 when the rule fires. With --guards checked, the pattern and eta
 programs can also report a circular dependency between a bracket
@@ -255,6 +321,15 @@ The following comparisons concern the default settings.
                  when the module is absent. The generated checker
                  reports NotRead. An unavailable file supplies no
                  evidence for the negated assertion.
+  Functions      At b828866 dk can match repeated functions with the
+                 same body over different domains. A rule returning
+                 an element of the first domain as an element of the
+                 second can then change its type. The generated checker
+                 requires the two domains to agree at that use.
+  Local types    At b828866 dk reports error 203 when the inferred
+                 function type depends on an omitted binder. The
+                 generated checker can admit the rule if it can show
+                 type preservation without that local fact.
   Places {t}     A place {t} in a pattern says when the rule fires. If
                  something else stands there, Dedukti ends with an error, and
                  here the rule does not fire. The place needs no type of its

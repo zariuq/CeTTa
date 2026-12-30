@@ -961,6 +961,7 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
 SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
+SRC += $(patsubst %,native/dedukti/dk_%.c,check cli keep read rules)
 # Megalodon's syntax presentations (langdef/megalodon/) compiled to C at
 # build time through rulec (native/megalodon/test.mk generates the module and
 # its instance's names) and the reader around them, one instance of the rule

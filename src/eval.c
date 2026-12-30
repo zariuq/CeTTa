@@ -53,6 +53,7 @@
 #include "petta_specializer.h"
 #include "petta_semantics.h"
 #include "petta_places.h"
+#include "../native/mam/cetta_mam_context_strengthen.h"
 #include "petta_type_policy.h"
 #include "match_decision.h"
 #include "prepared_pure_machine.h"
@@ -3211,11 +3212,18 @@ static Atom *rewrite_error_call(Arena *a, Atom *syntax_atom, Atom *result) {
     return atom_error(a, syntax_atom, result->expr.elems[2]);
 }
 
+static _Thread_local uint32_t g_he_hoist_active_count = 0u;
+static _Thread_local uint64_t g_he_hoist_impure_clock = 0u;
+
 /* The primitive worker owns backend admission and provider priority. Its
  * callers establish public-name policy and synchronous argument lifetime. */
 static inline bool dispatch_native_implementation(Space *space, Arena *arena,
     Atom *head, Atom **arguments, uint32_t count, bool checked,
     CettaCallOutcome *outcome) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0) &&
+        !grounded_is_plain_scalar_tree_operator(head, count)) {
+        g_he_hoist_impure_clock++;
+    }
     /* A library's native goes to the libraries, which alone serve it. */
     if (!(head && head->kind == ATOM_SYMBOL &&
           grounded_dispatch_declines_head(head->sym_id)) &&

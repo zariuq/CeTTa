@@ -13,12 +13,13 @@ Verifies:
 
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 import inductive_blocks as b
-from check_kernel import encode
+from check_kernel import encode, product_endpoint_controls, undefined_operation_cases, waiting_for_proof_cases
 from lean_test_support import ROOT, command, result
 
 
@@ -142,21 +143,106 @@ def check_case(cetta, label, data, expected_rc, reason_substr=None, lcf_audit=No
             raise AssertionError((label, "LCF audit rc mismatch", expected_rc, arc, ainfo))
 
 
-def check_transform(cetta, program, label, data, expected_rc):
+def run_transform(cetta, program, data, budget=4_500_000):
     with tempfile.NamedTemporaryFile("wb", suffix=".ndjson") as f:
         f.write(data)
         f.flush()
-        cmd = command(cetta, program, f.name, 4_500_000, reader="json", policy="open")
+        cmd = command(cetta, program, f.name, budget, reader="json", policy="open")
         cp = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=60)
-    verdict = result(cp.returncode, cp.stdout, cp.stderr)
-    # The synthetic opaque Nat.add has no authorized arithmetic equation.
-    # Native declines that stock-builtin discrepancy. The generated logic
-    # treats the declaration as opaque and can exhibit the mismatch.
-    expected = ("accepted", "refused", "refused")[expected_rc]
+    return result(cp.returncode, cp.stdout, cp.stderr)
+
+
+def check_transform(cetta, program, label, data, expected_rc, *, budget=4_500_000):
+    verdict = run_transform(cetta, program, data, budget)
+    expected = ("accepted", "refused", "undecided")[expected_rc]
     if (verdict.status != expected
             or (expected_rc and verdict.line != len(data.splitlines()))
-            or (expected_rc == 2 and verdict.reason != "TypeMismatch")):
+            or (expected_rc == 2 and verdict.reason != "MissingEquation")):
         raise AssertionError((label, expected, verdict))
+    return verdict
+
+
+def operation_scope_controls():
+    """Keep unknown literal equations confined to the declarations that use them."""
+    nat, number, call, const = b.NAT, b.numeral, b.call, b.const
+    binary = b.arrow(nat, nat, nat)
+    for mode in ('alias', 'forward', 'erased', 'identical', 'unrelated', 'namespace', 'shadow'):
+        d = b.Library().need('Nat', 'Eq')
+        product = call(const('Nat.mul'), number(2), number(3))
+        if mode == 'forward':
+            d.term(product)
+            d.axiom('other', nat)
+        d.axiom('Nat.mul', binary)
+        left, right, expected = product, number(6), 2
+        if mode == 'alias':
+            d.define('first', binary, const('Nat.mul'))
+            d.define('second', nat, call(const('first'), number(2), number(3)))
+            left = const('second')
+        elif mode == 'erased':
+            left = call(b.fun(nat, body=lambda _: right), product)
+            expected = 0
+        elif mode == 'identical':
+            right, expected = left, 0
+        elif mode == 'unrelated':
+            d.define('unused', nat, product)
+            left, expected = number(5), 1
+        elif mode == 'namespace':
+            d.axiom('User.Nat.mul', binary)
+            left, expected = call(const('User.Nat.mul'), number(2), number(3)), 1
+        elif mode == 'shadow':
+            d.opaque('hidden', nat, product)
+            left, expected = const('hidden'), 1
+        d.theorem('example', eq_type(b.ONE, nat, left, right), eq_refl(b.ONE, nat, right))
+        yield 'equation-' + mode, d.encode(), expected
+
+
+def external_literal_controls():
+    """The stock count check differs between exponentiation and shifting zero."""
+    for op, x, y, claim, reason in (
+            ('pow', 0, 2**32, 0, 'CountOutOfRange'),
+            ('pow', 1, 2**64, 1, 'CountOutOfRange'),
+            ('pow', 1, 2**32 - 1, 1, 'MissingEquation'),
+            ('shiftLeft', 0, 2**64, 0, 'MissingEquation'),
+            ('shiftLeft', 1, 2**32, 0, 'CountOutOfRange'),
+            ('shiftLeft', 1, 2**32 - 1, 0, 'LiteralMismatch'),
+            ('shiftLeft', 1, 64, 2**64, 'MissingEquation'),
+            ('add', 2**64 - 1, 1, 0, 'LiteralMismatch'),
+            ('add', 2**64 - 1, 1, 2**64, 'MissingEquation'),
+            ('sub', 0, 1, 2**64 - 1, 'LiteralMismatch'),
+            ('sub', 0, 1, 0, 'MissingEquation'),
+            ('mul', 2, 3, 7, 'LiteralMismatch'),
+            ('mul', 2, 3, 6, 'MissingEquation')):
+        for reverse in (False, True):
+            d = b.Library().need('Nat', 'Eq')
+            name = 'Nat.' + op
+            d.axiom(name, b.arrow(b.NAT, b.NAT, b.NAT))
+            value = b.call(b.const(name), b.numeral(x), b.numeral(y))
+            n = b.numeral(claim)
+            sides = (n, value) if reverse else (value, n)
+            d.theorem('example', eq_type(b.ONE, b.NAT, *sides), eq_refl(b.ONE, b.NAT, n))
+            yield (op, x, y, claim, reverse), d.encode(), reason
+
+
+def check_operation_scope(cetta, program):
+    # A missing equation is distinct from an invalid proof or a timeout.
+    cases = list(undefined_operation_cases())
+    for label, data, right in cases:
+        verdict = run_transform(cetta, program, data)
+        allowed = {('undecided', 'MissingEquation')}
+        if not right:
+            allowed.add(('refused', 'LiteralMismatch'))
+        if (verdict.status, verdict.reason) not in allowed or verdict.line != len(data.splitlines()):
+            raise AssertionError((label, verdict))
+    scope = list(operation_scope_controls())
+    for label, data, status in scope:
+        check_transform(cetta, program, label, data, status)
+    literals = list(external_literal_controls())
+    for label, data, reason in literals:
+        code = 2 if reason == 'MissingEquation' else 1
+        verdict = check_transform(cetta, program, label, data, code)
+        if verdict.reason != reason:
+            raise AssertionError((label, reason, verdict))
+    print(f'PASS: {len(cases) + len(scope) + len(literals)} literal operation and scope checks')
 
 
 def build_neutral_controls():
@@ -749,60 +835,552 @@ def nested_proposition_controls():
                     yield f'{label}, altered {fault}', encode(rows), 1, None
 
 
-def product_endpoint_controls():
-    """Issue a false witness for a true equation, then change the statement alone.
+def diagnostic_spine_controls():
+    """Look beneath a binder, including cases where reduction erases the bad application."""
+    zero, one = b.numeral(0), b.numeral(1)
+    ignore = b.fun(b.NAT, body=lambda _: zero)
+    for wrong in (False, True):
+        # A local variable of arbitrary type is not a function, even in a discarded operand.
+        d = b.Library().need('Nat')
+        args = (b.TYPE, lambda a: a if wrong else b.arrow(a, b.NAT), lambda a, _: a)
+        d.define('apply', b.every(*args, body=lambda *_: b.NAT),
+                 b.fun(*args, body=lambda _, f, x: b.call(ignore, b.call(f, x))))
+        yield 'applied-local', d.encode(), wrong
 
-    A natural product can be zero or equal its first factor. A declaration
-    named Nat.mul may also have an entirely different definition. Each case
-    is asked directly so that ordinary admission cannot hide a false alarm.
-    """
-    def iterate(initial, step, n):
-        return b.call(b.const('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _: b.NAT),
-                      initial, b.fun(b.NAT, b.NAT, body=step), n)
+        d = b.Library().need('Nat')
+        args = (b.TYPE, b.TYPE, lambda a, _: a)
+        d.define('domains', b.every(*args, body=lambda *_: b.NAT),
+                 b.fun(*args, body=lambda a, c, x: b.call(b.fun(c if wrong else a, body=lambda _: zero), x)))
+        yield 'local-domains', d.encode(), wrong
 
-    def multiply(x, y):
-        return iterate(b.const('Nat.zero'), lambda _, p: b.call(b.const('Nat.add'), p, x), y)
+        d = b.Library().need('Nat')
+        d.family('Bundle', b.sort(b.up(b.ONE)), [('mk', [b.TYPE])])
+        d.define('known', b.const('Bundle'), b.call(b.const('Bundle.mk'), b.arrow(b.NAT, b.NAT)))
+        args = (b.const('Bundle'), lambda r: b.project('Bundle', 0, r if wrong else b.const('known')))
+        d.define('field', b.every(*args, body=lambda *_: b.NAT),
+                 b.fun(*args, body=lambda _, f: b.call(f, zero)))
+        yield 'projected-type', d.encode(), wrong
 
-    for name, initial, a, n, result, changed_mul, valid in (
-            ('base', 1, 0, 1, 1, False, True),
-            ('zero-product', 0, 2, 7, 0, False, True),
-            ('positive-factor', 1, 3, 7, 6, False, False),
-            ('theorem', 1, 6, 6, 720, False, True),
-            ('equal-bound', 1, 2, 2, 2, False, True),
-            ('other-product', 1, 1, 7, 1, True, True),
-            ('large-factor', 1, 6, 2**64 + 6, 720, False, False),
-            ('large-statement', 1, 2**64 + 6, 6, 720, False, False),
-    ):
+        d = b.Library().need('Nat')
+        args = (b.TYPE, lambda a: a if wrong else b.NAT)
+        d.define('localNat', b.every(*args, body=lambda *_: b.NAT),
+                 b.fun(*args, body=lambda _, n: b.call(b.const('Nat.succ'), n)))
+        yield 'local-natural', d.encode(), wrong
+
+        d = b.Library().need('Nat')
+        d.family('Entry', b.TYPE, [('mk', [b.NAT])])
+        args = (b.TYPE, lambda a: a if wrong else b.NAT)
+        d.define('receiver', b.every(*args, body=lambda *_: b.NAT),
+                 b.fun(*args, body=lambda _, x: b.project('Entry', 0, b.call(b.const('Entry.mk'), x))))
+        yield 'receiver', d.encode(), wrong
+
+        u, v = b.param('u'), b.param('v')
+        for name, actual in (('independent', v if wrong else ('max', u, b.ZERO)),
+                             ('zero', b.ZERO if wrong else ('imax', u, u))):
+            d = b.Library().need('Nat')
+            d.define('levels', b.arrow(b.sort(b.up(u)), b.NAT),
+                     b.fun(b.sort(b.up(actual)), body=lambda _: zero), ('u', 'v'))
+            yield 'levels-' + name, d.encode(), wrong
+
+        # A proof can have a function type. Its type still lives in
+        # Prop, even if a name hides the proposition.
+        d = b.Library().need('Nat', 'True')
+        if wrong:
+            d.axiom('P', b.PROP)
+        else:
+            d.define('P', b.PROP, b.arrow(b.NAT, b.TRUE))
+        domain = b.arrow(b.NAT, b.NAT if wrong else b.TRUE)
+        drop = b.fun(domain, body=lambda _: zero)
+        d.define('consume', b.arrow(b.const('P'), b.NAT),
+                 b.fun(b.const('P'), body=lambda x: b.call(drop, x)))
+        yield 'sort-of-domain', d.encode(), wrong
+
+        d = b.Library().need('Nat', 'True')
+        d.axiom('rel', b.arrow(b.NAT, b.PROP))
+        target = b.arrow(b.NAT, b.NAT)
+        d.define('Function', b.TYPE, target)
+        d.define('drop', b.arrow(target, b.NAT), b.fun(target, body=lambda _: zero))
+        source = b.call(b.const('rel'), zero) if wrong else b.const('Function')
+        d.define('use', b.arrow(source, b.NAT),
+                 b.fun(source, body=lambda x: b.call(b.const('drop'), x)))
+        yield 'applied-proposition', d.encode(), wrong
+
+        # Use a class value as a function inside the statement. Every
+        # other argument, as well as the intended proof, is unchanged.
         d = b.Library().need('Nat', 'Eq')
-        binary = b.arrow(b.NAT, b.NAT, b.NAT)
-        d.define('Nat.add', binary, b.fun(b.NAT, b.NAT, body=lambda x, y: iterate(
-            x, lambda _, z: b.call(b.const('Nat.succ'), z), y)))
-        d.define('Nat.mul', binary, b.fun(b.NAT, b.NAT, body=(lambda _, y: y) if changed_mul else multiply))
+        d.family('Ring', b.TYPE, [('mk', [b.NAT])])
+        t = b.const('Ring')
+        source = b.arrow(b.NAT, t)
 
-        def f(k):
-            return iterate(b.numeral(initial), lambda i, p: b.call(
-                b.const('Nat.mul'), b.call(b.const('Nat.succ'), i), p), b.numeral(k))
+        def selected(f, x):
+            return b.call(x if wrong else f, zero)
 
-        d.theorem('example', b.call(b.const('Eq', b.ONE), b.NAT, f(a), b.numeral(result)),
-                  b.call(b.const('Eq.refl', b.ONE), b.NAT, f(n)))
-        yield name, d.encode(), valid
+        d.theorem('nested', b.every(source, t, body=lambda f, x:
+                  eq_type(b.ONE, t, b.call(f, zero), selected(f, x))),
+                  b.fun(source, t, body=lambda f, _: eq_refl(b.ONE, t, b.call(f, zero))))
+        yield 'nonfunction-in-statement', d.encode(), wrong
+
+        # The result after consuming the type parameter is a function
+        # exactly when its dependent codomain reduces to a product.
+        d = b.Library().need('Nat')
+        args = (b.TYPE, lambda a: a)
+        d.define('ident', b.every(*args, body=lambda a, _: a), b.fun(*args, body=lambda _, x: x))
+        ty = b.NAT if wrong else b.arrow(b.NAT, b.NAT)
+        value = zero if wrong else b.fun(b.NAT, body=lambda n: n)
+        d.define('eliminate', b.NAT, b.call(b.const('ident'), ty, value, zero))
+        yield 'instantiated-codomain', d.encode(), wrong
+
+        # The same apparent variable at two depths refers to two
+        # distinct arguments. The let value must check in that scope.
+        d = b.Library().need('Nat')
+        fun_ty = b.arrow(b.NAT, b.NAT)
+        d.define('nestedLet', b.arrow(fun_ty, b.NAT, b.NAT),
+                 b.fun(fun_ty, b.NAT, body=lambda f, x:
+                       b.let(b.NAT, b.call(x if wrong else f, x), lambda v: v)))
+        yield 'let-under-binders', d.encode(), wrong
+
+    # A predicate is a function returning propositions, not a proof.
+    # Its field remains observable even under a second record.
+    for name in ('empty', 'predicate', 'nested'):
+        d = b.Library().need('Nat', 'Eq')
+        fields = {'empty': [], 'predicate': [b.arrow(b.NAT, b.PROP)]}
+        if name == 'nested':
+            d.family('Inner', b.TYPE, [('mk', fields['predicate'])])
+            fields[name] = [b.const('Inner')]
+        d.family('Row', b.TYPE, [('mk', fields[name])])
+        t = b.const('Row')
+        domain = b.arrow(b.NAT, t)
+        d.theorem('example', b.every(domain, body=lambda f: eq_type(b.ONE, t, b.call(f, zero), b.call(f, one))),
+                  b.fun(domain, body=lambda f: eq_refl(b.ONE, t, b.call(f, zero))))
+        yield 'eta-' + name, d.encode(), name in ('predicate', 'nested')
+
+    # A bound value can compute to a function type.
+    d = b.Library().need('Nat')
+    d.define('viaLet', b.NAT, b.let(b.TYPE, b.arrow(b.NAT, b.NAT), lambda t:
+             b.let(t, b.fun(b.NAT, body=lambda n: n), lambda f: b.call(f, zero))))
+    yield 'valued-function', d.encode(), False
+
+    # The first field agrees. Only a later, possibly dependent field
+    # distinguishes the two records. Test under the very same binder.
+    for index in (1, 2):
+        for wrong in (False, True):
+            d = b.Library().need('Nat', 'Bool', 'Eq')
+            t = b.const('Entry')
+            fields = [b.NAT, b.BOOL] if index == 1 else [b.NAT, b.TYPE, lambda _, a: a]
+            level = b.ONE if index == 1 else b.up(b.ONE)
+            d.family('Entry', b.sort(level), [('mk', fields)])
+
+            def row(x, change):
+                if index == 1:
+                    return b.call(b.const('Entry.mk'), x, b.const('Bool.false' if change else 'Bool.true'))
+                return b.call(b.const('Entry.mk'), x, b.NAT, one if change else zero)
+
+            d.theorem('example', b.every(b.NAT, body=lambda x: eq_type(level, t, row(x, False), row(x, wrong))),
+                      b.fun(b.NAT, body=lambda x: eq_refl(level, t, row(x, False))))
+            yield f'field-{index}', d.encode(), wrong
+
+    # Both f 0 and f 1 agree with the constructor when the field is
+    # a proof. Their applications can be distinct for a data field.
+    for proof in (False, True):
+        for left, right, witness in ((0, None, 0), (None, 1, None), (0, 1, None), (0, 1, 0)):
+            d = b.Library().need('Nat', 'True', 'Eq')
+            d.family('Row', b.TYPE, [('mk', [b.TRUE if proof else b.NAT])])
+            t = b.const('Row')
+            domain = b.arrow(b.NAT, t)
+
+            def side(f, i):
+                if i is None:
+                    return b.call(b.const('Row.mk'), b.const('True.intro') if proof else zero)
+                return b.call(f, b.numeral(i))
+
+            d.theorem('example', b.every(domain, body=lambda f: eq_type(b.ONE, t, side(f, left), side(f, right))),
+                      b.fun(domain, body=lambda f: eq_refl(b.ONE, t, side(f, witness))))
+            kind = 'proof' if proof else 'data'
+            yield f'row-{kind}-{left}-{right}-{witness}', d.encode(), not proof
+
+
+def blocked_method_controls():
+    """Branch arguments are observable while a data eliminator is blocked."""
+    from head_forms import LIST, NIL, fold
+
+    zero, one = b.numeral(0), b.numeral(1)
+    for mode in ('variable', 'constructor', 'reduced', 'converted'):
+        d = b.Library().need('Nat', 'Eq')
+
+        def side(n, changed):
+            major = n
+            if mode == 'constructor':
+                major = zero
+            elif mode == 'reduced':
+                major = b.call(b.fun(b.NAT, body=lambda _: zero), n)
+            step = zero
+            if changed:
+                step = b.let(b.NAT, zero, lambda x: x) if mode == 'converted' else one
+            return b.call(b.const('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _: b.NAT),
+                          zero, b.fun(b.NAT, b.NAT, body=lambda *_: step), major)
+
+        d.theorem('example', b.every(b.NAT, body=lambda n: eq_type(b.ONE, b.NAT, side(n, False), side(n, True))),
+                  b.fun(b.NAT, body=lambda n: eq_refl(b.ONE, b.NAT, side(n, False))))
+        yield f'method-{mode}', d.encode(), mode == 'variable'
+
+    # A list step takes the head, tail and previous result. A constant disagreement
+    # underneath them is visible only while the list stays neutral.
+    for blocked in (False, True):
+        d = b.Library().need('Nat', 'List', 'Eq')
+
+        def total(xs, step):
+            return fold(b.NAT, zero, lambda *_: step, xs if blocked else NIL)
+
+        d.theorem('example', b.every(LIST, body=lambda xs: eq_type(
+            b.ONE, b.NAT, total(xs, zero), total(xs, one))),
+            b.fun(LIST, body=lambda xs: eq_refl(b.ONE, b.NAT, total(xs, zero))))
+        yield ('method-list' if blocked else 'method-nil'), d.encode(), blocked
+
+    # Put the two blocked cases inside another blocked case. Its
+    # method can observe the number, but cannot distinguish proofs.
+    for wrong in (False, True):
+        d = b.Library().need('Nat', 'Bool', 'True', 'Eq')
+        d.family('Cell', b.TYPE, [('mk', [b.NAT, b.TRUE])])
+        cell = b.const('Cell')
+        inputs = (b.BOOL, b.BOOL, b.TRUE, b.TRUE)
+
+        def nested(x, y, p, q, changed):
+            def choose(t, a, z):
+                return b.call(b.const('Bool.rec', b.ONE), b.fun(b.BOOL, body=lambda _: cell), a, z, t)
+
+            first = b.call(b.const('Cell.mk'), zero, p)
+            other = b.call(b.const('Cell.mk'), one if changed and wrong else zero, q if changed else p)
+            return choose(x, first, choose(y, other, first))
+
+        d.theorem('example', b.every(*inputs, body=lambda *xs: eq_type(
+            b.ONE, cell, nested(*xs, False), nested(*xs, True))),
+            b.fun(*inputs, body=lambda *xs: eq_refl(b.ONE, cell, nested(*xs, False))))
+        yield ('method-data' if wrong else 'method-proof'), d.encode(), wrong
+
+
+def fixed_call_controls():
+    """Only an observable result can distinguish calls to a postulate."""
+    from head_forms import natrec
+
+    zero, two = b.const('Nat.zero'), b.numeral(2)
+    for mode in ('same-zero', 'same-two', 'other', 'reverse', 'ignored', 'proof', 'unit'):
+        d = b.Library().need('Nat', 'True', 'Eq')
+        level = b.ONE
+        if mode == 'unit':
+            d.family('Point', b.TYPE, [('star', [])])
+            result = b.const('Point')
+        elif mode == 'proof':
+            result, level = b.TRUE, b.ZERO
+        else:
+            d.axiom('A', b.TYPE)
+            result = b.const('A')
+        if mode == 'ignored':
+            d.axiom('c', result)
+            d.define('image', b.arrow(b.NAT, result), b.fun(b.NAT, body=lambda _: b.const('c')))
+        else:
+            d.axiom('image', b.arrow(b.NAT, result))
+        x = b.number(2) if mode == 'same-two' else zero
+        y = b.numeral(0) if mode == 'same-zero' else two
+        if mode == 'reverse':
+            x, y = y, x
+        left = b.call(b.const('image'), x)
+        right = b.call(b.const('image'), y)
+        d.theorem('example', eq_type(level, result, left, right), eq_refl(level, result, left))
+        yield f'fixed-{mode}', d.encode(), mode in ('other', 'reverse')
+
+    for wrong in (False, True):
+        d = b.Library().need('Nat', 'Eq')
+        d.axiom('A', b.TYPE)
+        a = b.const('A')
+        d.axiom('image', b.arrow(b.NAT, a))
+
+        def shown(n, start):
+            value = natrec(b.NAT, start, lambda _, x: x, n)
+            return b.call(b.const('image'), value)
+
+        d.theorem('example', b.every(b.NAT, body=lambda n: eq_type(
+            b.ONE, a, shown(n, zero), shown(n, two if wrong else b.numeral(0)))),
+            b.fun(b.NAT, body=lambda n: eq_refl(b.ONE, a, shown(n, zero))))
+        yield ('fixed-method' if wrong else 'fixed-method-zero'), d.encode(), wrong
+
+
+def telescope_field_controls():
+    """Only proof arguments of the same proposition may be skipped."""
+    def eq(n):
+        return eq_type(b.ONE, b.NAT, n, n)
+
+    zero, one = b.numeral(0), b.numeral(1)
+    for changing in (False, True):
+        for slot in ('index', 'proposition', 'after', 'method', 'proof-record'):
+            k = one if changing else zero
+            d = b.Library().need('Nat', 'Eq')
+            d.axiom('p', eq(zero))
+            d.axiom('q', eq(k) if slot in ('index', 'proposition') else eq(zero))
+            p, q, f = b.const('p'), b.const('q'), b.const('F')
+            if slot == 'index':
+                domain = b.every(b.NAT, eq, body=lambda *_: b.TYPE)
+                left, right = b.call(f, zero, p), b.call(f, k, q)
+            elif slot == 'proposition':
+                domain = b.every(b.PROP, lambda a: a, body=lambda *_: b.TYPE)
+                left, right = b.call(f, eq(zero), p), b.call(f, eq(k), q)
+            elif slot == 'after':
+                domain = b.arrow(eq(zero), b.NAT, b.TYPE)
+                left, right = b.call(f, p, zero), b.call(f, q, k)
+            elif slot == 'method':
+                domain = b.arrow(b.arrow(b.NAT, eq(zero)), b.NAT, b.TYPE)
+                left = b.call(f, b.fun(b.NAT, body=lambda _: p), zero)
+                right = b.call(f, b.fun(b.NAT, body=lambda _: q), k)
+            else:
+                d.family('Slot', b.TYPE, [('mk', [eq(zero), b.NAT])])
+                domain = b.arrow(b.const('Slot'), b.TYPE)
+                left = b.call(f, b.call(b.const('Slot.mk'), p, zero))
+                right = b.call(f, b.call(b.const('Slot.mk'), q, k))
+            d.axiom('F', domain)
+            d.axiom('value', left)
+            d.define('example', right, b.const('value'))
+            yield 'telescope-' + slot + ('-changed' if changing else '-same'), d.encode(), changing
+
+
+def field_path_controls():
+    """Compare two type expressions reached through transparent record projections."""
+    # Pack stores types. The first field of one value can equal the second of another.
+    for mode in ('project', 'wrong-slot', 'beta', 'let', 'opaque', 'mistyped'):
+        d = b.Library().need('Nat', 'Bool')
+        d.family('Pack', b.sort(b.up(b.ONE)), [('mk', [b.TYPE, b.TYPE])])
+        pack, mk = b.const('Pack'), b.const('Pack.mk')
+        d.define('first', b.arrow(pack, b.TYPE),
+                 b.fun(pack, body=lambda p: b.project('Pack', 0, p)))
+        d.define('second', b.arrow(pack, b.TYPE),
+                 b.fun(pack, body=lambda p: b.project('Pack', 1, p)))
+        d.axiom('F', b.arrow(b.TYPE, b.TYPE))
+        source = b.call(b.const('first'), b.call(mk, b.NAT, b.BOOL))
+        d.axiom('value', b.call(b.const('F'), source))
+        target = b.call(b.const('second'), b.call(mk, b.BOOL, b.NAT))
+        if mode == 'wrong-slot':
+            target = b.call(b.const('second'), b.call(mk, b.NAT, b.BOOL))
+        elif mode == 'beta':
+            target = b.call(b.fun(b.TYPE, body=lambda a: a), b.NAT)
+        elif mode == 'let':
+            target = b.let(pack, b.call(mk, b.BOOL, b.NAT), lambda p: b.project('Pack', 1, p))
+        elif mode == 'opaque':
+            d.opaque('hidden', b.TYPE, b.NAT)
+            target = b.const('hidden')
+        elif mode == 'mistyped':
+            target = b.call(b.fun(b.BOOL, body=lambda _: b.NAT), b.numeral(0))
+        d.define('example', b.call(b.const('F'), target), b.const('value'))
+        yield f'fields-{mode}', d.encode(), mode in ('wrong-slot', 'opaque', 'mistyped')
+
+
+def blocked_input_controls():
+    """Moving a comparison through fields must stop at a data observation."""
+    from head_forms import choose
+
+    a, box, pair = b.const('A'), b.const('Outer'), b.const('Pair')
+    for mode in ('variable', 'field', 'branch', 'opaque'):
+        for changed in (False, True):
+            d = b.Library().need('Nat', 'Bool', 'Eq')
+            d.axiom('A', b.TYPE)
+            d.family('Pair', b.TYPE, [('mk', [b.NAT, a])])
+            d.family('Outer', b.TYPE, [('mk', [pair, a])])
+            d.axiom('flag', b.BOOL)
+            d.axiom('image', b.arrow(a, a))
+            d.opaque('opaqueImage', b.arrow(a, a), b.fun(a, body=lambda x: x))
+            domain = (b.BOOL, pair, pair, a, a)
+            t = a if mode in ('opaque', 'branch') else box
+
+            def sides(flag, p, q, x, y):
+                def wrap(u):
+                    return b.call(b.const('Outer.mk'), u, x)
+                test = flag if changed else b.const('Bool.true')
+                if mode == 'variable':
+                    v = choose(pair, q, p, test)
+                    copy = b.call(b.const('Pair.mk'), b.project('Pair', 0, v), b.project('Pair', 1, v))
+                    return wrap(p), wrap(copy)
+                if mode == 'field':
+                    return wrap(p), choose(box, wrap(q), wrap(p), test)
+                atom = b.const('flag')
+                waiting = choose(b.BOOL, atom, flag, atom) if changed else atom
+                f = b.const('opaqueImage' if mode == 'opaque' else 'image')
+
+                def applied(selector):
+                    return b.call(f, choose(a, x, y, selector))
+                if mode == 'opaque':
+                    return applied(atom), applied(waiting)
+                return choose(a, applied(atom), x, flag), choose(a, applied(waiting), x, flag)
+
+            d.theorem('example', b.every(*domain, body=lambda *xs: eq_type(
+                b.ONE, t, *sides(*xs))), b.fun(*domain, body=lambda *xs: eq_refl(b.ONE, t, sides(*xs)[0])))
+            yield 'waiting-' + mode + ('-changed' if changed else '-same'), d.encode(), changed
+
+
+def check_field_conversion(cetta, program):
+    telescopes = list(telescope_field_controls())
+    paths = list(field_path_controls())
+    blocked = list(blocked_input_controls())
+    for label, data, wrong in telescopes + paths + blocked:
+        check_transform(cetta, program, label, data, int(wrong))
+
+    # Ordinary conversion also solves the small positive cases. Isolate
+    # the field rules and check that removing a premise's only derivation
+    # changes the verdict at the final line, leaving the prefix intact.
+    lines = program.read_text().splitlines(keepends=True)
+    with tempfile.TemporaryDirectory() as temp:
+        def omit(*rules):
+            dest = Path(temp) / ('-'.join(rules) + '.tcalc')
+            markers = tuple('(infer ' + rule + ' ' for rule in rules)
+            reduced = [line for line in lines if not line.startswith(markers)]
+            if len(lines) - len(reduced) != len(rules):
+                raise AssertionError(('expected one inference per name', rules))
+            dest.write_text(re.sub(r' \(ComputedTypes \d+\)', '', ''.join(reduced)))
+            return dest
+
+        isolated = omit('ComputedTypes')
+        for label, data, wrong in telescopes + paths:
+            check_transform(cetta, isolated, label, data, int(wrong))
+        for rule, cases in [('CommonTypedPrefix', telescopes), ('FieldPropType', telescopes),
+                            ('ExposeField', paths), ('ExposeDefinition', paths)]:
+            limited = omit('ComputedTypes', rule)
+            for label, data, wrong in cases:
+                if not wrong:
+                    verdict = check_transform(cetta, limited, (label, rule), data, 1)
+                    if verdict.reason != 'NotAdmitted':
+                        raise AssertionError((label, rule, verdict))
+    print(f'PASS: {len(telescopes) + len(paths) + len(blocked)} field comparisons, '
+          'including checks with individual inferences removed')
+
+
+def function_result_controls():
+    """A neutral function can be observed through a fresh argument."""
+    from head_forms import choose
+
+    a, tag = b.const('A'), b.const('tag')
+    for count in (1, 2):
+        for changed in (False, True):
+            d = b.Library().need('Bool', 'Eq')
+            d.axiom('A', b.TYPE)
+            result = b.arrow(*([a] * (count + 1)))
+            d.axiom('tag', b.arrow(b.BOOL, b.BOOL))
+            domain = (b.BOOL, b.BOOL, result, result)
+
+            def sides(i, j, f, g):
+                pick = j if changed else i
+                flag = b.call(tag, b.call(b.fun(b.BOOL, body=lambda z: z), pick))
+                return choose(result, f, g, b.call(tag, i)), choose(result, f, g, flag)
+
+            d.theorem('example', b.every(*domain, body=lambda *xs: eq_type(
+                b.ONE, result, *sides(*xs))), b.fun(*domain, body=lambda *xs: eq_refl(
+                    b.ONE, result, sides(*xs)[0])))
+            yield f'function-result-{count}-' + ('changed' if changed else 'same'), d.encode(), changed
+
+
+def publication_counts(rows):
+    """Axioms and primitive signatures count but do not each trigger a probe."""
+    ordinary = {'inductive', 'def', 'thm', 'opaque'}
+    published = sum(not ordinary.isdisjoint(row) for row in rows)
+    # A single scheme for Quot supplies all four primitive signatures.
+    classes = sum(row.get('quot', {}).get('kind') == 'type' for row in rows)
+    other = sum('axiom' in row or 'quot' in row for row in rows)
+    return published + classes, published + other
+
+
+def check_diagnostic_spines(cetta, program):
+    import observable_calls
+
+    root = ROOT / 'tests/lean/computed_kernel'
+    controls = [*diagnostic_spine_controls(), *blocked_method_controls(),
+                *fixed_call_controls(), *function_result_controls(), *observable_calls.cases()]
+    # These must be detected from the application alone. A later
+    # conversion failure would conceal a missing telescope rule.
+    calls = {'applied-proposition', 'nonfunction-in-statement', 'instantiated-codomain', 'let-under-binders'}
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / 'spine.ndjson'
+        for label, data, wrong in controls:
+            # Run the diagnosis first as well as through ordinary admission.
+            # A successful admission would otherwise hide a false diagnosis.
+            path.write_bytes(data)
+            lines = data.splitlines()
+            rows = [json.loads(line) for line in lines]
+            asked, count = publication_counts(rows)
+            mode = ['calls'] if label in calls else []
+            probe = subprocess.run(
+                [cetta, '--no-results', '--lang', 'petta', 'check_diagnosis.metta', program, cetta, path, *mode],
+                cwd=root, capture_output=True, timeout=60, text=True, check=True)
+            goal = f'(Refused {count - 1} {len(lines)} WitnessMismatch)' if wrong else f'(Stated {count})'
+            if probe.stdout.strip() != f'(Probed {asked} (deferred 0) {goal})':
+                raise AssertionError((label, goal, probe.stdout, probe.stderr))
+            check_transform(cetta, program, label, data, int(wrong))
+    print(f'PASS: {len(controls)} direct and ordinary comparisons under binders')
+
+
+def product_position_controls(index=2**64 + 6):
+    """Permute two recursive products and a literal through both sides and the proof."""
+    from itertools import product
+    from metta_kernel.product_controls import rec_lit
+
+    # The long and short recursions use the actual OfNat instances and
+    # class methods from the export. The short product is exactly 720.
+    if type(index) is not int or index <= 6:
+        raise ValueError('the third factorial must use an integer index above six')
+    raw, = (data for _, data, role in rec_lit(index) if role == 'Witness')
+    rows = list(map(json.loads, raw.splitlines()))
+    thm = rows.pop()['thm']
+    apps = {row['ie']: row['app'] for row in rows if 'app' in row}
+    goal, proof = apps[thm['type']], apps[thm['value']]
+    left = apps[goal['fn']]
+    literal, short, long = goal['arg'], left['arg'], proof['arg']
+    nat = apps[proof['fn']]['arg']
+    start = max(row['ie'] for row in rows if 'ie' in row) + 1
+
+    def emit(x, y, witness, ignore=False):
+        more = []
+
+        def expression(**fields):
+            index = start + len(more)
+            more.append(dict(ie=index, **fields))
+            return index
+
+        def apply(fn, arg):
+            return expression(app=dict(fn=fn, arg=arg))
+
+        claim = apply(apply(left['fn'], x), y)
+        value = apply(proof['fn'], witness)
+        if ignore:
+            # The last syntactic argument is the long calculation.
+            # The proof still has type 720 = 720.
+            fn = expression(lam=dict(binderInfo='default', name=thm['name'], type=nat, body=value))
+            value = apply(fn, long)
+        return encode(rows + more + [dict(thm=dict(thm, type=claim, value=value))])
+
+    for x, y, a in product((literal, short, long), repeat=3):
+        if long in (x, y, a):
+            yield f'positions-{x}-{y}-{a}', emit(x, y, a), x == y == a, None
+    for x in (literal, long):
+        yield f'ignored-{x}', emit(x, literal, literal, ignore=True), x == literal, None
 
 
 def check_product_endpoints(cetta, program):
     root = ROOT / 'tests/lean/computed_kernel'
-    controls = list(product_endpoint_controls())
+    controls = [*product_endpoint_controls(), *product_position_controls()]
     with tempfile.TemporaryDirectory() as temp:
-        for label, data, valid in controls:
+        for label, data, valid, reason in controls:
             path = Path(temp) / (label + '.ndjson')
             path.write_bytes(data)
             probe = subprocess.run(
                 [cetta, '--no-results', '--lang', 'petta', 'check_diagnosis.metta',
                  program, cetta, path, 'endpoints'],
                 cwd=root, capture_output=True, timeout=60, text=True, check=True)
-            goal = '(Stated 5)' if valid else f'(Refused 4 {len(data.splitlines())} WitnessMismatch)'
-            if probe.stdout.strip() != f'(Probed 5 (deferred 0) {goal})':
+            rows = list(map(json.loads, data.splitlines()))
+            asked, count = publication_counts(rows)
+            goal = f'(Stated {count})' if valid else f'(Refused {count - 1} {len(rows)} WitnessMismatch)'
+            if probe.stdout.strip() != f'(Probed {asked} (deferred 0) {goal})':
                 raise AssertionError((label, goal, probe.stdout, probe.stderr))
-            check_transform(cetta, program, label, data, int(not valid))
+            brief = check_transform(cetta, program, label, data, int(not valid))
+            if reason is not None:
+                # The larger allowance enables the extra search in source order.
+                # An available diagnosis should settle these cases before that turn.
+                full = check_transform(cetta, program, label, data, int(not valid), budget=10**12)
+                if full.reason != reason or full.asked > brief.asked:
+                    raise AssertionError((label, reason, brief, full))
     print(f'PASS: {len(controls)} direct and ordinary product comparisons')
 
 
@@ -815,10 +1393,17 @@ def main():
     args = parser.parse_args()
     cetta = args.cetta.resolve()
     if args.gslt:
+        check_operation_scope(cetta, args.gslt.resolve())
         check_product_endpoints(cetta, args.gslt.resolve())
+        check_diagnostic_spines(cetta, args.gslt.resolve())
+        check_field_conversion(cetta, args.gslt.resolve())
     cases = build_neutral_controls() + build_prop_args_controls() + build_recursive_prop_and_feature_controls()
     cases.extend(nested_proposition_controls())
     cases.extend(let_assignment_controls())
+    # One side exposes a constructor while the other waits on a proof.
+    # Vary the data index independently of the identity of the proof.
+    cases.extend((label, data, int(not good), None)
+                 for label, data, good in waiting_for_proof_cases(mixed=True))
     projected = reconstruction_cases()
     cases.extend((label, data, 1, "recursor blocked") for label, data, _ in projected)
     if len({data for _, data, _, _ in cases}) != len(cases):

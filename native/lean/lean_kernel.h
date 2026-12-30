@@ -86,9 +86,11 @@ typedef struct {
     /* For each field of a constructor, zero if nothing after it mentions it. */
     LeanTerm field_uses;
     uint32_t num_params, indices, fields, ordinal, nested, motives, minors;
+    uint32_t lam_arity, pi_arity;
+    LeanTerm lam_body, body_head;
     uint64_t height, prop_args;
     unsigned features;
-    bool recursive, reflexive, singleton, hidden;
+    bool recursive, reflexive, singleton, hidden, visible_data;
     unsigned arithmetic;
     LeanTerm radix;
     /* A selector with a trailing argument retains the sequence domain
@@ -161,7 +163,7 @@ typedef struct {
     size_t used, room;
 } LeanReads;
 
-enum { LEAN_POSITIVE_SLOTS = 16384, LEAN_LEVEL_KEYS = 4096, LEAN_HEAD_PLANS = 256 };
+enum { LEAN_POSITIVE_SLOTS = 16384, LEAN_LEVEL_KEYS = 4096, LEAN_HEAD_PLANS = 2048 };
 /* The source judgment belongs to this graph. Its type is the literal
  * product at the actual universes, before applying term arguments. */
 enum { LEAN_DOMAIN_SLOTS = 1024 };
@@ -183,7 +185,7 @@ typedef struct {
     CettaMamPlace key;
     uint32_t stamp;
     LeanTerm body, tail, projection;
-    uint8_t take, count, captures;
+    uint8_t take, count, captures, body_only;
     CettaMamPlaceOperand operands[CETTA_MAM_FORWARD_ARGS + 1];
 } LeanHeadPlan;
 typedef struct {
@@ -277,9 +279,13 @@ typedef struct {
     struct { LeanTerm term; uint32_t walk; LeanTerm out; } *inst_rows;
     uint64_t decl_cache_gen;
     struct { LeanTerm name; uint32_t index; } *decl_cache;
-    /* The allowance of a search that may be given up, and how many of
-     * them are under way. */
+    uint64_t rollback_gen;
+    uint32_t base_inst_gen;
+    struct { LeanTerm t, params, levels, out; uint32_t gen; } *base_inst;
+    /* The allowance of a search that may be given up, how many of
+     * them are under way, and how many ended by budget truncation. */
     uint64_t attempt;
+    uint64_t attempt_truncations;
     uint32_t attempts;
     LeanLimit limit;
     bool checking_equations, support_only, verdict_only, default_work;
@@ -382,6 +388,7 @@ void lean_finish_value(LeanKernel *, const LeanDecl *);
 void lean_graph_free(LeanGraph *);
 void lean_release_scratch(LeanKernel *);
 void lean_place_free(LeanKernel *);
+void lean_place_invalidate_base(LeanKernel *);
 void lean_reset_wave_scratch(LeanKernel *, bool clear_decl);
 void lean_end_evaluation(LeanKernel *);
 bool lean_put_grow(LeanKernel *, TcTermMemo *, uint64_t key, uint32_t value);
@@ -496,7 +503,7 @@ bool lean_wave_cancelled(const LeanKernel *k);
 bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d);
 bool lean_post_install_def(LeanKernel *k, LeanDecl *installed);
 
-enum { LEAN_DECL_CACHE = 16384, LEAN_INST_ROWS = 4096 };
+enum { LEAN_DECL_CACHE = 16384, LEAN_INST_ROWS = 4096, LEAN_BASE_INST_CACHE = 4096 };
 static inline const LeanDecl *lean_find(const LeanKernel *k, LeanTerm name) {
     if (__builtin_expect(k->decl_cache != NULL && k->decl_cache_gen == k->terms->collections, 1)) {
         unsigned slot = (name ^ (name >> 5)) & (LEAN_DECL_CACHE - 1u);

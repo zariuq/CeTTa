@@ -178,15 +178,27 @@
           ($row ($what $before $right $wrong)))
      (each ($row))))
 !(test (let* (($vectors (vectors)) ($table (uses))) (tally (collapse (each-use $vectors $table)))) (9 ()))
-; Rules that are not read. The first variable has the name of the place before it. The function that the
-; second rule gives back has its arguments in another order, so the type of the first one could mention
-; the second one.
-(= (unread) ("[?_1] f _ ?_1 --> ?_1." "[g] on (x => y => g y x) --> on g."))
 (= (each-unread $before $rules)
    (let* (($rule (superpose $rules)) ((Accepted $n) (said $before)) ($text (after $before $rule))
           ($verdict (said $text)))
      (case $verdict (((NotRead $_m $i $_what) (if (== $i $n) right ($rule $verdict))) ($_ ($rule $verdict))))))
-!(test (let* (($vectors (vectors)) ($rules (unread))) (tally (collapse (each-unread $vectors $rules)))) (2 ()))
+; A named variable cannot use the name of the anonymous place before it.
+!(test (let $vectors (vectors) (tally (collapse (each-unread $vectors ("[?_1] f _ ?_1 --> ?_1."))))) (1 ()))
+; In functional mode the result can use the whole function. The domain
+; of y must be independent of x before the arguments can be reversed.
+!(test (let* (($vectors (vectors)) ((Accepted $n) (said $vectors)) ($next (+ $n 1))
+              ($text (after $vectors "[g] on (x => y => g y x) --> on g.")))
+         (== (said $text) (Accepted $next)))
+       true)
+!(test (let* (($before (str:join " " (
+                 "A : Type. a : A. b : A. k : A -> A -> A."
+                 "def turn : (A -> A -> A) -> A -> A -> A."
+                 "[g] turn (x => y => g y x) --> g.")))
+              ($row ("permuted function" $before
+                     "#ASSERT turn (x:A => y:A => k x y) a b == k b a."
+                     "#ASSERT turn (x:A => y:A => k x y) a b == k a b.")))
+         (each ($row)))
+       right)
 
 ; ---- Symbols that are associative and commutative: o, and p with the unit u.
 (= (symbols) (str:join " " (

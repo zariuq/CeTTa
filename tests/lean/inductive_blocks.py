@@ -554,6 +554,24 @@ class Library(Document):
         self.family('List', sort(up(U)), [('nil', []), ('cons', [lambda a: a, lambda a, _: call(const('List', U), a)])],
                     [sort(up(U))], levels=['u'])
 
+    def make_Quot(self):
+        """The type comes last. The exporter writes it first."""
+        self.need('Eq')
+        quot, mk, eq = const('Quot', U), const('Quot.mk', U), const('Eq', V)
+        relation = [sort(U), lambda a: arrow(a, a, PROP)]
+        for kind, name, levels, ty in (
+                ('ctor', 'Quot.mk', 'u', every(*relation, lambda a, r: a, body=lambda a, r, _: call(quot, a, r))),
+                ('lift', 'Quot.lift', 'uv', every(
+                    *relation, sort(V), lambda a, r, b: arrow(a, b),
+                    lambda a, r, b, f: every(a, a, body=lambda x, y: arrow(call(r, x, y), call(eq, b, call(f, x), call(f, y)))),
+                    lambda a, r, *_: call(quot, a, r), body=lambda a, r, b, *_: b)),
+                ('ind', 'Quot.ind', 'u', every(
+                    *relation, lambda a, r: arrow(call(quot, a, r), PROP),
+                    lambda a, r, b: every(a, body=lambda x: call(b, call(mk, a, r, x))),
+                    lambda a, r, *_: call(quot, a, r), body=lambda a, r, b, _, q: call(b, q))),
+                ('type', 'Quot', 'u', every(*relation, body=lambda *_: sort(U)))):
+            self.declare('quot', name, ty, levels=levels, kind=kind)
+
     def make_Prod(self):
         self.family('Prod', sort(up(('max', U, V))), [('mk', [lambda a, b: a, lambda a, b, _: b])],
                     [sort(up(U)), sort(up(V))], levels=['u', 'v'])
@@ -943,20 +961,7 @@ def signature():
             lambda _, less: fun(NAT, body=lambda y: recurse(BOOL, no, lambda k, _: call(less, k), y)), x)))
     # A name promises nothing.
     d.define('Nat.mul', arrow(NAT, NAT, NAT), fun(NAT, NAT, body=lambda x, y: call(const('Nat.add'), y, y)))
-    quot, mk, eq = const('Quot', U), const('Quot.mk', U), const('Eq', V)
-    relation = [sort(U), lambda a: arrow(a, a, PROP)]
-    for kind, name, levels, ty in (
-            ('ctor', 'Quot.mk', 'u', every(*relation, lambda a, r: a, body=lambda a, r, _: call(quot, a, r))),
-            ('lift', 'Quot.lift', 'uv', every(
-                *relation, sort(V), lambda a, r, b: arrow(a, b),
-                lambda a, r, b, f: every(a, a, body=lambda x, y: arrow(call(r, x, y), call(eq, b, call(f, x), call(f, y)))),
-                lambda a, r, *_: call(quot, a, r), body=lambda a, r, b, *_: b)),
-            ('ind', 'Quot.ind', 'u', every(
-                *relation, lambda a, r: arrow(call(quot, a, r), PROP),
-                lambda a, r, b: every(a, body=lambda x: call(b, call(mk, a, r, x))),
-                lambda a, r, *_: call(quot, a, r), body=lambda a, r, b, _, q: call(b, q))),
-            ('type', 'Quot', 'u', every(*relation, body=lambda *_: sort(U)))):
-        d.declare('quot', name, ty, levels=levels, kind=kind)
+    d.make_Quot()
     return d.encode()
 
 

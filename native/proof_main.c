@@ -6,6 +6,7 @@
  *   cetta-proofs --lang mm0 [OPTIONS] PROOF.mmb STATEMENT.mm0
  *   cetta-proofs --lang hol-light [OPTIONS] PROOF.holr
  *   cetta-proofs --lang megalodon [OPTIONS] DOCUMENT.mg
+ *   cetta-proofs --lang dedukti [OPTIONS] FILE.dk...
  *
  * Options, answers and exit status are those of `cetta --lang`. A program
  * offers the kernels that it is linked with: the entry points are weak, and
@@ -14,6 +15,7 @@
 #define _GNU_SOURCE
 #endif
 #include "eval.h"
+#include "native/dedukti/dk_cli.h"
 #include "native/hol_light/hol_cli.h"
 #include "native/lean/lean_cli.h"
 #include "native/lean/lean_kernel.h"
@@ -30,6 +32,7 @@
 #include <malloc.h>
 #endif
 
+#pragma weak cetta_dk_run_files
 #pragma weak cetta_hol_run_file
 #pragma weak cetta_mg_run_files
 #pragma weak cetta_mm0_run_files
@@ -61,7 +64,7 @@ void eval_c_stack_boundary_capture(CettaEvalCStackBoundary *boundary) {
     boundary->budget_bytes = room < most ? room : most;
 }
 
-typedef enum { NO_KERNEL, LEAN, MM0, HOL_LIGHT, MEGALODON } Kernel;
+typedef enum { NO_KERNEL, LEAN, MM0, HOL_LIGHT, MEGALODON, DEDUKTI } Kernel;
 
 /* Wrong use of the program is no answer about a proof. */
 enum { USAGE = 64 };
@@ -81,7 +84,7 @@ static const struct { const char *name; unsigned bit; bool value; } options[] = 
 };
 enum { OPTIONS = sizeof options / sizeof *options };
 
-/* What applies to a kernel. Megalodon reads its own options. */
+/* What applies to a kernel. Megalodon and Dedukti read their own options. */
 static const unsigned applies[] = {
     [LEAN] = PROFILE | THREADS | ROOT | EXPLAIN | STEPS | FUEL | EMIT_MMB | CHECK_MMB | EMIT_LEANB | COUNT | SILENT |
         STATISTICS | QUIET,
@@ -90,12 +93,13 @@ static const unsigned applies[] = {
 };
 
 static int usage(FILE *out) {
-    bool others = cetta_mm0_run_files && cetta_hol_run_file && cetta_mg_run_files;
+    bool others = cetta_mm0_run_files && cetta_hol_run_file && cetta_mg_run_files && cetta_dk_run_files;
     fprintf(out, "usage: %s [OPTIONS] EXPORT.ndjson\n", others ? "cetta-proofs --lang lean" : "cetta-lean");
     if (others)
         fputs("       cetta-proofs --lang mm0 [--steps N] PROOF.mmb STATEMENT.mm0\n"
               "       cetta-proofs --lang hol-light [--profile standard|open|sealed] PROOF.holr\n"
-              "       cetta-proofs --lang megalodon [-hf|-mizar|-hoas|-setmm] [-I SIG.mgs]... DOCUMENT.mg\n", out);
+              "       cetta-proofs --lang megalodon [-hf|-mizar|-hoas|-setmm] [-I SIG.mgs]... DOCUMENT.mg\n"
+              "       cetta-proofs --lang dedukti [--folder DIR]... [--steps N] [OPTION VALUE]... FILE.dk...\n", out);
     fputs("options for a Lean export:\n"
           "  --profile standard|open|sealed   which axioms it may use: Lean's three (default), any, none\n"
           "  -j N               check with N threads\n"
@@ -128,6 +132,7 @@ static Kernel kernel_named(const char *name) {
     if (cetta_mm0_run_files && !strcmp(name, "mm0")) return MM0;
     if (cetta_hol_run_file && (!strcmp(name, "hol-light") || !strcmp(name, "hol"))) return HOL_LIGHT;
     if (cetta_mg_run_files && (!strcmp(name, "megalodon") || !strcmp(name, "mg"))) return MEGALODON;
+    if (cetta_dk_run_files && (!strcmp(name, "dedukti") || !strcmp(name, "dk"))) return DEDUKTI;
     return NO_KERNEL;
 }
 
@@ -136,7 +141,8 @@ int main(int argc, char **argv) {
     /* As in cetta: large blocks go back to the system when they are freed. */
     if (!getenv("MALLOC_MMAP_THRESHOLD_")) (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
 #endif
-    Kernel kernel = cetta_mm0_run_files || cetta_hol_run_file || cetta_mg_run_files ? NO_KERNEL : LEAN;
+    bool others = cetta_mm0_run_files || cetta_hol_run_file || cetta_mg_run_files || cetta_dk_run_files;
+    Kernel kernel = others ? NO_KERNEL : LEAN;
     int first = 1;
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) return usage(stdout);
     if (argc > 2 && !strcmp(argv[1], "--lang")) {
@@ -146,6 +152,7 @@ int main(int argc, char **argv) {
     }
     if (!kernel) return usage(stderr);
     if (kernel == MEGALODON) return cetta_mg_run_files(argc - first, argv + first);
+    if (kernel == DEDUKTI) return cetta_dk_run_files(argc - first, argv + first);
 
     CettaLeanCliOpts lean = {.max_steps = CETTA_LEAN_DECLARATION_WORK, .per_declaration = true};
     uint64_t steps = UINT64_MAX, fuel = 0, depth = 0, threads = 0;

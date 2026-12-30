@@ -7,6 +7,75 @@
 #include "lean_operations.h"
 #include "lean_arithmetic.h"
 
+/* A short comparison has already stalled on a closed natural recursion.
+ * The verdict-only checker can yield this case to evidence search without
+ * running another evaluator or making a decision about it. */
+bool lean_factor_candidate(LeanKernel *k, LeanTerm call) {
+    if (tag(k, call) != L_APP) return false;
+    uint32_t n;
+    LeanTerm head = lean_spine(k, call, &n);
+    const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    return d && d->kind == LD_REC && d->family == k->nat && lean_saturated(d, n);
+}
+
+/* A natural product is zero or at least its first factor. */
+static bool below_factor(LeanKernel *k, LeanTerm product, LeanTerm bound) {
+    if (tag(k, bound) != L_NAT || tag(k, product) != L_APP || tag(k, first(k, product)) != L_APP) return false;
+    LeanTerm op = first(k, first(k, product)), x = second(k, first(k, product));
+    if (tag(k, op) != L_CONST || tag(k, x) != L_NAT) return false;
+    const LeanDecl *d = lean_find(k, first(k, op));
+    if (!d || d->arithmetic != MUL || !lean_natural_operation(k, d, 2)) return false;
+    CettaBigInteger a, b;
+    cetta_big_init(&a);
+    cetta_big_init(&b);
+    bool apart = lean_decode_nat(k, x, &a) && lean_decode_nat(k, bound, &b) &&
+                 cetta_big_sign(&b) > 0 && cetta_big_cmp(&a, &b) > 0;
+    cetta_big_free(&a);
+    cetta_big_free(&b);
+    return apart;
+}
+
+/* Follow one recursor equation to a licensed multiplication, checking
+ * both operands without computing the recursive result. */
+static LeanTerm product_residual(LeanKernel *k, LeanTerm call, LeanTerm rhs) {
+    LeanTerm nat = mono(k, k->nat);
+    if (!lean_has_type(k, k->nil, call, nat) || !lean_has_type(k, k->nil, rhs, nat)) return 0;
+    LeanTerm t = result(k, lean_head_step(k, k->nil, call, true, NULL));
+    while (t && tag(k, t) == L_APP && lean_tick(k)) {
+        uint32_t n;
+        LeanTerm op = lean_spine(k, t, &n);
+        const LeanDecl *d = tag(k, op) == L_CONST ? lean_find(k, first(k, op)) : NULL;
+        if (d && d->arithmetic == MUL && n == 2 && lean_natural_operation(k, d, n)) {
+            LeanTerm x = second(k, first(k, t)), y = second(k, t);
+            if (!lean_has_type(k, k->nil, x, nat) || !lean_has_type(k, k->nil, y, nat)) return 0;
+            LeanTerm u = lean_observed_number(k, k->nil, x);
+            LeanTerm v = u ? lean_observed_number(k, k->nil, rhs) : 0;
+            if (!v) return 0;
+            LeanTerm product = app2(k, op, u, y);
+            return below_factor(k, product, v) ? LEAN_TUPLE(k, product, v) : 0;
+        }
+        if (d && (d->arithmetic || d->kind != LD_DEF)) return 0;
+        t = result(k, lean_head_step(k, k->nil, t, true, NULL));
+    }
+    return 0;
+}
+
+LeanTerm lean_factor_conflict(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (k->remaining <= k->attempt || k->expanding || k->graph.replay || k->checking_equations ||
+        !lean_naturals_installed(k)) return 0;
+    for (unsigned side = 0; side < 2; ++side) {
+        LeanTerm call = side ? b : a, rhs = side ? a : b;
+        if (!lean_factor_candidate(k, call)) continue;
+        LeanAttempt trial = lean_begin_attempt(k, k->attempt);
+        LeanTerm discrepancy = product_residual(k, call, rhs);
+        bool stopped = lean_end_attempt(k, trial);
+        if (k->status) break;
+        if (!stopped && discrepancy) return discrepancy;
+        if (k->remaining <= k->attempt) break;
+    }
+    return 0;
+}
+
 static LeanTerm inferred(const LeanKernel *k, LeanTerm g, LeanTerm e) {
     LeanProof p = tc_memo_get(&k->graph.inferred, lean_key(g, e));
     if (!p && g != k->nil && lean_is_closed(k, e))
@@ -38,9 +107,15 @@ static bool local_type_family(LeanKernel *k, LeanTerm g, LeanTerm head, uint32_t
     return type && tag(k, type) == L_SORT;
 }
 
+/* Quot forms types like an inductive family with two parameters. */
+static bool forms_types(const LeanDecl *d) {
+    return d && (d->kind == LD_FAMILY || (d->kind == LD_QUOT && !d->ordinal));
+}
+
 static bool applied_family(const LeanDecl *d, uint32_t argc) {
-    return d && d->kind == LD_FAMILY && argc >= d->num_params &&
-           argc - d->num_params == d->indices;
+    if (!forms_types(d)) return false;
+    if (d->kind == LD_QUOT) return argc == 2;
+    return argc >= d->num_params && argc - d->num_params == d->indices;
 }
 
 static const char *conflict(LeanKernel *k, LeanTerm rest, const char *why) {
@@ -114,11 +189,26 @@ static bool non_eta_data_ctor(LeanKernel *k, const LeanDecl *d, uint32_t n) {
     return lean_data_family(k, family) && !(family->features & LEAN_ETA);
 }
 
+/* Quot.mk at data. The quotient of a proposition has only equal elements,
+ * unless this edition makes it a type. */
+static bool quotient_element(LeanKernel *k, LeanTerm t) {
+    uint32_t n;
+    LeanTerm head = lean_spine(k, t, &n);
+    const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    return d && d->kind == LD_QUOT && d->ordinal == 1 && n == 3 &&
+           (k->version->quotient_is_data || lean_level_positive(k, part(k, second(k, head), 0)));
+}
+
 /* An arrested neutral elimination spine (free local parameter, rigid
  * opaque/axiom constant, projection of an arrested receiver, or a
- * saturated/over-applied eliminator of a non-singleton, non-eta family
- * whose major premise is arrested) cannot reduce to a non-eta data
- * constructor or numeral. Uses only recorded WHNF memos. */
+ * saturated/over-applied eliminator of a non-eta family whose major
+ * premise is arrested) cannot reduce to a non-eta data constructor or
+ * numeral. An eliminator that needs no constructor waits for its indices
+ * to agree: it is arrested where its evaluation has ended, as it has for
+ * the two sides of a residual pair. A theorem as the major premise is its
+ * proof, unless this edition keeps that hidden. Where the edition computes
+ * with no proof but a written constructor, any other one arrests it. Uses
+ * only recorded WHNF memos. */
 static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned depth) {
     if (!t || depth > 32 || !lean_tick(k)) return false;
     LeanTerm wh = exposed(k, g, t);
@@ -132,8 +222,14 @@ static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned dep
     const LeanDecl *d = lean_find(k, first(k, head));
     if (!d) return false;
     if (rigid_constant(k, d)) return true;
+    if (d->kind == LD_THM && depth) {
+        if (!k->version->reveals_theorems) return true;
+        return (d->value || d->stored) && arrested_neutral(k, g, lean_theorem_body(k, t), depth + 1);
+    }
     uint32_t arity = 0;
-    if (d->kind == LD_REC && !d->singleton) {
+    if (d->kind == LD_REC && d->singleton)
+        return (wh || !depth) && argc >= lean_eliminator_arity(d) && lean_recursor_computes(k, d);
+    if (d->kind == LD_REC) {
         const LeanDecl *fam = lean_find(k, d->family);
         if (!fam || !(fam->features & LEAN_ETA))
             arity = d->num_params + d->motives + d->minors + d->indices + 1u;
@@ -143,9 +239,56 @@ static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned dep
     if (arity && argc >= arity) {
         LeanTerm sat = t;
         for (uint32_t drop = argc - arity; drop; --drop) sat = first(k, sat);
+        if (d->kind == LD_REC && !k->version->evaluates_proof_major &&
+            lean_eliminates_proof(k, d, second(k, head))) {
+            const LeanDecl *made = lean_root_decl(k, second(k, sat));
+            return !made || made->kind != LD_CTOR;
+        }
         return arrested_neutral(k, g, second(k, sat), depth + 1);
     }
     return false;
+}
+
+/* Official Lean computes a stock operation by its name, also where the
+ * document gives it no definition. A term that waits for one has no
+ * verdict here: there it goes on. */
+static bool waits_for_stock(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned depth) {
+    if (!t || depth > 32 || !lean_tick(k)) return true;
+    LeanTerm value = exposed(k, g, t);
+    if (value) t = value;
+    uint32_t n, arity;
+    LeanTerm head = lean_spine(k, t, &n);
+    if (tag(k, head) == L_PROJ) return waits_for_stock(k, g, third(k, head), depth + 1);
+    const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    if (!d) return false;
+    if (d->kind == LD_OPAQUE || d->kind == LD_AXIOM) return stock_literal_builtin(k, d);
+    if (d->arithmetic)
+        return (n && waits_for_stock(k, g, second(k, t), depth + 1)) ||
+               (n == 2 && waits_for_stock(k, g, second(k, first(k, t)), depth + 1));
+    if (d->kind == LD_REC) arity = d->num_params + d->motives + d->minors + d->indices + 1;
+    else if (d->kind == LD_QUOT && d->ordinal > 1) arity = d->ordinal == 2 ? 6 : 5;
+    else return false;
+    return n >= arity && waits_for_stock(k, g, lean_arg(k, t, n - arity), depth + 1);
+}
+
+/* The head of a term that no computation can change. */
+static LeanTerm neutral_head(LeanKernel *k, LeanTerm g, LeanTerm t) {
+    if (!arrested_neutral(k, g, t, 0)) return 0;
+    LeanTerm value = exposed(k, g, t);
+    uint32_t n;
+    return lean_spine(k, value ? value : t, &n);
+}
+
+/* Values of the type can differ, and no eta compares them by their parts. */
+static bool data_without_eta(LeanKernel *k, LeanTerm g, LeanTerm type) {
+    if (!type) return false;
+    uint32_t n;
+    LeanTerm head = lean_spine(k, type, &n);
+    const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    if (d && d->kind == LD_FAMILY) return lean_data_family(k, d) && !(d->features & LEAN_ETA);
+    if (!forms_types(d) && !rigid_constant(k, d) && !variable(k, g, head)) return false;
+    LeanTerm sort = inferred(k, g, type);
+    return sort && tag(k, sort) == L_SORT && lean_level_positive(k, first(k, sort));
 }
 
 /* A nonzero entry means the scheduler actually compared these operands
@@ -154,9 +297,14 @@ static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned dep
  * equal terms in its place, which has nothing to say. */
 static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if (!x || !y || x == y || !lean_tick(k)) return NULL;
-    LeanTerm at = g, rest = k->graph.blocked.used ? tc_triple_get(&k->graph.blocked, g, x, y) : 0;
-    if (!rest && k->graph.blocked.used && g != k->nil && lean_is_closed(k, x) && lean_is_closed(k, y))
-        rest = tc_triple_get(&k->graph.blocked, at = k->nil, x, y);
+    LeanTerm at = g, rest = 0;
+    bool closed = g != k->nil && lean_is_closed(k, x) && lean_is_closed(k, y);
+    /* The question may have been asked from the other side. */
+    for (int side = 0; k->graph.blocked.used && !rest && side < 2; ++side) {
+        if (side) { LeanTerm other = x; x = y; y = other; }
+        rest = tc_triple_get(&k->graph.blocked, at = g, x, y);
+        if (!rest && closed) rest = tc_triple_get(&k->graph.blocked, at = k->nil, x, y);
+    }
     if (!rest) return NULL;
     tc_triple_put(&k->graph.blocked, at, x, y, LEAN_TUPLE(k, k->nil, k->nil));
     if (g != k->nil && tc_locally_closed(k->terms, x) == TC_DECIDED_ADMITTED &&
@@ -172,14 +320,25 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         if (why) return why;
         return mismatch(k, extend(k, g, domain(k, a)), body_of(k, a), body_of(k, b));
     }
+    if ((l == L_LAM) != (r == L_LAM)) {
+        /* The search enters the bodies below the domain of the expansion. */
+        LeanTerm wide = expansion(k, g, l == L_LAM ? b : a, LE_ETA);
+        if (wide && tag(k, wide) == L_LAM) {
+            const char *why = mismatch(k, extend(k, g, domain(k, wide)), body_of(k, wide), body_of(k, l == L_LAM ? a : b));
+            if (why) return why;
+        }
+    }
     if (l == L_NAT && r == L_NAT) return conflict(k, rest, "conversion: different natural numbers");
     if (l == r && (l == L_STRING || l == L_BYTES)) return conflict(k, rest, "conversion: different literals");
     if ((l == L_NAT && r == L_APP) || (l == L_APP && r == L_NAT)) {
         const char *why = l == L_NAT ? lean_blocked_nat(k, b, a) : lean_blocked_nat(k, a, b);
         if (why) return conflict(k, rest, why);
+        if (l == L_NAT ? below_factor(k, b, a) : below_factor(k, a, b))
+            return conflict(k, rest, "conversion: positive numeral smaller than a factor");
     }
     if (lean_power_nonzero(k, a, b) || lean_power_nonzero(k, b, a))
         return conflict(k, rest, "conversion: positive natural power cannot equal zero");
+    if (waits_for_stock(k, g, a, 0) || waits_for_stock(k, g, b, 0)) return NULL;
     if ((l == L_NAT) != (r == L_NAT)) {
         LeanTerm literal = l == L_NAT ? a : b, other = literal == a ? b : a;
         const LeanDecl *c = lean_root_decl(k, other);
@@ -232,8 +391,7 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return conflict(k, rest, "conversion: distinct local type families");
     const LeanDecl *d = tag(k, f) == L_CONST ? lean_find(k, first(k, f)) : NULL;
     const LeanDecl *e = tag(k, h) == L_CONST ? lean_find(k, first(k, h)) : NULL;
-    if ((l == L_SORT && e && e->kind == LD_FAMILY) ||
-        (r == L_SORT && d && d->kind == LD_FAMILY))
+    if ((l == L_SORT && forms_types(e)) || (r == L_SORT && forms_types(d)))
         return conflict(k, rest, "conversion: sort and inductive family");
     /* Both residuals denote types. A parameter returning a sort cannot
      * unfold to an inductive head. A local definition can, and a partial
@@ -257,8 +415,8 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
           rigid_partial(k, d, m))) &&
         expansion(k, g, a, LE_ETA) && expansion(k, g, b, LE_ETA))
         return conflict(k, rest, "conversion: recursor blocked after function eta");
-    if ((variable(k, g, f) && rigid_partial(k, e, n)) ||
-        (variable(k, g, h) && rigid_partial(k, d, m)))
+    if (((variable(k, g, f) || rigid_constant(k, d)) && rigid_partial(k, e, n)) ||
+        ((variable(k, g, h) || rigid_constant(k, e)) && rigid_partial(k, d, m)))
         return conflict(k, rest, "conversion: neutral application and partial constant without eta");
     if (l == L_APP && r == L_APP && m == n &&
         ((d && d == e && d->kind != LD_DEF) || f == h)) {
@@ -267,31 +425,62 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
             if (why) return why;
         }
         /* neutral_chain peels a common function off the weak heads of the
-         * last arguments as often as it occurs, and compares what is left.
-         * Follow it to that comparison. */
-        LeanTerm fn = first(k, a), u = a, v = b;
+         * last arguments as often as it occurs, and compares the arguments
+         * that are left. Follow it to that comparison. */
+        LeanTerm fn = first(k, a), u = a, v = b, left = 0, right = 0;
         if (first(k, b) == fn && variable(k, g, f)) {
             while (u != v && tag(k, u) == L_APP && tag(k, v) == L_APP &&
                    first(k, u) == fn && first(k, v) == fn && lean_tick(k)) {
-                LeanTerm left = second(k, u), right = second(k, v);
+                left = second(k, u);
+                right = second(k, v);
                 if (!(u = exposed(k, g, left))) u = left;
                 if (!(v = exposed(k, g, right))) v = right;
             }
-            const char *why = mismatch(k, g, u, v);
+            const char *why = u != v ? mismatch(k, g, left, right) : NULL;
             if (why) return why;
         }
     }
-    if (d && d == e && d->kind == LD_FAMILY &&
+    if (d == e && forms_types(d) &&
         !lean_levels_eq(k, second(k, f), second(k, h)))
         return conflict(k, rest, "conversion: inductive family at different universes");
     if (d && e && d != e) {
         if (d->kind == LD_CTOR && e->kind == LD_CTOR && d->family == e->family &&
             lean_data_family(k, lean_find(k, d->family)))
             return conflict(k, rest, "conversion: different data constructors");
-        if (d->kind == LD_FAMILY && e->kind == LD_FAMILY)
+        if (forms_types(d) && forms_types(e))
             return conflict(k, rest, "conversion: different inductive families");
         if (d->kind == LD_AXIOM && e->kind == LD_AXIOM)
             return conflict(k, rest, "conversion: different axiom constants");
+    }
+
+    /* A record expansion compares its fields by structural congruence.
+     * Follow those recorded comparisons even though the expanded pair
+     * itself has no entry in blocked. */
+    if ((d && d->kind == LD_CTOR) != (e && e->kind == LD_CTOR)) {
+        bool left = d && d->kind == LD_CTOR;
+        const LeanDecl *ctor = left ? d : e;
+        LeanTerm made = left ? a : b, other = left ? b : a;
+        LeanTerm type = inferred(k, g, other);
+        const LeanDecl *record = lean_find(k, ctor->family);
+        if (ctor->fields && (left ? m : n) == (uint64_t)ctor->num_params + ctor->fields &&
+            lean_data_family(k, record) && (record->features & LEAN_ETA) &&
+            neutral_head(k, g, other)) {
+            LeanTerm expanded = expansion(k, g, other, LE_STRUCT);
+            if (expanded && lean_root_decl(k, expanded) == ctor) {
+                /* The types of two later fields can only differ if earlier
+                 * fields do, and then the records differ as well. */
+                for (uint32_t j = 0; j < ctor->fields && lean_tick(k); ++j) {
+                    LeanTerm proj = second(k, expanded), value = second(k, made);
+                    expanded = first(k, expanded);
+                    made = first(k, made);
+                    uint32_t earlier;
+                    LeanTerm t = type ? lean_field_type(k, other, type, ctor->family, ctor->fields-1-j, &earlier) : 0;
+                    if (!t) t = inferred(k, g, value);
+                    const char *why = data_without_eta(k, g, t) ? mismatch(k, g, proj, value) : NULL;
+                    if (why) return why;
+                }
+            }
+        }
     }
     if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ &&
         (third(k, f) != third(k, h) ||
@@ -300,9 +489,9 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
             ? "conversion: projections have different neutral receivers"
             : "conversion: projections select different fields of neutral receiver");
     if ((l == L_PI && (r == L_SORT || variable(k, g, b) || local_type_family(k, g, h, n) ||
-                       (e && e->kind == LD_FAMILY) || rigid_constant(k, e))) ||
+                       forms_types(e) || rigid_constant(k, e))) ||
         (r == L_PI && (l == L_SORT || variable(k, g, a) || local_type_family(k, g, f, m) ||
-                       (d && d->kind == LD_FAMILY) || rigid_constant(k, d))))
+                       forms_types(d) || rigid_constant(k, d))))
         return conflict(k, rest, "conversion: function type required on both sides");
     if ((rigid_constant(k, d) && ((r == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, e, n))) ||
         (rigid_constant(k, e) && ((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m))))
@@ -318,12 +507,15 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         (((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m)) &&
          arrested_neutral(k, g, b, 0)))
         return conflict(k, rest, "conversion: neutral elimination does not reduce to constructor");
-    if ((l == L_LAM && variable(k, g, b)) || (r == L_LAM && variable(k, g, a))) {
-        LeanTerm fun = l == L_LAM ? b : a;
-        LeanTerm body = expansion(k, g, fun, LE_ETA);
-        if (body && tag(k, body) == L_LAM)
-            return conflict(k, rest, "conversion: function bodies differ after eta expansion");
-    }
+    if ((quotient_element(k, a) && arrested_neutral(k, g, b, 0)) ||
+        (quotient_element(k, b) && arrested_neutral(k, g, a, 0)))
+        return conflict(k, rest, "conversion: neutral term does not reduce to an element of a quotient");
+    LeanTerm p = neutral_head(k, g, a), q = neutral_head(k, g, b);
+    if (p && q && (tag(k, p) != tag(k, q) || first(k, p) != first(k, q)))
+        return conflict(k, rest, "conversion: different neutral heads");
+    if ((p && (r == L_SORT || r == L_PI || applied_family(e, n))) ||
+        (q && (l == L_SORT || l == L_PI || applied_family(d, m))))
+        return conflict(k, rest, "conversion: a type that cannot compute and a sort, function type or inductive type");
     return NULL;
 }
 
@@ -354,7 +546,7 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
         return head && tag(k, head) != L_SORT ? "type must inhabit a sort" : NULL;
     }
     if (g != k->nil && tc_locally_closed(k->terms, term) == TC_DECIDED_ADMITTED) g = k->nil;
-    LeanTerm a = first(k, term), b = second(k, term);
+    LeanTerm a = first(k, term), b = second(k, term), outer = g;
     switch (tag(k, term)) {
     case L_NAT: case L_STRING: case L_BYTES: {
         LeanTag kind = tag(k, term);
@@ -369,7 +561,7 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
             LeanTerm head = lean_spine(k, expected, &argc);
             if (tag(k, head) == L_CONST && (argc > 0 || first(k, head) != lit_type)) {
                 const LeanDecl *wanted = lean_find(k, first(k, head));
-                if (rigid_constant(k, wanted) || (wanted && wanted->kind == LD_FAMILY))
+                if (rigid_constant(k, wanted) || forms_types(wanted))
                     return kind == L_NAT ? "numeral at a different declared type"
                                          : "literal at a different declared type";
             }
@@ -398,6 +590,15 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
             g = define_local(k, g, a, b);
         } else g = extend(k, g, a);
         LeanTerm body = body_of(k, term);
+        /* A function that is checked against a product owes its body to
+         * the type that the product gives. */
+        if (tag(k, term) == L_LAM && expected) {
+            LeanTerm product = tag(k, expected) == L_PI ? expected : exposed(k, outer, expected);
+            if (product && tag(k, product) == L_PI) {
+                why = mismatch(k, outer, a, domain(k, product));
+                return why ? why : requirement(k, g, body, body_of(k, product));
+            }
+        }
         if (tag(k, term) != L_PI && inferred(k, g, body)) return NULL;
         return requirement(k, g, body, 0);
     }

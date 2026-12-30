@@ -4442,6 +4442,82 @@ bool space_occurrence_cursor_init_newest(Space *s, Atom *pattern,
     return true;
 }
 
+bool space_small_stored_snapshot(Space *s, bool newest_first,
+                                 SpaceSmallStoredView *out) {
+    if (!s || !out || CETTA_COORDINATION_ACTIVE() ||
+        s->source || s->overlay_base || space_has_dependencies(s) ||
+        space_is_priority(s) || space_reads_source(s) ||
+        space_reads_type_evidence(s) || space_dense_facts(s) != 0u ||
+        atomic_load_explicit(&s->native.has_proof_image, memory_order_acquire) ||
+        (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
+         s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
+        !s->native.universe)
+        return false;
+    if (newest_first &&
+        (!space_plan_is_bag(s) || space_imported_length(s) != 0u))
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(small_stored_view, s);
+    if (s->native.start != 0u || s->native.len > MATCH_TRIE_THRESHOLD)
+        return false;
+    bool descending = newest_first || space_reads_newest_first(s);
+    CettaIndex len = s->native.len;
+    const uint64_t *marks = s->native.marks;
+    CettaIndex mark_occurrences = s->native.mark_occurrences;
+    const uint8_t *atom_ids = s->native.atom_ids;
+    uint8_t width_bits = s->native.atom_id_width_bits;
+    size_t width = cetta_atom_id_storage_width_bytes_from_bits(width_bits);
+    if (len != 0u && (!atom_ids || width == 0u))
+        return false;
+    uint32_t count = 0u;
+    if (!descending) {
+        for (CettaIndex slot = 0u; slot < len; slot++) {
+            if (marks && slot < mark_occurrences &&
+                ((marks[slot >> 6] >> (slot & 63u)) & 1u) != 0u)
+                continue;
+            out->ids[count++] = cetta_atom_id_storage_load_bits(
+                atom_ids + (size_t)slot * width, width_bits);
+        }
+    } else {
+        for (CettaIndex i = len; i > 0u; i--) {
+            CettaIndex slot = i - 1u;
+            if (marks && slot < mark_occurrences &&
+                ((marks[slot >> 6] >> (slot & 63u)) & 1u) != 0u)
+                continue;
+            out->ids[count++] = cetta_atom_id_storage_load_bits(
+                atom_ids + (size_t)slot * width, width_bits);
+        }
+    }
+    out->universe = s->native.universe;
+    out->read = space_read_token(s);
+    out->newest_first = newest_first;
+    out->count = count;
+    return true;
+}
+
+struct SpacePinnedOccurrences *space_small_stored_pin_acquire(
+    Space *s, SpaceReadToken expected) {
+    if (!s || CETTA_COORDINATION_ACTIVE())
+        return NULL;
+    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    SPACE_MAINTAIN(registration, s);
+    if (!space_read_token_matches_live_space(expected, s))
+        return NULL;
+    return space_pinned_occurrences_acquire(s);
+}
+
+void space_small_stored_pin_release(struct SpacePinnedOccurrences *pin) {
+    if (!pin)
+        return;
+    Space *s = pin->space;
+    if (s) {
+        CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+        SPACE_MAINTAIN(registration, s);
+        space_pinned_occurrences_release(pin);
+    } else {
+        space_pinned_occurrences_release(pin);
+    }
+}
+
 static void space_occurrence_cursor_flat_in_slot_order(
         const Space *s, SpaceOccurrenceCursor *cursor);
 
