@@ -1,6 +1,7 @@
 #ifndef CETTA_SPACE_MATCH_SCAN_H
 #define CETTA_SPACE_MATCH_SCAN_H
 
+#include "eval_completion.h"
 #include "space.h"
 #include "term_universe.h"
 
@@ -16,7 +17,8 @@
  * scan's matches are those of a scan of every occurrence.  The scan reads the space
  * as it stood when it opened: an occurrence added since is not read, an occurrence removed
  * since is still read, and a rewrite of the occurrences the scan cannot read past
- * ends it as invalidated.  A scan is confined to its reader.
+ * ends it as invalidated.  A scan that stops before its end for another cause names
+ * that cause.  A scan is confined to its reader.
  */
 
 /* The order a scan reads the occurrences in. */
@@ -37,7 +39,11 @@ typedef enum {
 typedef enum {
     SPACE_MATCH_SCAN_END = 0,
     SPACE_MATCH_SCAN_OCCURRENCE,
+    /* The space changed in a way that the scan cannot read past, or the scan
+     * is not open. */
     SPACE_MATCH_SCAN_INVALIDATED,
+    /* There was no memory to read on. */
+    SPACE_MATCH_SCAN_CAPACITY,
     /* The matcher could not try an occurrence (SPACE_MATCH_OCCURRENCE_FAILED). */
     SPACE_MATCH_SCAN_FAILED,
 } SpaceMatchScanStep;
@@ -117,12 +123,28 @@ bool space_match_scan_clone_unstarted(const SpaceMatchScan *src,
                                       SpaceMatchScan *dst);
 /* A scan at SRC's exact place, owning its own readers. */
 bool space_match_scan_clone(const SpaceMatchScan *src, SpaceMatchScan *dst);
-/* A step of the scan's reader as the scan's step. */
+/* A step of the scan's reader as the scan's step.  One value for every failure would
+ * do only where no one can tell the causes apart, and an evaluation reports them
+ * (Lean: Polling.FailureViews.one_code_iff). */
 static inline SpaceMatchScanStep space_match_scan_step(
     SpaceOccurrenceCursorStep step) {
-    return step == SPACE_OCCURRENCE_CURSOR_ITEM ? SPACE_MATCH_SCAN_OCCURRENCE
-        : step == SPACE_OCCURRENCE_CURSOR_END   ? SPACE_MATCH_SCAN_END
-                                                : SPACE_MATCH_SCAN_INVALIDATED;
+    switch (step) {
+    case SPACE_OCCURRENCE_CURSOR_ITEM:
+        return SPACE_MATCH_SCAN_OCCURRENCE;
+    case SPACE_OCCURRENCE_CURSOR_END:
+        return SPACE_MATCH_SCAN_END;
+    case SPACE_OCCURRENCE_CURSOR_CAPACITY:
+        return SPACE_MATCH_SCAN_CAPACITY;
+    case SPACE_OCCURRENCE_CURSOR_INVALIDATED:
+        break;
+    }
+    return SPACE_MATCH_SCAN_INVALIDATED;
+}
+/* What an evaluation reports when its scan stopped at STEP, before the end. */
+static inline CettaEvalCompletion space_match_scan_incompletion(
+    SpaceMatchScanStep step) {
+    return step == SPACE_MATCH_SCAN_INVALIDATED
+        ? CETTA_EVAL_INCOMPLETE_INVALIDATED : CETTA_EVAL_INCOMPLETE_CAPACITY;
 }
 /* The next occurrence of a scan in module order (space_match_scan.c). */
 SpaceMatchScanStep space_match_scan_next_in_module_order(

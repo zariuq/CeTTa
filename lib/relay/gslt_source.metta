@@ -2358,7 +2358,7 @@
 (= (gslt:frame-text $body LNil) $body)
 (= (gslt:frame-text $body (LCons $frame $rest)) (gslt:frame-text (gslt:emit $body $frame) $rest))
 (= (gslt:inference-text LNil) "")
-(= (gslt:inference-text (LCons $form $rest)) (gslt:format "{}\n{}" (gslt:transform-text $form) (gslt:inference-text $rest)))
+(= (gslt:inference-text (LCons $form $rest)) (str:concat (str:join "\n" (gslt:render-children (LCons $form $rest))) "\n"))
 ; gslt/compilation/scoped_rules.metta
 (= (gslt:premise-dependencies $rule $name) (case $rule (((rewrite $label $types $premises $left $right (inputs $origin $bindings)) (case (gslt:premise-dependencies (rewrite $label $types $premises $left $right $origin) $name) (((some $declared) (some $declared)) (none (case (gslt:find-binding $name $bindings) (((some (binding $n $names $sorts $type)) (some $sorts)) (none none))))))) ((rewrite $label $types $premises $left $right (spec $deps $occurrences)) (if (or (not (== (gslt:capture-depth $name 0 $left) none)) (not (== (gslt:capture-depth $name 0 $right) none))) (gslt:dependencies? (spec $deps $occurrences) $name) none)) ($other none))))
 (= (gslt:site-scope $path LNil) none)

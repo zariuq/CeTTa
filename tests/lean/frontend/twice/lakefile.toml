@@ -1,0 +1,6 @@
+name = "twice"
+defaultTargets = ["Twice"]
+
+[[lean_lib]]
+name = "Twice"
+globs = ["Twice.+"]

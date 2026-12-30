@@ -1,6 +1,7 @@
 """Arena scoring controls for the portable Lean checker."""
 from contextlib import redirect_stdout
 from io import StringIO
+import re
 import subprocess
 import sys
 import tempfile
@@ -247,6 +248,21 @@ class ExportVerdicts(unittest.TestCase):
         with patch.object(kernel.subprocess, 'run', execute), redirect_stdout(log):
             passed = kernel.exports('checker', [(kernel.HERE / 'data/small.ndjson', good, 10)], 1)
         return passed, log.getvalue()
+
+    def test_withdrawal_position_comes_from_the_export(self):
+        rows = ['{"inductive":{}}', '{"quot":{"kind":"type"}}', '{"quot":{"kind":"lift"}}',
+                '{"ie":0,"sort":0}', '{"thm":{"name":7}}']
+        with patch.object(sys, 'path', [str(kernel.HERE.parent), *sys.path]):
+            for prefix, extra, suffix in [(2, [], ''), (3, ['{"axiom":{}}'], ' (Assuming (("a")))')]:
+                code, pattern, position = kernel.observation_answer(extra + rows, True)
+                self.assertEqual((code, position), (0, prefix))
+                self.assertIsNotNone(re.fullmatch(pattern, f'(Verified {prefix + 1}{suffix})'))
+                self.assertIsNone(re.fullmatch(pattern, f'(Verified {prefix}{suffix})'))
+                code, pattern, position = kernel.observation_answer(extra + rows, False)
+                self.assertEqual((code, position), (1, prefix))
+                self.assertIsNone(re.fullmatch(pattern, f'(Verified {prefix + 1}{suffix})'))
+            with self.assertRaises(ValueError):
+                kernel.observation_answer(rows[:-1], True)
 
     def test_quotient_record_count(self):
         # The four wire records install one package. Even identical

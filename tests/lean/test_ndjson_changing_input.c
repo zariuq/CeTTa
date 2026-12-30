@@ -8,12 +8,16 @@
 #define _GNU_SOURCE
 #include "native/lean/lean_kernel.h"
 #include "native/lean/lean_cli.h"
+#include "native/lean/lean_record.h"
 #include "symbol.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     const char *pass1;
@@ -86,6 +90,44 @@ static LeanVerdict run_stream(MutatingStream *ms, const char **reason_out, size_
     if (checked_out) *checked_out = h.kernel.checked;
     lean_history_close(&h);
     fclose(f);
+    return v;
+}
+
+/* An ordinary file. It has been read once when the source is open, and NEXT is written over it then. */
+static struct { const char *path, *next; } between;
+
+static LeanSource *open_then_write(LeanKernel *k, void *input, const LeanReceiver *receiver) {
+    LeanSource *s = lean_ndjson_open(k, input, receiver, true);
+    if (between.next) {
+        FILE *f = fopen(between.path, "r+b");
+        assert(f && fputs(between.next, f) >= 0 && !fclose(f));
+    }
+    return s;
+}
+
+static LeanVerdict run_file(const char *first, const char *next, bool old, const char **reason) {
+    char path[] = "/tmp/lean-changing-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && write(fd, first, strlen(first)) == (ssize_t)strlen(first));
+    /* The times of a file that has not just been written tell of every change. */
+    struct timespec past[2] = {{.tv_sec = 1000000000}, {.tv_sec = 1000000000}};
+    assert(!old || !futimens(fd, past));
+    close(fd);
+    if (old) sleep(3); /* the other time, that of the last change of any kind, cannot be set */
+    between.path = path;
+    between.next = next;
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    CettaLeanCliOpts opts = {.profile = CETTA_LEAN_PROFILE_OPEN, .max_steps = CETTA_LEAN_DECLARATION_WORK,
+                             .num_threads = 1, .per_declaration = true};
+    LeanHistory h;
+    assert(lean_history_open(&h, &opts));
+    h.checking = true;
+    LeanVerdict v = lean_history_take(&h, open_then_write, f, &opts);
+    *reason = h.kernel.reason;
+    lean_history_close(&h);
+    fclose(f);
+    unlink(path);
     return v;
 }
 
@@ -236,8 +278,15 @@ int main(void) {
         assert(v == LEAN_FAULT && reason && strcmp(reason, "released expression") == 0);
     }
 
+    /* 6. An ordinary file, known by its times or, just after it was written, by its bytes. */
+    for (int old = 0; old < 2; ++old) {
+        assert(run_file(VALID_320_A, NULL, old, &reason) == LEAN_ACCEPT);
+        assert(run_file(VALID_320_A, VALID_320_B, old, &reason) == LEAN_FAULT);
+        assert(reason && !strcmp(reason, "export changed while reading"));
+    }
+
     g_symbols = NULL;
     symbol_table_free(&symbols);
-    puts("PASS: 6 changing-input, retirement and rewind controls");
+    puts("PASS: 10 changing-input, retirement and rewind controls");
     return 0;
 }

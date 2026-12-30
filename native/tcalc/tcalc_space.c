@@ -678,7 +678,7 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
         TcTerm term = step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE
                     ? sp_term(r, offered.id) : 0;
         if (!term) {
-            status = TC_STORE_INVALIDATED;
+            status = step == SPACE_MATCH_SCAN_CAPACITY ? TC_STORE_NO_MEMORY : TC_STORE_INVALIDATED;
             break;
         }
         if (r->reads > c->first && r->read[r->reads-1] == term) continue;

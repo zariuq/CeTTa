@@ -58,7 +58,7 @@ typedef struct {
 typedef struct {
     TcStampedMemo weak;             /* term -> its weak head normal form */
     TcStampedMemo normal;           /* term -> its normal form */
-    TcStampedMemo compared;         /* two terms -> DK_SAME or DK_APART */
+    TcStampedMemo compared;         /* two terms -> DK_SAME, DK_APART or DK_SAME_BY_CHOICE */
     TcTermMemo inferred;            /* context and term -> type */
     TcTermMemo completed;           /* and the term with all its parts, if it was without some */
 } DkKnown;
@@ -83,10 +83,18 @@ typedef struct DkKernel {
     /* Where several rules fit a term, the first one of the file fires. If
      * they contradict each other, a term is the same as each of their
      * results. So before two terms are said to differ, all results are
-     * tried in EVERY_WAY. CHOICES says which one is taken each time. */
+     * tried in EVERY_WAY. CHOICES says which one is taken each time, first
+     * for the outermost question and then for those inside. */
     bool every_way;
     struct DkChoice { uint32_t taken, of; } *choices;
     uint32_t choice_count, choice_room, choice_at;
+    bool chosen;                    /* a choice was made for the question at hand */
+    bool perhaps;                   /* two terms were taken for the same that are it by a choice only */
+    bool compete;                   /* two rules fitted one term, since the last rule came */
+    bool strict;                    /* only what is the same without a choice counts as one result */
+    TcTermMemo results_of;          /* a term -> where its results stand in every way */
+    DkTerm *results;                /* their number and then the results themselves */
+    size_t result_count, result_room;
     DkKnown other;                  /* what is known in the way that is not used now */
     enum { DK_NOT_ASKED, DK_NO_OVERLAP, DK_OVERLAP } overlap;
     DkRule **numbered;              /* all rules */
@@ -108,7 +116,7 @@ typedef struct DkKernel {
     char why[240];
 } DkKernel;
 
-enum { DK_SAME = 1, DK_APART = 2 };
+enum { DK_SAME = 1, DK_APART, DK_SAME_BY_CHOICE };
 
 bool dk_open(DkKernel *k, uint64_t limit);
 void dk_close(DkKernel *k);
@@ -142,6 +150,9 @@ bool dk_define(DkKernel *k, DkSymbol symbol, bool theorem);
 bool dk_declare_sum(DkKernel *k, DkSymbol symbol);
 
 DkTerm dk_weak(DkKernel *k, DkTerm t);
+/* The same for a part of a sum. If it becomes a sum of this symbol, too, it
+ * stays as it is then: the larger one around it has the same rules. */
+DkTerm dk_weak_part(DkKernel *k, DkTerm t, const DkSymbol *sum);
 DkTerm dk_normal(DkKernel *k, DkTerm t);
 bool dk_same(DkKernel *k, DkTerm a, DkTerm b);
 /* The same, by any rules. */
@@ -159,6 +170,8 @@ bool dk_is_sorted(DkKernel *k, DkTerm context, DkTerm *t);
 DkTerm dk_type_of_variable(DkKernel *k, DkTerm context, uint32_t index);
 /* The body with these arguments, the outermost first, for its binders. */
 DkTerm dk_instantiate(DkKernel *k, DkTerm body, const DkTerm *arguments, uint32_t count);
+/* Whether the term mentions the I-th of the variables bound around it. */
+bool dk_has_index(DkKernel *k, DkTerm t, uint32_t i);
 /* The term below COUNT more binders. */
 DkTerm dk_shift(DkKernel *k, DkTerm t, uint32_t count);
 /* T stands below DEPTH binders. The function that gives it for the bound
@@ -171,6 +184,7 @@ DkTerm dk_head(const DkKernel *k, DkTerm t, uint32_t *arguments);
 bool dk_tick(DkKernel *k);
 bool dk_push(DkKernel *k, DkTerm t);
 void dk_forget(DkKnown *known);
+void dk_forget_results(DkKernel *k);
 /* After this nothing is known of what terms compute to. */
 void dk_compute_anew(DkKernel *k);
 
@@ -234,10 +248,18 @@ DkTerm dk_rule_variable(DkKernel *k, uint32_t slot);
 DkTerm dk_fire(DkKernel *k, const DkSymbol *symbol, size_t base);
 /* Whether several rules can fit one term. */
 bool dk_rules_overlap(DkKernel *k);
-/* Which of so many results is taken in this way, and a comparison by the
- * first rules only. */
+/* Which of so many results is taken in this way. */
 uint32_t dk_choose(DkKernel *k, uint32_t of);
-bool dk_same_by_first(DkKernel *k, DkTerm a, DkTerm b);
+/* The ways of a question, one after the other. */
+struct DkSearch { uint32_t at, base; };
+struct DkSearch dk_search(DkKernel *k);
+bool dk_next_way(DkKernel *k, const struct DkSearch *s);
+void dk_end_search(DkKernel *k, const struct DkSearch *s);
+/* Whether two terms are the same without any choice. Then what is the same as
+ * one of them in some way is the same as the other. */
+bool dk_same_anyway(DkKernel *k, DkTerm a, DkTerm b);
+/* Whether two results count as one. */
+bool dk_alike(DkKernel *k, DkTerm a, DkTerm b);
 /* Two sums of the symbol with the same parts. */
 bool dk_same_sum(DkKernel *k, const DkSymbol *symbol, DkTerm a, DkTerm b);
 DkTerm dk_normal_sum(DkKernel *k, const DkSymbol *symbol, DkTerm a, DkTerm b);

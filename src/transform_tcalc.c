@@ -586,6 +586,7 @@ static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
     SpaceMatchScanOccurrence read;
     SpaceMatchScanStep step = space_match_scan_next_occurrence(&cursor->scan, &read);
     if (step == SPACE_MATCH_SCAN_END) return TC_STORE_END;
+    if (step == SPACE_MATCH_SCAN_CAPACITY) return TC_STORE_NO_MEMORY;
     if (step != SPACE_MATCH_SCAN_OCCURRENCE) return TC_STORE_INVALIDATED;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_OCCURRENCE);
     uint64_t number = space_occurrence_cursor_number(&cursor->scan.cursor);

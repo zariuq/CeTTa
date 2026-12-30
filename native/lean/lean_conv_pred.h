@@ -29,6 +29,19 @@ static inline bool lean_is_brief(const LeanDecl *d) {
     return d && d->height == LEAN_ABBREVIATION;
 }
 
+/* Can this head still compute via beta, zeta, projection, delta, or a
+ * saturated eliminator? Congruence before those steps is an optimistic
+ * shortcut and must remain bounded. */
+static inline bool lean_reducible_head(const LeanEndpoint *e) {
+    if (e->decl) {
+        if (e->decl->kind == LD_DEF) return true;
+        if (e->decl->kind == LD_REC || e->decl->kind == LD_QUOT)
+            return e->arity >= lean_eliminator_arity(e->decl);
+        return false;
+    }
+    return e->op == L_LET || e->op == L_PROJ || (e->op == L_LAM && e->arity > 0u);
+}
+
 static inline bool lean_ordinary(const LeanKernel *k, LeanTerm x) {
     LeanTag t = tag(k, x);
     return t != L_PI && t != L_SORT;

@@ -1810,6 +1810,7 @@ typedef struct {
     uint32_t unknowns;    /* the unknowns its atoms mention: 0 .. unknowns-1       */
     TcTerm *loose; size_t looses, loose_cap;   /* its atoms with unknowns, canonical */
     TcTerm *shape; size_t shape_cap;           /* their shapes                       */
+    uint32_t *copy; size_t copy_cap;           /* the copies before each of them     */
 } View;
 
 /* An occurrence of an atom: the atom's term and which of its copies, packed as
@@ -2091,7 +2092,17 @@ static bool spend(Explorer *x) { return !x->solver.incomplete && run_spend(&x->b
 
 /* Room for `count` atoms with unknowns in a view. */
 static bool view_room(View *v, size_t count) {
-    return reserve(&v->loose, &v->loose_cap, count) && reserve(&v->shape, &v->shape_cap, count);
+    return reserve(&v->loose, &v->loose_cap, count) && reserve(&v->shape, &v->shape_cap, count) &&
+        reserve(&v->copy, &v->copy_cap, count);
+}
+
+/* Counts the copies before each atom with unknowns, for the atoms as they stand
+ * now. Equal atoms stand together, so a count is one more than the count of the
+ * atom before. These are the numbers that counting back from each atom gives
+ * (Lean: Polling.Fused.Ranks.indexed), for one comparison an atom. */
+static void count_copies(View *v) {
+    for (size_t i = 0; i < v->looses; i++)
+        v->copy[i] = i && v->loose[i] == v->loose[i - 1] ? v->copy[i - 1] + 1 : 0;
 }
 
 /* The view of state q: its map, and its atoms with unknowns copied out. */
@@ -2104,6 +2115,7 @@ static bool view_state(Explorer *x, uint32_t q) {
         v->shape[i] = x->states.shape[(size_t)s.loose + i];
     }
     v->looses = s.looses;
+    count_copies(v);
     v->atoms = s.atoms;
     v->state = q;
     v->sum = s.sum;
@@ -2192,11 +2204,7 @@ static bool before_by_shape(const TcTerms *t, TcTerm a, TcTerm sa, TcTerm b, TcT
 }
 
 /* The copies of the atom at position i that come before it. */
-static uint32_t loose_copy(const View *v, uint32_t i) {
-    uint32_t copy = 0;
-    while (copy < i && loose_at(v, i - copy - 1) == loose_at(v, i)) copy++;
-    return copy;
-}
+static inline uint32_t loose_copy(const View *v, uint32_t i) { return v->copy[i]; }
 
 /* The shape of an atom of the view: itself when it is fixed. */
 static TcTerm view_shape(const Explorer *x, TcTerm atom) {
@@ -2998,11 +3006,16 @@ static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone
                      (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return UINT32_MAX;
     size_t kept = 0;
+    /* The values that are kept go where listed atoms stood, so the copies are
+     * counted while the list is read, and never looked for in it again. */
+    TcTerm last = 0;
+    uint32_t copy = 0;
     for (size_t i = 0; i < x->listed_len; i++) {   /* listed atoms: copies adjacent */
-        uint32_t copy = 0;
-        while (copy < i && x->listed[i - copy - 1] == x->listed[i]) copy++;
-        if (occurrence_gone(gone, ngone, occurrence(x->listed[i], copy))) continue;
-        TcTerm atom = valued_atom(x, x->listed[i]);
+        TcTerm listed = x->listed[i];
+        copy = listed == last ? copy + 1 : 0;
+        last = listed;
+        if (occurrence_gone(gone, ngone, occurrence(listed, copy))) continue;
+        TcTerm atom = valued_atom(x, listed);
         if (!atom) return UINT32_MAX;
         x->listed[kept++] = atom;
     }
@@ -4176,6 +4189,7 @@ static bool view_copy(View *to, const View *from) {
     for (size_t i = 0; i < from->looses; i++) {
         to->loose[i] = from->loose[i];
         to->shape[i] = from->shape[i];
+        to->copy[i] = from->copy[i];
     }
     to->looses = from->looses;
     to->atoms = from->atoms;
@@ -4229,6 +4243,7 @@ static bool present_view(Explorer *x) {
             v->shape[j] = v->loose[j];
             v->shape[j - 1] = v->loose[j - 1];
         }
+    count_copies(v);
     return true;
 }
 
@@ -5192,7 +5207,8 @@ static void explorer_free(Explorer *x) {
     free(x->revive);
     free(x->plans); free(x->flat_words); free(x->key);
     free(x->batch_cursor); free(x->batch_output); free(x->batch_atom); free(x->batch_occurrence);
-    free(x->view.loose); free(x->view.shape); free(x->present.loose); free(x->present.shape);
+    free(x->view.loose); free(x->view.shape); free(x->view.copy);
+    free(x->present.loose); free(x->present.shape); free(x->present.copy);
     free(x->loose_next); free(x->shape_next); free(x->change); free(x->gone); free(x->listed);
     occurrences_free(&x->taken); occurrences_free(&x->read);
     delta_free(&x->delta_store);

@@ -1,0 +1,5 @@
+; Adversarial and scaling guard suite bindings for rulec finite-set & DAG-decided guards.
+(rep "Term" atoms "other integer" "other string" "other symbol" "other expression" "()")
+(atoms-source "Term" "(cons 2)" "(cp 1)" "nil")
+(test "equal" "same" (term-equal) "trusted" "structural atom equality")
+(test "different" "diff" (term-different) "trusted" "structural atom disequality")

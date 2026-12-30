@@ -1,0 +1,102 @@
+ORDINARY LEAN FILES
+
+    make lean-frontend LEAN_TOOLCHAIN=DIR
+    runtime/lean-frontend/toolchain/bin/lean File.lean
+
+reads, elaborates and checks a Lean file. DIR is a release of Lean 4.36, 4.37 or
+4.38, as elan installs it. Parser, elaborator and tactics are Lean's own. A release
+contains them compiled, as static libraries, and the program is linked from
+these. In the place where they ask Lean's kernel stands the kernel of
+`cetta --lang lean`. It decides on every declaration, and a refusal is reported
+where the declaration stands:
+
+    File.lean:10:0: error: (kernel) declaration type mismatch, 'wrong' has type
+      True
+    but it is expected to have type
+      False
+
+The program takes the options of `lean`. The directory above it is a toolchain,
+so Lake builds whole projects with this kernel, with the tactics and commands of
+the project itself:
+
+    elan toolchain link cetta runtime/lean-frontend/toolchain
+    lake +cetta build
+
+WHAT IS CHECKED
+
+Before a declaration our kernel gets all that it rests on, down to the first
+inductive types, and it checks that too. Lean's own kernel trusts what a file
+imports: if the object file of a library holds a wrong proof of False, a file
+can prove 1 = 2 from it, and no axiom is reported. With our kernel that theorem
+is refused, and the message names the wrong proof. A module whose private part
+is missing is an error, because the proofs of its theorems stand there.
+
+A file that begins with `module` sees only the types of many definitions, and
+some constants not at all. The kernel gets the definitions themselves, from the
+private parts of the library.
+
+The elaborator tries things out, so a name can mean one thing on a branch that
+is given up and another thing on the one that stays. For the kernel each of the
+two is a constant of its own.
+
+What the kernel cannot decide is an error too. No declaration enters the
+environment because of it.
+
+Lean's kernel answers in two cases. Unsafe and partial definitions go to it
+directly. They prove nothing. Behind the name of a partial function stands an
+opaque constant for the logic, and that one goes to our kernel. Lean's kernel is
+also asked after each refusal. If it refuses too, its words are reported, so a
+file that expects Lean's message finds it.
+
+Tactics and commands of a library run inside this program and with its rights.
+Our kernel decides on all that it gets from them, but such code could change the
+program's own memory. If you do not trust the code of a library, let another
+program write the finished declarations out (lean4export), and check these with
+`cetta --lang lean`.
+
+THE RECORD
+
+What our kernel has accepted once it does not check again. It keeps a table of
+that in the folder `checked` of the toolchain. So in a project each declaration
+is checked once, in the file where it stands. When another file uses a theorem,
+the kernel looks its statement up and does not read the proof.
+
+An entry is the SHA-256 digest of a statement with all that it means: the
+definitions that it mentions with their values, and so on down to the first
+inductive types. Names of modules, files and times play no part in it. When a
+definition changes, all statements above it are other statements and are checked
+again. Only what rests on no other axioms than propext, Classical.choice and
+Quot.sound gets an entry.
+
+So a theorem of a library counts as proved if our kernel has accepted a proof
+of exactly this statement, this proof or another one. What stands in the file
+itself is always checked.
+
+A table belongs to one version of the kernel. It can be deleted at any time, and
+then everything is checked once more. Whoever can write to it can also replace
+the program.
+
+VARIABLES
+
+    CETTA_KERNEL_REPORT=1       at the end say how often each kernel was asked,
+                                and what they answered
+    CETTA_KERNEL_RECORD=DIR     keep the record in DIR. An empty value means no
+                                record: all that a file rests on is checked
+    CETTA_KERNEL_REFEREE=1      ask Lean's kernel about accepted declarations
+                                too, and report every disagreement. Where it
+                                reaches a limit of its own, this is counted and
+                                is no disagreement: our kernel has no such limit
+    CETTA_KERNEL_DOCUMENTS=DIR  write what our kernel gets to DIR/N.ndjson, as
+                                exports that `cetta --lang lean` continues
+    CETTA_KERNEL_COMPARE=1      our kernel reads the terms where Lean has them
+                                in memory. Read them as text too, and answer
+                                only if both give the same
+
+TESTS
+
+    make test-lean-frontend LEAN_TOOLCHAIN=DIR
+
+checks right and wrong files, two meanings of a name, what a `module` does not
+see, a limit of Lean's kernel, a small project with a tactic of its own, a
+library with a forged proof, and the record: what is on it, what is not, and
+what happens when it is damaged or when a definition changes.

@@ -207,7 +207,7 @@ bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d) {
     LeanProof formation = 0;
     if (place_mode) {
         if (!lean_closed(k, d->type)) return lean_diagnose(k, d->type, 0);
-        if (!lean_place_formation(k, d->type, &level)) {
+        if (!lean_value_formation(k, d->type, &level) && !lean_place_formation(k, d->type, &level)) {
             if (k->status != LEAN_ACCEPT) return false;
             /* Replay the failed declaration in full evidence mode so
              * lean_diagnose sees all inferred, weak, and blocked pairs. */
@@ -239,7 +239,7 @@ bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d) {
     if (d->kind != LD_AXIOM) {
         if (!lean_closed(k, d->value)) return false;
         if (place_mode) {
-            if (lean_place_check(k, d->value, d->type)) {
+            if (lean_value_check(k, d->value, d->type) || lean_place_check(k, d->value, d->type)) {
                 k->graph.place_admitted = true;
                 return k->status == LEAN_ACCEPT;
             }
@@ -283,8 +283,20 @@ bool lean_post_install_def(LeanKernel *k, LeanDecl *installed) {
         installed->name == k->nat_zero || installed->name == k->nat_succ;
 }
 
+/* What this kernel has accepted before is not checked again. What it saw of
+ * hidden constants then is not known any more. */
+static bool recall_value(LeanKernel *k, LeanDecl *d) {
+    if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
+    if (lean_quotient_name(k, d->name)) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
+    if (!lean_closed(k, d->type) || (d->value && !lean_closed(k, d->value))) return false;
+    if (!(d->on_record = k->facts->known(k->facts, d)))
+        return d->value ? lean_check_value_decl(k, d) : lean_fail(k, LEAN_DECLINE, "not on record");
+    k->hidden = true;
+    return k->status == LEAN_ACCEPT;
+}
+
 static bool admit_value(LeanKernel *k, LeanDecl *d) {
-    if (!lean_check_value_decl(k, d)) return false;
+    if (!(d->on_record ? recall_value(k, d) : lean_check_value_decl(k, d))) return false;
     /* Registration may check additional equations after installing the
      * definition. They have their own prefix and can change which
      * observations later evaluation recognizes. Never export such a

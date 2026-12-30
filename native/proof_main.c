@@ -38,8 +38,9 @@
 #pragma weak cetta_mm0_run_files
 
 /* The kernels ask their host two things. In a MeTTa program the evaluator
- * answers them. Here a signal ends the process, so nothing is left to poll. */
-bool eval_native_interrupted(void) { return false; }
+ * answers them. Here a signal ends the process, so nothing is left to poll.
+ * Lean's front end, which goes on after a question, has its own answer. */
+__attribute__((weak)) bool eval_native_interrupted(void) { return false; }
 
 /* How far a recursion may go from here, less what it takes to report that
  * it went too far. */

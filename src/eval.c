@@ -39332,8 +39332,7 @@ static bool match_scan_open(Space *space, Arena *a, Atom *pattern,
 
 /* How a match that could not finish its scan is incomplete. */
 static CettaEvalCompletion match_scan_incompletion(SpaceMatchScanStep step) {
-    return step == SPACE_MATCH_SCAN_FAILED
-        ? CETTA_EVAL_INCOMPLETE_CAPACITY : CETTA_EVAL_INCOMPLETE_INVALIDATED;
+    return space_match_scan_incompletion(step);
 }
 
 /* Every atom of SPACE that PATTERN meets under SEED, in the scan's order,

@@ -18,9 +18,9 @@
 #include <string.h>
 
 enum {
-    PLACE_L1_SLOTS = 8192u,
+    PLACE_L1_SLOTS = 65536u,
     PLACE_L1_MASK = PLACE_L1_SLOTS - 1u,
-    PLACE_SCOPE_SLOTS = 8192u,
+    PLACE_SCOPE_SLOTS = 16384u,
     PLACE_SCOPE_MASK = PLACE_SCOPE_SLOTS - 1u,
     PLACE_PERS_SLOTS = 32768u,
     PLACE_PERS_MASK = PLACE_PERS_SLOTS - 1u,
@@ -33,8 +33,18 @@ enum {
      * materialized type yet. Term ID 1 is tags[L_VAR], never a Lean type. */
     PLACE_SEEN_MARK = 1u,
     LN_MAX_DEPTH = 2048u,
-    LN_MAX_OPEN_NODES = 131072u
+    LN_MAX_OPEN_NODES = 131072u,
+    PLACE_GEN_LIMIT = 1u << 27,
+    PLACE_FVARS = 1u << 20, /* so many variables before their names are given anew */
+    PLACE_HIDDEN = 1u << 31
 };
+
+/* HOW LONG A RESULT ABOUT AN OPEN TERM IS KEPT. A free variable is known by its type and its value, and by how many
+ * variables of the same type and value stand before it. The type can mention other variables, which are known in the
+ * same way. So an open term says everything about the variables that a judgment on it can depend on, wherever it occurs:
+ * under another binder, beside other variables, or in another declaration. A type, a head normal form and an equality
+ * that has been established hold in every context with these variables, and in every larger library. They are kept
+ * until the term numbers change (GEN). That two terms were not found equal holds for the declaration at hand (DECL). */
 
 typedef struct {
     LeanTerm dom;
@@ -72,14 +82,16 @@ typedef struct {
     LeanTerm term;
     uint32_t gen;
     LeanTerm val;
+    uint32_t decl; /* that used it last, and PLACE_HIDDEN if it rests on something hidden */
 } LeanPlaceL1Entry;
 
 typedef struct {
-    uint32_t parent;
+    uint32_t parent; /* the scope outside, or the number of the same variables before it */
     LeanTerm dom;
     LeanTerm val;
     uint32_t id;
     uint32_t gen;
+    uint32_t decl;
 } LeanScopeEntry;
 
 typedef struct LeanPlaceCtx LeanPlaceCtx;
@@ -89,6 +101,8 @@ typedef struct PlaceConvTables PlaceConvTables;
 
 struct LeanPlaceState {
     uint32_t gen;
+    uint32_t gen_pers;
+    uint32_t decl;
     uint32_t next_scope_id;
     bool gen_ln_mode;
     uint64_t fvar_tag_collection;
@@ -136,6 +150,7 @@ struct LeanPlaceCtx {
     LeanPlaceFrame *frames;
     uint32_t cap;
     uint32_t gen;
+    uint32_t decl;
     bool ln_mode;
     bool ln_bailed;
     uint32_t ln_open_nodes;
@@ -207,7 +222,7 @@ void lean_place_free(LeanKernel *k) {
 }
 
 static inline TcBinderPlace place_term(LeanTerm t) {
-    return (TcBinderPlace){t, NULL, 0, 0, 0};
+    return (TcBinderPlace){t, NULL, 0u, 0u, 0u};
 }
 
 /* Strictly closed wrt BOTH De Bruijn indices and locally-nameless TC_BINDER_NAME
@@ -347,6 +362,7 @@ static bool place_push(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTerm 
     uint32_t id = 0u;
     if (se->gen == pc->gen && se->parent == parent && se->dom == dom && se->val == val) {
         id = se->id;
+        se->decl = pc->decl;
     } else if (se->gen == pc->gen && st->scope_ov.used &&
                (id = tc_triple_get(&st->scope_ov, parent, dom, val)) != 0u) {
         /* Lossless overflow hit for large lambda graphs (> 8192 scopes). */
@@ -370,8 +386,8 @@ static bool place_push(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTerm 
             slot = place_scope_slot(parent, dom, val);
             se = &st->scope_l1[slot];
         }
-        if (se->gen != pc->gen) {
-            *se = (LeanScopeEntry){parent, dom, val, id, pc->gen};
+        if (se->gen != pc->gen || se->decl != pc->decl) {
+            *se = (LeanScopeEntry){parent, dom, val, id, pc->gen, pc->decl};
         } else {
             (void)tc_triple_put(&st->scope_ov, parent, dom, val, id);
         }
@@ -382,6 +398,7 @@ static bool place_push(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTerm 
 
 static bool place_push_ln(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTerm val) {
     if (depth >= LN_MAX_DEPTH) {
+        if (pc->k->attempts) return lean_give_up(pc->k, LEAN_SPENT, "work");
         pc->ln_bailed = true;
         return false;
     }
@@ -398,24 +415,28 @@ static bool place_push_ln(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTe
         pc->frames = nf;
         pc->cap = ncap;
     }
-    uint32_t parent = depth ? pc->frames[depth - 1u].id : 0u;
+    uint32_t parent = 0u;
+    for (uint32_t j = 0u; j < depth; ++j)
+        parent += pc->frames[j].dom == dom && pc->frames[j].val == val;
     struct LeanPlaceState *st = pc->st;
     uint32_t slot = place_scope_slot(parent, dom, val);
     LeanScopeEntry *se = &st->scope_l1[slot];
     uint32_t id = 0u;
     if (se->gen == pc->gen && se->parent == parent && se->dom == dom && se->val == val) {
         id = se->id;
+        se->decl = pc->decl;
     } else if (se->gen == pc->gen && st->scope_ov.used &&
                (id = tc_triple_get(&st->scope_ov, parent, dom, val)) != 0u) {
         /* Lossless overflow hit. */
     } else {
         id = ++st->next_scope_id;
         if (!id || id > (UINT32_C(1) << 24)) {
+            if (pc->k->attempts) return lean_give_up(pc->k, LEAN_SPENT, "work");
             pc->ln_bailed = true;
             return false;
         }
-        if (se->gen != pc->gen) {
-            *se = (LeanScopeEntry){parent, dom, val, id, pc->gen};
+        if (se->gen != pc->gen || se->decl != pc->decl) {
+            *se = (LeanScopeEntry){parent, dom, val, id, pc->gen, pc->decl};
         } else {
             (void)tc_triple_put(&st->scope_ov, parent, dom, val, id);
         }
@@ -423,7 +444,11 @@ static bool place_push_ln(LeanPlaceCtx *pc, uint32_t depth, LeanTerm dom, LeanTe
     if (id >= st->fvar_cap) {
         uint32_t ncap = st->fvar_cap ? st->fvar_cap * 2u : 256u;
         while (ncap <= id) {
-            if (ncap > (UINT32_C(1) << 24)) { pc->ln_bailed = true; return false; }
+            if (ncap > (UINT32_C(1) << 24)) {
+                if (pc->k->attempts) return lean_give_up(pc->k, LEAN_SPENT, "work");
+                pc->ln_bailed = true;
+                return false;
+            }
             ncap *= 2u;
         }
         LeanFvarDef *nd = realloc(st->fvar_defs, (size_t)ncap * sizeof(*nd));
@@ -467,6 +492,10 @@ static inline LeanTerm ln_open_term(LeanPlaceCtx *pc, LeanTerm body,
     if (after > before) {
         size_t diff = after - before;
         if (diff > LN_MAX_OPEN_NODES || pc->ln_open_nodes > LN_MAX_OPEN_NODES - (uint32_t)diff) {
+            if (k->attempts) {
+                lean_give_up(k, LEAN_SPENT, "work");
+                return 0;
+            }
             pc->ln_open_nodes = LN_MAX_OPEN_NODES + 1u;
             pc->ln_bailed = true;
             return 0;
@@ -673,9 +702,13 @@ static inline void place_closed_mark_seen(const LeanKernel *k, struct LeanPlaceS
 
 static inline LeanTerm place_env_lookup_raw(const LeanPlaceCtx *pc,
                                             uint32_t anc, uint32_t drop, LeanTerm e) {
-    const LeanPlaceL1Entry *slot = &pc->st->env_l1[place_l1_slot(anc, drop, e)];
+    LeanPlaceL1Entry *slot = &pc->st->env_l1[place_l1_slot(anc, drop, e)];
     if (slot->gen == pc->gen) {
-        if (slot->anc == anc && slot->drop == drop && slot->term == e) return slot->val;
+        if (slot->anc == anc && slot->drop == drop && slot->term == e) {
+            if ((slot->decl & PLACE_HIDDEN) && !pc->k->hidden) return 0;
+            slot->decl = pc->decl | (slot->decl & PLACE_HIDDEN);
+            return slot->val;
+        }
         if (pc->st->env_ov.used) return tc_triple_get(&pc->st->env_ov, anc, drop, e);
     }
     return 0;
@@ -685,9 +718,9 @@ static inline void place_env_store_raw(LeanPlaceCtx *pc, uint32_t anc, uint32_t 
                                        LeanTerm e, LeanTerm val) {
     if (!val || pc->k->status) return;
     LeanPlaceL1Entry *slot = &pc->st->env_l1[place_l1_slot(anc, drop, e)];
-    if (slot->gen != pc->gen ||
+    if (slot->gen != pc->gen || (slot->decl & ~PLACE_HIDDEN) != pc->decl ||
         (slot->anc == anc && slot->drop == drop && slot->term == e)) {
-        *slot = (LeanPlaceL1Entry){anc, drop, e, pc->gen, val};
+        *slot = (LeanPlaceL1Entry){anc, drop, e, pc->gen, val, pc->decl | (pc->k->hidden ? PLACE_HIDDEN : 0u)};
     } else {
         (void)tc_triple_put(&pc->st->env_ov, anc, drop, e, val);
     }
@@ -699,8 +732,10 @@ static inline void place_open_mark_seen(LeanPlaceCtx *pc, uint32_t anc, uint32_t
                                         LeanTerm e) {
     if (pc->k->status) return;
     LeanPlaceL1Entry *slot = &pc->st->env_l1[place_l1_slot(anc, drop, e)];
-    if (slot->gen != pc->gen)
-        *slot = (LeanPlaceL1Entry){anc, drop, e, pc->gen, PLACE_SEEN_MARK};
+    if (slot->gen != pc->gen || ((slot->decl & ~PLACE_HIDDEN) != pc->decl &&
+                                 (slot->anc != anc || slot->drop != drop || slot->term != e)))
+        *slot = (LeanPlaceL1Entry){anc, drop, e, pc->gen, PLACE_SEEN_MARK,
+                                   pc->decl | (pc->k->hidden ? PLACE_HIDDEN : 0u)};
 }
 
 /* Store a synthesized open typing under (anc, drop, e): because e is free of
@@ -971,10 +1006,26 @@ static LeanTerm place_infer_only_app(LeanPlaceCtx *pc, uint32_t depth, LeanTerm 
     return fty;
 }
 
+typedef struct {
+    LeanPlaceCtx *pc;
+    uint32_t depth;
+    LeanTerm e;
+    LeanTerm out;
+} PlaceInferOnlyHop;
+
+static void place_infer_only_hop_run(void *ctx) {
+    PlaceInferOnlyHop *h = (PlaceInferOnlyHop *)ctx;
+    h->out = place_infer_only(h->pc, h->depth, h->e);
+}
+
 /* Trusted type synthesis for terms ALREADY proven well-typed (regularity). */
 static LeanTerm place_infer_only(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e) {
     LeanKernel *k = pc->k;
     if (!e || pc->ln_bailed || !lean_tick(k)) return 0;
+    if (lean_stack_low(k)) {
+        PlaceInferOnlyHop hop = {pc, depth, e, 0};
+        return lean_stack_hop(k, place_infer_only_hop_run, &hop) ? hop.out : 0;
+    }
     if (pc->ln_mode && place_is_fvar(pc, e))
         return place_fvar_dom(pc, e);
     LeanTag op = tag(k, e);
@@ -1221,7 +1272,7 @@ static LeanTerm place_infer_app(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e, bo
         LeanTerm cur_pi = fty;
         while (pos < n && tag(k, cur_pi) == L_PI) {
             TcLeadingItems pi_items = tc_binary_items(k->terms, cur_pi);
-            TcBinderPlace dom_place = pos == start
+            TcBinderPlace dom_place = (pos == start)
                 ? place_term(pi_items.first)
                 : place_norm(k, (TcBinderPlace){
                       pi_items.first, args + start, pos - start, 0u, 0u
@@ -1328,7 +1379,7 @@ static bool place_check_app(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e,
         LeanTerm cur_pi = fty;
         while (pos < n && tag(k, cur_pi) == L_PI) {
             TcLeadingItems pi_items = tc_binary_items(k->terms, cur_pi);
-            TcBinderPlace dom_place = pos == start
+            TcBinderPlace dom_place = (pos == start)
                 ? place_term(pi_items.first)
                 : place_norm(k, (TcBinderPlace){
                       pi_items.first, args + start, pos - start, 0u, 0u
@@ -1402,9 +1453,25 @@ static LeanTerm place_infer_proj(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e) {
     return field;
 }
 
+typedef struct {
+    LeanPlaceCtx *pc;
+    uint32_t depth;
+    LeanTerm e;
+    LeanTerm out;
+} PlaceInferHop;
+
+static void place_infer_hop_run(void *ctx) {
+    PlaceInferHop *h = (PlaceInferHop *)ctx;
+    h->out = place_infer(h->pc, h->depth, h->e);
+}
+
 static LeanTerm place_infer(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e) {
     LeanKernel *k = pc->k;
     if (!e || pc->ln_bailed || !lean_tick(k)) return 0;
+    if (lean_stack_low(k)) {
+        PlaceInferHop hop = {pc, depth, e, 0};
+        return lean_stack_hop(k, place_infer_hop_run, &hop) ? hop.out : 0;
+    }
     if (pc->ln_mode && place_is_fvar(pc, e))
         return place_fvar_dom(pc, e);
     LeanTag op = tag(k, e);
@@ -1640,9 +1707,26 @@ static bool place_check_ln_binders(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e,
     return place_check(pc, d, cur_e, final_exp);
 }
 
+typedef struct {
+    LeanPlaceCtx *pc;
+    uint32_t depth;
+    LeanTerm e;
+    TcBinderPlace exp;
+    bool out;
+} PlaceCheckHop;
+
+static void place_check_hop_run(void *ctx) {
+    PlaceCheckHop *h = (PlaceCheckHop *)ctx;
+    h->out = place_check(h->pc, h->depth, h->e, h->exp);
+}
+
 static bool place_check(LeanPlaceCtx *pc, uint32_t depth, LeanTerm e, TcBinderPlace exp) {
     LeanKernel *k = pc->k;
     if (!e || pc->ln_bailed || !lean_tick(k)) return false;
+    if (lean_stack_low(k)) {
+        PlaceCheckHop hop = {pc, depth, e, exp, false};
+        return lean_stack_hop(k, place_check_hop_run, &hop) && hop.out;
+    }
     if (pc->ln_mode && place_is_fvar(pc, e)) {
         LeanTerm fdom = place_fvar_dom(pc, e);
         return fdom && place_eq(pc, depth, place_term(fdom), exp, NULL);
@@ -1843,8 +1927,22 @@ static bool place_ctx_init(LeanPlaceCtx *pc, LeanKernel *k, bool new_decl, bool 
         st->base_quot = k->quot_seen;
     }
     bool col_changed = want_ln && (!st->fvar_tag || st->fvar_tag_collection != k->terms->collections);
-    if (new_decl || !st->gen || st->gen_ln_mode != want_ln || col_changed) {
-        if (++st->gen >= (UINT32_C(1) << 27)) {
+    if (new_decl) {
+        clear_triple_ov(&st->env_ov);
+        clear_triple_ov(&st->scope_ov);
+        if (++st->decl == PLACE_GEN_LIMIT) {
+            st->decl = 1u;
+            st->gen = PLACE_GEN_LIMIT - 1u; /* all tables are emptied below */
+        }
+    } else if (!st->decl) {
+        st->decl = 1u;
+    }
+    /* The names of the variables last as long as the term numbers do. Only the walk with indices begins anew. */
+    bool stale = !want_ln || st->gen_pers != st->pers_gen || st->next_scope_id >= PLACE_FVARS ||
+                 st->gen == PLACE_GEN_LIMIT - 1u;
+    if ((new_decl && stale) || !st->gen || st->gen_ln_mode != want_ln || col_changed) {
+        st->gen_pers = st->pers_gen;
+        if (++st->gen >= PLACE_GEN_LIMIT) {
             memset(st->env_l1, 0, sizeof(st->env_l1));
             memset(st->scope_l1, 0, sizeof(st->scope_l1));
             if (st->fvar_defs) memset(st->fvar_defs, 0, (size_t)st->fvar_cap * sizeof(*st->fvar_defs));
@@ -1873,6 +1971,7 @@ static bool place_ctx_init(LeanPlaceCtx *pc, LeanKernel *k, bool new_decl, bool 
     pc->frames = pc->local_frames;
     pc->cap = (uint32_t)(sizeof(pc->local_frames) / sizeof(pc->local_frames[0]));
     pc->gen = st->gen;
+    pc->decl = st->decl;
     pc->ln_mode = want_ln;
     pc->ln_bailed = false;
     pc->ln_open_nodes = 0u;

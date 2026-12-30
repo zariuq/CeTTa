@@ -5,6 +5,7 @@
 #include "mg_comparison_view_v1.h"
 
 #include <string.h>
+#include "native/mam/cetta_mam_sym_relation.h"
 
 /*
  * Lazy conversion (an optimization with the reference verdicts).
@@ -57,16 +58,23 @@ typedef struct {
     bool type;
 } SpineArg;
 
+enum { SPINE_INLINE_CAP = 16 };
+
 typedef struct {
     SpineArg *args;    /* args[0] is applied first */
     uint32_t len, cap;
     MgTm *head;
     bool nomem;
+    SpineArg inline_args[SPINE_INLINE_CAP];
 } Spine;
 
 static void spine_free(Spine *s) {
-    mg_sys_free(s->args);
-    memset(s, 0, sizeof(*s));
+    if (s->args && s->args != s->inline_args)
+        mg_sys_free(s->args);
+    s->args = NULL;
+    s->len = s->cap = 0u;
+    s->head = NULL;
+    s->nomem = false;
 }
 
 static void spine_of(Spine *sp, MgTm *m) {
@@ -74,8 +82,14 @@ static void spine_of(Spine *sp, MgTm *m) {
     uint32_t n = 0;
     for (MgTm *t = m; t->tag == MG_TM_AP || t->tag == MG_TM_TAP; t = t->f)
         ++n;
-    if (n > sp->cap) {
-        SpineArg *grown = mg_sys_realloc(sp->args, sizeof(SpineArg) * n);
+    if (n <= SPINE_INLINE_CAP) {
+        if (!sp->args) {
+            sp->args = sp->inline_args;
+            sp->cap = SPINE_INLINE_CAP;
+        }
+    } else if (n > sp->cap) {
+        SpineArg *old_heap = (sp->args && sp->args != sp->inline_args) ? sp->args : NULL;
+        SpineArg *grown = mg_sys_realloc(old_heap, sizeof(SpineArg) * n);
         if (!grown) {
             sp->nomem = true;
             return;
@@ -190,65 +204,26 @@ MgTm *mg_whnf(MgCheck *c, MgTm *m) {
 
 /* ── conversion ───────────────────────────────────────────────────────── */
 
-typedef struct {
-    const MgTm *a, *b;
-    uint8_t result;   /* 1 equal, 2 different */
-} ConvSlot;
-
+/* Undirected symmetric conversion memo via shared MAM cetta_mam_sym_relation.h:
+ * conversion is symmetric (normalize(a) == normalize(b) <-> normalize(b) == normalize(a)),
+ * so canonicalizing {a->id, b->id} collapses both probe orders into one slot. */
 typedef struct {
     MgCheck *c;
-    ConvSlot *slots;
-    size_t cap, len;
+    CettaMamSymMemo memo;
     bool frozen;
 } Conv;
 
-static size_t conv_index(const MgTm *a, const MgTm *b, size_t cap) {
-    uint64_t h = (uint64_t)(uintptr_t)a * UINT64_C(0x9e3779b97f4a7c15) ^
-                 (uint64_t)(uintptr_t)b * UINT64_C(0xc2b2ae3d27d4eb4f);
-    h ^= h >> 29;
-    return (size_t)h & (cap - 1u);
-}
-
 static uint8_t conv_get(const Conv *v, const MgTm *a, const MgTm *b) {
-    if (!v->cap)
+    if (!a->id || !b->id)
         return 0;
-    for (size_t i = conv_index(a, b, v->cap);; i = (i + 1u) & (v->cap - 1u)) {
-        if (!v->slots[i].a)
-            return 0;
-        if (v->slots[i].a == a && v->slots[i].b == b)
-            return v->slots[i].result;
-    }
+    return (uint8_t)cetta_mam_sym_get(&v->memo, 0u, a->id, b->id).value;
 }
 
 static void conv_put(Conv *v, const MgTm *a, const MgTm *b, bool equal) {
-    if (v->frozen)
+    if (v->frozen || !a->id || !b->id)
         return;
-    if ((v->len + 1u) * 2u > v->cap) {
-        size_t cap = v->cap ? v->cap * 2u : 256u;
-        ConvSlot *slots = mg_sys_alloc(sizeof(ConvSlot) * cap);
-        if (!slots) {
-            v->frozen = true;
-            return;
-        }
-        memset(slots, 0, sizeof(ConvSlot) * cap);
-        for (size_t j = 0; j < v->cap; ++j) {
-            ConvSlot e = v->slots[j];
-            if (!e.a)
-                continue;
-            size_t i = conv_index(e.a, e.b, cap);
-            while (slots[i].a)
-                i = (i + 1u) & (cap - 1u);
-            slots[i] = e;
-        }
-        mg_sys_free(v->slots);
-        v->slots = slots;
-        v->cap = cap;
-    }
-    size_t i = conv_index(a, b, v->cap);
-    while (v->slots[i].a)
-        i = (i + 1u) & (v->cap - 1u);
-    v->slots[i] = (ConvSlot){a, b, (uint8_t)(equal ? 1u : 2u)};
-    ++v->len;
+    if (!cetta_mam_sym_put(&v->memo, 0u, a->id, b->id, equal ? 1u : 2u))
+        v->frozen = true;
 }
 
 static bool is_structure(const MgTm *m) {
@@ -431,7 +406,7 @@ static MgStatus conv_baseline(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
         return c->status;
     Conv v = {.c = c};
     bool r = conv_rec(&v, a, b);
-    mg_sys_free(v.slots);
+    cetta_mam_sym_free(&v.memo);
     if (c->status != MG_OK)
         return c->status;
     *equal = r;

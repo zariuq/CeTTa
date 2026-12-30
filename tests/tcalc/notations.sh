@@ -9,9 +9,9 @@ bin=$1
 dir=$2
 mkdir -p "$dir"
 fail=0; same=0; refused=0
-run() {   # run FILE PROFILE: the program's output
-    if [ -n "$2" ]; then "$bin" --lang tcalc --profile "$2" "$1" 2>&1
-    else "$bin" --lang tcalc "$1" 2>&1; fi
+run() {   # run FILE PROFILE: the program's output, run as the fixtures are
+    if [ -n "$2" ]; then sh tests/tcalc/run_cetta.sh "$bin" "$2" "$1" 2>&1
+    else sh tests/tcalc/run_cetta.sh "$bin" "$1" 2>&1; fi
 }
 translate() {   # translate FROM TO FILE
     "$bin" --translate --lang tcalc --syntax "$1" --lang tcalc --syntax "$2" "$3"

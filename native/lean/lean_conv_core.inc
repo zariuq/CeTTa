@@ -91,9 +91,14 @@ static CONV_RES CONV_FN(same_call)(CONV_CTX ctx, LeanTerm a, LeanTerm b, uint32_
         }
     }
     /* One fast bounded pass catches quick mismatches across all differing
-     * non-Prop arguments without nested iterative deepening blowups. */
-    if (ready && non_prop_open > 1u && !k->attempts) {
-        uint64_t size = k->attempt;
+     * non-Prop arguments without nested iterative deepening blowups. During
+     * an initial short congruence probe (remaining <= 4 * k->attempt), allow
+     * one bounded pass so a slow first argument cannot hide a cheap mismatch
+     * on a later argument; during wider dovetail rounds, commit to Pass 1. */
+    if (ready && non_prop_open > 1u &&
+        (!k->attempts || (k->attempts == 1u && k->remaining <= k->attempt * 16u && k->remaining >= 1024u))) {
+        uint64_t size = !k->attempts ? k->attempt : k->remaining / (non_prop_open + 1u);
+        if (size > k->attempt) size = k->attempt;
         for (uint32_t j = m; ready && j > start_j; --j) {
             uint32_t idx = j - 1u;
             uint32_t arg_idx = n - j;
@@ -104,7 +109,19 @@ static CONV_RES CONV_FN(same_call)(CONV_CTX ctx, LeanTerm a, LeanTerm b, uint32_
                 if (att.limited) continue;
                 break;
             }
-            if (!CONV_OK(q)) { ready = false; break; }
+            if (!CONV_OK(q)) {
+                if (!k->status) {
+                    q = CONV_RECORD_MISMATCH(ctx, second(k, spine[idx].left), second(k, spine[idx].right));
+                    if (CONV_OK(q)) {
+                        CONV_EDGE_SET(spine[idx], q);
+                        spine[idx].open = false;
+                        --non_prop_open;
+                        continue;
+                    }
+                }
+                ready = false;
+                break;
+            }
             CONV_EDGE_SET(spine[idx], q);
             spine[idx].open = false;
             --non_prop_open;
@@ -247,7 +264,7 @@ static CONV_RES CONV_FN(selection)(CONV_CTX ctx, LeanTerm a, LeanTerm b) {
         const LeanDecl *f = a_view.decl, *h = b_view.decl;
         CONV_RES p = CONV_FAIL;
         if (x == y || (lean_is_def(f) && a_view.arity && lean_alike(&a_view, &b_view))) {
-            LeanAttempt att = lean_begin_attempt(k, lean_is_brief(f) ? k->attempt / 16u : UINT64_MAX);
+            LeanAttempt att = lean_begin_attempt(k, lean_is_brief(f) ? k->attempt / 16u : k->attempt);
             p = CONV_FN(structural)(ctx, x, y);
             if (lean_end_attempt(k, att)) p = CONV_FAIL;
         } else if (!f && !h) {
@@ -284,25 +301,9 @@ static CONV_RES CONV_FN(selection)(CONV_CTX ctx, LeanTerm a, LeanTerm b) {
 
 static CONV_RES CONV_FN(same_receiver)(CONV_CTX ctx, LeanTerm a, LeanTerm b) {
     LeanKernel *k = ctx.k;
-    CONV_RES p = CONV_FAIL;
-    if (tag(k, a) == L_PROJ) {
-        p = CONV_FN(selection)(ctx, a, b);
-    } else {
-        if (tag(k, a) != L_APP || tag(k, b) != L_APP) return CONV_FAIL;
-        LeanAttempt first_try = lean_begin_attempt(k, k->attempt);
-        p = CONV_FN(selection)(ctx, a, b);
-        if (lean_end_attempt(k, first_try)) p = CONV_FAIL;
-    }
-    if (CONV_OK(p) || k->status) return p;
-    uint32_t m = 0, n = 0;
-    LeanTerm u = lean_spine(k, a, &m), v = lean_spine(k, b, &n);
-    if (m != n || tag(k, u) != L_PROJ || tag(k, v) != L_PROJ ||
-        first(k, u) != first(k, v) || second(k, u) != second(k, v) ||
-        lean_visible_record(k, third(k, u)) || lean_visible_record(k, third(k, v)))
-        return CONV_FAIL;
+    if (tag(k, a) != L_PROJ && !(tag(k, a) == L_APP && tag(k, b) == L_APP)) return CONV_FAIL;
     LeanAttempt att = lean_begin_attempt(k, k->attempt);
-    p = CONV_FN(structural)(ctx, u, v);
-    if (CONV_OK(p) && m) p = CONV_FN(same_call)(ctx, a, b, m, p, NULL);
+    CONV_RES p = CONV_FN(selection)(ctx, a, b);
     return lean_end_attempt(k, att) ? CONV_FAIL : p;
 }
 
@@ -331,14 +332,20 @@ static CONV_RES CONV_FN(current_structure)(CONV_CTX ctx, const LeanEndpoint *ea,
 }
 
 static CONV_RES CONV_FN(congruent)(CONV_CTX ctx, const LeanEndpoint *ea,
-                                   const LeanEndpoint *eb, bool similar) {
+                                   const LeanEndpoint *eb, bool similar, bool *truncated) {
     LeanKernel *k = ctx.k;
     if (k->status || lean_clashing_fields(k, ea, eb, NULL)) return CONV_FAIL;
-    if (!similar || !lean_is_def(ea->decl))
+    if (!similar || !lean_reducible_head(ea))
         return CONV_FN(current_structure)(ctx, ea, eb, similar);
-    LeanAttempt att = lean_begin_attempt(k, lean_is_brief(ea->decl) ? k->attempt : UINT64_MAX);
+    if (k->attempts && !k->unfold_probes && !lean_is_brief(ea->decl))
+        return CONV_FN(current_structure)(ctx, ea, eb, similar);
+    LeanAttempt att = lean_begin_attempt(k, k->attempt);
     CONV_RES p = CONV_FN(current_structure)(ctx, ea, eb, similar);
-    return lean_end_attempt(k, att) ? CONV_FAIL : p;
+    if (lean_end_attempt(k, att)) {
+        if (truncated) *truncated = true;
+        return CONV_FAIL;
+    }
+    return p;
 }
 
 static bool CONV_FN(stuck)(CONV_CTX ctx, const LeanEndpoint *ea, const LeanEndpoint *eb,
@@ -564,7 +571,7 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
         bool sim = lean_alike(&ea, &eb);
         bool direct = k->retain_history && !k->trace && !k->checking_equations &&
                       !CONV_EXPANDING(ctx) && k->graph.history && k->graph.history->active;
-        bool cong_tried = false, cong_failed = false;
+        bool cong_tried = false, cong_failed = false, cong_truncated = false;
         CONV_STEP sleft = 0, sright = 0;
 
         /* 0. Direct visible beta, data-family/data-ctor congruence, and
@@ -581,9 +588,9 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
                 (fa->kind == LD_FAMILY ||
                  (lean_is_ctor(fa) && lean_data_family(k, lean_find(k, fa->family))))) {
                 cong_tried = true;
-                CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim);
+                CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim, &cong_truncated);
                 if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
-                if (!k->status) cong_failed = true;
+                if (!k->status && !cong_truncated) cong_failed = true;
             } else if (!ctor_tried_a && (!fa || lean_is_def(fa)) && lean_is_ctor(fb)) {
                 sleft = CONV_FN(ctor_value)(ctx, &ea, &eb, &ctor_tried_a);
                 if (CONV_STEP_OK(sleft)) goto move;
@@ -597,12 +604,9 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
         if (k->retain_history && !k->trace && sim && lean_is_def(fa) &&
             (!lean_is_brief(fa) || direct) && ta == L_APP) {
             cong_tried = true;
-            LeanAttempt att = lean_begin_attempt(k, k->attempt);
-            CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim);
-            if (!lean_end_attempt(k, att)) {
-                if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
-                if (!k->status) cong_failed = true;
-            }
+            CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim, &cong_truncated);
+            if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
+            if (!k->status && !cong_truncated) cong_failed = true;
         }
 
         /* 2. Common definition unfolding (with projection & body_head filters). */
@@ -630,11 +634,16 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
             unasked = false;
             if (CONV_FN(proof_candidate)(ctx, &ea) && CONV_FN(proof_candidate)(ctx, &eb)) {
                 if (sim && !cong_tried) {
+                    cong_tried = true;
                     LeanAttempt att = lean_begin_attempt(k, k->attempt);
-                    CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim);
-                    if (!lean_end_attempt(k, att)) {
+                    CONV_RES p = (!k->status && !lean_clashing_fields(k, &ea, &eb, NULL))
+                               ? CONV_FN(current_structure)(ctx, &ea, &eb, sim) : CONV_FAIL;
+                    if (lean_end_attempt(k, att)) {
+                        cong_truncated = true;
+                    } else {
                         if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
-                        if (!k->status) cong_failed = true;
+                        if (!k->status && (lean_reducible_head(&ea) || !CONV_NEED_BLOCKED(ctx)))
+                            cong_failed = true;
                     }
                 }
                 CONV_RES p = CONV_PROOF_EQ(ctx, a, b, &a_is_proof);
@@ -658,18 +667,77 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
             if (CONV_OK(p)) return CONV_FINISH(ctx, l, CONV_SYMM(ctx, p), r);
         }
 
-        /* 6. Similar-head congruence. */
-        if (sim && !cong_failed) {
-            CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim);
+        /* 6. Similar-head congruence (bounded for reducible heads, full for rigid).
+         * When a non-brief definition's short congruence trial truncates,
+         * geometrically dovetail congruence and unfolding (16:1 favoring
+         * congruence) so discarded diverging arguments settle quickly while
+         * expensive valid congruences avoid falling into exponential unfolding. */
+        if (sim && !cong_failed && !cong_truncated) {
+            CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, sim, &cong_truncated);
             if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
+            if (!k->status && !cong_truncated) cong_failed = true;
+        }
+        if (sim && cong_truncated && !k->status && !k->attempts &&
+            lean_is_def(fa) && !lean_is_brief(fa) &&
+            !(fa->arithmetic == ADD && lean_is_addition(k, a) && lean_is_addition(k, b) &&
+              first(k, a) != first(k, b) && !lean_same_offset(k, a, b))) {
+            LeanTerm ua = CONV_UNFOLD_TERM(ctx, a), ub = CONV_UNFOLD_TERM(ctx, b);
+            bool can_unfold = ua && ub && ua != a && ub != b;
+            uint64_t last_u = 0;
+            for (uint64_t c_budget = k->attempt * 16u;
+                 cong_truncated && !k->status && c_budget < k->remaining;
+                 c_budget = c_budget <= (UINT64_MAX >> 3) ? c_budget * 8u : UINT64_MAX) {
+                if (!lean_clashing_fields(k, &ea, &eb, NULL)) {
+                    LeanAttempt watt = lean_begin_attempt(k, c_budget);
+                    CONV_RES wp = CONV_FN(current_structure)(ctx, &ea, &eb, sim);
+                    if (!lean_end_attempt(k, watt)) {
+                        cong_truncated = false;
+                        if (CONV_OK(wp)) return CONV_FINISH(ctx, l, wp, r);
+                        if (!k->status) cong_failed = true;
+                        break;
+                    }
+                }
+                uint64_t u_budget = c_budget / 16u;
+                if (u_budget < k->attempt) u_budget = k->attempt;
+                if (can_unfold && !k->status && (!last_u || u_budget >= last_u * 4u) &&
+                    u_budget < k->remaining) {
+                    last_u = u_budget;
+                    LeanAttempt uatt = lean_begin_attempt(k, u_budget);
+                    ++k->unfold_probes;
+                    CONV_RES up = CONV_COMPARE(ctx, ua, ub);
+                    --k->unfold_probes;
+                    if (!lean_end_attempt(k, uatt)) {
+                        if (CONV_OK(up)) {
+                            CONV_RES out = CONV_DELTA_LEFT(ctx, a, CONV_DELTA_RIGHT(ctx, b, up));
+                            if (CONV_OK(out)) return CONV_FINISH(ctx, l, out, r);
+                        }
+                        can_unfold = false;
+                        cong_truncated = false;
+                        if (!k->status) cong_failed = true;
+                        break;
+                    }
+                }
+            }
         }
 
         /* 7. Nat.add offset peeling & incompatibility stop. */
         if (fa && fa->arithmetic == ADD) sleft = CONV_OFFSET(ctx, a, b);
         if (fb && fb->arithmetic == ADD) sright = CONV_OFFSET(ctx, b, a);
         if (CONV_STEP_OK(sleft) || CONV_STEP_OK(sright)) goto move;
-        if (CONV_FN(stuck)(ctx, &ea, &eb, sim, &conflict)) goto stop;
-        if (sim && fa == fb && lean_is_ctor(fa) && ea.arity == eb.arity &&
+        if (sim && cong_truncated && fa && fa->arithmetic == ADD &&
+            lean_is_addition(k, a) && lean_same_offset(k, a, b)) {
+            CONV_STEP ws = CONV_WHNF(ctx, second(k, a));
+            if (CONV_STEP_OK(ws) && tag(k, CONV_STEP_TERM(k, ws)) == L_NAT) {
+                /* Nat.add with an identical numeral offset is injective and never
+                 * discards its first operand: settle it directly without unfolding
+                 * a large successor chain. */
+                CONV_RES p = CONV_FN(current_structure)(ctx, &ea, &eb, true);
+                if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
+                goto stop;
+            }
+        }
+        if (CONV_FN(stuck)(ctx, &ea, &eb, sim && !cong_truncated, &conflict)) goto stop;
+        if (sim && !cong_truncated && fa == fb && lean_is_ctor(fa) && ea.arity == eb.arity &&
             ea.arity == (uint64_t)fa->num_params + fa->fields &&
             lean_data_family(k, lean_find(k, fa->family)))
             goto stop;
@@ -692,9 +760,9 @@ static CONV_RES CONV_FN(search_loop)(CONV_CTX ctx, LeanTerm a, LeanTerm b, LeanT
         sright = CONV_FN(preferred)(ctx, &eb, &ea);
         if (CONV_STEP_OK(sleft) || CONV_STEP_OK(sright)) goto move;
 
-        /* 11. Dissimilar structural fallback. */
-        if (!sim) {
-            CONV_RES p = CONV_FN(congruent)(ctx, &ea, &eb, false);
+        /* 11. Structural fallback once neither side can head-reduce. */
+        if ((!sim || cong_truncated) && !k->status && !lean_clashing_fields(k, &ea, &eb, NULL)) {
+            CONV_RES p = CONV_FN(current_structure)(ctx, &ea, &eb, sim);
             if (CONV_OK(p)) return CONV_FINISH(ctx, l, p, r);
         }
 

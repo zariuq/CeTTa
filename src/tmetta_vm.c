@@ -5545,8 +5545,8 @@ static SpaceMatchCursorStatus select_stream(TmMachine *m, TmBranch *branch,
     }
     SpaceMatchScanStep step = space_match_stream_peek(stream);
     if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
-        if (step == SPACE_MATCH_SCAN_INVALIDATED)
-            m->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
+        if (step != SPACE_MATCH_SCAN_END)
+            m->episode.completion = space_match_scan_incompletion(step);
         release_read_suffix(suffix);
         return step == SPACE_MATCH_SCAN_END ? SPACE_MATCH_CURSOR_READY : SPACE_MATCH_CURSOR_FAILED;
     }
@@ -5717,8 +5717,9 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             SpaceMatchScanStep next = space_match_scan_next(
                 &scan, NULL, select_occurrence, &selection, NULL);
             if (next == SPACE_MATCH_SCAN_OCCURRENCE) continue;
-            if (next == SPACE_MATCH_SCAN_INVALIDATED)
-                machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
+            /* The matcher tells the cause of its own failure. */
+            if (next != SPACE_MATCH_SCAN_END && next != SPACE_MATCH_SCAN_FAILED)
+                machine->episode.completion = space_match_scan_incompletion(next);
             ok = next == SPACE_MATCH_SCAN_END;
             break;
         }
@@ -7103,8 +7104,7 @@ static void machine_advance(TmMachine *machine, CettaIndex stop,
         if (branch->suffix) {
             SpaceMatchScanStep step = split_selection(machine, branch);
             if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
-                machine->episode.completion = step == SPACE_MATCH_SCAN_INVALIDATED
-                    ? CETTA_EVAL_INCOMPLETE_INVALIDATED : CETTA_EVAL_INCOMPLETE_CAPACITY;
+                machine->episode.completion = space_match_scan_incompletion(step);
                 break;
             }
         }

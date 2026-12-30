@@ -34,6 +34,14 @@ struct CettaDeepCall {
  * machine's resources, never with a refusal of its input. */
 bool cetta_deep_call(CettaDeepCall *call, bool (*poll)(void));
 
+/* Same as cetta_deep_call, passing `poll_ctx` to `poll`. */
+bool cetta_deep_call_ex(CettaDeepCall *call, bool (*poll)(void *), void *poll_ctx);
+
+/* Continue an already deep computation on a fresh chained stack piece.
+ * Uses moderate piece sizes so deep chains reserve address space gradually
+ * instead of grabbing 1 GiB per hop. */
+bool cetta_deep_call_chain_ex(CettaDeepCall *call, bool (*poll)(void *), void *poll_ctx);
+
 /* Did the caller forward an interrupt?  A hook over a CettaDeepCall. */
 bool cetta_deep_call_interrupted(void *call);
 

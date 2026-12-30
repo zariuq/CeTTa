@@ -147,6 +147,20 @@
    (collapse (conflict "def" (Sort (Max Zero (Succ Zero))) (prop))) false)
 !(holds "unequal levels in a function result"
    (collapse (conflict "def" (Pi (type) (prop)) (Lam (type) 0))))
+; A local family need not compute. Its result has a known sort after
+; one beta reduction in its type. A matching level alone proves nothing.
+(= (family-value)
+   (let* (($domain (known (Pi (prop) (App (Lam (prop) (type)) 0))))
+          ($f (kernel:node (Local 0 $domain))) ($p (kernel:node (Local 1 (known (prop))))))
+     (kernel:node (App $f $p))))
+!(holds "a family returning small types cannot return Type"
+   (collapse (kernel:apart (family-value) (known (type)))))
+!(holds "the sort comparison is symmetric"
+   (collapse (kernel:apart (known (type)) (family-value))))
+!(unsettled "the result universe permits Prop"
+   (collapse (kernel:apart (family-value) (known (prop)))))
+!(unsettled "the same universe written with imax"
+   (collapse (kernel:apart (known (Sort (IMax (Succ Zero) Zero))) (family-value))))
 !(holds "a bound proposition is a type but a proof of it cannot serve as one"
    (collapse (kernel:bad-type "def" (known (Pi (prop) (Pi 0 (Pi 0 1)))))))
 !(answers "a function from proofs to proofs"

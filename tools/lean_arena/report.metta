@@ -80,8 +80,8 @@
    (case ($checker $answer)
      ((("cetta" accept) (and (== $err "") (audit:line $out "accepted")))
       (("cetta" reject) (and (== $out "") (audit:line $err "refused")))
-      (("cetta-transform" accept) (and (== $err "") (audit:line $out "stated")))
-      (("cetta-transform" reject) (and (== $err "") (audit:line $out "rejected")))
+      (("cetta-derived" accept) (and (== $err "") (audit:line $out "stated")))
+      (("cetta-derived" reject) (and (== $err "") (audit:line $out "rejected")))
       ($_ false))))
 
 (= (audit:decision $checker $expected $answer $label $out $err)
@@ -133,7 +133,7 @@
          (if (and (!= $prior none) (!= $prior $hash)) MixedBuilds
              (let* (($_ (change-state! &audit:hash $hash))
                     ($kind (audit:verdict $checker $want $row))
-                    ($_evidence (if (and (== $checker "cetta-transform")
+                    ($_evidence (if (and (== $checker "cetta-derived")
                                         (is-member $kind (Rejected EitherRejected)))
                                     (audit:evidence $row) true)))
                $kind)))))
@@ -164,7 +164,7 @@
           ($unresolved (+ (+ $slow $decline) (+ $error $missing)))
           ($total (+ (+ (+ $ok $bad) (+ $ea $er)) (+ $invalid (+ $wrong $unresolved))))
           ($_complete (if (== $total $n) true (audit:die (Accounting $n $total))))
-          ($_evidence (if (== $checker "cetta-transform") (audit:observations (+ $bad $er)) true))
+          ($_evidence (if (== $checker "cetta-derived") (audit:observations (+ $bad $er)) true))
           ($_summary (println! (Arena $checker (listed $n) (accepted $ok) (rejected $bad)
                           (either $ea $er) (wrong-accept $wa) (wrong-reject $wr)
                           (timeout $slow) (declined $decline) (error $error)
@@ -172,7 +172,7 @@
      (system:exit (if (> (+ $invalid $error) 0) 3 (if (> $wrong 0) 1 (if (> $unresolved 0) 2 0))))))
 
 (= (audit:run $manifest $folder $checker)
-   (let* (($_check (if (is-member $checker ("cetta" "cetta-transform")) true (audit:die (Checker $checker))))
+   (let* (($_check (if (is-member $checker ("cetta" "cetta-derived")) true (audit:die (Checker $checker))))
           ($all (json:parse-at (fs:read-text $manifest) ("tests"))))
      (case $all
        (((JsonArray (cons $one $more))

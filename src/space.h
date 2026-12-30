@@ -1578,7 +1578,11 @@ Atom *space_occurrence_cursor_decorated_copy(
 typedef enum {
     SPACE_OCCURRENCE_CURSOR_END = 0,
     SPACE_OCCURRENCE_CURSOR_ITEM,
+    /* The space changed in a way that the cursor cannot read past, or the
+     * cursor is not open. */
     SPACE_OCCURRENCE_CURSOR_INVALIDATED,
+    /* There was no memory to read on. */
+    SPACE_OCCURRENCE_CURSOR_CAPACITY,
 } SpaceOccurrenceCursorStep;
 
 void space_occurrence_cursor_init_empty(SpaceOccurrenceCursor *cursor);

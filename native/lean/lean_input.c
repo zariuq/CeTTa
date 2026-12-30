@@ -40,8 +40,7 @@ static bool check_header(void *to, const char *format, const char *release, cons
     return true;
 }
 
-static LeanRef check_entry(void *to, const LeanEntry *e) {
-    LeanKernel *k = &((Stream *)to)->history->kernel;
+LeanRef lean_entry_term(LeanKernel *k, const LeanEntry *e) {
     if (e->alias) return e->left;
     switch (e->tag) {
     case L_APP: return app(k, e->left, e->right);
@@ -71,6 +70,10 @@ static LeanRef check_entry(void *to, const LeanEntry *e) {
         lean_malformed(k);
         return 0;
     }
+}
+
+static LeanRef check_entry(void *to, const LeanEntry *e) {
+    return lean_entry_term(&((Stream *)to)->history->kernel, e);
 }
 
 /* A transitional export can use the old header with the new family
@@ -103,6 +106,7 @@ static LeanTerm span_term(LeanKernel *k, const LeanBlockForm *block, LeanSpan s)
 static bool declaration(LeanKernel *k, const LeanBlockForm *block, const LeanDeclForm *form, LeanDecl *decl) {
     if (form->kind == LD_FAMILY && !family_version(k, form->declares)) return false;
     if (form->safety != LEAN_SAFE) return true;
+    if (form->on_record && (!k->facts || form->kind > LD_OPAQUE)) return lean_malformed(k);
     const LeanRef *params = block->refs + form->params.at;
     for (uint32_t i = 0; i < form->params.count; ++i)
         for (uint32_t j = 0; j < i; ++j)
@@ -112,7 +116,7 @@ static bool declaration(LeanKernel *k, const LeanBlockForm *block, const LeanDec
         .num_params=form->num_params, .indices=form->indices, .fields=form->fields, .ordinal=form->ordinal,
         .nested=form->nested, .motives=form->motives, .minors=form->minors, .height=form->height,
         .features=form->features, .recursive=form->recursive, .reflexive=form->reflexive,
-        .singleton=form->singleton};
+        .singleton=form->singleton, .on_record=form->on_record};
     if (form->kind != LD_CTOR && form->kind != LD_AXIOM && form->kind != LD_QUOT)
         decl->members = span_term(k, block, form->members);
     if (form->kind == LD_FAMILY) decl->ctors = span_term(k, block, form->ctors);
@@ -428,7 +432,7 @@ static bool check_block(void *to, const LeanBlockForm *form) {
     LeanKernel *k = &h->kernel;
     LeanTerm attempted = s->source->attempted;
     if (s->wave) {
-        bool singleton = !k->doubt && form->size == 1 &&
+        bool singleton = !k->doubt && form->size == 1 && !form->decls[0].on_record &&
             form->decls[0].safety == LEAN_SAFE &&
             (form->decls[0].kind == LD_THM || form->decls[0].kind == LD_DEF ||
              form->decls[0].kind == LD_OPAQUE || form->decls[0].kind == LD_AXIOM);
@@ -599,11 +603,7 @@ void lean_history_close(LeanHistory *h) {
 
 /* Recursion is measured on the stack of the thread that runs it. */
 static void measure_stack(LeanKernel *k) {
-    CettaEvalCStackBoundary stack;
-    eval_c_stack_boundary_capture(&stack);
-    size_t large = cetta_deep_call_stack();
-    k->stack_anchor = stack.anchor;
-    k->stack_budget = large ? large - (large >> 4) : stack.budget_bytes;
+    lean_set_stack_limits(k, (uintptr_t)__builtin_frame_address(0), cetta_deep_call_stack());
 }
 
 LeanSource *lean_source_open(LeanKernel *k, FILE *input, const LeanReceiver *receiver, bool forget) {
@@ -620,7 +620,11 @@ void lean_source_close(LeanSource *s) {
     free(s);
 }
 
-static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
+static LeanSource *open_file(LeanKernel *k, void *input, const LeanReceiver *receiver) {
+    return lean_source_open(k, input, receiver, true);
+}
+
+static void read_export(LeanHistory *h, LeanOpenSource *open, void *input, const CettaLeanCliOpts *opts) {
     struct timespec begin = {0}, end = {0};
     clock_gettime(CLOCK_MONOTONIC, &begin);
     h->stats = (LeanReadStats){0};
@@ -646,7 +650,7 @@ static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opt
     k->skipped_literals = 0;
     LeanReceiver receiver = {.to=&s, .anonymous=k->anonymous, .zero=k->zero,
         .header=check_header, .entry=check_entry, .block=check_block};
-    s.source = lean_source_open(k, input, &receiver, true);
+    s.source = open(k, input, &receiver);
     if (!s.source) lean_fail(k, LEAN_RESOURCE, "export reader");
     LeanReceipts receipts = {0};
     if (!k->status && (opts->emit_mmb || opts->check_mmb)) {
@@ -699,7 +703,8 @@ static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opt
 
 typedef struct {
     LeanHistory *history;
-    FILE *input;
+    LeanOpenSource *open;
+    void *input;
     const CettaLeanCliOpts *opts;
     CettaNameContext names;
 } Reading;
@@ -709,19 +714,23 @@ static void read_on_worker(CettaDeepCall *call) {
     LeanKernel *k = &r->history->kernel;
     cetta_name_context_install(&r->names);
     k->call = call;
-    read_export(r->history, r->input, r->opts);
+    read_export(r->history, r->open, r->input, r->opts);
     k->call = NULL;
     cetta_name_context_install(&(CettaNameContext){0});
 }
 
 /* Comparison and evaluation recurse as deeply as the terms nest. So an
  * export is read on a stack that leaves room for that, whoever asks. */
-LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
-    Reading r = {h, input, opts, cetta_name_context_current()};
+LeanVerdict lean_history_take(LeanHistory *h, LeanOpenSource *open, void *input, const CettaLeanCliOpts *opts) {
+    Reading r = {h, open, input, opts, cetta_name_context_current()};
     CettaDeepCall call = {.run=read_on_worker, .context=&r};
-    if (!cetta_deep_call(&call, eval_native_interrupted)) read_export(h, input, opts);
+    if (!cetta_deep_call(&call, eval_native_interrupted)) read_export(h, open, input, opts);
     measure_stack(&h->kernel); /* what the caller does with the kernel next runs on its own stack */
     return h->kernel.status;
+}
+
+LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
+    return lean_history_take(h, open_file, input, opts);
 }
 
 /* Nothing is checked beyond the form of the records. */

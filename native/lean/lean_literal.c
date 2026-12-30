@@ -3,6 +3,7 @@
  * for comparisons) must hold before any literal shortcut can use it. */
 #include "lean_operations.h"
 #include "utf8.h"
+#include <limits.h>
 #include <string.h>
 
 static const char *const operations[] = {
@@ -154,24 +155,24 @@ bool lean_decode_nat(LeanKernel *k, LeanTerm x, CettaBigInteger *out) {
     if (!zero && tag(k, x) != L_NAT) return false;
     LeanTerm n = first(k, x);
     if (zero || tc_kind(k->terms, n) == TC_INTEGER)
-        return cetta_big_set_i64(out, zero ? 0 : tc_value(k->terms, n)) || lean_fail(k, LEAN_RESOURCE, "literal");
+        return cetta_big_set_i64(out, zero ? 0 : tc_value(k->terms, n)) || lean_fail(k, LEAN_RESOURCE, "memory");
     if (tc_kind(k->terms, n) != TC_BIG_INTEGER) return false;
     size_t length;
     const char *digits = tc_bytes(k->terms, n, &length);
     char *text = malloc(length+1);
-    if (!text) return lean_fail(k, LEAN_RESOURCE, "literal");
+    if (!text) return lean_fail(k, LEAN_RESOURCE, "memory");
     memcpy(text, digits, length);
     text[length] = 0;
     bool ok = cetta_big_set_text(out, text);
     free(text);
-    return ok || lean_fail(k, LEAN_RESOURCE, "literal");
+    return ok || lean_fail(k, LEAN_RESOURCE, "memory");
 }
 
 LeanTerm lean_encode_nat(LeanKernel *k, const CettaBigInteger *n) {
     int64_t i;
     if (cetta_big_fits_i64(n, &i)) return LEAN_NODE(k, L_NAT, tc_integer(k->terms, i));
     char *digits = cetta_big_text(n);
-    if (!digits) { lean_fail(k, LEAN_RESOURCE, "literal"); return 0; }
+    if (!digits) { lean_fail(k, LEAN_RESOURCE, "memory"); return 0; }
     LeanTerm value = LEAN_NODE(k, L_NAT, tc_number(k->terms, digits, strlen(digits)));
     free(digits);
     return value;
@@ -972,18 +973,33 @@ const char *lean_blocked_nat(LeanKernel *k, LeanTerm call, LeanTerm claimed) {
     return why;
 }
 
-/* Before allocating, charge the packed size of the result in bytes,
- * independent of the integer backend, against the remaining work. One
- * unit for zero bits covers the constant result x^0. Check before
- * multiplying and round by division so neither the bit count nor the
- * ceiling can overflow. */
+/* Before allocating, check that the result fits the representation and
+ * available memory, and charge its packed byte size against any explicit
+ * work budget. Check before multiplying so neither the bit count nor the
+ * byte count can overflow. */
 static bool output_fits(LeanKernel *k, uint64_t bits, uint64_t scale, uint64_t extra) {
     bool counted = !scale || bits <= (UINT64_MAX - extra) / scale;
     uint64_t bound = counted ? bits * scale + extra : 0;
     uint64_t cost = bound ? 1 + (bound - 1) / 8 : 1;
-    if (!counted || cost > k->remaining)
+    if (!counted)
+        return lean_give_up(k, LEAN_TOO_LARGE, "memory");
+    if (k->remaining != UINT64_MAX && cost > k->remaining)
         return lean_give_up(k, LEAN_TOO_LARGE, "literal work");
-    k->remaining -= cost;
+#if CETTA_BUILD_WITH_GMP
+    if (bound / GMP_NUMB_BITS >= (uint64_t)(INT_MAX - 2))
+        return lean_give_up(k, LEAN_TOO_LARGE, "memory");
+#endif
+    if (cost > SIZE_MAX / 4u)
+        return lean_give_up(k, LEAN_TOO_LARGE, "memory");
+#if CETTA_BUILD_WITH_GMP
+    if (cost >= (UINT64_C(1) << 20)) {
+        void *probe = malloc((size_t)cost * 2u);
+        if (!probe)
+            return lean_give_up(k, LEAN_TOO_LARGE, "memory");
+        free(probe);
+    }
+#endif
+    if (k->remaining != UINT64_MAX) k->remaining -= cost;
     k->work += cost;
     return true;
 }
@@ -1116,5 +1132,5 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
     }
     }
     cetta_big_free(&one);
-    return ok || lean_fail(k, LEAN_RESOURCE, "natural operation");
+    return ok || lean_fail(k, LEAN_RESOURCE, "memory");
 }

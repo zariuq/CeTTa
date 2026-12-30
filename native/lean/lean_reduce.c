@@ -553,6 +553,22 @@ bool lean_ordinary_path(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     return ok;
 }
 
+/* A pending projection reads a single field. If the body of the definition applies the constructor, the field is
+ * found in the body as it was written, and the universe levels are put into this field only. An instance of a class
+ * can have a hundred fields. */
+static LeanTerm written_field(LeanKernel *k, const LeanDecl *d, LeanTerm levels, LeanTerm projection) {
+    if (!d->body_head) return 0;
+    const LeanDecl *ctor = lean_find(k, d->body_head);
+    if (!ctor || ctor->kind != LD_CTOR) return 0;
+    LeanTerm body = d->lam_arity ? d->lam_body : d->value;
+    uint32_t n;
+    LeanTerm head = lean_spine(k, body, &n);
+    unsigned index;
+    if (tag(k, head) != L_CONST || first(k, head) != ctor->name ||
+        !lean_selectable_field(k, projection, ctor, head, n, &index)) return 0;
+    return lean_instantiate(k, lean_arg(k, body, n - 1 - index), d->params, levels);
+}
+
 LeanTerm lean_suspended_head_ex(LeanKernel *k, LeanTerm start, bool full, bool reuse_one) {
     TcDelayedBinding env[LM_SCOPE];
     /* The second half is borrowed by the constructor of a major
@@ -702,6 +718,28 @@ LeanTerm lean_suspended_head_ex(LeanKernel *k, LeanTerm start, bool full, bool r
              * (HAdd.hAdd, OfNat.ofNat, Ring.toSemiring, FunLike.coe, ...):
              * skips lean_instantiate, head_plan, and env cell allocation! */
             unsigned avail = h.count - h.base;
+            if (depth && avail == d->lam_arity && cells + avail <= LM_SCOPE && turns + avail + 1u < LM_TURNS) {
+                CettaMamPlaceDemand parent = fields[depth-1];
+                LeanTerm item = written_field(k, d, levels, parent.op.syntax);
+                if (item) {
+                    for (uint32_t j = 0; j < avail; ++j)
+                        if (!lean_tick(k)) return 0;
+                    scope = 0;
+                    for (uint32_t j = 0; j < avail && !lean_is_closed(k, item); ++j) {
+                        env[cells++] = (TcDelayedBinding){delayed_term(h.args[--h.count]), scope};
+                        scope = cells;
+                    }
+                    h.term = (CettaMamPlace){item, scope};
+                    h.base = parent.base;
+                    h.count = parent.count;
+                    --depth;
+                    ++h.room;
+                    turns += avail;
+                    steps += avail + 1u;
+                    break;
+                }
+                if (k->status) return 0;
+            }
             if (d->lam_arity > 0u && d->lam_arity < 255u && avail >= d->lam_arity &&
                 depth < LM_STACK && h.count - d->lam_arity < h.room &&
                 d->lam_body && tag(k, d->lam_body) == L_PROJ &&

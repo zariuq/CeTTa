@@ -3602,7 +3602,7 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                 &cursor, &logical, &id);
             if (step == SPACE_OCCURRENCE_CURSOR_END)
                 break;
-            if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+            if (step != SPACE_OCCURRENCE_CURSOR_ITEM) {
                 failed = true;
                 break;
             }
@@ -5047,10 +5047,11 @@ space_occurrence_cursor_next_occurrence(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out) {
     if (logical_index_out)
         *logical_index_out = 0u;
-    if (!cursor || !cursor->space || !cursor->pinned ||
-        !cursor->occurrences || cursor->occurrences->detached_invalid)
+    if (!cursor || !cursor->space || !cursor->pinned || !cursor->occurrences)
         return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
     const SpacePinnedOccurrences *occurrences = cursor->occurrences;
+    if (occurrences->detached_invalid) /* no room for its own copy */
+        return SPACE_OCCURRENCE_CURSOR_CAPACITY;
     if (occurrences->space &&
         (cursor->read.instance_id != space_instance_id(occurrences->space) ||
          (!occurrences->frozen &&
@@ -5087,7 +5088,7 @@ space_occurrence_cursor_next_occurrence(
                  * view holds it still, removed since or not. */
                 slot = cursor->order_ranges[2u * cursor->order_range_at];
                 if (!space_view_order_holds(occurrences, slot))
-                    return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+                    return SPACE_OCCURRENCE_CURSOR_CAPACITY;
                 cursor->order_range_open = true;
                 cursor->order_live_known = false;
                 cursor->order_purge = true;
@@ -5096,16 +5097,16 @@ space_occurrence_cursor_next_occurrence(
                  * since it froze together. */
                 if (!space_frozen_order_next(cursor, occurrences, ceiling,
                                              &slot))
-                    return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+                    return SPACE_OCCURRENCE_CURSOR_CAPACITY;
             } else {
                 /* A view on its Space reads the order kept current; one
                  * with its own copy, the copy. */
                 if (occurrences->space &&
                     !space_order_ensure(occurrences->space))
-                    return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+                    return SPACE_OCCURRENCE_CURSOR_CAPACITY;
                 const CettaOrder *order = space_view_order(occurrences);
                 if (!order)
-                    return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+                    return SPACE_OCCURRENCE_CURSOR_CAPACITY;
                 if (!cursor->order_started) {
                     slot = cetta_order_least(order);
                 } else if (cursor->order_last == CETTA_ORDER_NONE) {
@@ -5308,7 +5309,7 @@ space_occurrence_cursor_next_own(
         return SPACE_OCCURRENCE_CURSOR_END;
     if (!space_kept_reach(cursor->kept, cursor->kept_next))
         return cursor->kept_next >= cursor->kept->len
-            ? SPACE_OCCURRENCE_CURSOR_END : SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+            ? SPACE_OCCURRENCE_CURSOR_END : SPACE_OCCURRENCE_CURSOR_CAPACITY;
     cursor->kept_last = cursor->kept_next++;
     if (logical_index_out)
         *logical_index_out = cursor->ceiling + (CettaIndex)cursor->kept_last;
@@ -8192,7 +8193,7 @@ static bool space_reserve_linear(Space *s, CettaIndex min_cap) {
     }
     width = space_atom_id_width_bytes_bits(s->native.atom_id_width_bits);
     if (!width || new_cap > SIZE_MAX / width) return false;
-    if (!space_births_reserve(&s->native.births, new_cap)) return false;
+    if (!space_births_reserve(&s->native.births, new_cap, cetta_realloc)) return false;
     uint8_t *atom_ids = cetta_realloc(
         s->native.atom_ids, width * (size_t)new_cap);
     if (!atom_ids) return false;
@@ -9808,7 +9809,7 @@ static SpaceProofImageStatus space_proof_settle_head(Space *s, SpaceDenseHead *h
     for (size_t i = 0u; i < stage.len; i++)
         if (!space_atom_id_storage_store_at(replacement, (uint8_t)bits, s->native.len + i, stage.ids[i]))
             goto finished;
-    if (!space_births_reserve(&s->native.births, next_len)) goto finished;
+    if (!space_births_reserve(&s->native.births, next_len, realloc)) goto finished;
     /* No fallible operation follows the first logical representation write.
      * Existing captures keep the same physical-occurrence prefix and their ceiling. */
     term_universe_collection_inhibit_enter(u);
@@ -10425,6 +10426,13 @@ static bool space_dense_worth(const SpaceDenseHead *head) {
 static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
                                         const AtomId *columns, bool publish, uint64_t birth);
 static bool space_marks_admit(const Space *s);
+static bool space_marks_reserve(Space *s, CettaIndex occurrence_count);
+static bool space_logical_positions_prepare(
+        Space *s, const CettaIndex *positions, CettaCount count,
+        CettaIndex **occurrences_out);
+static void space_logical_positions_publish(
+        Space *s, const CettaIndex *positions, const CettaIndex *slots,
+        CettaCount count);
 
 /* An occurrence a pass moves into its head's relation: its live position, its head
  * and its columns, holes for a deep head. */
@@ -10508,8 +10516,16 @@ static void space_dense_take_over_occurrences(Space *s) {
         }
         moves[len++] = move;
     }
+    /* A fact in its relation and still an occurrence would be in the space twice.
+     * So no relation takes one until the removal of all of them has its memory. */
     CettaIndex *taken = len ? malloc(len * sizeof(*taken)) : NULL;
-    if (!taken) {
+    CettaIndex *slots = NULL;
+    for (size_t i = 0u; taken && i < len; i++)
+        taken[i] = moves[i].position;
+    if (!taken || !space_logical_positions_prepare(s, taken, (CettaCount)len, &slots) ||
+        !space_marks_reserve(s, slots[len - 1u] + 1u)) {
+        free(slots);
+        free(taken);
         free(moves);
         return;
     }
@@ -10522,13 +10538,14 @@ static void space_dense_take_over_occurrences(Space *s) {
             continue;
         if (head->occurrence_count != 0u)
             head->occurrence_count--;
+        slots[taken_len] = slots[i];
         taken[taken_len++] = moves[i].position;
     }
     free(moves);
     if (taken_len != 0u) {
         space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
                                SPACE_MUTATION_PREFIX_APPEND_ONLY);
-        (void)space_remove_logical_positions(s, taken, (CettaCount)taken_len);
+        space_logical_positions_publish(s, taken, slots, (CettaCount)taken_len);
         dense->moving = false;
         space_settle_marks(s);
         if (space_dense_trace())
@@ -10536,6 +10553,7 @@ static void space_dense_take_over_occurrences(Space *s) {
                     taken_len);
     }
     dense->moving = false;
+    free(slots);
     free(taken);
 }
 
@@ -18555,7 +18573,7 @@ space_proof_append_disjoint(Space *s, const AtomId *keys, CettaCount count) {
             next_cap *= 2u;
         }
         if (next_cap > SIZE_MAX / width ||
-            !space_births_reserve(&s->native.births, next_cap)) goto finished;
+            !space_births_reserve(&s->native.births, next_cap, realloc)) goto finished;
         replacement = cetta_fallible_malloc((size_t)next_cap * width);
         if (!replacement) goto finished;
         for (CettaIndex i = 0u; i < s->native.len; i++) {

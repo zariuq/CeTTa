@@ -4,14 +4,35 @@ import "LeanComputation.module" as core
 -- proposition has another proof. These observations can only explain
 -- a refusal. They supply no evidence for typing, conversion or admission.
 Module LeanDiagnostics {
+  -- Check a suspended proof before computing both terms. The ordinary
+  -- checker supplies the criterion for this extra observation.
+  Theory ProofQuestions() {
+    core.ComparisonQuestions()
+    Judgments {
+      waitingAgainst(Expr, Expr, Expr);
+    }
+  }
+
+  Theory ProofObservations() {
+    core.DirectObservations(ProofQuestions())
+    Inferences {
+      -- A closed term can still wait on an opaque proof. Look for an
+      -- obstruction at the supplied terms before trying to run a program.
+      WaitingLeft . A:Expr, x:Expr, y:Expr | waitingAgainst(A, x, y) |- comparedAt(A, x, y);
+      WaitingRight . A:Expr, x:Expr, y:Expr | waitingAgainst(A, y, x) |- comparedAt(A, x, y);
+    }
+  }
+
   Theory Indices() {
-    core.Observations()
+    core.ComputedObservations(ProofObservations())
     Judgments {
       sameEliminationSpine(Expr, Expr);
       suspendedCase(Expr);
       differentEliminations(Expr, Expr);
       separateArgument(Expr, Expr);
       separateMethod(Expr, Expr, Expr);
+      quotientData(Expr);
+      classDifference(Expr, Expr);
       rigidFamily(Expr);
       differentIndices(Expr, Expr);
       differentInstances(Head, Head);
@@ -347,6 +368,64 @@ Module LeanDiagnostics {
         arrested(x) |- contrast(x, "lean:lit"((Number h n)));
       NumberArrested . y:Expr, h:Head, n:Digits |
         arrested(y) |- contrast("lean:lit"((Number h n)), y);
+
+      -- A projection with a blocked receiver stays neutral under
+      -- application. Distinguish the arguments at the domain of
+      -- that very projection, even for a reducible function type.
+      AtProjection . f:Expr, x:Expr, y:Expr, c:Name, T:Expr, A:Expr, B:Expr -> Expr, u:Level |
+        [Expr] x /= y, projectionOf(f, c),
+        type(f, T), typehead(T, "lean:pi"(A, ^a.?B[a]), u), comparedAt(A, x, y)
+        |- differentIndices("lean:app"(f, x), "lean:app"(f, y));
+      ProjectionCall . f:Expr, x:Expr, y:Expr, c:Name |
+        [Expr] x /= y, projectionOf(f, c),
+        differentIndices("lean:app"(f, x), "lean:app"(f, y))
+        |- differentEliminations("lean:app"(f, x), "lean:app"(f, y));
+      -- A neutral field and an application headed by a neutral
+      -- field have different spine lengths at a data observation.
+      FieldAfterApplication . c:Name, k:Place, i:Place, x:Expr, f:Expr, y:Expr |
+        blockedOn(x), projectionOf(f, c)
+        |- differentEliminations((Field c k i x), "lean:app"(f, y));
+      ApplicationBeforeField . c:Name, k:Place, i:Place, x:Expr, f:Expr, y:Expr |
+        blockedOn(x), projectionOf(f, c)
+        |- differentEliminations("lean:app"(f, y), (Field c k i x));
+
+      -- A projection from a variable or postulate cannot reduce to a
+      -- field value. Its two receivers can already disagree on
+      -- their types. Both must be data, never proofs.
+      NeutralReceivers . c:Name, k:Place, i:Place, x:Expr, y:Expr,
+          v:Expr, w:Expr, B:Expr, C:Expr, u:Level, l:Level, h:Expr, g:Expr |
+        [Expr] x /= y, head(x, v, B), head(y, w, C), [Expr] B /= C,
+        fixedHead(v, h), fixedHead(w, g),
+        sorted(B, u), within("lean:succ"("lean:zero"), u),
+        sorted(C, l), within("lean:succ"("lean:zero"), l),
+        differentTypes(B, C)
+        |- differentEliminations((Field c k i x), (Field c k i y));
+
+      -- Compare two predicates at the same fresh argument. A
+      -- proposition is a type. Its proofs remain irrelevant.
+      PredicateDifference . D:Expr, u:Level, v:Level, x:Expr, y:Expr |
+        [Expr] x /= y, sorted(D, u),
+        fresh a:Expr with declared(a, D) in {
+          differentTypes("lean:app"(x, a), "lean:app"(y, a)) }
+        |- comparedAt("lean:pi"(D, ^a."lean:sort"(v)), x, y);
+
+      -- A quotient in a data universe has no structure eta. Compare
+      -- representatives only after exposing the two introductions,
+      -- or compare the eliminations while both are blocked.
+      QuotientData . h:Head, e:Head, l:Level, ed:Edition, u:Level, A:Expr, R:Expr, T:Expr, v:Level |
+        typehead(T, "lean:app"("lean:app"((Const (Member h (First))), A), R), v),
+        says(h, (Quotient e l ed)), classSort(ed, l, u), within("lean:succ"("lean:zero"), u)
+        |- quotientData(T);
+      DifferentClasses . T:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, quotientData(T),
+        head(x, v, B), agree(B, T), head(y, w, C), agree(C, T), classDifference(v, w)
+        |- comparedAt(T, x, y);
+      ClassCalls . x:Expr, y:Expr |
+        differentEliminations(x, y) |- classDifference(x, y);
+      ExposedClasses . c:Expr, x:Expr, y:Expr, A:Expr |
+        [Expr] x /= y, classConstructor(c, A), comparedAt(A, x, y)
+        |- classDifference("lean:app"(c, x), "lean:app"(c, y));
+
       -- Two case splits that are still waiting compare even the
       -- methods that a constructor would have discarded. Align
       -- their spines at the same recursor and compare each argument

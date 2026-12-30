@@ -261,6 +261,11 @@ bool mg_store_init(MgStore *s) {
     return true;
 }
 
+static void free_subst_memo(MgStore *s) {
+    mg_sys_free(s->subst_memo);
+    s->subst_memo = NULL;
+}
+
 void mg_store_free(MgStore *s) {
     if (!s)
         return;
@@ -275,8 +280,7 @@ void mg_store_free(MgStore *s) {
         mg_sys_free(s->names[i]);
     mg_sys_free(s->names);
     s->names = NULL;
-    mg_sys_free(s->subst_memo);
-    s->subst_memo = NULL;
+    free_subst_memo(s);
     if (s->log) {
         mg_sys_free(s->log->interned);
         mg_sys_free(s->log->cached);
@@ -473,8 +477,14 @@ bool mg_store_release(MgStore *s, MgStoreMark *m) {
     s->nodes = m->nodes;
     l->interned_len = m->interned;
     l->cached_len = m->cached;
-    /* every substitution memo entry may name a released node */
-    ++s->memo_epoch;
+    /* A cached result may name a released node. Discard all old tags
+     * before reusing the first epoch. The next lookup allocates lazily. */
+    if (s->memo_epoch == UINT32_MAX) {
+        free_subst_memo(s);
+        s->memo_epoch = 0;
+    } else {
+        ++s->memo_epoch;
+    }
     marks_close(s, m);
     return true;
 }
@@ -840,9 +850,21 @@ bool mg_tp_free_tv(const MgTp *a, uint32_t k) {
 
 /* ── terms ────────────────────────────────────────────────────────────── */
 
+static inline uint32_t mg_hash_tm(uint8_t tag, uint32_t n, const MgTm *f,
+                                  const MgTm *x, const MgTp *tp) {
+    uint64_t h = (((uint64_t)tag << 32) | (uint64_t)n) * UINT64_C(0x9e3779b97f4a7c15);
+    h ^= (PTR(f) >> 4) * UINT64_C(0xc2b2ae3d27d4eb4f);
+    h ^= (PTR(x) >> 4) * UINT64_C(0x165667b19e3779f9);
+    h ^= (PTR(tp) >> 4) * UINT64_C(0x85ebca77c2b2ae63);
+    h ^= h >> 30;
+    h *= UINT64_C(0xbf58476d1ce4e5b9);
+    h ^= h >> 31;
+    return (uint32_t)(h ^ (h >> 32));
+}
+
 static MgTm *tm_intern(MgStore *s, uint8_t tag, uint32_t n, MgTm *f, MgTm *x,
                        MgTp *tp) {
-    uint32_t hash = mg_hash4((uint64_t)tag << 32 | n, PTR(f), PTR(x), PTR(tp));
+    uint32_t hash = mg_hash_tm(tag, n, f, x, tp);
     MgInternTable *t = &s->tms;
     if (!table_grow(t))
         return NULL;
@@ -855,6 +877,7 @@ static MgTm *tm_intern(MgStore *s, uint8_t tag, uint32_t n, MgTm *f, MgTm *x,
     if (!node)
         return NULL;
     node->tag = tag;
+    node->id = s->next_tm_id < UINT32_MAX ? ++s->next_tm_id : 0u;
     node->n = n;
     node->f = f;
     node->x = x;

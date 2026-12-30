@@ -12736,6 +12736,20 @@ static bool oem_lazy_atom_may_unify(const CettaOpenEquationCursor *cursor,
                                    const OemLazyAtoms *lazy, Atom *pattern,
                                    OemKeptScreen *screen);
 
+/* Whether the scan gave an occurrence.  Only the end of the scan says that the
+ * match has no more atoms: a scan that stopped before it names the cause, and the
+ * cursor hands off for that. */
+static inline __attribute__((always_inline)) bool oem_lazy_atoms_read(
+        CettaOpenEquationCursor *cursor, SpaceMatchScanStep step) {
+    if (step == SPACE_MATCH_SCAN_OCCURRENCE)
+        return true;
+    if (step != SPACE_MATCH_SCAN_END)
+        cursor->handoff = step == SPACE_MATCH_SCAN_INVALIDATED
+            ? CETTA_OPEN_EQUATION_HANDOFF_INVALIDATED
+            : CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
+    return false;
+}
+
 /* Read the next atom a lazy match offers into LAZY that may unify with
  * PATTERN: its id, or for a fact kept as a skeleton and holes its index
  * among the kept facts; false when it has none.  An atom the pattern cannot
@@ -12756,8 +12770,8 @@ static __attribute__((noinline)) bool oem_lazy_atoms_fetch_filtered(
             (!pattern || oem_lazy_atom_may_unify(cursor, lazy, pattern,
                                                 &lazy->screen)))
             return true;
-        if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
-            SPACE_MATCH_SCAN_OCCURRENCE)
+        if (!oem_lazy_atoms_read(cursor, space_match_scan_next_kept(
+                &lazy->scan, &lazy->next)))
             return false;
         cursor->stats.match_candidates++;
     }
@@ -12768,10 +12782,10 @@ static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(
     /* The decoded reader tries every offered occurrence, including a
      * whole record for a kept fact. oem_try_candidate charges the try. */
     if (__builtin_expect(cursor->stored_reference, 0))
-        return space_match_scan_next_occurrence(&lazy->scan, &lazy->next) ==
-               SPACE_MATCH_SCAN_OCCURRENCE;
-    if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
-        SPACE_MATCH_SCAN_OCCURRENCE)
+        return oem_lazy_atoms_read(cursor, space_match_scan_next_occurrence(
+            &lazy->scan, &lazy->next));
+    if (!oem_lazy_atoms_read(cursor, space_match_scan_next_kept(
+            &lazy->scan, &lazy->next)))
         return false;
     cursor->stats.match_candidates++;
     /* A full scan can still offer an unrelated equation after its last
@@ -12822,7 +12836,8 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
     if (!space_match_scan_universe(&lazy->scan) ||
         !oem_lazy_atoms_fetch(cursor, lazy, pattern)) {
         oem_lazy_atoms_release(lazy);
-        *run = OEM_RUN_FAILED;
+        if (cursor->handoff == CETTA_OPEN_EQUATION_HANDOFF_NONE)
+            *run = OEM_RUN_FAILED;
         return true;
     }
     OemCont *resume = arena_alloc(&cursor->region, sizeof(*resume));
@@ -24401,6 +24416,8 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 }
                 more = oem_lazy_atoms_fetch(
                     cursor, frame->lazy, frame->args ? frame->args[0] : NULL);
+                if (!more && cursor->handoff != CETTA_OPEN_EQUATION_HANDOFF_NONE)
+                    return CETTA_OPEN_EQUATION_HANDOFF;
             } else if (frame->stored_atoms) {
                 if (frame->next >= frame->stored->len) {
                     oem_pop_frame(cursor);

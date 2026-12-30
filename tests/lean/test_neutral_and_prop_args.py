@@ -162,6 +162,55 @@ def check_transform(cetta, program, label, data, expected_rc, *, budget=4_500_00
     return verdict
 
 
+def guarded_maximum_controls():
+    """Keep the unsimplified imax in the export, including under successor.
+
+    The two levels differ only if the right operand is zero while the left
+    one is positive. For these levels it suffices to try the origin and each
+    parameter on its own. No unfolding or assumption is needed.
+    """
+    u, v = map(b.param, ("u", "v"))
+    for label, left, right in (
+        ("successor", u, b.up(v)),
+        ("independent", u, v),
+        ("included", u, ("max", u, v)),
+        ("masked", ("imax", b.up(u), v), v),
+        ("constant", b.ONE, v),
+    ):
+        doc = b.Document()
+        doc.define("UniverseTest", b.sort(b.up(("max", left, right))),
+                   b.sort(("imax", left, right)), levels=("u", "v"))
+        points = ({"u": 0, "v": 0}, {"u": 1, "v": 0}, {"u": 0, "v": 1})
+        differs = any(b.value(right, p) == 0 < b.value(left, p) for p in points)
+        yield "guarded maximum " + label, doc.encode(), int(differs), "different universes" if differs else None
+
+
+def proof_argument_controls():
+    """The same conjunction elimination on a local proof and on its constructor.
+
+    The eliminator returns Prop, so a value in the resulting domain can
+    be returned at Prop. Change the major premise or the promised universe
+    separately. Neither change needs a new assumption.
+    """
+    identity = b.every(b.PROP, lambda a: a, body=lambda a, _: a)
+    witness = b.fun(b.PROP, lambda a: a, body=lambda _, x: x)
+    pair = b.call(b.const("And"), identity, identity)
+    intro = b.call(b.const("And.intro"), identity, identity, witness, witness)
+    reader = b.call(b.const("And.rec", b.up(b.ONE)), identity, identity,
+                    b.fun(pair, body=lambda _: b.TYPE), b.fun(identity, identity, body=lambda *_: b.PROP))
+    for edition in ("revised", "prior"):
+        for case in ("variable", "constructor", "wrong-major", "wrong-result"):
+            def domain(h):
+                return b.call(reader, {"constructor": intro, "wrong-major": witness}.get(case, h))
+
+            doc = b.Library().need("And")
+            result_type = b.TYPE if case == "wrong-result" else b.PROP
+            doc.define("observe", b.every(pair, domain, body=lambda *_: result_type),
+                       b.fun(pair, domain, body=lambda _, x: x))
+            data = make_320(doc) if edition == "revised" else make_310(doc, "4.37.0")
+            yield case + "-" + edition, data, int(case.startswith("wrong-")), None
+
+
 def operation_scope_controls():
     """Keep unknown literal equations confined to the declarations that use them."""
     nat, number, call, const = b.NAT, b.numeral, b.call, b.const
@@ -1400,6 +1449,8 @@ def main():
     cases = build_neutral_controls() + build_prop_args_controls() + build_recursive_prop_and_feature_controls()
     cases.extend(nested_proposition_controls())
     cases.extend(let_assignment_controls())
+    cases.extend(guarded_maximum_controls())
+    cases.extend(proof_argument_controls())
     # One side exposes a constructor while the other waits on a proof.
     # Vary the data index independently of the identity of the proof.
     cases.extend((label, data, int(not good), None)

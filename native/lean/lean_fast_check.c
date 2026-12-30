@@ -400,7 +400,7 @@ static FastAttempt begin_attempt(FastKernel *k, uint64_t size) {
 
 static bool end_attempt(FastKernel *k, FastAttempt a) {
     uint64_t spent = k->work - a.start;
-    k->remaining = spent < a.left ? a.left - spent : 0;
+    k->remaining = a.left == UINT64_MAX ? UINT64_MAX : (spent < a.left ? a.left - spent : 0);
     k->attempts -= a.limited;
     if (k->status != LEAN_RESOURCE || !k->remaining ||
         !(k->limit == LEAN_TOO_LARGE || (k->limit == LEAN_SPENT && a.limited))) return false;
@@ -408,6 +408,8 @@ static bool end_attempt(FastKernel *k, FastAttempt a) {
     k->status = LEAN_ACCEPT;
     k->reason = NULL;
     k->limit = LEAN_NO_LIMIT;
+    ++k->attempt_truncations;
+    k->observed = 0;
     return true;
 }
 
@@ -3333,7 +3335,7 @@ static bool try_selection(FastKernel *k, FExpr a, FExpr b) {
         const FastDecl *f = root_decl(k, x), *h = root_decl(k, y);
         bool ok = false;
         if (fk_expr_eq(k, x, y) || (f && f->kind == LD_DEF && fk_node(k, x)->tag == FE_APP && is_similar(k, f, x, h, y))) {
-            FastAttempt att = begin_attempt(k, f && f->height == LEAN_ABBREVIATION ? k->attempt / 16u : UINT64_MAX);
+            FastAttempt att = begin_attempt(k, f && f->height == LEAN_ABBREVIATION ? k->attempt / 16u : k->attempt);
             ok = def_eq_structural(k, x, y);
             if (end_attempt(k, att)) ok = false;
         } else if (!f && !h) {
@@ -3362,7 +3364,9 @@ static bool proj_has_visible_ctor(const FastKernel *k, FExpr obj) {
 
 static bool try_same_receiver(FastKernel *k, FExpr a, FExpr b) {
     if (fk_node(k, a)->tag == FE_PROJ) {
-        if (try_selection(k, a, b)) return true;
+        FastAttempt first_try = begin_attempt(k, k->attempt);
+        bool first_ok = try_selection(k, a, b);
+        if (!end_attempt(k, first_try) && first_ok) return true;
         if (k->status) return false;
         FastExpr na = *fk_node(k, a), nb = *fk_node(k, b);
         if (nb.tag != FE_PROJ || na.a != nb.a || na.b != nb.b ||
@@ -3523,7 +3527,7 @@ static bool def_eq_units(FastKernel *k, FExpr a, FExpr b, const FastDecl *fa, co
 static bool try_congruent(FastKernel *k, FExpr a, FExpr b, const FastDecl *f, bool similar) {
     if (f && f->kind == LD_CTOR && has_clash(k, a, b)) return false;
     if (!similar || !f || f->kind != LD_DEF) return def_eq_structural(k, a, b);
-    FastAttempt att = begin_attempt(k, f->height == LEAN_ABBREVIATION ? k->attempt : UINT64_MAX);
+    FastAttempt att = begin_attempt(k, k->attempt);
     bool ok = def_eq_structural(k, a, b);
     return !end_attempt(k, att) && ok;
 }
@@ -3909,15 +3913,16 @@ bool fk_def_eq(FastKernel *k, FExpr a, FExpr b, FastTraceBuf *tr) {
         uint32_t uslot = pair_slot(ca, cb, k->decl_unfinished_mask);
         FastCache2 uc = k->decl_unfinished[uslot];
         if (uc.stamp == k->decl_stamp && uc.a == ca && uc.b == cb) spent = uc.result;
-        if (k->attempts && 2u * spent > k->remaining) {
+        if (k->attempts && spent > k->remaining / 2u) {
             fk_give_up(k, LEAN_SPENT, "work");
             return false;
         }
     }
     uint64_t start_work = k->work;
+    uint64_t trunc0 = k->attempt_truncations;
 
     bool ok = def_eq_core(k, a, b);
-    if (!k->status && (ok || !k->expanding)) {
+    if (!k->status && (ok || (!k->expanding && (!k->attempts || k->attempt_truncations == trunc0)))) {
         uint32_t res = (ok ? 1u : 2u) | (k->hidden ? CACHE_HIDDEN_BIT : 0u);
         if (k->decl_defeq[ds].stamp == k->decl_stamp &&
             (k->decl_defeq[ds].a != ca || k->decl_defeq[ds].b != cb))

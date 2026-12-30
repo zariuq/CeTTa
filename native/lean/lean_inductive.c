@@ -165,9 +165,26 @@ static LeanTerm levels(Inductive *b, LeanTerm params) {
 
 enum { ABSENT = 1, PRESENT, UNIFORM };
 
+static bool occurs(Inductive *b, LeanTerm term);
+
+typedef struct {
+    Inductive *b;
+    LeanTerm term;
+    bool out;
+} IndBoolHop;
+
+static void occurs_hop_run(void *ctx) {
+    IndBoolHop *h = (IndBoolHop *)ctx;
+    h->out = occurs(h->b, h->term);
+}
+
 static bool occurs(Inductive *b, LeanTerm term) {
     LeanKernel *k = b->k;
     if (!width(k, term)) return false;
+    if (lean_stack_low(k)) {
+        IndBoolHop hop = {b, term, true};
+        return lean_stack_hop(k, occurs_hop_run, &hop) ? hop.out : true;
+    }
     LeanTerm cached = tc_memo_get(&b->occurs, term);
     if (cached) return cached != ABSENT;
     if (!lean_tick(k)) return true;
@@ -190,8 +207,19 @@ static bool occurs(Inductive *b, LeanTerm term) {
  * argument. After opening the parameters each family has a fixed prefix,
  * unchanged beneath further binders. Stop at that whole prefix, leaving
  * every index and every enclosing expression subject to the same test. */
+static bool uniform(Inductive *b, LeanTerm t);
+
+static void uniform_hop_run(void *ctx) {
+    IndBoolHop *h = (IndBoolHop *)ctx;
+    h->out = uniform(h->b, h->term);
+}
+
 static bool uniform(Inductive *b, LeanTerm t) {
     LeanKernel *k = b->k;
+    if (lean_stack_low(k)) {
+        IndBoolHop hop = {b, t, false};
+        return lean_stack_hop(k, uniform_hop_run, &hop) && hop.out;
+    }
     if (!occurs(b, t)) return !k->status;
     if (tc_memo_get(&b->occurs, t) == UNIFORM) return true;
     if (!lean_tick(k)) return false;
@@ -217,9 +245,20 @@ static bool reserved(LeanKernel *k, LeanTerm name) {
     return name && name == lean_name(k, "_nested");
 }
 
+static bool uses_reserved(Inductive *b, LeanTerm t);
+
+static void uses_reserved_hop_run(void *ctx) {
+    IndBoolHop *h = (IndBoolHop *)ctx;
+    h->out = uses_reserved(h->b, h->term);
+}
+
 static bool uses_reserved(Inductive *b, LeanTerm t) {
     LeanKernel *k = b->k;
     if (!width(k, t) || tc_memo_get(&b->ordinary, t)) return false;
+    if (lean_stack_low(k)) {
+        IndBoolHop hop = {b, t, true};
+        return lean_stack_hop(k, uses_reserved_hop_run, &hop) ? hop.out : true;
+    }
     if (!lean_tick(k)) return true;
     LeanTag op = tag(k, t);
     if ((op == L_CONST || op == L_PROJ) && reserved(k, first(k, t))) return true;

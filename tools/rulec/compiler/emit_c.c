@@ -1722,7 +1722,395 @@ static bool test_decided(const Rule *r, const Prem *p) {
     }
     return false;
 }
-static int n_tests_decided, n_det_checks_dropped;
+static int n_tests_decided, n_diff_tests_decided, n_guard_runs_collapsed, n_guard_tests_collapsed, n_det_checks_dropped;
+
+/* Whether ground pattern g has a unique canonical constructor view under RC_TAG/RC_KID
+ * matching rc_atoms_equal (excludes catch-all INT/STRING/SYMBOL/EXPRESSION tags and
+ * LIT_EMPTY, where RC_FLAG_SEQ slices/texts can share equality with different tags). */
+static bool pat_view_canonical(const Pat *g) {
+    if (!g || g->var != -1 || g->ctor < 0 || g->boolv) return false;
+    const Ctor *k = &ctors[g->ctor];
+    if (k->defined) return false;
+    int s = k->sort;
+    int rep = sorts[s].native;
+    if (rep != RC_REP_ATOMS && rep != RC_REP_SYMBOLIC) return false;
+    if (rep == RC_REP_ATOMS) {
+        if (g->ctor == sorts[s].rp[0] || g->ctor == sorts[s].rp[1] ||
+            g->ctor == sorts[s].rp[2] || g->ctor == sorts[s].rp[3]) return false;
+        if (k->lit == LIT_EMPTY) return false;
+        if (k->lit != LIT_NONE && k->lit != LIT_INT && k->lit != LIT_STRING) return false;
+        if (k->lit == LIT_INT) {
+            for (int q = 0; q < g->ctor; q++)
+                if (ctors[q].sort == s && ctors[q].lit == LIT_INT && ctors[q].ival == k->ival) return false;
+        } else if (k->lit == LIT_STRING) {
+            for (int q = 0; q < g->ctor; q++)
+                if (ctors[q].sort == s && ctors[q].lit == LIT_STRING && ctors[q].slen == k->slen &&
+                    (k->slen == 0 || !memcmp(ctors[q].sval, k->sval, (size_t)k->slen))) return false;
+        }
+    }
+    if (g->n != k->arity) return false;
+    for (int i = 0; i < g->n; i++)
+        if (!pat_view_canonical(g->k[i])) return false;
+    return true;
+}
+
+static bool diff_test_subject_pat(const Prem *p, int *subj_var, const Pat **pat_out) {
+    if (!p->relation || p->test < 0 || test_rows[p->test].kind != TEST_DIFFERENT || p->nrel != 2) return false;
+    if (p->rel[0]->var >= 0 && p->rel[1]->var == -1) {
+        *subj_var = p->rel[0]->var; *pat_out = p->rel[1]; return true;
+    }
+    if (p->rel[1]->var >= 0 && p->rel[0]->var == -1) {
+        *subj_var = p->rel[1]->var; *pat_out = p->rel[0]; return true;
+    }
+    return false;
+}
+
+/* Restricted DAG reachability: can an input with occurrence pv[0..lv) equal to canonical
+ * ground pattern pat reach target_leaf (or any single-rule leaf of r when target_leaf < 0)? */
+static bool diff_pat_reaches(int nid, const Rule *r, int target_leaf,
+                             const int *pv, int lv, const Pat *pat, uint8_t *vis) {
+    if (nid < 0 || vis[nid]) return false;
+    vis[nid] = 1;
+    const Node *x = &nodes[nid];
+    if (x->kind == N_FAIL) return false;
+    if (x->kind == N_LEAF) {
+        if (target_leaf >= 0) return nid == target_leaf;
+        return x->ncand == 1 && x->rule == r->id;
+    }
+    const Occ *oc = &occs[x->occ];
+    if (occ_pure_view(x->occ) && oc->len >= lv && memcmp(oc->p, pv, (size_t)lv * sizeof(int)) == 0) {
+        const Pat *sub = pat;
+        bool ok = true;
+        for (int d = lv; d < oc->len; d++) {
+            int idx = oc->p[d];
+            if (idx < 0 || idx >= sub->n) { ok = false; break; }
+            sub = sub->k[idx];
+        }
+        if (ok && oc->s[oc->len - 1] == ctors[sub->ctor].sort) {
+            int want = sub->ctor;
+            for (int i = 0; i < x->ncase; i++)
+                if (x->cctor[i] == want)
+                    return diff_pat_reaches(x->cchild[i], r, target_leaf, pv, lv, pat, vis);
+            return diff_pat_reaches(x->dflt, r, target_leaf, pv, lv, pat, vis);
+        }
+    }
+    for (int i = 0; i < x->ncase; i++)
+        if (diff_pat_reaches(x->cchild[i], r, target_leaf, pv, lv, pat, vis)) return true;
+    return diff_pat_reaches(x->dflt, r, target_leaf, pv, lv, pat, vis);
+}
+
+static bool diff_test_decided(int c, int target_leaf, const Rule *r, const Prem *p) {
+    int sv = -1;
+    const Pat *pat = NULL;
+    if (!diff_test_subject_pat(p, &sv, &pat)) return false;
+    if (!pat_view_canonical(pat)) return false;
+    if (ctors[pat->ctor].sort != test_rows[p->test].sort) return false;
+    int pv[256], lv = 0;
+    if (!var_path(r->lhs, sv, pv, &lv) || lv < 1) return false;
+    int root = ctors[c].dag_root;
+    if (root < 0) return false;
+    uint8_t *vis = xcalloc((size_t)(nnodes ? nnodes : 1), 1);
+    bool reaches = diff_pat_reaches(root, r, target_leaf, pv, lv, pat, vis);
+    free(vis);
+    return !reaches;
+}
+
+static bool pat_all_lhs_vars(const Rule *r, const Pat *p) {
+    if (p->var >= 0) {
+        int path[256], len = 0;
+        return var_path(r->lhs, p->var, path, &len);
+    }
+    for (int i = 0; i < p->n; i++)
+        if (!pat_all_lhs_vars(r, p->k[i])) return false;
+    return true;
+}
+
+/* In a trial leaf, when an earlier candidate has a single pure TEST_EQUAL/TEST_DIFFERENT
+ * premise over LHS-bound expressions and no other failure path, reaching a later candidate
+ * guarantees the exact negation of that test (symmetric even under IEEE NaN). */
+static bool trial_comp_decided(const Rule *r, const Prem *p, const int *prev_cands, int nprev) {
+    if (!prev_cands || nprev <= 0) return false;
+    if (!p->relation || p->test < 0 || p->nrel != 2) return false;
+    int kind = test_rows[p->test].kind;
+    if (kind != TEST_EQUAL && kind != TEST_DIFFERENT) return false;
+    int want = kind == TEST_EQUAL ? TEST_DIFFERENT : TEST_EQUAL;
+    int srt = test_rows[p->test].sort;
+    for (int i = 0; i < nprev; i++) {
+        const Rule *rp = &rules[prev_cands[i]];
+        if (rp->np != 1) continue;
+        const Prem *q = &rp->p[0];
+        if (!q->relation || q->test < 0 || q->nrel != 2) continue;
+        if (test_rows[q->test].kind != want || test_rows[q->test].sort != srt) continue;
+        if (!pat_all_lhs_vars(rp, q->rel[0]) || !pat_all_lhs_vars(rp, q->rel[1])) continue;
+        if ((src_same(p->rel[0], r, q->rel[0], rp) && src_same(p->rel[1], r, q->rel[1], rp)) ||
+            (src_same(p->rel[0], r, q->rel[1], rp) && src_same(p->rel[1], r, q->rel[0], rp)))
+            return true;
+    }
+    return false;
+}
+
+/* Finite-set guard collapse for a contiguous run of undecided TEST_DIFFERENT premises on the
+ * same subject variable (atoms sort) with identical failure action. Preserves strict
+ * constructor-tag disjointness, duplicates, signs, holes, high scalars, cursors and order. */
+enum { FS_OTHER = 0, FS_UNARY_IMM = 1, FS_BARE_IMM = 2, FS_NULLARY = 3 };
+typedef struct {
+    int prem_idx;
+    int kind;
+    int tag;
+    int64_t ival;
+    bool var_first;
+    const Pat *pat;
+    bool emitted;
+} FsGuardItem;
+
+static bool atoms_imm_fits(int64_t v) {
+    return v >= -(INT64_C(1) << 62) && v < (INT64_C(1) << 62);
+}
+
+static void classify_fs_item(const Prem *p, int prem_idx, int subj_var, int srt, FsGuardItem *it) {
+    const Pat *pat = (p->rel[0]->var == subj_var) ? p->rel[1] : p->rel[0];
+    it->prem_idx = prem_idx;
+    it->kind = FS_OTHER;
+    it->tag = -1;
+    it->ival = 0;
+    it->var_first = (p->rel[0]->var == subj_var);
+    it->pat = pat;
+    it->emitted = false;
+    if (!pat || pat->var != -1 || pat->ctor < 0 || pat->boolv) return;
+    const Ctor *k = &ctors[pat->ctor];
+    if (k->defined || k->sort != srt) return;
+    int exprc = sorts[srt].rp[3];
+    if (pat->n == 0) {
+        if (k->lit == LIT_INT && atoms_imm_fits(k->ival)) {
+            it->kind = FS_BARE_IMM;
+            it->ival = k->ival;
+            return;
+        }
+        if (k->lit == LIT_NONE &&
+            pat->ctor != sorts[srt].rp[0] && pat->ctor != sorts[srt].rp[1] &&
+            pat->ctor != sorts[srt].rp[2] && pat->ctor != exprc) {
+            it->kind = FS_NULLARY;
+            it->tag = pat->ctor;
+            return;
+        }
+        return;
+    }
+    if (pat->n == 1 && k->lit == LIT_NONE && pat->ctor != exprc) {
+        const Pat *c0 = pat->k[0];
+        if (c0 && c0->var == -1 && c0->n == 0 && c0->ctor >= 0 && !c0->boolv &&
+            ctors[c0->ctor].sort == srt && ctors[c0->ctor].lit == LIT_INT &&
+            atoms_imm_fits(ctors[c0->ctor].ival)) {
+            it->kind = FS_UNARY_IMM;
+            it->tag = pat->ctor;
+            it->ival = ctors[c0->ctor].ival;
+        }
+    }
+}
+
+static void emit_imm_window_check(FILE *o, const char *val_expr, int fgi, int wi,
+                                  int64_t base, uint64_t span, const uint64_t mask[4],
+                                  const char *fail) {
+    uint64_t words = (span + 63u) >> 6;
+    fprintf(o, "            { uint64_t fgo%d_%d_ = (uint64_t)%s - (uint64_t)", fgi, wi, val_expr);
+    c_int64(o, base);
+    fputs(";\n", o);
+    if (words == 1u) {
+        fprintf(o, "              if (fgo%d_%d_ < %lluULL && ((UINT64_C(0x%016llx) >> fgo%d_%d_) & UINT64_C(1))) { %s }\n            }\n",
+                fgi, wi, (unsigned long long)span, (unsigned long long)mask[0], fgi, wi, fail);
+    } else {
+        fprintf(o, "              static const uint64_t fgm%d_%d_[%llu] = {", fgi, wi, (unsigned long long)words);
+        for (uint64_t w = 0; w < words; w++)
+            fprintf(o, "%sUINT64_C(0x%016llx)", w ? ", " : "", (unsigned long long)mask[w]);
+        fprintf(o, "};\n              if (fgo%d_%d_ < %lluULL && ((fgm%d_%d_[fgo%d_%d_ >> 6] >> (fgo%d_%d_ & 63u)) & UINT64_C(1))) { %s }\n            }\n",
+                fgi, wi, (unsigned long long)span, fgi, wi, fgi, wi, fgi, wi, fail);
+    }
+}
+
+static int try_emit_diff_guard_run(FILE *o, const Rule *r, int j_start,
+                                   const bool *decided, const char *fail) {
+    const Prem *p0 = &r->p[j_start];
+    int subj_var = -1;
+    const Pat *pat0 = NULL;
+    if (!diff_test_subject_pat(p0, &subj_var, &pat0)) return -1;
+    int srt = test_rows[p0->test].sort;
+    if (sorts[srt].native != RC_REP_ATOMS) return -1;
+
+    int j_end = j_start;
+    int count = 0;
+    for (int k = j_start; k < r->np; k++) {
+        if (decided && decided[k]) { j_end = k + 1; continue; }
+        int sv = -1;
+        const Pat *pt = NULL;
+        if (!diff_test_subject_pat(&r->p[k], &sv, &pt) || sv != subj_var ||
+            test_rows[r->p[k].test].sort != srt) break;
+        j_end = k + 1;
+        count++;
+    }
+    if (count < 2) return -1;
+
+    FsGuardItem *items = xcalloc((size_t)count, sizeof *items);
+    int ni = 0;
+    for (int k = j_start; k < j_end; k++) {
+        if (decided && decided[k]) continue;
+        classify_fs_item(&r->p[k], k, subj_var, srt, &items[ni++]);
+    }
+
+    /* Verify at least one bucket actually collapses >= 2 checks before rewriting the run. */
+    bool useful = false;
+    int nullary_cnt = 0;
+    for (int i = 0; i < ni; i++) {
+        if (items[i].kind == FS_NULLARY) {
+            nullary_cnt++;
+            if (nullary_cnt >= 2) { useful = true; break; }
+        } else if (items[i].kind == FS_UNARY_IMM || items[i].kind == FS_BARE_IMM) {
+            for (int q = i + 1; q < ni; q++) {
+                if (items[q].kind == items[i].kind && items[q].tag == items[i].tag) {
+                    int64_t lo = items[i].ival < items[q].ival ? items[i].ival : items[q].ival;
+                    int64_t hi = items[i].ival > items[q].ival ? items[i].ival : items[q].ival;
+                    if ((uint64_t)hi - (uint64_t)lo < 256u) { useful = true; break; }
+                }
+            }
+            if (useful) break;
+        }
+    }
+    if (!useful) { free(items); return -1; }
+
+    int fgi = tmpno++;
+    int wi = 0;
+    int collapsed = 0;
+    fprintf(o, "        { T *fg%d_ = %s;\n", fgi, vname(subj_var));
+
+    /* 1. Unary-constructor-of-immediate buckets (grouped by exact tag and 256-wide value window). */
+    for (int i = 0; i < ni; i++) {
+        if (items[i].emitted || items[i].kind != FS_UNARY_IMM) continue;
+        int tag = items[i].tag;
+        bool has_floor = false;
+        int64_t floor_v = 0;
+        for (;;) {
+            int64_t min_v = 0;
+            bool found = false;
+            for (int q = i; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_UNARY_IMM || items[q].tag != tag) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                if (!found || items[q].ival < min_v) { min_v = items[q].ival; found = true; }
+            }
+            if (!found) break;
+            int in_win = 0;
+            int64_t max_v = min_v;
+            for (int q = i; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_UNARY_IMM || items[q].tag != tag) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                if ((uint64_t)items[q].ival - (uint64_t)min_v < 256u) {
+                    in_win++;
+                    if (items[q].ival > max_v) max_v = items[q].ival;
+                }
+            }
+            if (in_win < 2) { has_floor = true; floor_v = min_v; continue; }
+            uint64_t mask[4] = {0, 0, 0, 0};
+            for (int q = i; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_UNARY_IMM || items[q].tag != tag) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                uint64_t off = (uint64_t)items[q].ival - (uint64_t)min_v;
+                if (off < 256u) {
+                    mask[off >> 6] |= UINT64_C(1) << (off & 63u);
+                    items[q].emitted = true;
+                    collapsed++;
+                }
+            }
+            uint64_t span = ((uint64_t)max_v - (uint64_t)min_v) + 1u;
+            fprintf(o, "          if (RC_IS_HEAP(fg%d_) && !(fg%d_->flags & (RC_FLAG_BYTES | RC_FLAG_ATOM_SUBTYPE | RC_FLAG_SEQ)) && "
+                       "fg%d_->tag == %d && fg%d_->n == 1u && RC_IS_IMM(fg%d_->k[0])) {\n",
+                    fgi, fgi, fgi, tag, fgi, fgi);
+            char vexpr[64];
+            snprintf(vexpr, sizeof vexpr, "RC_ATOMS_INT(fg%d_->k[0])", fgi);
+            emit_imm_window_check(o, vexpr, fgi, wi++, min_v, span, mask, fail);
+            fputs("          }\n", o);
+        }
+    }
+
+    /* 2. Bare immediate integer buckets (256-wide value windows). */
+    {
+        bool has_floor = false;
+        int64_t floor_v = 0;
+        for (;;) {
+            int64_t min_v = 0;
+            bool found = false;
+            for (int q = 0; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_BARE_IMM) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                if (!found || items[q].ival < min_v) { min_v = items[q].ival; found = true; }
+            }
+            if (!found) break;
+            int in_win = 0;
+            int64_t max_v = min_v;
+            for (int q = 0; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_BARE_IMM) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                if ((uint64_t)items[q].ival - (uint64_t)min_v < 256u) {
+                    in_win++;
+                    if (items[q].ival > max_v) max_v = items[q].ival;
+                }
+            }
+            if (in_win < 2) { has_floor = true; floor_v = min_v; continue; }
+            uint64_t mask[4] = {0, 0, 0, 0};
+            for (int q = 0; q < ni; q++) {
+                if (items[q].emitted || items[q].kind != FS_BARE_IMM) continue;
+                if (has_floor && items[q].ival <= floor_v) continue;
+                uint64_t off = (uint64_t)items[q].ival - (uint64_t)min_v;
+                if (off < 256u) {
+                    mask[off >> 6] |= UINT64_C(1) << (off & 63u);
+                    items[q].emitted = true;
+                    collapsed++;
+                }
+            }
+            uint64_t span = ((uint64_t)max_v - (uint64_t)min_v) + 1u;
+            fprintf(o, "          if (RC_IS_IMM(fg%d_)) {\n", fgi);
+            char vexpr[64];
+            snprintf(vexpr, sizeof vexpr, "RC_ATOMS_INT(fg%d_)", fgi);
+            emit_imm_window_check(o, vexpr, fgi, wi++, min_v, span, mask, fail);
+            fputs("          }\n", o);
+        }
+    }
+
+    /* 3. Nullary non-literal constructor bucket (deduplicated tag switch). */
+    int n_nul = 0;
+    for (int q = 0; q < ni; q++) if (!items[q].emitted && items[q].kind == FS_NULLARY) n_nul++;
+    if (n_nul >= 2) {
+        fprintf(o, "          if (RC_IS_HEAP(fg%d_) && !(fg%d_->flags & (RC_FLAG_BYTES | RC_FLAG_ATOM_SUBTYPE | RC_FLAG_SEQ)) && fg%d_->n == 0u) {\n"
+                   "            switch (fg%d_->tag) {\n", fgi, fgi, fgi, fgi);
+        for (int q = 0; q < ni; q++) {
+            if (items[q].emitted || items[q].kind != FS_NULLARY) continue;
+            bool dup = false;
+            for (int z = 0; z < q; z++)
+                if (items[z].kind == FS_NULLARY && items[z].tag == items[q].tag && items[z].emitted) { dup = true; break; }
+            items[q].emitted = true;
+            collapsed++;
+            if (!dup) fprintf(o, "            case %d:\n", items[q].tag);
+        }
+        fprintf(o, "              { %s }\n            default: break;\n            }\n          }\n", fail);
+    }
+
+    /* 4. Any uncollapsed remainders (singletons, high scalars, compound terms, catch-all tags). */
+    for (int q = 0; q < ni; q++) {
+        if (items[q].emitted) continue;
+        const Prem *pk = &r->p[items[q].prem_idx];
+        occ_upto = items[q].prem_idx;
+        fprintf(o, "          if (!rc_test_%d(", pk->test);
+        if (items[q].var_first) {
+            fprintf(o, "fg%d_, ", fgi);
+            emit_build(o, items[q].pat);
+        } else {
+            emit_build(o, items[q].pat);
+            fprintf(o, ", fg%d_", fgi);
+        }
+        fprintf(o, ")) %s\n", fail);
+    }
+    fputs("        }\n", o);
+    n_guard_runs_collapsed++;
+    n_guard_tests_collapsed += collapsed;
+    free(items);
+    return j_end - 1;
+}
 /* a call whose callee always gives a value (a det judgment of rules: its DAG covers every input and each
  * rule's premises are det calls with irrefutable targets) needs no failure check after it */
 static bool call_always_gives(int callee) { return ctors[callee].det && native_op_of(callee) < 0; }
@@ -1798,7 +2186,8 @@ static void emit_block(FILE *o, int J, const Pat *src, bool tail, int j, bool ma
     if (!tail) fprintf(o, marked ? "e%d: rc_tc = m%d_;\n" : "e%d: ;\n", J, J);
     free(body); free(names); free(local);
 }
-static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool trial, bool may_tail) {
+static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool trial, bool may_tail,
+                           int target_leaf, const int *prev_cands, int nprev) {
     Ctor *k = &ctors[c];
     var_used = xcalloc((size_t)(r->nv ? r->nv : 1), 1);
     var_expr = xcalloc((size_t)(r->nv ? r->nv : 1), sizeof *var_expr);
@@ -1821,7 +2210,11 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             call_pa_arr[j] = rule_find_call_pa(r->p[j].src->ctor, r->p[j].src, in_pos, vp_ctor);
     }
     bool *decided = xcalloc((size_t)(r->np ? r->np : 1), 1);
-    for (int j = 0; j < r->np; j++) if (test_decided(r, &r->p[j])) { decided[j] = true; n_tests_decided++; }
+    for (int j = 0; j < r->np; j++) {
+        if (test_decided(r, &r->p[j])) { decided[j] = true; n_tests_decided++; }
+        else if (diff_test_decided(c, target_leaf, r, &r->p[j])) { decided[j] = true; n_diff_tests_decided++; }
+        else if (trial && !shared && trial_comp_decided(r, &r->p[j], prev_cands, nprev)) { decided[j] = true; n_diff_tests_decided++; }
+    }
     for (int j = 0; j < r->np; j++) {
         if (decided[j]) continue;
         if (tag_test_value(&r->p[j])) { mark_used_build(r, j, r->p[j].rel[0]); continue; }
@@ -1930,6 +2323,8 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
         if (decided[j]) continue;
         if (tag_test_value(p)) { emit_tag_test(o, p, fail_row_act); continue; }
         if (p->relation && p->test >= 0) {
+            int collapsed_end = try_emit_diff_guard_run(o, r, j, decided, fail_row_act);
+            if (collapsed_end >= j) { j = collapsed_end; continue; }
             fprintf(o, "        if (!rc_test_%d(", p->test);
             for (int a = 0; a < p->nrel; a++) { if (a) fputs(", ", o); emit_build(o, p->rel[a]); }
             fprintf(o, ")) %s\n", fail_row_act);
@@ -2295,7 +2690,7 @@ static void emit_trial_leaf(FILE *o, int c, int leaf) {
         if (i == 0) fprintf(o, "    { /* %s */\n", r->label);
         else fprintf(o, "    c%d_%d: { /* %s */\n", leaf, i, r->label);
         if (i > 0) fputs("        if (RC_TRACE_ON()) rc_trace_len = ts_;\n", o);
-        emit_rule_code(o, c, r, shared, true, last);
+        emit_rule_code(o, c, r, shared, true, last, leaf, x->cand, i);
         fputs("    }\n", o);
     }
     fputs("    }\n", o);
@@ -2538,7 +2933,7 @@ static void emit_rules_body_to(FILE *o, int c) {
         cur_facts = &at;
         set_fail_actions(c, NULL, NULL);
         fprintf(o, "r%d: { /* %s */\n", r->id, r->label);
-        emit_rule_code(o, c, r, false, false, true);
+        emit_rule_code(o, c, r, false, false, true, -1, NULL, 0);
         fputs("    }\n", o);
         facts_free(&at);
     }
@@ -2826,6 +3221,8 @@ static bool nd_rest(FILE *o, int c, const Rule *r, int j, const char *fail, bool
         nd_set_fail(fail);
         if (tag_test_value(p)) { emit_tag_test(o, p, fail); continue; }
         if (p->relation && p->test >= 0) {
+            int collapsed_end = try_emit_diff_guard_run(o, r, j, NULL, fail);
+            if (collapsed_end >= j) { j = collapsed_end; continue; }
             fprintf(o, "        if (!rc_test_%d(", p->test);
             for (int a = 0; a < p->nrel; a++) { if (a) fputs(", ", o); emit_build(o, p->rel[a]); }
             fprintf(o, ")) %s\n", fail);
@@ -3673,8 +4070,8 @@ static void emit_test_glue(FILE *o) {
         fprintf(o, "\n/* test %s: %s answered by %s */\nstatic inline bool rc_test_%d(T *a0%s) {\n", t->name, t->relation, test_kind_name[t->kind],
                 i, t->arity == 2 ? ", T *a1" : "");
         switch (t->kind) {
-        case TEST_EQUAL: fputs("    return rc_atoms_equal(a0, a1);\n", o); break;
-        case TEST_DIFFERENT: fputs("    return !rc_atoms_equal(a0, a1);\n", o); break;
+        case TEST_EQUAL: fputs("    return rc_atoms_eq_inline(a0, a1);\n", o); break;
+        case TEST_DIFFERENT: fputs("    return !rc_atoms_eq_inline(a0, a1);\n", o); break;
         case TEST_HEAD_APART:
             fprintf(o, "    return rc_atoms_head_apart(a0, a1, rc_names, rc_ctor_name_off, %d, %d);\n", symc, exprc);
             break;
@@ -4676,6 +5073,9 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     fclose(o);
     fprintf(stderr, "rulec: %d ctor-different tests decided by the dispatch, %d failure checks after calls that always give a value: not written; "
                     "%d children read once written where they are read\n", n_tests_decided, n_det_checks_dropped, n_reads_inlined);
+    if (n_diff_tests_decided || n_guard_runs_collapsed)
+        fprintf(stderr, "rulec: %d term-different/complement tests decided by the dispatch; %d finite-set guard runs (%d tests) collapsed\n",
+                n_diff_tests_decided, n_guard_runs_collapsed, n_guard_tests_collapsed);
     if (hpath) {
         FILE *h = fopen(hpath, "w");
         if (!h) die("cannot write %s", hpath);
