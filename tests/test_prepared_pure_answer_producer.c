@@ -2792,7 +2792,8 @@ static void test_cursor_final_frontier(void) {
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
 
-    const char *pending[] = {"(= (final-pick 0) 0)", "(= (final-pick 0) (empty))"};
+    const char *pending[] = {"(= (final-pick $n) 0)",
+                             "(= (final-pick $n) (if (== $n 1) $n (empty)))"};
     init_with_view(&fixture, pending, 2u, "(final-pick 0)", zero_view, atom_bool);
     cursor = open_cursor(&fixture, true);
     expect_answer(&fixture, cursor, "0");
@@ -3371,8 +3372,19 @@ static void test_optional_register_worker(void) {
     assert(cetta_prepared_pure_program_execute_closed_optional(
         optional, &fixture.scratch, 0u, NULL, NULL, &answer) ==
         CETTA_PREPARED_PURE_OPTIONAL_INVALIDATED);
-    assert(!answer && !compile_optional(&fixture, "(pick Nil)", true));
+    assert(!answer);
     cetta_prepared_pure_program_free(optional);
+    /* The equation without an answer adds none to the other's. */
+    optional = compile_optional(&fixture, "(pick Nil)", true);
+    assert(optional);
+    assert(cetta_prepared_pure_program_execute_closed_optional(
+        optional, &fixture.scratch, 0u, NULL, NULL, &answer) ==
+        CETTA_PREPARED_PURE_OPTIONAL_VALUE);
+    assert(strcmp(atom_to_string(&fixture.source, answer), "later") == 0);
+    cetta_prepared_pure_program_free(optional);
+    assert(space_admit_atom(&fixture.space, &fixture.source,
+        parse(&fixture.source, "(= (pick Nil) last)")));
+    assert(!compile_optional(&fixture, "(pick Nil)", true));
     destroy(&fixture);
     init_with_view(&fixture, equations, 6u, "(wrap Nil)", zero_view, atom_bool);
     assert(run(&fixture, NULL) == CETTA_PREPARED_PURE_ANSWERS_COMPLETE);
@@ -3672,9 +3684,14 @@ static void test_shared_result_preparation(void) {
     assert(answer && answer->kind == ATOM_EXPR && answer->expr.len == 0u);
     cetta_prepared_pure_program_free(program);
 
-    /* The old direct attempt stops at choice-zero. Shared preparation
-     * interprets the source only once, just as the explicit optional path. */
-    assert(!compile_scalar(&fixture, "(maybe Nil)"));
+    /* The direct attempt leaves out the equation without an answer, and hands
+     * back the call that only this one takes. Shared preparation interprets
+     * the source only once, just as the explicit optional path. */
+    CettaPreparedPureProgram *scalar = compile_scalar(&fixture, "(maybe Nil)");
+    assert(scalar && !cetta_prepared_pure_program_returns_optional(scalar));
+    assert(!cetta_prepared_pure_program_execute_closed(
+        scalar, &fixture.scratch, 0u, &answer) && !answer);
+    cetta_prepared_pure_program_free(scalar);
     result_preparation_views = 0u;
     program = compile_result(&fixture, "(maybe Nil)", true);
     size_t shared_views = result_preparation_views;
@@ -3720,8 +3737,16 @@ static void test_shared_result_preparation(void) {
     assert(cetta_prepared_pure_program_execute_closed_optional(
         program, &fixture.scratch, 0u, NULL, NULL, &answer) ==
         CETTA_PREPARED_PURE_OPTIONAL_INVALIDATED);
-    assert(!answer && !compile_result(&fixture, "(maybe Nil)", true));
+    assert(!answer);
     cetta_prepared_pure_program_free(program);
+    program = compile_result(&fixture, "(maybe Nil)", true);
+    assert(program && !cetta_prepared_pure_program_returns_optional(program));
+    assert(cetta_prepared_pure_program_execute_closed(
+        program, &fixture.scratch, 0u, &answer));
+    assert(strcmp(atom_to_string(&fixture.source, answer), "forged") == 0);
+    cetta_prepared_pure_program_free(program);
+    space_add(&fixture.space, parse(&fixture.source, "(= (maybe Nil) second)"));
+    assert(!compile_result(&fixture, "(maybe Nil)", true));
     destroy(&fixture);
 }
 

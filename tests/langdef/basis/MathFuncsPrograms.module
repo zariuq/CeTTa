@@ -9,6 +9,7 @@ import "../../../langdef/basis/Repr.module" as MRepr
 import "../../../langdef/basis/Wrong.module" as MWrong
 import "../../../langdef/basis/MathConsts.module" as MMathConsts
 import "../../../langdef/basis/MathFuncs.module" as MMathFuncs
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
 import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
 
 -- Composed test language joining `MathFuncsOf` + `WrongMathFuncsOf` with
@@ -17,7 +18,8 @@ import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
 Module MathFuncsPrograms {
   Theory MathFuncsLang() {
     let v = VCore.Value() in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let z = MDigits.ArithText() in (
@@ -25,15 +27,16 @@ Module MathFuncsPrograms {
     let ac = MArithExt.ArithmeticCoreOf(nc) in (
     let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
     let repr = MRepr.ReprOf(e, r) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
     let mc = MMathConsts.MathConstsOf(fo) in (
     let wmc = MMathConsts.WrongMathConstsOf(wb, mc) in (
     let mf = MMathFuncs.MathFuncsOf(mc) in (
       VCore.TruthValues(t)
       \/ MWrong.WrongFloatsOf(wb, fo)
       \/ MWrong.WrongStrOf(wb, repr)
-      \/ MMathFuncs.WrongMathFuncsOf(wmc, mf)
-    )))))))))))))
+      \/ wmc
+      \/ MMathFuncs.WrongMathFuncsOf(wb, mf)
+    ))))))))))))))
   }
 
   -- Exchanged control: `exp` returns `0.0` for all numeric inputs.

@@ -1,0 +1,221 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "Spaces.module" as MSpaces
+import "Numbers.module" as MNumbers
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular typed-space operations extending `Spaces.SpacesOf` (`SpaceKindEngine.lean`
+-- + `TypedSpacePlan.lean` + `TypedSpacePlanMap.lean`):
+-- - `TypedNewSpaceOf` : 1-, 2-, and 3-arg `(new-space kind [policy [mode]])`
+--                       (`set`, `map`, `stack`, `queue`, `priority`, `atom`, `hash`),
+--                       reusing `SpacesOf.freshSpace(TermList) -> (Term)`.
+-- - `SpaceLenOf`      : `space-len`/1 and `count-atoms`/1 over open `spaceLen(Term) -> (Z)`.
+-- - `SpaceSetOpsOf`   : `space-union`/2, `space-intersection`/2, `space:map:shape`/1,
+--                       and `remove-all-atoms`/1.
+-- - `SpaceSeqOpsOf`   : parametric `space:{stack,queue,priority}:{pop,peek,get,truncate}`
+--                       returning `SeqVal(v)` (including structured `(Error ...)` values
+--                       on empty/out-of-bounds) or keeping the call unevaluated on
+--                       `SeqWrongKind`.
+Module TypedSpaces {
+  -- 1-, 2-, and 3-argument `new-space` constructors delegating directly to
+  -- `Spaces.SpacesOf.freshSpace(TermList) -> (Term)`.
+  Theory TypedNewSpaceOf(sp: MSpaces.SpacesOf) {
+    sp
+    Inferences {
+      IsNewSpace1 . |- arity((Lit (NewSpace)), (Operand (NoMore)));
+      IsNewSpace2 . |- arity((Lit (NewSpace)), (Operand (Operand (NoMore))));
+      IsNewSpace3 . |- arity((Lit (NewSpace)), (Operand (Operand (Operand (NoMore)))));
+
+      CallNewSpace1 . k:Term, space:Term |
+        freshSpace((Cons k (Nil)), space)
+        |- call((Lit (NewSpace)), (Cons (Quote k) (Nil)), space);
+      CallNewSpace2 . k:Term, pol:Term, space:Term |
+        freshSpace((Cons k (Cons pol (Nil))), space)
+        |- call((Lit (NewSpace)), (Cons (Quote k) (Cons (Quote pol) (Nil))), space);
+      CallNewSpace3 . k:Term, pol:Term, mode:Term, space:Term |
+        freshSpace((Cons k (Cons pol (Cons mode (Nil)))), space)
+        |- call((Lit (NewSpace)), (Cons (Quote k) (Cons (Quote pol) (Cons (Quote mode) (Nil)))), space);
+    }
+  }
+
+  -- `space-len`/1 and `count-atoms`/1: exact atom count of a space.
+  Theory SpaceLenOf(sp: MSpaces.SpacesOf, nc: MNumbers.NumbersCoreOf) {
+    { sp \/ nc }
+    Terms {
+      SpaceLen   . |- "space-len"   : Val;
+      CountAtoms . |- "count-atoms" : Val;
+    }
+    Judgments {
+      spaceLen(Term) -> (Z);
+    }
+    Inferences {
+      IsSpaceLen   . |- arity((Lit (SpaceLen)),   (Operand (NoMore)));
+      IsCountAtoms . |- arity((Lit (CountAtoms)), (Operand (NoMore)));
+
+      CallSpaceLen . space:Term, n:Z |
+        spaceLen(space, n)
+        |- call((Lit (SpaceLen)), (Cons (Quote space) (Nil)), (Lit (Int n)));
+      CallCountAtoms . space:Term, n:Z |
+        spaceLen(space, n)
+        |- call((Lit (CountAtoms)), (Cons (Quote space) (Nil)), (Lit (Int n)));
+    }
+  }
+
+  -- `space-union`/2, `space-intersection`/2, `space:map:shape`/1, `remove-all-atoms`/1.
+  Theory SpaceSetOpsOf(sp: MSpaces.SpacesOf) {
+    sp
+    Terms {
+      SpaceUnion        . |- "space-union"        : Val;
+      SpaceIntersection . |- "space-intersection" : Val;
+      SpaceMapShape     . |- "space:map:shape"    : Val;
+      RemoveAllAtoms    . |- "remove-all-atoms"   : Val;
+    }
+    Judgments {
+      spaceUnion(Term, Term) -> (Term);
+      spaceIntersection(Term, Term) -> (Term);
+      spaceMapShape(Term) -> (Term);
+      spaceCleared(Term);
+    }
+    Inferences {
+      IsSpaceUnion        . |- arity((Lit (SpaceUnion)),        (Operand (Operand (NoMore))));
+      IsSpaceIntersection . |- arity((Lit (SpaceIntersection)), (Operand (Operand (NoMore))));
+      IsSpaceMapShape     . |- arity((Lit (SpaceMapShape)),     (Operand (NoMore)));
+      IsRemoveAllAtoms    . |- arity((Lit (RemoveAllAtoms)),    (Operand (NoMore)));
+
+      CallSpaceUnion . a:Term, b:Term, out:Term |
+        spaceUnion(a, b, out)
+        |- call((Lit (SpaceUnion)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallSpaceIntersection . a:Term, b:Term, out:Term |
+        spaceIntersection(a, b, out)
+        |- call((Lit (SpaceIntersection)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallSpaceMapShape . s:Term, out:Term |
+        spaceMapShape(s, out)
+        |- call((Lit (SpaceMapShape)), (Cons (Quote s) (Nil)), out);
+      CallRemoveAllAtoms . s:Term |
+        spaceCleared(s)
+        |- call((Lit (RemoveAllAtoms)), (Cons (Quote s) (Nil)), (Expr (Nil)));
+    }
+  }
+
+  -- Parametric ordered sequence-space operations (`stack`, `queue`, `priority`):
+  -- `pop`/1, `peek`/1, `get`/2, `truncate`/2.
+  -- `SeqVal(v)` returns the result (or structured value-level `(Error ...)` on
+  -- empty pop / out-of-bounds get); `SeqWrongKind` keeps the call unevaluated.
+  Theory SpaceSeqOpsOf(sp: MSpaces.SpacesOf, nc: MNumbers.NumbersCoreOf) {
+    { sp \/ nc }
+    Types { SeqKind; SeqRes; }
+    Terms {
+      KindStack    . |- "kind-stack"    : SeqKind;
+      KindQueue    . |- "kind-queue"    : SeqKind;
+      KindPriority . |- "kind-priority" : SeqKind;
+
+      SeqVal       . v:Term |- "seq-val" v      : SeqRes;
+      SeqWrongKind .        |- "seq-wrong-kind" : SeqRes;
+
+      SpaceStackPop      . |- "space:stack:pop"      : Val;
+      SpaceStackPeek     . |- "space:stack:peek"     : Val;
+      SpaceStackGet      . |- "space:stack:get"      : Val;
+      SpaceStackTruncate . |- "space:stack:truncate" : Val;
+
+      SpaceQueuePop      . |- "space:queue:pop"      : Val;
+      SpaceQueuePeek     . |- "space:queue:peek"     : Val;
+      SpaceQueueGet      . |- "space:queue:get"      : Val;
+      SpaceQueueTruncate . |- "space:queue:truncate" : Val;
+
+      SpacePriorityPop      . |- "space:priority:pop"      : Val;
+      SpacePriorityPeek     . |- "space:priority:peek"     : Val;
+      SpacePriorityGet      . |- "space:priority:get"      : Val;
+      SpacePriorityTruncate . |- "space:priority:truncate" : Val;
+    }
+    Judgments {
+      seqPop(SeqKind, Term) -> (SeqRes);
+      seqPeek(SeqKind, Term) -> (SeqRes);
+      seqGet(SeqKind, Term, Z) -> (SeqRes);
+      seqTruncate(SeqKind, Term, Z) -> (SeqRes);
+      seqResolve1(Val, Term, SeqRes) -> (Term);
+      seqResolve2(Val, Term, Term, SeqRes) -> (Term);
+      seqPopCall(Val, SeqKind, Term) -> (Term);
+      seqPeekCall(Val, SeqKind, Term) -> (Term);
+      seqGetCall(Val, SeqKind, Term, Z) -> (Term);
+      seqTruncCall(Val, SeqKind, Term, Z) -> (Term);
+    }
+    Inferences {
+      IsStackPop   . |- arity((Lit (SpaceStackPop)),      (Operand (NoMore)));
+      IsStackPeek  . |- arity((Lit (SpaceStackPeek)),     (Operand (NoMore)));
+      IsStackGet   . |- arity((Lit (SpaceStackGet)),      (Operand (Operand (NoMore))));
+      IsStackTrunc . |- arity((Lit (SpaceStackTruncate)), (Operand (Operand (NoMore))));
+
+      IsQueuePop   . |- arity((Lit (SpaceQueuePop)),      (Operand (NoMore)));
+      IsQueuePeek  . |- arity((Lit (SpaceQueuePeek)),     (Operand (NoMore)));
+      IsQueueGet   . |- arity((Lit (SpaceQueueGet)),      (Operand (Operand (NoMore))));
+      IsQueueTrunc . |- arity((Lit (SpaceQueueTruncate)), (Operand (Operand (NoMore))));
+
+      IsPrioPop    . |- arity((Lit (SpacePriorityPop)),      (Operand (NoMore)));
+      IsPrioPeek   . |- arity((Lit (SpacePriorityPeek)),     (Operand (NoMore)));
+      IsPrioGet    . |- arity((Lit (SpacePriorityGet)),      (Operand (Operand (NoMore))));
+      IsPrioTrunc  . |- arity((Lit (SpacePriorityTruncate)), (Operand (Operand (NoMore))));
+
+      Resolve1Val   . op:Val, s:Term, v:Term |- seqResolve1(op, s, (SeqVal v), v);
+      Resolve1Wrong . op:Val, s:Term |- seqResolve1(op, s, (SeqWrongKind), (Expr (Cons (Lit op) (Cons s (Nil)))));
+
+      Resolve2Val   . op:Val, s:Term, arg:Term, v:Term |- seqResolve2(op, s, arg, (SeqVal v), v);
+      Resolve2Wrong . op:Val, s:Term, arg:Term |- seqResolve2(op, s, arg, (SeqWrongKind), (Expr (Cons (Lit op) (Cons s (Cons arg (Nil))))));
+
+      SeqPopCallRule   . op:Val, k:SeqKind, s:Term, res:SeqRes, out:Term |
+        seqPop(k, s, res), seqResolve1(op, s, res, out)
+        |- seqPopCall(op, k, s, out);
+      SeqPeekCallRule  . op:Val, k:SeqKind, s:Term, res:SeqRes, out:Term |
+        seqPeek(k, s, res), seqResolve1(op, s, res, out)
+        |- seqPeekCall(op, k, s, out);
+      SeqGetCallRule   . op:Val, k:SeqKind, s:Term, idx:Z, res:SeqRes, out:Term |
+        seqGet(k, s, idx, res), seqResolve2(op, s, (Lit (Int idx)), res, out)
+        |- seqGetCall(op, k, s, idx, out);
+      SeqTruncCallRule . op:Val, k:SeqKind, s:Term, lim:Z, res:SeqRes, out:Term |
+        seqTruncate(k, s, lim, res), seqResolve2(op, s, (Lit (Int lim)), res, out)
+        |- seqTruncCall(op, k, s, lim, out);
+
+      CallStackPop   . s:Term, out:Term | seqPopCall((SpaceStackPop), (KindStack), s, out) |- call((Lit (SpaceStackPop)), (Cons (Quote s) (Nil)), out);
+      CallQueuePop   . s:Term, out:Term | seqPopCall((SpaceQueuePop), (KindQueue), s, out) |- call((Lit (SpaceQueuePop)), (Cons (Quote s) (Nil)), out);
+      CallPrioPop    . s:Term, out:Term | seqPopCall((SpacePriorityPop), (KindPriority), s, out) |- call((Lit (SpacePriorityPop)), (Cons (Quote s) (Nil)), out);
+
+      CallStackPeek  . s:Term, out:Term | seqPeekCall((SpaceStackPeek), (KindStack), s, out) |- call((Lit (SpaceStackPeek)), (Cons (Quote s) (Nil)), out);
+      CallQueuePeek  . s:Term, out:Term | seqPeekCall((SpaceQueuePeek), (KindQueue), s, out) |- call((Lit (SpaceQueuePeek)), (Cons (Quote s) (Nil)), out);
+      CallPrioPeek   . s:Term, out:Term | seqPeekCall((SpacePriorityPeek), (KindPriority), s, out) |- call((Lit (SpacePriorityPeek)), (Cons (Quote s) (Nil)), out);
+
+      CallStackGet   . s:Term, idx:Z, out:Term | seqGetCall((SpaceStackGet), (KindStack), s, idx, out) |- call((Lit (SpaceStackGet)), (Cons (Quote s) (Cons (Quote (Lit (Int idx))) (Nil))), out);
+      CallQueueGet   . s:Term, idx:Z, out:Term | seqGetCall((SpaceQueueGet), (KindQueue), s, idx, out) |- call((Lit (SpaceQueueGet)), (Cons (Quote s) (Cons (Quote (Lit (Int idx))) (Nil))), out);
+      CallPrioGet    . s:Term, idx:Z, out:Term | seqGetCall((SpacePriorityGet), (KindPriority), s, idx, out) |- call((Lit (SpacePriorityGet)), (Cons (Quote s) (Cons (Quote (Lit (Int idx))) (Nil))), out);
+
+      CallStackTrunc . s:Term, lim:Z, out:Term | seqTruncCall((SpaceStackTruncate), (KindStack), s, lim, out) |- call((Lit (SpaceStackTruncate)), (Cons (Quote s) (Cons (Quote (Lit (Int lim))) (Nil))), out);
+      CallQueueTrunc . s:Term, lim:Z, out:Term | seqTruncCall((SpaceQueueTruncate), (KindQueue), s, lim, out) |- call((Lit (SpaceQueueTruncate)), (Cons (Quote s) (Cons (Quote (Lit (Int lim))) (Nil))), out);
+      CallPrioTrunc  . s:Term, lim:Z, out:Term | seqTruncCall((SpacePriorityTruncate), (KindPriority), s, lim, out) |- call((Lit (SpacePriorityTruncate)), (Cons (Quote s) (Cons (Quote (Lit (Int lim))) (Nil))), out);
+    }
+  }
+
+  Theory TypedSpacesAllOf(sp: MSpaces.SpacesOf, nc: MNumbers.NumbersCoreOf) {
+    { TypedNewSpaceOf(sp)
+      \/ SpaceLenOf(sp, nc)
+      \/ SpaceSetOpsOf(sp)
+      \/ SpaceSeqOpsOf(sp, nc) }
+  }
+
+  Theory TypedSpaces() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+      VCore.TruthValues(t)
+      \/ TypedSpacesAllOf(sp, nc)
+    ))))))))
+  }
+
+  theory TypedSpaces()
+}

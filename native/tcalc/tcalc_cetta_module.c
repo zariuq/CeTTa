@@ -1061,33 +1061,6 @@ static bool tcalc_space_head_is_reserved_op(SymbolId sym,
     return false;
 }
 
-/* The discovery walk's pending subterms.  A failed growth is remembered and
- * stops the compile. */
-typedef struct {
-    const Atom **items;
-    size_t len;
-    size_t cap;
-    bool failed;
-} TcalcDiscoveryStack;
-
-static bool tcalc_discovery_push(TcalcDiscoveryStack *walk, const Atom *atom) {
-    if (walk->failed)
-        return false;
-    if (walk->len == walk->cap) {
-        size_t next = walk->cap ? walk->cap * 2u : 256u;
-        const Atom **grown = next <= SIZE_MAX / sizeof(*grown)
-            ? realloc(walk->items, next * sizeof(*grown)) : NULL;
-        if (!grown) {
-            walk->failed = true;
-            return false;
-        }
-        walk->items = grown;
-        walk->cap = next;
-    }
-    walk->items[walk->len++] = atom;
-    return true;
-}
-
 /* Whether no dependency head of a compiled PeTTa definition has come to
  * name a function the engine serves, such as a foreign function or a
  * library's form imported after the compile.  Such a name moves no head
@@ -2643,220 +2616,189 @@ static bool tcalc_entry_push_rule(TcalcSpaceCacheEntry *entry, const char *name,
     return true;
 }
 
-/* Discover all head symbols with function definitions reachable from ENTRY_HEAD. */
-static bool tcalc_collect_reachable_heads(
-        Space *space, SymbolId entry_head,
-        CettaLanguageId language_id,
-        SymbolId **defined_out, uint32_t *defined_len_out,
-        char *err, size_t err_cap) {
-    SymbolId *queue = NULL;
-    uint32_t qlen = 0u, qcap = 0u;
-    if (!tcalc_sym_set_add(&queue, &qlen, &qcap, entry_head)) {
-        snprintf(err, err_cap, "out of memory");
+typedef struct {
+    CettaLanguageId language_id;
+    SymbolId entry_head;
+    unsigned rule_forms;
+    unsigned plain_forms;
+    SymbolId *heads;
+    uint32_t len;
+    uint32_t cap;
+    char *err;
+    size_t err_cap;
+    bool has_error;
+} TcalcReachCollectCtx;
+
+static bool tcalc_reach_on_defined_head(Space *space, SymbolId h, void *vctx) {
+    TcalcReachCollectCtx *ctx = vctx;
+    if (h != ctx->entry_head) {
+        if (h == g_builtin_syms.if_text &&
+            tcalc_space_if_is_standard(space, ctx->language_id, ctx->rule_forms))
+            return true;
+        if (h == g_builtin_syms.empty_form &&
+            ctx->language_id == CETTA_LANGUAGE_HE)
+            return true;
+    }
+    if (tcalc_space_head_is_reserved_op(h, ctx->language_id)) {
+        snprintf(ctx->err, ctx->err_cap,
+                 "builtin or grounded operation '%s' is handled by the evaluator",
+                 symbol_bytes(g_symbols, h));
+        ctx->has_error = true;
         return false;
     }
-    for (uint32_t qi = 0u; qi < qlen; qi++) {
-        SymbolId h = queue[qi];
-        Atom **eqs = NULL;
-        size_t eq_len = 0u;
-        bool via_alias = false;
-        if (!space_collect_head_rules(
-                space, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
-                &eqs, &eq_len, &via_alias)) {
-            free(queue);
-            snprintf(err, err_cap, "failed to inspect function definitions for head '%s'",
-                     symbol_bytes(g_symbols, h));
-            return false;
-        }
-        if (via_alias) {
-            free(eqs);
-            free(queue);
-            snprintf(err, err_cap, "space has active =e equations");
-            return false;
-        }
-        if (qi == 0u && eq_len == 0u) {
-            free(eqs);
-            free(queue);
-            snprintf(err, err_cap, "head symbol '%s' has no function definitions",
-                     symbol_bytes(g_symbols, h));
-            return false;
-        }
-        if (tcalc_space_head_is_reserved_op(h, language_id)) {
-            free(eqs);
-            free(queue);
-            snprintf(err, err_cap,
-                     "builtin or grounded operation '%s' is handled by the evaluator",
-                     symbol_bytes(g_symbols, h));
-            return false;
-        }
-        if (space_head_declares_type(space, h)) {
-            free(eqs);
-            free(queue);
-            snprintf(err, err_cap,
-                     "head symbol '%s' has a type assignment handled by the evaluator",
-                     symbol_bytes(g_symbols, h));
-            return false;
-        }
-        /* Walk RHS syntax of every definition of h to find called defined heads. */
-        for (size_t e = 0u; e < eq_len; e++) {
-            Atom *eq = eqs[e];
-            if (!eq || eq->kind != ATOM_EXPR || eq->expr.len != 3u ||
-                !atom_is_symbol_id(eq->expr.elems[0], g_builtin_syms.equals)) {
-                free(eqs);
-                free(queue);
-                snprintf(err, err_cap,
-                         "only ordinary function definitions (= lhs rhs) are supported");
-                return false;
-            }
-            if (!eq->expr.elems[1] || eq->expr.elems[1]->kind != ATOM_EXPR ||
-                eq->expr.elems[1]->expr.len == 0u ||
-                eq->expr.elems[1]->expr.elems[0]->kind != ATOM_SYMBOL ||
-                atom_symbol_current_id(eq->expr.elems[1]->expr.elems[0]) != h) {
-                free(eqs);
-                free(queue);
-                snprintf(err, err_cap,
-                         "function definition left side must be a call expression for '%s'",
-                         symbol_bytes(g_symbols, h));
-                return false;
-            }
-            /* Every subterm is walked: a defined head left unvisited would be
-             * compiled as data. */
-            TcalcDiscoveryStack walk = {0};
-            if (!tcalc_discovery_push(&walk, eq->expr.elems[2])) {
-                free(eqs);
-                free(queue);
-                snprintf(err, err_cap, "out of memory");
-                return false;
-            }
-            while (walk.len > 0u) {
-                if (walk.failed) {
-                    free(walk.items);
-                    free(eqs);
-                    free(queue);
-                    snprintf(err, err_cap, "out of memory");
-                    return false;
-                }
-                const Atom *cur = walk.items[--walk.len];
-                if (!cur || cur->kind != ATOM_EXPR || cur->expr.len == 0u)
-                    continue;
-                const Atom *ch = cur->expr.elems[0];
-                if (ch && ch->kind == ATOM_SYMBOL) {
-                    SymbolId cs = atom_symbol_current_id(ch);
-                    if (cs == g_builtin_syms.empty_form && cur->expr.len == 1u)
-                        continue;
-                    if (cs == g_builtin_syms.if_text && cur->expr.len == 4u) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.case_text && cur->expr.len == 3u &&
-                        !space_equations_may_match_known_head(space, cs)) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
-                        const Atom *bl = cur->expr.elems[2];
-                        if (bl && bl->kind == ATOM_EXPR) {
-                            for (CettaExprLen bi = 0u; bi < bl->expr.len; bi++) {
-                                const Atom *br = bl->expr.elems[bi];
-                                if (br && br->kind == ATOM_EXPR &&
-                                    br->expr.len == 2u)
-                                    tcalc_discovery_push(&walk, br->expr.elems[1]);
-                            }
-                        }
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.superpose && cur->expr.len == 2u &&
-                        !space_equations_may_match_known_head(space, cs)) {
-                        const Atom *sa = cur->expr.elems[1];
-                        if (sa && sa->kind == ATOM_EXPR) {
-                            for (CettaExprLen si = 0u; si < sa->expr.len; si++)
-                                tcalc_discovery_push(&walk, sa->expr.elems[si]);
-                        } else {
-                            tcalc_discovery_push(&walk, sa);
-                        }
-                        continue;
-                    }
-                    if ((cs == g_builtin_syms.map_atom ||
-                         cs == g_builtin_syms.filter_atom) && cur->expr.len == 4u &&
-                        !space_equations_may_match_known_head(space, cs)) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.foldl_atom && cur->expr.len == 6u &&
-                        !space_equations_may_match_known_head(space, cs)) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[5]);
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.match && cur->expr.len == 4u) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.let && cur->expr.len == 4u) {
-                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
-                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
-                        continue;
-                    }
-                    if (cs == g_builtin_syms.let_star && cur->expr.len == 3u) {
-                        const Atom *bl = cur->expr.elems[1];
-                        if (bl && bl->kind == ATOM_EXPR) {
-                            for (CettaExprLen bi = 0u; bi < bl->expr.len; bi++) {
-                                const Atom *pair = bl->expr.elems[bi];
-                                if (pair && pair->kind == ATOM_EXPR &&
-                                    pair->expr.len == 2u)
-                                    tcalc_discovery_push(&walk, pair->expr.elems[1]);
-                            }
-                        }
-                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
-                        continue;
-                    }
-                    if (tcalc_prim_op_of(cs, (uint32_t)(cur->expr.len - 1u),
-                                         language_id) != TCPRIM_NONE &&
-                        !space_equations_may_match_known_head(space, cs)) {
-                        for (CettaExprLen i = 1u; i < cur->expr.len; i++)
-                            tcalc_discovery_push(&walk, cur->expr.elems[i]);
-                        continue;
-                    }
-                    if (tcalc_space_head_is_reserved_op(cs, language_id)) {
-                        free(walk.items);
-                        free(eqs);
-                        free(queue);
-                        snprintf(err, err_cap,
-                                 "builtin or grounded operation '%s' is outside the compiled tcalc fragment",
-                                 symbol_bytes(g_symbols, cs));
-                        return false;
-                    }
-                    if (space_equations_may_match_known_head(space, cs)) {
-                        if (!tcalc_sym_set_add(&queue, &qlen, &qcap, cs)) {
-                            free(walk.items);
-                            free(eqs);
-                            free(queue);
-                            snprintf(err, err_cap, "too many reachable function heads");
-                            return false;
-                        }
-                    }
-                }
-                for (CettaExprLen i = 1u; i < cur->expr.len; i++) {
-                    const Atom *arg = cur->expr.elems[i];
-                    if (arg && arg->kind == ATOM_SYMBOL &&
-                        !tcalc_space_head_is_reserved_op(atom_symbol_current_id(arg), language_id) &&
-                        !space_head_declares_type(space, atom_symbol_current_id(arg)) &&
-                        space_equations_may_match_known_head(space, atom_symbol_current_id(arg))) {
-                        /* Enqueue function heads passed as higher-order values. */
-                        (void)tcalc_sym_set_add(&queue, &qlen, &qcap, atom_symbol_current_id(arg));
-                    }
-                    tcalc_discovery_push(&walk, arg);
-                }
-                if (ch && ch->kind == ATOM_EXPR)
-                    tcalc_discovery_push(&walk, ch);
-            }
-            free(walk.items);
-        }
-        free(eqs);
+    if (space_head_declares_type(space, h)) {
+        snprintf(ctx->err, ctx->err_cap,
+                 "head symbol '%s' has a type assignment handled by the evaluator",
+                 symbol_bytes(g_symbols, h));
+        ctx->has_error = true;
+        return false;
     }
-    *defined_out = queue;
-    *defined_len_out = qlen;
+    if (!tcalc_sym_set_add(&ctx->heads, &ctx->len, &ctx->cap, h)) {
+        snprintf(ctx->err, ctx->err_cap, "too many reachable function heads");
+        ctx->has_error = true;
+        return false;
+    }
+    return true;
+}
+
+static bool tcalc_reach_inspect_rule(Space *space, SymbolId h, const Atom *eq,
+                                     void *vctx) {
+    (void)space;
+    TcalcReachCollectCtx *ctx = vctx;
+    if (!eq || eq->kind != ATOM_EXPR || eq->expr.len != 3u ||
+        !atom_is_symbol_id(eq->expr.elems[0], g_builtin_syms.equals)) {
+        snprintf(ctx->err, ctx->err_cap,
+                 "only ordinary function definitions (= lhs rhs) are supported");
+        ctx->has_error = true;
+        return false;
+    }
+    if (!eq->expr.elems[1] || eq->expr.elems[1]->kind != ATOM_EXPR ||
+        eq->expr.elems[1]->expr.len == 0u ||
+        eq->expr.elems[1]->expr.elems[0]->kind != ATOM_SYMBOL ||
+        atom_symbol_current_id(eq->expr.elems[1]->expr.elems[0]) != h) {
+        snprintf(ctx->err, ctx->err_cap,
+                 "function definition left side must be a call expression for '%s'",
+                 symbol_bytes(g_symbols, h));
+        ctx->has_error = true;
+        return false;
+    }
+    return true;
+}
+
+static bool tcalc_reach_match_expr(Space *space, const Atom *cur, bool eval_pos,
+                                   void *vctx) {
+    if (!eval_pos || !cur || cur->kind != ATOM_EXPR || cur->expr.len == 0u)
+        return false;
+    const Atom *ch = cur->expr.elems[0];
+    if (!ch || ch->kind != ATOM_SYMBOL)
+        return false;
+    TcalcReachCollectCtx *ctx = vctx;
+    SymbolId cs = atom_symbol_current_id(ch);
+    if (cs == g_builtin_syms.if_text && cur->expr.len == 4u) {
+        if (!tcalc_space_if_is_standard(space, ctx->language_id, ctx->rule_forms)) {
+            snprintf(ctx->err, ctx->err_cap, "non-standard 'if' definition");
+            ctx->has_error = true;
+            return true;
+        }
+        return false;
+    }
+    if ((cs == g_builtin_syms.empty_form && cur->expr.len == 1u) ||
+        (cs == g_builtin_syms.case_text && cur->expr.len == 3u &&
+         !space_rules_may_match_known_head(space, cs, ctx->plain_forms)) ||
+        (cs == g_builtin_syms.superpose && cur->expr.len == 2u &&
+         !space_rules_may_match_known_head(space, cs, ctx->plain_forms)) ||
+        ((cs == g_builtin_syms.map_atom || cs == g_builtin_syms.filter_atom) &&
+         cur->expr.len == 4u &&
+         !space_rules_may_match_known_head(space, cs, ctx->plain_forms)) ||
+        (cs == g_builtin_syms.foldl_atom && cur->expr.len == 6u &&
+         !space_rules_may_match_known_head(space, cs, ctx->plain_forms)) ||
+        (cs == g_builtin_syms.match && cur->expr.len == 4u) ||
+        (cs == g_builtin_syms.let && cur->expr.len == 4u) ||
+        (cs == g_builtin_syms.let_star && cur->expr.len == 3u) ||
+        (tcalc_prim_op_of(cs, (uint32_t)(cur->expr.len - 1u),
+                          ctx->language_id) != TCPRIM_NONE &&
+         !space_rules_may_match_known_head(space, cs, ctx->plain_forms)))
+        return false;
+    if (tcalc_space_head_is_reserved_op(cs, ctx->language_id)) {
+        snprintf(ctx->err, ctx->err_cap,
+                 "builtin or grounded operation '%s' is outside the compiled tcalc fragment",
+                 symbol_bytes(g_symbols, cs));
+        ctx->has_error = true;
+        return true;
+    }
+    return false;
+}
+
+/* Discover all head symbols with function definitions reachable from ENTRY_HEAD
+ * via the unified reachability walk in space_theory.{h,c}. */
+static bool tcalc_collect_reachable_heads(
+        Space *space, SymbolId entry_head,
+        CettaLanguageId language_id, unsigned rule_forms,
+        SymbolId **defined_out, uint32_t *defined_len_out,
+        char *err, size_t err_cap) {
+    unsigned plain_forms =
+        rule_forms & (CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL);
+    if (plain_forms == 0u)
+        plain_forms = CETTA_RULE_SYNTAX_ORDINARY;
+    if (space_theory_head_reaches_equational(
+            space, entry_head,
+            plain_forms | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) !=
+        SPACE_THEORY_REACH_NO) {
+        snprintf(err, err_cap, "space has active =e equations");
+        return false;
+    }
+    if (!space_rules_may_match_known_head(space, entry_head, plain_forms)) {
+        snprintf(err, err_cap, "head symbol '%s' has no function definitions",
+                 symbol_bytes(g_symbols, entry_head));
+        return false;
+    }
+    if (tcalc_space_head_is_reserved_op(entry_head, language_id)) {
+        snprintf(err, err_cap,
+                 "builtin or grounded operation '%s' is handled by the evaluator",
+                 symbol_bytes(g_symbols, entry_head));
+        return false;
+    }
+    if (space_head_declares_type(space, entry_head)) {
+        snprintf(err, err_cap,
+                 "head symbol '%s' has a type assignment handled by the evaluator",
+                 symbol_bytes(g_symbols, entry_head));
+        return false;
+    }
+
+    TcalcReachCollectCtx ctx = {
+        .language_id = language_id,
+        .entry_head = entry_head,
+        .rule_forms = rule_forms,
+        .plain_forms = plain_forms,
+        .err = err,
+        .err_cap = err_cap,
+    };
+    SpaceTheoryReachTarget target = {
+        .match_expr = tcalc_reach_match_expr,
+        .inspect_rule = tcalc_reach_inspect_rule,
+        .on_defined_head = tcalc_reach_on_defined_head,
+        .ctx = &ctx,
+        .admitted_rule_forms = plain_forms,
+        .allow_dynamic_calls = true,
+    };
+    SpaceTheoryReachResult r =
+        space_theory_head_reaches(space, entry_head, &target);
+    if (r != SPACE_THEORY_REACH_NO) {
+        free(ctx.heads);
+        if (!ctx.has_error)
+            snprintf(err, err_cap,
+                     "head '%s' exceeds tcalc reachability fragment or budget",
+                     symbol_bytes(g_symbols, entry_head));
+        return false;
+    }
+    if (ctx.len == 0u) {
+        free(ctx.heads);
+        snprintf(err, err_cap, "head symbol '%s' has no function definitions",
+                 symbol_bytes(g_symbols, entry_head));
+        return false;
+    }
+    *defined_out = ctx.heads;
+    *defined_len_out = ctx.len;
     return true;
 }
 
@@ -3285,7 +3227,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     SpaceView view = space_view(space);
     SymbolId *defined = NULL;
     uint32_t defined_len = 0u;
-    if (!tcalc_collect_reachable_heads(space, entry_head, language_id,
+    if (!tcalc_collect_reachable_heads(space, entry_head, language_id, rule_forms,
                                        &defined, &defined_len, err, err_cap)) {
         return false;
     }

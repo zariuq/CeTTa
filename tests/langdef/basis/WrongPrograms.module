@@ -13,6 +13,7 @@ import "../../../langdef/basis/Spaces.module" as MSpaces
 import "../../../langdef/basis/Repr.module" as MRepr
 import "../../../langdef/basis/Lambda.module" as MLambda
 import "../../../langdef/basis/Wrong.module" as MWrong
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
 import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
 
 -- Composed test languages for `Wrong.module`:
@@ -28,7 +29,8 @@ Module WrongPrograms {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (
     let ls = VCore.TermLists(v) in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let z = MDigits.ArithText() in (
@@ -40,29 +42,31 @@ Module WrongPrograms {
     let st = MSpaces.StateOf(e, r, t) in (
     let str = MRepr.ReprOf(e, r) in (
     let lam = MLambda.LambdaOf(e) in (
+    let unk = MUnknowns.UnknownsOf(ql) in (
       { MTruthOps.TruthOpsOf(e, r, t)
         \/ MFailure.FailureOf(v)
         \/ MFloats.NumEqualOf(fo)
         \/ MFloats.SortingFloatOf(so, fo)
-        \/ MWrong.WrongAllOf(MWrong.WrongBaseOf(nc), ae, fo, li, so, st, str, lam) }
-    )))))))))))))))
+        \/ MWrong.WrongAllOf(MWrong.WrongBaseOf(nc, unk), ae, fo, li, so, st, str, lam) }
+    )))))))))))))))))
   }
 
   Theory WrongIntOnlyLang() {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (
     let ls = VCore.TermLists(v) in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let z = MDigits.ArithText() in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
       { VCore.TruthValues(t)
         \/ MNumbers.EqualOf(e, r, t)
         \/ MWrong.WrongNumbersOf(wb)
         \/ MWrong.WrongComparisonOf(wb) }
-    )))))))))
+    ))))))))))
   }
 
   -- Exchanged control: `+` emits `evaluation_error` instead of `type_error`
@@ -71,12 +75,13 @@ Module WrongPrograms {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (
     let ls = VCore.TermLists(v) in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let z = MDigits.ArithText() in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
       { VCore.TruthValues(t) \/ MNumbers.EqualOf(e, r, t) \/ wb }
       Inferences {
         WrongPlusExchanged . a:Term, b:Term, ee:Term, ev:Term, pi0:Term, out:Term |
@@ -86,7 +91,7 @@ Module WrongPrograms {
           mkErrCtx((Expr (Cons ee (Cons ev (Cons pi0 (Nil))))), (Lit (Plus)), (Lit (Int (zPos (Odd (Odd (Zero)))))), out)
           |- wrong((Lit (Plus)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
       }
-    )))))))))
+    ))))))))))
   }
 
   theory WrongLang()

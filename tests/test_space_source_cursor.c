@@ -3,6 +3,7 @@
  * backend or a claim that arbitrary Space mutation is supported. */
 #include "parser.h"
 #include "petta_search_machine.h"
+#include "space_match_scan.h"
 #include "library_pattern.h"
 #include "native_disk_store.h"
 #include "atom_wire.h"
@@ -25,6 +26,7 @@ typedef struct {
     const CettaDiskRoot *root;
     size_t count, opened, selected, decoded, live;
     bool fail_open, fail_clone, fail_next,bad_step;
+    SpaceOccurrenceCursorStep forced_failure;
     size_t waits, polls;
     const PettaMachine *measured_machine;
     size_t peak_machine_bytes;
@@ -149,6 +151,7 @@ static SpaceOccurrenceCursorStep source_next(void *raw, CettaIndex *index) {
         return SPACE_OCCURRENCE_CURSOR_PROGRESS;
     }
     if (cursor->owner->bad_step) return (SpaceOccurrenceCursorStep)99;
+    if (cursor->owner->forced_failure) return cursor->owner->forced_failure;
     if (cursor->owner->measured_machine) {
         size_t live=petta_machine_retained_bytes(cursor->owner->measured_machine);
         if(live>cursor->owner->peak_machine_bytes) cursor->owner->peak_machine_bytes=live;
@@ -313,6 +316,41 @@ static void paused_source(Space *source,Source *input,Arena *arena,const PettaMa
     input->bad_step=false;
     assert(space_occurrence_cursor_next(&raw,NULL,NULL)==SPACE_OCCURRENCE_CURSOR_INCOMPLETE);
     space_occurrence_cursor_release(&raw);assert(!input->live);
+    /* Live SpaceMatchScan + PettaMachine cause preservation across WAITS,
+     * INCOMPLETE, CAPACITY, and INVALIDATED (Polling.FailureViews). */
+    {
+        SpaceMatchScan scan;
+        SpaceMatchScanOccurrence occ;
+        Atom *sel=NULL;
+        input->waits=2;
+        assert(space_match_scan_open(&scan,source,arena,parse(arena,"(p 1 $y)"),
+            SPACE_MATCH_SCAN_INDEX_ORDER,&sel)==SPACE_MATCH_CURSOR_READY);
+        assert(space_match_scan_next_occurrence(&scan,&occ)==SPACE_MATCH_SCAN_WAITS);
+        assert(space_match_scan_next_occurrence(&scan,&occ)==SPACE_MATCH_SCAN_WAITS);
+        assert(space_match_scan_next_occurrence(&scan,&occ)==SPACE_MATCH_SCAN_OCCURRENCE);
+        space_match_scan_release(&scan);assert(!input->live);
+        const struct {
+            SpaceOccurrenceCursorStep raw_step;
+            SpaceMatchScanStep scan_step;
+            PettaMachineStep machine_step;
+        } causes[]={
+            {SPACE_OCCURRENCE_CURSOR_INCOMPLETE, SPACE_MATCH_SCAN_INCOMPLETE, PETTA_MACHINE_STEP_HOST_ERROR},
+            {SPACE_OCCURRENCE_CURSOR_CAPACITY, SPACE_MATCH_SCAN_CAPACITY, PETTA_MACHINE_STEP_CAPACITY},
+            {SPACE_OCCURRENCE_CURSOR_INVALIDATED, SPACE_MATCH_SCAN_INVALIDATED, PETTA_MACHINE_STEP_INVALIDATED},
+        };
+        for(size_t i=0;i<sizeof(causes)/sizeof(causes[0]);i++) {
+            input->forced_failure=causes[i].raw_step;
+            assert(space_match_scan_open(&scan,source,arena,parse(arena,"(p 1 $y)"),
+                SPACE_MATCH_SCAN_INDEX_ORDER,&sel)==SPACE_MATCH_CURSOR_READY);
+            assert(space_match_scan_next_occurrence(&scan,&occ)==causes[i].scan_step);
+            space_match_scan_release(&scan);assert(!input->live);
+            PettaMachine m;Atom *val=NULL;
+            assert(petta_machine_init(&m,source,arena,parse(arena,"(match &self (p 1 $y) $y)"),NULL,host));
+            assert(next_answer(&m,&val)==causes[i].machine_step);
+            petta_machine_destroy(&m);assert(!input->live);
+        }
+        input->forced_failure=(SpaceOccurrenceCursorStep)0;
+    }
     input->waits=3;size_t before=input->decoded;
     SpaceQueryCursor *query=space_query_cursor_new_captured(source,arena,parse(arena,"(p 1 $y)"),NULL);assert(query);
     Bindings row;bindings_init(&row);size_t calls=0;

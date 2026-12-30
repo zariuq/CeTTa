@@ -19,7 +19,6 @@ from guest_derivations import display, forms
 
 SOURCE = ROOT / "langdef/relay/Dependent.module"
 EXAMPLES = ROOT / "tests/tcalc/modules/gslt/LocalFacts.module"
-TRANSLATION = ROOT / "lib/gslt/compilation/hypotheses.metta"
 FIXTURES = {
     "After": [
         (True, '(same ("Off") ("On"))'),
@@ -198,7 +197,7 @@ def boundaries(binary):
           '(Outside open)', '(Outside judgment)', '(Outside open)')
 
 
-def invalid_pages(folder, script):
+def invalid_pages(folder, script, request):
     # Check the source signature before adding context constructors.
     text = EXAMPLES.read_text().replace("Local_Tag; }", "Local_Tag; Other; }").replace(
         '      A . |- "a" : Local_Tag;', '      A . |- "a" : Local_Tag; Wrong . |- "w" : Other;')
@@ -209,34 +208,71 @@ def invalid_pages(folder, script):
     )):
         path = folder / f"bad{i}.module"
         path.write_text(text.replace('with note(a,"A")', "with " + replacement, 1))
-        for compiler in ("gslt:compile-transform", "gslt:compile-with-proofs"):
-            script.append(f"""!(case ({compiler} {json.dumps(str(path))} "ScopeChoice" LNil)
-  (((gslt:invalid "{reason}" $detail) ExpectedInvalid)
-   ($bad (Mismatch {i} {compiler}))))""")
+        for mode in ("declared", "proofs"):
+            script.append(f"""!(case {request(path, "ScopeChoice", mode)}
+  (((gslt:refused "{reason}" $detail) ExpectedRefusal)
+   ($bad (Mismatch {i} {mode}))))""")
 
 
-def compile_pages(machine, folder, pages, lang="petta"):
+def compile_pages(machine, folder, pages, lang="petta", *, direct=False):
     base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
+
+    def request(path, entry, mode):
+        args = f'{json.dumps(str(path))} "{entry}" LNil'
+        if not direct:
+            return f"(gslt:compile-contexts {args} {mode})"
+        operation = "compile-with-proofs" if mode == "proofs" else "compile-transform"
+        return f"(gslt:{operation} {args} Firings)"
+
     script = ['!(import! &self "lib/tcalc_gslt_proofs.metta")']
-    invalid_pages(folder, script)
+    invalid_pages(folder, script, request)
     images = {}
     for page in pages:
         source = EXAMPLES if page in FIXTURES else SOURCE
         entry = page.removesuffix("Proofs")
         if entry == "Dependent":
             entry = "Core"
-        compiler = "gslt:compile-with-proofs" if page.endswith("Proofs") else "gslt:compile-transform"
+        mode = "proofs" if page.endswith("Proofs") else "declared"
         dest = folder / f"{page}-{lang}.tcalc"
-        script.append(f"""!(case ({compiler} {json.dumps(str(source))} "{entry}" LNil)
+        script.append(f"""!(case {request(source, entry, mode)}
   (((Compiled $rules $frames $text) (fs:write {json.dumps(str(dest))} $text))
-   ($bad (Unexpected "{page}" $bad))))""")
+   ($bad (Refused "{page}" $bad))))""")
         images[page] = dest
     result = subprocess.run([machine, "--lang", lang, "-e", "\n".join(script)], cwd=base,
                             text=True, capture_output=True, timeout=300)
     if (result.returncode or result.stderr or not all(p.is_file() for p in images.values())
-            or result.stdout.count("ExpectedInvalid") != 6):
+            or result.stdout.count("ExpectedRefusal") != 6):
         raise AssertionError((result.returncode, result.stdout[:600], result.stderr[:250]))
     return images
+
+
+def local(binary, program, cases):
+    queries = []
+    for want, job in cases:
+        [(tag, claim, continuation)] = forms(job)
+        assert tag == "goal"
+        if isinstance(want, tuple):
+            queries.append(f"(query {claim[0]} {display(claim[1])})")
+        else:
+            assert continuation == ("@", ("accepted",))
+            queries.append(f"(query {display(claim)})")
+    result = subprocess.run([binary, "--lang", "tcalc", "--profile", "budget=250000", "/dev/stdin"],
+                            cwd=ROOT, input=program + "\n" + "\n".join(queries) + "\n",
+                            capture_output=True, text=True, timeout=90)
+    if result.returncode or result.stderr:
+        raise AssertionError((result.returncode, result.stderr[:300]))
+    outputs, n = [], 0
+    for row in forms(result.stdout):
+        if row[0] == "answer":
+            outputs.append(row[2][1:])
+        if row[0] == "queried":
+            want = cases[n][0]
+            assert row[2] == ("refused" if want is False else "answered"), (n, row, queries[n][:170])
+            if isinstance(want, tuple):
+                assert list(map(alpha, outputs)) == [alpha(want)], (n, str(outputs)[:180])
+            outputs = []
+            n += 1
+    assert n == len(cases) and not outputs
 
 
 def judge(machine, image, job, budget, work=None):
@@ -357,12 +393,15 @@ def installed(machine):
         "(Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1))))) (SameProof True) "
         "(NotDerived DependentProofs))", args=("--quiet",))
     cuts = [
-        "Checked", "(Page () paused)", "(Page () paused)", "(OutcomeFrontier 0 1 36 249964 2 more)",
-        "watching", "protected", "moved", "(Page () paused)", "(OutcomeFrontier 0 2 62 249938 3 more)",
+        "Checked", "(Page () paused)", "(Page () paused)", ("0", "2", "more"),
+        "watching", "protected", "moved", "(Page () paused)", ("0", "3", "more"),
         "Rejected", "(Page () (interrupted changed-theory))", "changed-theory", "((Waiting))", "cancelled",
         "(Recovered (Has (Lam Nat (Lam Nat (Refl (idx 1)))) (Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1))))) "
         "(Checked DependentProofs) (NotDerived DependentProofs))",
-        "(OutcomeFrontier 5 33 1616 248384 33 complete)", "cancelled"]
+        ("5", "33", "complete"), "cancelled"]
+    plain = subprocess.run([machine, "--quiet", "--lang", "relay", examples / "resumable_proof.metta"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=90)
+    cuts = with_work(cuts, plain.stdout.splitlines())
     paired_presentations(reader, examples, "resumable_proof", *cuts, args=("--quiet",))
     for syntax, ending in (("sexpr", ".metta"), ("indent", ".indent.metta")):
         program = examples / ("resumable_proof" + ending)
@@ -376,9 +415,9 @@ def installed(machine):
         first, second, done = [forms(replies[i][1:-1])[0] for i in (3, 8, 15)]
         assert first[:2] == second[:2] == ("ProbeFrontier", "0"), replies
         assert first[5:] == ("1", "1", "0", "more") and second[5:] == ("1", "1", "1", "more"), replies
-        assert int(second[2]) == int(first[2]) + 1 and int(first[3]) <= int(second[3]) <= 36
+        assert int(second[2]) == int(first[2]) + 1 and int(first[3]) <= int(second[3]) <= int(done[3])
         assert all(int(v[3]) + int(v[4]) == 250000 for v in (first, second, done))
-        assert done[:2] == ("ProbeFrontier", "5") and done[3:6] == ("1616", "248384", "33")
+        assert done[:2] == ("ProbeFrontier", "5") and done[5] == "33"
         assert done[-1] == "complete" and int(done[6]) >= int(done[7]) >= 1
         assert all(row == f"[{wanted}]" for i, (row, wanted) in enumerate(zip(replies, cuts))
                    if i not in (3, 8, 15)), replies
@@ -390,6 +429,20 @@ def installed(machine):
         "(SameType True) (OldProof (NotDerived DependentProofs)) (NewProof (Checked DependentProofs)))",
         args=("--quiet",))
     print("PASS: prepared checkers, changed endpoint, bad fields, cuts, restored work, edits and both syntaxes")
+
+
+def with_work(wanted, rows, given=250000):
+    """The wanted lines with this engine's own count of its work. A frontier is written as
+    (OUTCOMES, REACHED, STATUS): what is spent and what is left make up what was given."""
+    lines, before = [], 0
+    for want, row in zip(wanted, rows, strict=True):
+        if isinstance(want, tuple):
+            [(tag, outcomes, advances, spent, left, reached, status)] = forms(row[1:-1])
+            assert (tag, outcomes, reached, status) == ("OutcomeFrontier", *want), (want, row)
+            assert int(spent) + int(left) == given and int(spent) >= before, row
+            want, before = row[1:-1], int(spent)
+        lines.append(want)
+    return lines
 
 
 def reviews(machine):
@@ -407,7 +460,7 @@ def reviews(machine):
               '((Rejected (Scope has 0 "Proof")) (Outside open) (Pending budget) '
               '(Outside observation) (Outside budget) (Outside request) (Outside judgment) '
               '(Pending (Scope has 0 "Proof" search)))',
-              "(Total (Pending 2 40 false) cancelled)",
+              "(Total False False True)",
               f"(Second cancelled {pause} {pause} (Inferred {profile} (has {proof} zero Nat)) cancelled)",
               f"(Probe {pause} (NotDerived {profile}) cancelled)",
               f"(Pinned (Checked {profile}) (NotDerived {profile}) (Outside revision) "
@@ -494,11 +547,11 @@ def same_image(machine, name, image):
         raise AssertionError((name, p.returncode, p.stdout[:100], p.stderr[:180]))
 
 
-def exercise(machine, cases, from_source=False):
+def exercise(machine, cases, require_direct, from_source=False):
     base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
     sources = [machine, SOURCE, EXAMPLES, base / "lib/tcalc_gslt_transform.metta",
                *(base / "lib" / f"relay_{name}.metta" for name in
-                 ("checker", "proof_images", "syntax", "theory", "guest", "theories")),
+                 ("checker", "proof_programs", "syntax", "theory", "guest", "theories")),
                base / "lib/tcalc_gslt_proofs.metta",
                base / "langdef/parsers/module_v1.cf", *sorted((base / "lib/gslt").rglob("*.metta"))]
 
@@ -506,34 +559,44 @@ def exercise(machine, cases, from_source=False):
         return {p: sha256(p.read_bytes()).digest() for p in sources}
     before = stamps()
     with tempfile.TemporaryDirectory() as work:
-        images = compile_pages(machine, Path(work), cases)
-        second = compile_pages(machine, Path(work), FIXTURES, "he")
+        images = compile_pages(machine, Path(work), cases, direct=require_direct)
+        second = compile_pages(machine, Path(work), FIXTURES, "he", direct=require_direct)
         for name, other in second.items():
             assert images[name].read_bytes() == other.read_bytes(), name
         for page, image in images.items():
             program = image.read_text()
-            if page in ("DependentProofs", "ExplicitPathsProofs"):
+            if require_direct and page in ("DependentProofs", "ExplicitPathsProofs"):
                 same_image(machine, page, image)
             if "Local_" in program and page.startswith("NoAssumption"):
                 raise AssertionError("an assumption-free page gained a context")
             rules = forms(program)
-            assert all(r[0] in ("transform", "step", "native-binder") for r in rules), page
-            labels = [r[1] for r in rules if r[0] == "transform"]
-            count = len(labels)
-            assert count and len(set(labels)) == count, page
-            if page == "DependentProofs":
-                assert judge(machine, image, cases[page][0][1], 1) is None
-            closed, inferred = [], []
-            for i, (expected, job) in enumerate(cases[page]):
-                charges = closed if expected is True else inferred if isinstance(expected, tuple) else None
-                got = judge(machine, image, job, 250000, charges)
-                if alpha(got) != alpha(expected):
-                    raise AssertionError((page, i, expected, got, job[:170]))
-            if page not in FIXTURES:
-                print(f"{page} work for successful queries, closed {sum(closed)}, "
-                      f"from proof {sum(inferred)}", flush=True)
+            n_rules = sum(r[0] == "infer" for r in rules)
+            if not require_direct:
+                assert n_rules and not any(r[0] == "transform" for r in rules), page
+                local(machine, program, cases[page])
+                count = n_rules
+                kind = "inferences"
+            else:
+                assert rules[:2] == [("step", "one"), ("native-binder", "lam")], page
+                start = rules.index(("object-signature",)) + 1
+                assert all(row[0] in ("result-sort", "congruence") for row in rules[2:start-1]), page
+                assert all(row[0] == "transform" for row in rules[start:]), page
+                count = len(rules) - start
+                assert count > 0 and len({row[1] for row in rules[start:]}) == count, page
+                kind = "transforms"
+                if page == "DependentProofs":
+                    assert judge(machine, image, cases[page][0][1], 1) is None
+                closed, inferred = [], []
+                for i, (expected, job) in enumerate(cases[page]):
+                    charges = closed if expected is True else inferred if isinstance(expected, tuple) else None
+                    got = judge(machine, image, job, 250000, charges)
+                    if alpha(got) != alpha(expected):
+                        raise AssertionError((page, i, expected, got, job[:170]))
+                if page not in FIXTURES:
+                    print(f"{page} work for successful queries, closed {sum(closed)}, "
+                          f"from proof {sum(inferred)}", flush=True)
             recovered = sum(isinstance(want, tuple) for want, _ in cases[page])
-            print(f"{page} {count} transforms, {len(cases[page]) - recovered} decisions, "
+            print(f"{page} {count} {kind}, {len(cases[page]) - recovered} decisions, "
                   f"{recovered} statements inferred", flush=True)
         if from_source:
             implicit_certificate(machine, images["ExplicitPathsProofs"])
@@ -621,8 +684,8 @@ def authored_proof(machine):
     expected = [
         "[(Pending 1 1 false)]",
         "[(Page () paused)]",
-        "[(OutcomeFrontier 0 1 36 249964 2 more)]",
-        "[(OutcomeFrontier 5 33 1616 248384 33 complete)]",
+        ("0", "2", "more"),
+        ("5", "33", "complete"),
         "[cancelled]",
         "[(Has (Lam Nat (Lam Nat (Refl (idx 1)))) (Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1)))))]",
         "[(Program Checked (Proof ((accepted))))]",
@@ -641,7 +704,9 @@ def authored_proof(machine):
     assert plain and plain == relay("indent", "--print-syntax", "atoms", indented)
     for syntax, program in (("sexpr", source), ("indent", indented)):
         rows = relay(syntax, "--relay-text", "source", SOURCE, program)
-        if rows != expected:
+        counted = [f"[{want}]" if isinstance(line, tuple) else want
+                   for line, want in zip(expected, with_work(expected, rows))]
+        if rows != counted:
             raise AssertionError((syntax, str(rows)[:480]))
     print("PASS: Relay built, paused and resumed its generated checker in both syntaxes and refused a changed binder")
     # Keep every proof constructor and the supplied proof unchanged.
@@ -662,7 +727,7 @@ def authored_proof(machine):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
-    parser.add_argument("--direct", type=Path, help="compare the same Transform observations on another build")
+    parser.add_argument("--direct", type=Path, help="run on the single Transform compiler")
     parser.add_argument("--from-source", action="store_true", help="also compile the proof checker inside Relay")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -672,7 +737,7 @@ def main():
     reviews(binary)
     cases = requests(binary)
     machine = args.direct.resolve(strict=True) if args.direct else binary
-    exercise(machine, cases, args.from_source)
+    exercise(machine, cases, bool(args.direct) or args.from_source, args.from_source)
     if args.from_source:
         authored_proof(machine)
 

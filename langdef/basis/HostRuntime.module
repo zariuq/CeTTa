@@ -7,6 +7,8 @@ import "Evaluation.module" as MEvaluation
 import "Numbers.module" as MNumbers
 import "ArithmeticExt.module" as MArithExt
 import "Floats.module" as MFloats
+import "MathConsts.module" as MMathConsts
+import "Wrong.module" as MWrong
 import "Repr.module" as MRepr
 import "../definitions/ho/BinArithText.module" as MDigits
 
@@ -109,6 +111,50 @@ Module HostRuntime {
       CallFormatTime . fmt:StrText, out:Name |
         formattedTime(fmt, out)
         |- call((Lit (FormatTimeOp)), (Cons (Quote (Lit (Str fmt))) (Nil)), (Lit (Symbol out)));
+    }
+  }
+
+  -- Symbolic `MathConsts` extension for `random-float` bounds (`pi`, `e`, etc.).
+  Theory RandomMathConstsOf(rnd: RandomOf, mc: MMathConsts.MathConstsOf) {
+    { rnd \/ mc }
+    Inferences {
+      RFToF64MC . s:Name, f:F64 | mathConst(s, f) |- rfToF64((Lit (Symbol s)), f);
+    }
+  }
+
+  -- Error classification for `random-float` (non-numeric bounds) and
+  -- `random-int` (non-integer bounds), mutually exclusive with `RandomOf`.
+  Theory WrongRandomOf(wb: MWrong.WrongBaseOf, rnd: RandomOf) {
+    { wb \/ rnd }
+    Judgments {
+      randIntBad(Term, Term) -> (Term);
+    }
+    Inferences {
+      RandIntBadFirst . a:Term, b:Term, te:Term, it:Term, e:Term |
+        not isIntTerm(a),
+        errSym((TagTypeError), te), errSym((TagInteger), it),
+        mkErrNoCtx((Expr (Cons te (Cons it (Cons a (Nil))))), e)
+        |- randIntBad(a, b, e);
+      RandIntBadSecond . a:Term, b:Term, te:Term, it:Term, e:Term |
+        isIntTerm(a), not isIntTerm(b),
+        errSym((TagTypeError), te), errSym((TagInteger), it),
+        mkErrNoCtx((Expr (Cons te (Cons it (Cons b (Nil))))), e)
+        |- randIntBad(a, b, e);
+
+      WrongRandFloat2 . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (RandomFloatOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (RandomFloatOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongRandFloat3 . rng:Term, a:Term, b:Term, e:Term |
+        rngHandle(rng),
+        arithBad2Right((Lit (RandomFloatOp)), (Lit (Int (zPos (Even (Even (Odd (Zero))))))), a, b, e)
+        |- wrong((Lit (RandomFloatOp)), (Cons (Quote rng) (Cons (Quote a) (Cons (Quote b) (Nil)))), e);
+
+      WrongRandInt2 . a:Term, b:Term, e:Term |
+        randIntBad(a, b, e)
+        |- wrong((Lit (RandomIntOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongRandInt3 . rng:Term, a:Term, b:Term, e:Term |
+        rngHandle(rng), randIntBad(a, b, e)
+        |- wrong((Lit (RandomIntOp)), (Cons (Quote rng) (Cons (Quote a) (Cons (Quote b) (Nil)))), e);
     }
   }
 

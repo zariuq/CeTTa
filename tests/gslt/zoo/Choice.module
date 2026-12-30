@@ -1,0 +1,45 @@
+import "../petta/Answers.module" as M
+
+Module Choice {
+  Theory Choices() { M.Answers() }
+
+  -- A second ticket with the same number. The direct answer set stays the same.
+  Theory Accountant() {
+    Choices()
+    Inferences { CarbonCopy . |- value((Red), (Red)); }
+  }
+
+  -- Getting nothing now counts as a success. This can switch off Otherwise.
+  Theory Optimist() {
+    Choices()
+    Inferences { Consolation . |- value((None), (Red)); }
+  }
+
+  -- Consult the backup for every success of the first branch, too.
+  Theory Understudy() {
+    Choices()
+    Inferences {
+      Encore . a:Term, b:Term, u:Term, v:Term |
+        value(a, u), value(b, v) |- value((Else a b), v);
+    }
+  }
+
+  -- A private extra answer outside the collected bag.
+  Theory Pickpocket() {
+    Choices()
+    Inferences {
+      Loot . a:Term, v:Term | once value(a, v) |- value((Collapse a), v);
+    }
+  }
+
+  -- A second way out of Once. Demand both an answer and its absence.
+  Theory Bureaucrat() {
+    Choices()
+    Inferences {
+      Permit . a:Term, v:Term |
+        value(a, v), not value(a) |- value((Once a), v);
+    }
+  }
+
+  theory Choices()
+}

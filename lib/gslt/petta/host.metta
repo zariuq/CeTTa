@@ -11,13 +11,15 @@
 
 ; ---- values ----
 ; What has no form here is (gslt:bad REASON DETAIL) in its place. (As USE
-; FUNCTIONS WORDS) says how the term is used, and has the functions of the
-; program and the definition, and the words of its constants. A use is value,
+; FUNCTIONS WORDS RUNS) says how the term is used, and has the functions of the
+; program and the definition, the words of its constants, and the language that
+; runs it, petta or relay. A use is value,
 ; quoted inside of quote, pattern, input in the head of an equation, atom in the
 ; pattern of a match, or printed. In a pattern a variable below a constructor that
 ; leaves no trace would match too much.
-(= (host:use (As $use $functions $words) $other) (As $other $functions $words))
-(= (host:used? (As $use $functions $words) $asked) (== $use $asked))
+(= (host:use (As $use $functions $words $runs) $other) (As $other $functions $words $runs))
+(= (host:used? (As $use $functions $words $runs) $asked) (== $use $asked))
+(= (host:runs? (As $use $functions $words $runs) $asked) (== $runs $asked))
 
 (= (host:term $as $term)
    (case $term
@@ -38,6 +40,8 @@
           ((Said "@add-atom" (LCons $space2 (LCons $atom2 LNil))) (petta:form2 "add-atom" (host:term $as $space2) (host:term (host:use $as quoted) $atom2)))
           ((Said "@remove-atom" (LCons $space3 (LCons $atom3 LNil))) (petta:form2 "remove-atom" (host:term $as $space3) (host:term (host:use $as quoted) $atom3)))
           ((Said "@number?" (LCons $value2 LNil)) (host:number? (host:term $as $value2)))
+          ; For Relay, see relay:kind-test.
+          ((Said "@kind?" (LCons (token $kind) (LCons $value3 LNil))) (petta:form1 (gslt:format "petta-{}?" $kind) (host:term $as $value3)))
           ((Said "@written" (LCons $data2 LNil)) (petta:form1 "@written" (host:term (host:use $as quoted) $data2)))
           ((Said "@list" (LCons $held LNil)) (host:term $as $held))
           ((Said "@quiet" (LCons $function8 (LCons $given8 LNil))) (form (LCons (token "@quiet") (LCons (host:term $as $function8) (host:terms $as (program:items $given8))))))
@@ -51,10 +55,17 @@
           ((Said "@eval" (LCons $data LNil)) (petta:form1 "eval" (host:term (host:use $as quoted) $data)))
           ((Said "@get-state" (LCons $state LNil)) (petta:form1 "get-state" (host:term $as $state)))
           ((Said "@change-state!" (LCons $state2 (LCons $value LNil))) (petta:form2 "change-state!" (host:term $as $state2) (host:term $as $value)))
+          ; A literal without its frame, as where the definition takes one out of it.
+          ((Said "\"Int\"" $_5) (host:literal $as $term))
+          ((Said "\"Float\"" $_6) (host:literal $as $term))
+          ((Said "\"Str\"" $_7) (host:literal $as $term))
+          ((Said "\"Symbol\"" $_8) (host:literal $as $term))
           ((Said "\"Nil\"" LNil) (form LNil))
           ((Said "\"Cons\"" $_1) (host:list $as $term))
           ($_2
-           (if (str:starts-with $head "\"") (gslt:bad "PeTTa has no form for this value" $term)
+           (if (str:starts-with $head "\"")
+               (let (As $use $functions $words $runs) $as
+                 (if (host:inner? $functions $head) (let $name (parse $head) (form (LCons (token (str:concat $name "_")) (host:terms $as $fields)))) (if (== $fields LNil) (host:literal $as $term) (gslt:bad "PeTTa has no form for this value" $term))))
                (form (LCons (token $head) (host:operands $as (host:kinds-for $as $head (gslt:length $fields)) $fields))))))))
       ((form LNil) (form LNil))
       ($_3 $term))))
@@ -63,11 +74,13 @@
    (petta:form3 "if" (petta:form2 "==" (petta:form1 "get-type" $text) (token "Number")) (petta:form2 "==" (petta:form1 "get-metatype" $text) (token "Grounded")) (token "False")))
 ; The operands of a call. One that the function takes as it is written, by its
 ; declaration, is data: (@written DATA), and no call may move in there.
-(= (host:kinds-for (As $use $functions $words) $head $count) (program:kinds-among $functions $head $count))
+(= (host:kinds-for (As $use $functions $words $runs) $head $count) (program:kinds-among $functions $head $count))
 (= (host:operands $as LNil $fields) (host:terms $as $fields))
 (= (host:operands $as (LCons $kind $kinds) LNil) LNil)
 (= (host:operands $as (LCons $kind $kinds) (LCons $field $fields))
-   (LCons (if (== $kind Written) (petta:form1 "@written" (host:term (host:use $as quoted) $field)) (host:term $as $field)) (host:operands $as $kinds $fields)))
+   (LCons (if (== $kind Written) (petta:form1 (host:held-by $as) (host:term (host:use $as quoted) $field)) (host:term $as $field)) (host:operands $as $kinds $fields)))
+; PeTTa knows from the declaration that such an operand is not evaluated.
+(= (host:held-by $as) (if (host:runs? $as relay) "quote" "@written"))
 (= (host:terms $as LNil) LNil)
 (= (host:terms $as (LCons $term $terms)) (LCons (host:term $as $term) (host:terms $as $terms)))
 ; Whether it can have one. A program has everything else only while it is unfolded.
@@ -98,18 +111,27 @@
                   ((form (LCons (token "\"Expr\"") (LCons $inner LNil))) (host:called? $as $inner))
                   ($_4 (host:function? $as (host:term $as $head)))))))))
       ($_5 False))))
-; A word that PeTTa would call, with any number of operands.
-(= (host:function? (As $use $functions $words) $term)
+; A word that the host would call, with any number of operands.
+(= (host:function? (As $use $functions $words $runs) $term)
    (case $term
-     (((token $word) (if (petta:formal? $word) False (if (program:host-word? $word) True (program:named-function? $word $functions)))) ($_ False))))
+     (((token $word) (if (petta:formal? $word) False (if (or (program:word-of? $runs $word) (if (== $runs relay) (gslt:member $word (relay:forms)) False)) True (program:named-function? $word $functions)))) ($_ False))))
 ; PeTTa calls a function with fewer operands than it takes to a partial call.
 (= (host:partial $as $function $given)
    (case $given
      (((Elements $items none)
+       (if (host:runs? $as relay) (host:closure $as $function $items)
        (if (host:used? $as value) (form (LCons $function $items))
            (if (host:used? $as printed) (petta:form2 "partial" $function (form $items))
-               (gslt:bad "PeTTa has no form for a partial call inside of data or a pattern" $function))))
+               (gslt:bad "PeTTa has no form for a partial call inside of data or a pattern" $function)))))
       ($_ (gslt:bad "PeTTa has no form for a partial call with a list of the run" $function)))))
+; Relay calls no function with fewer operands: a lambda waits for the others.
+(= (host:closure (As $use $functions $words $runs) $function $items)
+   (case (case $function (((token $word) (program:counts-of $word $functions)) ($_ LNil)))
+     (((LCons $count LNil)
+       (let $more (host:waiting (- $count (gslt:length $items)) 1)
+         (petta:form2 "|->" (form $more) (form (LCons $function (gslt:append $items $more))))))
+      ($_1 (gslt:bad "Relay has no form for a partial call of this" $function)))))
+(= (host:waiting $count $n) (if (> $n $count) LNil (LCons (token (gslt:format "$w{} w{}" $n $n)) (host:waiting $count (+ $n 1)))))
 ; A name that takes operands as they are written, by its declaration, has them so
 ; in data too.
 (= (host:list $as $list)
@@ -147,9 +169,10 @@
 (= (host:before (LCons $item $items) $rest) (petta:form2 "cons" $item (host:before $items $rest)))
 ; In a pattern PeTTa calls a function too, takes (cons A B) for a first element
 ; and a rest, and Empty for no answer. Where the words themselves are meant, a
-; variable has them.
+; variable has them. In Relay every word of a pattern stands for itself, except Empty
+; alone.
 (= (host:no-call $as $items)
-   (case (if (host:used? $as pattern) $items none)
+   (case (if (and (host:used? $as pattern) (not (host:runs? $as relay))) $items none)
      (((LCons (token $word) $others) (if (host:function? $as (token $word)) (LCons (token (host:word-variable $word)) $others) $items))
       ($_ $items))))
 (= (host:word-variable $word) (gslt:format "${} ={}" $word $word))
@@ -164,13 +187,19 @@
       ((form (LCons (token "\"Float\"") (LCons $float LNil))) (host:float $float))
       ((form (LCons (token "\"Str\"") (LCons (token $text) LNil))) (token $text))
       ((form (LCons (token "\"Symbol\"") (LCons (token $name) LNil)))
-       (let $word (parse $name) (token (if (and (== $word "Empty") (host:used? $as pattern)) (host:word-variable "Empty") $word))))
-      ((form (LCons (token $constructor) LNil)) (let (As $use $functions $words) $as (host:own-word $words $constructor)))
+       (let $word (parse $name)
+         (if (and (== $word "Empty") (host:used? $as pattern))
+             (if (host:runs? $as relay) (gslt:bad "Relay has no pattern for the word Empty" $word) (token (host:word-variable "Empty"))) (token $word))))
+      ((form (LCons (token $constructor) LNil)) (let (As $use $functions $words $runs) $as (host:own-word $use $words $constructor)))
       ((token $name2) (if (host:used? $as pattern) (gslt:bad "PeTTa has no pattern for a literal of any kind" $name2) (token $name2)))
       ($_ (gslt:bad "PeTTa has no form for this literal" $literal)))))
-(= (host:own-word LNil $constructor) (gslt:bad "PeTTa has no form for this literal" $constructor))
-(= (host:own-word (LCons ($word $name) $rest) $constructor)
-   (if (== (repr $name) $constructor) (token $word) (host:own-word $rest $constructor)))
+; WORDS are (WORD NAME), and (Compared WORD NAME) for a word that a value may not be,
+; because the program could call it. In a pattern and in a head it is only compared.
+(= (host:own-word $use LNil $constructor) (gslt:bad "a word of the language that the host does not have is handed on" $constructor))
+(= (host:own-word $use (LCons ($word $name) $rest) $constructor)
+   (if (== (repr $name) $constructor) (token $word) (host:own-word $use $rest $constructor)))
+(= (host:own-word $use (LCons (Compared $word $name) $rest) $constructor)
+   (if (if (or (== $use pattern) (== $use input)) (== (repr $name) $constructor) False) (token $word) (host:own-word $use $rest $constructor)))
 (= (host:integer $integer)
    (case $integer
      (((form (LCons (token "\"zZero\"") LNil)) (token "0"))
@@ -185,9 +214,13 @@
       ((form (LCons (token "\"fFinite\"") (LCons (form (LCons (token $sign) LNil)) (LCons $digits (LCons $exponent LNil)))))
        (case ((host:number $digits) (host:integer $exponent))
          ((((some $whole) (token $power))
-           (let* (($size (* $whole (pow-math 2.0 (str:string->number $power)))) ($number (if (== $sign "\"fMinus\"") (- 0 $size) $size))) (token (repr $number))))
+           (let* (($size (* $whole (pow-math 2.0 (str:string->number $power)))) ($number (if (== $sign "\"fMinus\"") (- 0 $size) $size)) ($text (repr $number))) (token (host:with-point $text))))
           ($_ (gslt:bad "PeTTa does not take a number apart" $float)))))
       ($_1 (gslt:bad "PeTTa does not take a number apart" $float)))))
+; Relay reads 1.0e300 as a number, and 1e300 as a name.
+(= (host:with-point $text)
+   (if (if (== (str:find-index "e" $text) -1) True (not (== (str:find-index "." $text) -1))) $text
+       (let ($whole $power) (str:split "e" $text) (gslt:format "{}.0e{}" $whole $power))))
 (= (host:digits $sign $digits)
    (case (host:number $digits)
      (((some $number) (token (gslt:format "{}{}" $sign $number))) ($_ (gslt:bad "PeTTa does not take an integer apart" $digits)))))
@@ -284,7 +317,7 @@
       ((Choose $value $arms)
        (case $arms
          (((LCons (Arm (token "True") $yes) (LCons (Arm (token $other) $no) LNil))
-           (if (and (match:new? $known $other) (== (host:uses $other $no) 0))
+           (if (if (and (match:new? $known $other) (== (host:uses $other $no) 0)) (if (gslt:member Relay $known) (host:answers-truth? $value) True) False)
                (Test (host:choices $known $value) (host:choices $known $yes) (host:choices $known $no))
                (Choose (host:choices $known $value) (host:arms-choices $known $arms))))
           ($_ (Choose (host:choices $known $value) (host:arms-choices $known $arms))))))
@@ -475,20 +508,22 @@
 ; ---- an equation ----
 (= (host:equation $as (Residual $name $patterns $tree $origin))
    (case $tree (((AsWritten $why $what) (let (Origin $data $source) $origin (file:plain $source))) ($_ (host:equation-of $as (Residual $name $patterns $tree $origin))))))
+; KNOWN also says that Relay runs it: there an if needs a truth value.
+(= (host:known $as $names) (if (host:runs? $as relay) (LCons Relay $names) $names))
 (= (host:equation-of $as (Residual $name $patterns $tree $origin))
    (let* (($inputs (host:terms (host:use $as input) $patterns)) ($mapped (host:written-tree $as $name (gslt:length $patterns) $tree)))
      (case (program:wrong (gslt:append $inputs (host:terms-of $mapped)))
        (((some (gslt:bad $why $what)) (gslt:bad $why ($name (host:shown $what))))
         ($_ (let* (($words (host:named-words (gslt:dedup (gslt:collect-fields petta:formals (host:terms-of $mapped))) $mapped))
-                   ($body (host:text (gslt:collect-fields petta:formals $inputs) $words)))
+                   ($body (host:text (host:known $as (gslt:collect-fields petta:formals $inputs)) $words)))
               (form (LCons (token "=") (host:short-names (LCons (form (LCons (token $name) $inputs)) (LCons $body LNil)))))))))))
 ; A function that answers its body as it is written has data there.
-(= (host:written-tree (As $use $functions $words) $name $count $tree)
-   (let $as (As $use $functions $words)
+(= (host:written-tree (As $use $functions $words $runs) $name $count $tree)
+   (let $as (As $use $functions $words $runs)
      (if (gslt:member (Answers $name $count) $functions)
          (case $tree
            (((Do ($kind $pattern (Call (form (LCons (token "@unknown") $_1)))) $rest) (host:written-tree $as $name $count $rest))
-            ((Leaf $data) (Leaf (host:term (host:use $as quoted) $data))) ($_ (Leaf (gslt:bad "PeTTa does not evaluate the body of a function with this type" $name)))))
+            ((Leaf $data) (Leaf (let $written (host:term (host:use $as quoted) $data) (if (== $runs relay) (petta:form1 "quote" $written) $written)))) ($_ (Leaf (gslt:bad "PeTTa does not evaluate the body of a function with this type" $name)))))
          (code:map-with host:term (host:use $as value) (host:use $as pattern) $tree))))
 (= (host:text $known $tree) (code:through-variables (code:written-out (code:form (host:nested (host:choices $known $tree))))))
 ; A lambda is made of the same parts. It knows what is known around it: what has
@@ -498,7 +533,7 @@
      (case (program:wrong (host:terms-of $mapped))
        (((some $bad) $bad)
         ($_ (let $around (host:from-around $at (gslt:dedup (gslt:collect-fields petta:formals (host:terms-of $mapped))))
-              (petta:form2 "|->" (form $parameters) (host:text (gslt:append (petta:formals (form $parameters)) $around) $mapped))))))))
+              (petta:form2 "|->" (form $parameters) (host:text (host:known $as (gslt:append (petta:formals (form $parameters)) $around)) $mapped))))))))
 (= (host:from-around $at LNil) LNil)
 (= (host:from-around $at (LCons $name $names))
    (let* (($more (host:from-around $at $names)) ($place (code:place $name))) (if (str:starts-with $place $at) $more (LCons $name $more))))
@@ -523,11 +558,16 @@
 (= (host:equations $as (LCons $residual $rest)) (LCons (host:equation $as $residual) (host:equations $as $rest)))
 ; A word of the host stands for a constant of the definition only if that is the
 ; same function.
-(= (host:as (Host $words $own $same) $functions) (As value (gslt:append $functions $own) (host:usable-words $own $same $words)))
-(= (host:usable-words $own $same LNil) LNil)
-(= (host:usable-words $own $same (LCons ($word $constructor) $rest))
-   (let $more (host:usable-words $own $same $rest)
-     (if (if (program:named-function? $word $same) False (if (program:named-function? $word $own) True (if (program:host-word? $word) (== (host:without-forms (LCons $word LNil)) (LCons $word LNil)) False)))
+(= (host:as (Host $words $own $same) $functions)
+   (let $runs (program:runs $same) (As value (gslt:append $functions (gslt:append $own (host:inner-ones $same))) (host:usable-words $runs $own $same $words) $runs)))
+(= (host:inner-ones LNil) LNil)
+(= (host:inner-ones (LCons $what $rest)) (case $what (((Inner $names) (LCons $what LNil)) ($_ (host:inner-ones $rest)))))
+(= (host:inner? LNil $head) False)
+(= (host:inner? (LCons $entry $rest) $head) (case $entry (((Inner $names) (let $name (parse $head) (gslt:member $name $names))) ($_ (host:inner? $rest $head)))))
+(= (host:usable-words $runs $own $same LNil) LNil)
+(= (host:usable-words $runs $own $same (LCons ($word $constructor) $rest))
+   (let $more (host:usable-words $runs $own $same $rest)
+     (if (if (program:named-function? $word $same) False (if (program:named-function? $word $own) True (if (program:word-of? $runs $word) (== (host:without-forms (LCons $word LNil)) (LCons $word LNil)) False)))
          $more (LCons ($word $constructor) $more))))
 (= (host:functions LNil) LNil)
 (= (host:functions (LCons (Residual $name $patterns $tree $origin) $rest)) (LCons (Function $name (gslt:length $patterns)) (host:functions $rest)))
@@ -540,13 +580,13 @@
 ; (Question WHY WHAT).
 (= (host:program $host $unfolded)
    (case (host:written $host $unfolded)
-     (((Equations $kept $residuals $declared (File $items $changes $questions))
-       (let* (($all (gslt:append (file:unfolded-only $kept $residuals) (file:answered $questions)))
-              ($data (host:words (host:with-file $host $declared $changes $residuals) (gslt:append (program:changing (gslt:append (program:taking $declared) $changes)) (host:residual-names $residuals)) (host:counts $all) $all)))
+     (((Equations $kept $residuals $declared (File $items $changes $questions (Added $made $added)))
+       (let* (($all (gslt:append (file:unfolded-only $kept $residuals) (gslt:append $made (file:answered $questions))))
+              ($data (host:words (host:with-file $host $declared $changes (gslt:append $made $residuals)) (gslt:append (program:changing (gslt:append (program:taking $declared) $changes)) (host:residual-names (gslt:append $made $residuals))) (host:counts $all) $all)))
          ; In a language with functions of its own such a word is quoted where PeTTa would call it.
          (case (let (Host $words $own $same) $host (if (gslt:member Whole $same) (host:handed-word $words $all) none))
            (((some $word) (gslt:invalid "the definition does not say what this word of the host does" $word))
-            (none (PeTTa (gslt:length $kept) (file:texts $items $kept $questions) $data (gslt:append (gslt:dedup (file:staying $kept)) (file:remaining $questions))))))))
+            (none (PeTTa (+ (gslt:length $added) (gslt:length $kept)) (gslt:append (host:texts $added) (file:texts $items $kept $questions)) $data (gslt:append (gslt:dedup (file:staying $kept)) (file:remaining $questions))))))))
       ($bad $bad))))
 ; A word that is handed on where something may apply it. superpose is a function too.
 (= (host:handed-word $words $residuals)
@@ -560,14 +600,16 @@
 ; (Equations KEPT RESIDUALS DECLARED FILE) or what is wrong.
 (= (host:written $host $unfolded)
    (case $unfolded
-     (((Unfolded $residuals $declared (File $items $changes $questions))
-       (let* (($as (host:with-file $host $declared $changes $residuals)) ($forms (host:equations $as $residuals)) ($asked (file:each-written $host $as $questions)))
+     (((Unfolded $residuals $declared (File $items $changes $questions $made))
+       (let* (($as (host:with-file $host $declared $changes (gslt:append $made $residuals))) ($forms (host:equations $as $residuals)) ($asked (file:each-written $host $as $questions))
+              ; The functions of the definition come first in the text, see asked.metta.
+              ($added (host:equations $as $made)))
          ; What is wrong with a single equation is for file:kept.
-         (case (gslt:bad-in (let (Host $words $own $same) $host (if (gslt:member Whole $same) $asked (gslt:append $forms $asked))))
+         (case (gslt:bad-in (gslt:append $added (let (Host $words $own $same) $host (if (gslt:member Whole $same) $asked (gslt:append $forms $asked)))))
            (((some $bad) (gslt:diagnostic $bad))
             (none
              (let $kept (file:kept $host $items $changes $forms $residuals)
-               (case (gslt:bad-in $kept) (((some $bad3) (gslt:diagnostic $bad3)) (none (Equations $kept $residuals $declared (File $items $changes $asked)))))))))))
+               (case (gslt:bad-in $kept) (((some $bad3) (gslt:diagnostic $bad3)) (none (Equations $kept $residuals $declared (File $items $changes $asked (Added $made $added))))))))))))
       ($bad2 $bad2))))
 ; The words of these equations that the space may not have as functions: those
 ; at the head of data that is not under quote, and, if the program applies

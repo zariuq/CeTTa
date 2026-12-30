@@ -1,7 +1,6 @@
 ; A trusted local reader can project two clients of one proof.
 ; No discovery runs during Project. The recipient checks a proposal.
 !(import! &self interface)
-!(import! &self article)
 !(import-as! &self mathematics math)
 (: ticket (Definition (Pi n Nat (Pi w (Id Nat n n) Nat)) (fn n (fn w n))))
 !(bind! &m (math:freeze))
@@ -10,8 +9,7 @@
     (Ask (Ref ticket) ((succ (succ zero)) (Refl (succ (succ zero))))))))
 
 (= (size-of-proof (Cover $id $ask ((Reviewed $key $rows (Using $names $order $proof)))))
-    (let (QDag $wire) $proof
-       (Proof (article:size $proof) (WireBytes (str:byte-length $wire)))))
+    (Proof (- (size-atom $proof) 2) (Terms (- (size-atom (index-atom $proof 1)) 1))))
 
 ; Reverse the two retained requests. Ask twice for the first one.
 !(let* (((Portfolio $_i $all $visit) (interface:portfolio &m &calls 1200000))

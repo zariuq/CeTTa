@@ -12,6 +12,7 @@ import "Repr.module" as MRepr
 import "Lambda.module" as MLambda
 import "Quoting.module" as MQuoting
 import "Patterns.module" as MPatterns
+import "Unknowns.module" as MUnknowns
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- Modular error classification (`wrong(Term, TermList) -> (Term)`) shared by
@@ -28,22 +29,22 @@ import "../definitions/ho/BinArithText.module" as MDigits
 -- - Where PeTTa produces neither an answer nor an error (e.g. `(decons-atom ())`,
 --   `(and a True)`, `(min-atom ())`, `(index-atom (1 2) 5)`), `wrong` has no
 --   inference.
--- - Each error value `e` matches PeTTa's `catch` payload up to the trailing
---   unbound context variable:
---     `(Error (type_error evaluable bad))`
---     `(Error (type_error evaluable (/ atom 0)) (context (/ op N)))`
---     `(Error (evaluation_error zero_divisor) (context (/ op N)))`
---     `(Error (type_error list x) (context (/ length 2)))`
---     `(Error (type_error list x) (context (: system (/ msort 2))))`
---     `(Error (type_error atom x) (context (: system (/ nb_getval 2))))`
---     `(Error (existence_error variable x) (context (: system (/ nb_getval 2))))`
+-- - Each error value `e` matches PeTTa's `catch` payload including the fresh
+--   trailing context variable (via `Unknowns.unknown`):
+--     `(Error (type_error evaluable bad) $V0)`
+--     `(Error (type_error evaluable (/ atom 0)) (context (/ op N) $V0))`
+--     `(Error (evaluation_error zero_divisor) (context (/ op N) $V0))`
+--     `(Error (type_error list x) (context (/ length 2) $V0))`
+--     `(Error (type_error list x) (context (: system (/ msort 2)) $V0))`
+--     `(Error (type_error atom x) (context (: system (/ nb_getval 2)) $V0))`
+--     `(Error (existence_error variable x) (context (: system (/ nb_getval 2)) $V0))`
 -- - Error-term symbol tags live in their own sort `ErrTag` (never `Val`) mapped
 --   by one open judgment `errSym(ErrTag) -> (Term)`, so error words like
 --   `Error`, `atom`, `undefined`, `list`, and `/` never collide with user
 --   function names or `Floats.DivOp`.
 Module Wrong {
-  Theory WrongBaseOf(nc: MNumbers.NumbersCoreOf) {
-    nc
+  Theory WrongBaseOf(nc: MNumbers.NumbersCoreOf, unk: MUnknowns.UnknownsOf) {
+    { nc \/ unk }
     Types { ErrTag; }
     Terms {
       TagError     . |- "Error"            : ErrTag;
@@ -104,26 +105,26 @@ Module Wrong {
       NotStateAtomCons   . x:Term, xs:TermList |- isNotStateAtom((Expr (Cons x xs)));
       NotStateAtomPart   . f:Term, gs:TermList |- isNotStateAtom((Partial f gs));
 
-      -- Error-term constructors matching PeTTa `catch` (without trailing `$V0`).
+      -- Error-term constructors matching PeTTa `catch` with fresh trailing hole.
       MkPredIndRule . op:Term, ar:Term, sl:Term |
         errSym((TagSlash), sl)
         |- mkPredInd(op, ar, (Expr (Cons sl (Cons op (Cons ar (Nil))))));
 
-      MkErrNoCtxRule . formal:Term, er:Term |
-        errSym((TagError), er)
-        |- mkErrNoCtx(formal, (Expr (Cons er (Cons formal (Nil)))));
+      MkErrNoCtxRule . formal:Term, er:Term, u:Term |
+        errSym((TagError), er), unknown((Nil), u)
+        |- mkErrNoCtx(formal, (Expr (Cons er (Cons formal (Cons u (Nil))))));
 
-      MkErrCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, pi:Term |
-        errSym((TagError), er), errSym((TagContext), cx), mkPredInd(op, ar, pi)
+      MkErrCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, pi:Term, u:Term |
+        errSym((TagError), er), errSym((TagContext), cx), mkPredInd(op, ar, pi), unknown((Nil), u)
         |- mkErrCtx(formal, op, ar,
-             (Expr (Cons er (Cons formal (Cons (Expr (Cons cx (Cons pi (Nil)))) (Nil))))));
+             (Expr (Cons er (Cons formal (Cons (Expr (Cons cx (Cons pi (Cons u (Nil))))) (Nil))))));
 
-      MkErrSysCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, col:Term, sys:Term, pi:Term |
+      MkErrSysCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, col:Term, sys:Term, pi:Term, u:Term |
         errSym((TagError), er), errSym((TagContext), cx),
-        errSym((TagColon), col), errSym((TagSystem), sys), mkPredInd(op, ar, pi)
+        errSym((TagColon), col), errSym((TagSystem), sys), mkPredInd(op, ar, pi), unknown((Nil), u)
         |- mkErrSysCtx(formal, op, ar,
              (Expr (Cons er (Cons formal
-               (Cons (Expr (Cons cx (Cons (Expr (Cons col (Cons sys (Cons pi (Nil))))) (Nil)))) (Nil))))));
+               (Cons (Expr (Cons cx (Cons (Expr (Cons col (Cons sys (Cons pi (Nil))))) (Cons u (Nil))))) (Nil))))));
 
       MkArithCompErrRule . x:Term, te:Term, ev:Term, out:Term |
         errSym((TagTypeError), te), errSym((TagEvaluable), ev),
@@ -521,15 +522,16 @@ Module Wrong {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (
     let ls = VCore.TermLists(v) in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let z = MDigits.ArithText() in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
     let ae = MArithExt.ArithmeticCoreOf(nc) in (
     let fo = MFloats.FloatOpsOf(ae, MFloats.F64Arith(z)) in (
-      WrongAllOf(WrongBaseOf(nc), ae, fo, MLists.ListIndexedOf(nc), MSorting.SortingOf(nc), MSpaces.StateOf(e, r, t), MRepr.ReprOf(e, r), MLambda.LambdaOf(e))
-    ))))))))))
+      WrongAllOf(WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)), ae, fo, MLists.ListIndexedOf(nc), MSorting.SortingOf(nc), MSpaces.StateOf(e, r, t), MRepr.ReprOf(e, r), MLambda.LambdaOf(e))
+    )))))))))))
   }
 
   theory Wrong()

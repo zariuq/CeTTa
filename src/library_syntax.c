@@ -8,6 +8,7 @@
 #include "petta_semantics.h"
 #include "string_ops.h"
 #include "tensor.h"
+#include "tmetta.h"
 #include "term_canon.h"
 #include "u64_index.h"
 #include "utf8.h"
@@ -579,6 +580,31 @@ bool cetta_syntax_module_call(CettaLibraryContext *context, struct Space *space,
             arguments[1]->ground.sval, atom_string_len(arguments[1]),
             eval_current_language_id() == CETTA_LANGUAGE_PETTA
                 ? GSLT_PRES_GROUNDING_PETTA : GSLT_PRES_GROUNDING_HOST);
+        *out = eval_native_interrupted() ? cetta_call_interrupted() : cetta_call_completed_value(value);
+        return true;
+    }
+    if (count == 2 && !strcmp(name, "syntax:intrinsic-head?")) {
+        /* The words of a language of this runtime, whichever one runs. */
+        const Atom *language = arguments[0], *word = arguments[1];
+        if (!language || language->kind != ATOM_SYMBOL || !word) return false;
+        const char *asked = atom_name_cstr((Atom *)language);
+        bool relay = !strcmp(asked, "relay");
+        if (!relay && strcmp(asked, "petta")) return false;
+        SymbolId id = word->kind == ATOM_SYMBOL ? atom_symbol_current_id(word) : SYMBOL_ID_NONE;
+        bool intrinsic = false;
+        if (relay && id != SYMBOL_ID_NONE) {
+            Arena scratch;
+            AbtSignature binders;
+            arena_init(&scratch);
+            abt_signature_init(&binders);
+            bool read = abt_signature_add_defaults(&binders, &scratch);
+            intrinsic = read && cetta_relay_word_has_meaning(&binders, id);
+            abt_signature_free(&binders);
+            arena_free(&scratch);
+            if (!read) return false;
+        } else if (id != SYMBOL_ID_NONE) intrinsic = petta_program_head_is_intrinsic(id);
+        value = eval_current_language_id() == CETTA_LANGUAGE_PETTA
+            ? petta_semantics_boolean_value(arena, intrinsic) : atom_bool(arena, intrinsic);
         *out = eval_native_interrupted() ? cetta_call_interrupted() : cetta_call_completed_value(value);
         return true;
     }

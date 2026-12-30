@@ -189,6 +189,10 @@
 !(compared (queens) "(place 4 4 nil)")
 !(compared (queens) "(place 3 3 nil)")
 !(compared (loop) "(down 5)")
+; The language keeps its equations beside those of the programs, and a program that
+; comes a second time changes nothing.
+!(compared (calls) "(+ 1 2)")
+!(define-both (choices))
 !(compared (choices) "(both 3)")
 !(compared (choices) "(one-of 5)")
 !(compared (choices) "(sum 2 -5)")

@@ -137,6 +137,7 @@
 ("(place 4 4 nil)" ("(cell 2 (cell 4 (cell 1 (cell 3 nil))))" "(cell 3 (cell 1 (cell 4 (cell 2 nil))))") agree)
 ("(place 3 3 nil)" () agree)
 ("(down 5)" ("done") agree)
+("(+ 1 2)" ("3") agree)
 ("(both 3)" ("(pair (pair 0 0) (pair 3 3))" "(pair (pair 0 -7) (pair 3 3))" "(pair (pair 0 0) (pair 3 -7))" "(pair (pair 0 -7) (pair 3 -7))") agree)
 ("(one-of 5)" ("5") agree)
 ("(sum 2 -5)" ("(T 9 -3)") agree)

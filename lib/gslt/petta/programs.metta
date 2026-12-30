@@ -11,9 +11,12 @@
 
 ; ---- a text as forms ----
 ; (Read FORMS) with forms and tokens, or (gslt:bad REASON DETAIL). The reader of
-; the host takes the text apart. Names and literals stay as they are written.
+; the host takes the text apart. Names and literals stay as they are written. What is
+; read already stays as it is.
 
 (= (program:read $text)
+   (case $text (((Read $forms) $text) ($_ (program:read-text $text)))))
+(= (program:read-text $text)
    (case (syntax:read $text)
      (((Syntax:Document $version $reader $forms)
        (Read (program:each-new "0" (program:read-each (Reader $version $reader) (gslt:tuple-list $forms)))))
@@ -74,7 +77,27 @@
 (= (program:word $word $count)
    (case ($word $count)
      ((("if" 3) "If") (("if" 2) "IfOnly") (("empty" 0) "Empty") (("once" 1) "Once") (("collapse" 1) "Collapse")
-      (("foldall" 3) "Foldall") (("forall" 2) "Forall") (("catch" 1) "Catch") (("transaction" 1) "Transaction") (("alpha-unique" 1) "AlphaUniqueStream") (("trace!" 2) "TraceForm") ($_ none))))
+      (("foldall" 3) "Foldall") (("forall" 2) "Forall") (("catch" 1) "Catch") (("transaction" 1) "Transaction") (("alpha-unique" 1) "AlphaUniqueStream") (("trace!" 2) "TraceForm")
+      (("test" 2) "TestForm") (("unique" 1) "UniqueStream") ($_ none))))
+; union, intersection and subtraction of all answers of two forms. PeTTa has them only
+; for two that are written as superpose. (some TERM), or none.
+(= (program:two-streams $words $values $bound $word $operands)
+   (case (Said $word $operands)
+     (((Said "union" (LCons $a (LCons $b LNil))) (program:both-streams $words $values $bound "UnionStream" "UnionSup" $a $b))
+      ((Said "intersection" (LCons $a2 (LCons $b2 LNil))) (program:both-streams $words $values $bound "IntersectionStream" "IntersectionSup" $a2 $b2))
+      ((Said "subtraction" (LCons $a3 (LCons $b3 LNil))) (program:both-streams $words $values $bound "SubtractionStream" "SubtractionSup" $a3 $b3))
+      ($_ none))))
+(= (program:both-streams $words $values $bound $all $written $a $b)
+   (if (program:has-word? $words $all) (some (program:made2 $all (program:term $words $values $bound $a) (program:term $words $values $bound $b)))
+       (if (program:has-word? $words $written)
+           (case ((program:written-members $words $values $bound $a) (program:written-members $words $values $bound $b))
+             ((((some $x) (some $y)) (some (program:made2 $written $x $y))) ($_ none)))
+           none)))
+(= (program:written-members $words $values $bound $form)
+   (case $form
+     (((form (LCons (token "superpose") (LCons (form $all) LNil))) (some (program:made1 "SupLit" (program:list (program:terms $words $values $bound $all)))))
+      ((form (LCons (token "superpose") (LCons (token $x) LNil))) (some (program:made1 "SupVar" (program:term $words $values $bound (token $x)))))
+      ($_ none))))
 
 ; PeTTa reads true and True as one value.
 (= (program:constant $host $text)
@@ -188,7 +211,12 @@
        (program:said $words "case" "Case" (LCons (program:term $words $values $bound $value4) (LCons (program:arms $words $values $bound $arms) LNil))))
       ((Said "superpose" (LCons (token $list) LNil))
        (program:said $words "superpose of a value" "Members" (LCons (program:term $words $values $bound (token $list)) LNil)))
-      ((Said "eval" (LCons $written LNil)) (program:said $words "eval" "Eval" (LCons (program:data $words $values $bound $written) LNil)))
+      ; What eval runs is a term itself where the text says all of it. The host that
+      ; runs the whole language has its own eval.
+      ((Said "eval" (LCons $written LNil))
+       (if (or (program:whole? $words) (not (== (petta:formals $written) LNil)))
+           (program:said $words "eval" "Eval" (LCons (program:data $words $values $bound $written) LNil))
+           (program:term $words $values $bound $written)))
       ((Said "with_mutex" (LCons $lock (LCons $body10 LNil)))
        (program:said $words "with_mutex" "WithMutex" (LCons (program:data $words $values $bound $lock) (LCons (program:term $words $values $bound $body10) LNil))))
       ((Said "quote" (LCons $quoted LNil)) (program:said $words "quote" "Data" (LCons (program:data $words $values $bound $quoted) LNil)))
@@ -222,10 +250,13 @@
       ($_
        (case (if (program:plain-word? $words $word) none (program:word $word (gslt:length $operands)))
          ((none
-           (case (if (petta:formal? $word) fine (program:usable $words $word (gslt:length $operands)))
-             (((gslt:bad $why $what) (gslt:bad $why $what))
-              (excess (program:made2 "Excess" (program:symbol $word) (program:list (program:terms $words $values $bound $operands))))
-              ($_1 (program:made1 "Expr" (program:list (LCons (program:term $words $values $bound (token $word)) (program:given $words $values $bound $operands))))))))
+           (case (program:two-streams $words $values $bound $word $operands)
+             (((some $streams) $streams)
+              ($_0
+               (case (if (petta:formal? $word) fine (program:usable $words $word (gslt:length $operands)))
+                 (((gslt:bad $why $what) (gslt:bad $why $what))
+                  (excess (program:made2 "Excess" (program:symbol $word) (program:list (program:terms $words $values $bound $operands))))
+                  ($_1 (program:made1 "Expr" (program:list (LCons (program:term $words $values $bound (token $word)) (program:given $words $values $bound $operands)))))))))))
           ($constructor (program:said $words $word $constructor (program:terms $words $values $bound $operands)))))))))
 ; PeTTa folds over a let or a match as a whole. The operands of a call have their
 ; values before: (foldall F (g X) I) is (let $given X (foldall F (g $given) I)).
@@ -295,7 +326,9 @@
 ; quote in HE.
 (= (program:plain-word? (Words $functions $labels (Host $words $own $same)) $word)
    (if (if (== $word "if") (not (gslt:member "If" $labels)) (== $word "quote")) (not (== (gslt:lookup-type $words $word) none))
-       (if (== $word "unify") (not (gslt:member "UnifyForm" $labels)) False)))
+       (case (program:form-of $word) ((none False) ($form (not (gslt:member $form $labels)))))))
+; Others that only some languages have as a form.
+(= (program:form-of $word) (case $word (("unify" "UnifyForm") ("test" "TestForm") ("unique" "UniqueStream") ($_ none))))
 (= (program:kinds-among $functions $word $count)
    (case (program:taken-by $functions $word $count True)
      (((some $kinds) $kinds)
@@ -542,9 +575,14 @@
 (= (program:named-function? $word $functions) (or (not (== (program:counts-of $word $functions) LNil)) (gslt:member (Changes $word) $functions)))
 (= (program:any-from? $count LNil) False)
 (= (program:any-from? $count (LCons $n $more)) (if (>= $n $count) True (program:any-from? $count $more)))
-; (: a b) and (-> a b) are data in an expression.
+; (: a b) and (-> a b) are data in an expression, and so is (new-state a) outside of bind!.
 (= (program:host-word? $word)
-   (if (or (== $word ":") (== $word "->")) False (if (gslt:member $word (program:transform-words)) True (let $symbol (str:string->symbol $word) (syntax:intrinsic-head? $symbol)))))
+   (if (gslt:member $word (LCons ":" (LCons "->" (LCons "new-state" LNil)))) False (if (gslt:member $word (program:transform-words)) True (let $symbol (str:string->symbol $word) (syntax:intrinsic-head? $symbol)))))
+; The words of the language that runs the program that comes out.
+(= (program:word-of? $runs $word)
+   (if (== $runs petta) (program:host-word? $word)
+       (if (gslt:member $word (LCons "=" (LCons ":" (LCons "->" LNil)))) True (let $symbol (str:string->symbol $word) (syntax:intrinsic-head? $runs $symbol)))))
+(= (program:runs $same) (if (gslt:member (Runs relay) $same) relay petta))
 ; Transform belongs to CeTTa too, with or without its library, and capture evaluates
 ; its operand twice. syntax:intrinsic-head? does not count these.
 (= (program:transform-words)
@@ -587,13 +625,18 @@
 ; (Written NAME PATTERNS BODY) for each of its equations.
 
 ; The words that a program may not define are those of PeTTa, or of the language if
-; it keeps calls: append is a name in HE.
+; it keeps calls: append is a name in HE. In Relay its own words are taken as well,
+; see file:with-own-names.
 (= (program:taken-word? (Host $words $own $same) $name)
+   (if (program:said-word? (Host $words $own $same) $name) True (if (== (program:runs $same) relay) (relay:word? $name) False)))
+(= (program:said-word? (Host $words $own $same) $name)
    (if (gslt:member Keeps $same) (not (== (gslt:lookup-type $words $name) none)) (if (gslt:member $name (program:free-words)) False (program:host-word? $name))))
 ; PeTTa has these words too, but a program that has an equation for one has it for
-; itself, and nothing of PeTTa's is left.
+; itself, and nothing of PeTTa's is left. The last ones are functions of a library in
+; PeTTa, and CeTTa has them without it.
 (= (program:free-words)
-   (gslt:tuple-list (quote ("run" "max" "first" "data" "captured" "decons" "decons-atom" "fold" "the" "metta" "collect" "new-space"))))
+   (gslt:tuple-list (quote ("run" "max" "first" "data" "captured" "decons" "decons-atom" "fold" "the" "metta" "collect" "new-space"
+     "unify" "assertEqual" "assertAlphaEqual" "assertEqualToResult" "assertAlphaEqualToResult" "if-equal" "evalc" "unquote"))))
 ; The language without the words that the program has for itself.
 (= (program:without-own (Host $words $own $same) $functions)
    (let $taken (program:freed $words (host:function-names $functions))
@@ -763,6 +806,8 @@
       ((token $text) (if (petta:formal? $text) LNil (LCons $text LNil)))
       ($_2 LNil))))
 (= (program:functions LNil) LNil)
+; What is refused is reported where the program is taken.
+(= (program:functions (LCons (gslt:bad $why $what) $rest)) (program:functions $rest))
 (= (program:functions (LCons (Written $name $patterns $body) $rest)) (LCons (Function $name (gslt:length $patterns)) (program:functions $rest)))
 
 ; (Passed NAME FORMALS ITEMS): how the definition hands on the arguments of a
@@ -810,34 +855,143 @@
 ; (Unfolded RESIDUALS DECLARED FILE), see files.metta for FILE.
 (= (program:unfolded $env $table $labels $host $text $there)
    (case (program:read $text)
-     (((Read $forms)
-       (let* (($all (file:items $forms)) ($items (file:for-host $host $all)) ($said (file:said $items)) ($equations (program:equations $host (program:without-declarations $said))))
+     (((Read $forms0)
+       (let* (($forms (if (program:runs-in? $env relay) (file:with-own-names $host (file:expanded $forms0)) $forms0)) ((WithWritten $all $written) (let $read (file:items $forms) (if (program:runs-in? $env relay) (file:with-written $read) (WithWritten $read LNil)))) ($items (file:for-host $host $all)) ($said (file:said $items)) ($equations (program:equations $host (program:without-declarations $said))))
          (case (gslt:bad-in $equations)
            (((some $bad) (gslt:diagnostic $bad))
             (none
              (let* (($functions (gslt:dedup (program:functions $equations))) ($left (program:without-own $host $functions)) ($types (program:declarations $functions $said))
-                    ($changes (gslt:append (file:changes $items) (gslt:append (file:overridden $host $all) (gslt:append (file:unsaid $there) (file:other-types $host $types)))))
+                    ($changes (gslt:append $written (gslt:append (file:settled (program:runs-in? $env relay) (file:changes $items)) (gslt:append (file:overridden $host $all) (gslt:append (file:unsaid $there) (file:other-types $host $types))))))
                     ($declared (gslt:append (file:types-for $host $types) (program:there $host $there))))
                (case (gslt:bad-in (LCons (case (file:refused $host $functions $items $changes) (((some $bad2) $bad2) ($_ (program:types-kept $host $declared)))) $declared))
                  (((some $bad3) (gslt:diagnostic $bad3))
                   (none
-                   (case (program:with-functions $env $table $equations (file:asked $changes $items) (Words (gslt:append $functions (gslt:append (program:taking $declared) (file:named $changes))) $labels $left))
-                     (((Unfolded $residuals $questions) (Unfolded $residuals $declared (File $items $changes $questions))) ($bad4 $bad4))))))))))))
+                   (case (program:with-functions $env $table $equations $declared (file:asked $changes $items) (Words (gslt:append $functions (gslt:append (program:taking $declared) (file:named $changes))) $labels $left))
+                     (((Unfolded $residuals $questions $made) (Unfolded $residuals $declared (File $items $changes $questions $made))) ($bad4 $bad4))))))))))))
       ($bad5 (gslt:diagnostic $bad5)))))
+; The constructors of the inner sorts, as Kinds or Signature, and the answers of a
+; judgment with several outputs, and the terms that no law of value or call answers with,
+; as (Quote a) with value((Quote a), a). No program has one as a value, so a host can write
+; them in any form that keeps them apart, see host:term.
+(= (program:inner (Env $prefix $ports $deep $runs $types $laws) $terms $table)
+   (let $env (Env $prefix $ports $deep $runs $types $laws)
+     (gslt:append (program:inner-labels $terms (gslt:append (program:answers-of $env $table "value") (program:answers-of $env $table "call"))) (program:port-names $ports))))
+(= (program:inner-labels LNil $values) LNil)
+(= (program:inner-labels (LCons (grule $label $category $fields $law $notation) $rest) $values)
+   (let $more (program:inner-labels $rest $values)
+     (if (or (gslt:member $category (LCons "Val" (LCons "TermList" LNil))) (if (== $category "Term") (gslt:member $label $values) False)) $more (LCons $label $more))))
+(= (program:answers-of $env $table $port) (let (token $name) (petta:function $env $port) (program:answered-with (unfold:table-get $table $name))))
+(= (program:answered-with LNil) LNil)
+(= (program:answered-with (LCons (Clause $patterns $tree) $rest)) (gslt:append (program:answer-labels $tree) (program:answered-with $rest)))
+(= (program:answer-labels $tree)
+   (case $tree
+     (((Leaf (form (LCons (token $head) $_))) (if (str:starts-with $head "\"") (LCons (parse $head) LNil) LNil))
+      ((Do $step $rest) (program:answer-labels $rest))
+      ((Choose $value $arms) (program:answer-labels-of-arms $arms))
+      ((Test $c $yes $no) (gslt:append (program:answer-labels $yes) (program:answer-labels $no)))
+      ((Each $trees) (gslt:collect-fields program:answer-labels $trees))
+      ((Once $one) (program:answer-labels $one))
+      ($_1 LNil))))
+(= (program:answer-labels-of-arms LNil) LNil)
+(= (program:answer-labels-of-arms (LCons (Arm $pattern $tree) $arms)) (gslt:append (program:answer-labels $tree) (program:answer-labels-of-arms $arms)))
 (= (program:labels LNil) LNil)
 (= (program:labels (LCons (grule $label $category $fields $law $notation) $rest)) (LCons $label (program:labels $rest)))
-(= (program:with-functions $env $table $equations $asked $words)
+(= (program:with-functions $env $table $equations $declared $asked $words)
    (case (program:known $env $table $words)
-     (((Known $known $passed)
-       (let* (($world (program:with-heads $env $known $words $passed $equations))
-              ($more (gslt:append (program:each-inherited $env $table $world $passed) (if (program:keeps? $words) (program:each-kept $env $world $words $passed) LNil)))
-              ($done (file:or-as-written $words $equations (gslt:append (program:each-unfolded $env $world $passed $words $equations) $more))))
+     (((Known $known0 $passed)
+       (let* (($checked (program:to-check $env $words $declared)) ($known (program:with-bodies $env $known0 $passed $checked))
+              ($world (program:with-heads $env $known $words $passed $equations))
+              ($more (gslt:append (program:each-inherited $env $table $world $passed) (if (if (program:keeps? $words) (not (program:runs-in? $env relay)) False) (program:each-kept $env $world $words $passed) LNil)))
+              ($unfolded (program:as-bodies $env $checked (program:each-unfolded $env $world $passed $words $equations)))
+              ($done (file:or-as-written $words $equations (program:answered-here $env $words (gslt:append $unfolded (gslt:append $more (program:each-checked $env $world $words $declared $passed $checked)))))))
          (case (gslt:bad-in $done)
            (((some $bad) (gslt:diagnostic $bad))
             (none
              (let $questions (program:each-question $env $world $words $asked)
-               (case (gslt:bad-in $questions) (((some $bad3) (gslt:diagnostic $bad3)) (none (Unfolded $done $questions))))))))))
+               (case (gslt:bad-in $questions)
+                 (((some $bad3) (gslt:diagnostic $bad3))
+                  (none
+                   (if (program:whole? $words) (Unfolded $done $questions LNil)
+                       (case (asked:closed $env $world $words $done $questions)
+                         (((Closed $now $asking $made) (Unfolded $now $asking $made)) ($bad4 (gslt:diagnostic $bad4))))))))))))))
       ($bad2 (gslt:diagnostic $bad2)))))
+; A host without such checks has them from the definition: the equations of a function
+; whose declared types say something are for its body, f-body, and its call is
+; checked(f, SIGNATURE, OPERANDS), see langdef/basis/Types.module.
+(= (program:to-check $env $words $declared)
+   (let (Words $functions $labels (Host $constants $own $same)) $words
+     (if (if (program:runs-in? $env relay) (not (== (petta:ports-of $env "checked") none)) False) (program:those-to-check (program:only-functions $functions) $declared) LNil)))
+(= (petta:ports-of (Env $prefix $ports $deep $runs $types $laws) $judgment) (petta:ports $judgment $ports))
+(= (program:those-to-check LNil $declared) LNil)
+(= (program:those-to-check (LCons (Function $name $count) $rest) $declared)
+   (let $more (program:those-to-check $rest $declared) (if (program:checked? $name $count $declared) (LCons (Function $name $count) $more) $more)))
+(= (program:body-name $env $name) (str:concat (program:own-name $env $name) "-body"))
+(= (program:with-bodies $env (World $table $more $names $normal) $passed $checked) (World $table $more (gslt:append (program:named-bodies $env $passed $checked) $names) $normal))
+(= (program:named-bodies $env $passed LNil) LNil)
+(= (program:named-bodies $env $passed (LCons (Function $name $count) $rest))
+   (let* (((some (Passing $formals $items)) (program:passing $name $count $passed)) ((token $body) (petta:function $env "body")))
+     (LCons (Named (program:body-name $env $name) $formals $body (LCons (program:symbol $name) (LCons (program:list $items) LNil))) (program:named-bodies $env $passed $rest))))
+(= (program:as-bodies $env $checked LNil) LNil)
+(= (program:as-bodies $env $checked (LCons $residual $rest))
+   (LCons
+     (case $residual
+       (((Residual $name $patterns $tree $origin)
+         (if (program:is-checked? $env $name (gslt:length $patterns) $checked) (Residual (str:concat $name "-body") $patterns $tree $origin) $residual))
+        ($_ $residual)))
+     (program:as-bodies $env $checked $rest)))
+(= (program:is-checked? $env $name $count LNil) False)
+(= (program:is-checked? $env $name $count (LCons (Function $here $n) $rest)) (if (if (== $n $count) (== (program:own-name $env $here) $name) False) True (program:is-checked? $env $name $count $rest)))
+(= (program:each-checked $env $world $words $declared $passed LNil) LNil)
+(= (program:each-checked $env $world $words $declared $passed (LCons (Function $name $count) $rest))
+   (let* (((some (Passing $formals $items)) (program:passing $name $count $passed)) ((token $checked) (petta:function $env "checked")) ($types (program:types-for $name $count $declared))
+          ($signature (program:signatures $words $types)) ($more (program:each-checked $env $world $words $declared $passed $rest)))
+     (LCons
+       (if (not (== (petta:formals $signature) LNil)) (program:checked-by-instance $env $world $words $name $types $formals $items)
+           (program:finished $env
+             (Residual (program:own-name $env $name) $formals
+               (match:simplified (gslt:collect-fields petta:formals $formals) (unfold:call $world LNil "0" (petta:form3 $checked (program:symbol $name) $signature (program:list $items))))
+               (Origin LNil none))))
+       $more)))
+; A declared type with variables stands for all its instances: (: same (-> $a $a Bool))
+; takes two operands of one type, whatever it is. Which instance it is, the operands say
+; from the left: the first type of an operand that fits gives the variables in it their
+; values, and what comes later is asked for this type. That is what Checked in
+; Types.module says for a signature whose variables have no value yet.
+(= (program:checked-by-instance $env $world $words $name $types $formals $items)
+   (case $types
+     (((LCons $only LNil)
+       (if (program:share-one? (gslt:collect-fields petta:formals $only) (gslt:collect-fields petta:formals $formals)) (gslt:bad "a declared type with a variable" $name)
+           (let* (((Instance $accepts $bound) (program:instance $env $world $words $only $items LNil)) ((token $body) (petta:function $env "body")) ($value (token "$answer")))
+             (program:finished $env
+               (Residual (program:own-name $env $name) $formals
+                 (match:simplified (gslt:collect-fields petta:formals $formals)
+                   (Do (Let (program:tokens $bound) (Once $accepts))
+                     (Do (Bind $value (unfold:call $world LNil "0" (petta:form2 $body (program:symbol $name) (program:list $items))))
+                       (program:of-type $env $world $words (program:last $only) $value $bound (Leaf $value)))))
+                 (Origin LNil none))))))
+      ($_ (gslt:bad "a declared type with a variable" $name)))))
+(= (program:share-one? LNil $others) False)
+(= (program:share-one? (LCons $one $more) $others) (if (gslt:member $one $others) True (program:share-one? $more $others)))
+(= (program:last (LCons $one $more)) (if (== $more LNil) $one (program:last $more)))
+(= (program:tokens $names) (program:made1 "Expr" (program:list (program:each-token $names))))
+(= (program:each-token LNil) LNil)
+(= (program:each-token (LCons $name $names)) (LCons (token $name) (program:each-token $names)))
+; (Instance TREE NAMES): TREE answers with the values of the variables NAMES.
+(= (program:instance $env $world $words $types $items $bound)
+   (case ($types $items)
+     ((((LCons $type $more) (LCons (form (LCons $quote (LCons $operand LNil))) $others))
+       (let* ((($now $then) (program:names-after $words $type $bound)) ((Instance $rest $all) (program:instance $env $world $words $more $others $then)))
+         (Instance (program:of-type $env $world $words $type $operand $bound $rest) $all)))
+      ($_ (Instance (Leaf (program:tokens $bound)) $bound)))))
+(= (program:names-after $words $type $bound)
+   (if (program:unchecked? $type) (LNil $bound)
+       (let $new (gslt:filter-out (gslt:dedup (petta:formals (program:type $words $type))) $bound) ($new (gslt:append $bound $new)))))
+; THEN, if TERM has this type, where BOUND are the variables that have a value.
+(= (program:of-type $env $world $words $type $term $bound $then)
+   (if (program:unchecked? $type) $then
+       (let* (($wanted (program:type $words $type)) (($new $_) (program:names-after $words $type $bound)) ((token $has) (petta:function $env "hasType")) ((token $of) (petta:function $env "typeOf")))
+         (if (== $new LNil) (Do (Bind (token "True") (unfold:call $world LNil "0" (petta:form2 $has $term $wanted))) $then)
+             (Do (Let (program:tokens $new) (Once (Do (Let $wanted (unfold:call $world LNil "0" (petta:form1 $of $term))) (Leaf (program:tokens $new))))) $then)))))
 ; The heads of the equations as facts for the judgment applies.
 (= (program:with-heads $env $known $words $passed $equations)
    (if (not (program:keeps? $words)) $known
@@ -858,7 +1012,7 @@
      (case (gslt:bad-in $passed)
        (((some $bad) $bad)
         (none
-         (Known (World $table $arities (gslt:append (gslt:append (gslt:append (program:changing-names $env $all) (program:asked-of-run $env $table (program:run-answers))) (gslt:append (program:by-host $env $same) (program:open-questions $env $table))) (LCons (Calls $call (gslt:append (program:names $call $passed) (unfold:table-get $table "|names"))) LNil)) $normal)
+         (Known (World $table $arities (gslt:append (gslt:append (gslt:append (program:changing-names $env $all) (program:asked-of-run $env $table (program:answers-of-run $env))) (gslt:append (program:by-host $env $same) (program:open-questions $env $table))) (LCons (Calls $call (gslt:append (program:names $env $call $passed) (unfold:table-get $table "|names"))) (if (gslt:member Whole $same) LNil (LCons (Worded $call) LNil)))) $normal)
            $passed))))))
 (= (program:taken-names $words LNil) LNil)
 (= (program:taken-names $words (LCons (Function $name $count) $rest))
@@ -874,6 +1028,7 @@
 (= (program:run-answers)
    (LCons ("holds" "@atoms") (LCons ("added" "@add-atom") (LCons ("removed" "@remove-atom")
      (LCons ("stateRead" "@get-state") (LCons ("stateChanged" "@change-state!") (LCons ("unknown" "@unknown") (LCons ("made" "@made") (LCons ("excess" "@excess") LNil)))))))))
+(= (program:answers-of-run (Env $prefix $ports $deep $runs $types $laws)) (if (== $runs relay) (gslt:append (relay:run-answers) (relay:others (program:run-answers))) (program:run-answers)))
 ; Another one without inferences stays a question, and a program that comes to it is
 ; refused. These are for the modules and for the program to extend.
 (= (program:extended) (LCons "arity" (LCons "call" (LCons "kinds" (LCons "applies" (LCons "mistaken" (LCons "wrongArity" (LCons "wrong" (LCons "quiet" LNil)))))))))
@@ -901,10 +1056,14 @@
        (gslt:append (program:evaluated-data $env $same)
        (gslt:append (program:truth-only $same)
        (gslt:append (if (gslt:member "isNumber" $same) (let (token $number) (petta:function $env "isNumber") (LCons (Tests $number "@number?") LNil)) LNil)
+       (gslt:append (if (program:runs-in? $env relay) (program:unknowns $env (LCons "isUnknown" (LCons "clpIsUnknown" LNil))) LNil)
        ; The host stops itself at a wrong call of a function of its own.
        (gslt:append (let (token $wrong) (petta:function $env "wrong") (LCons (Stops $wrong $same) LNil))
        (gslt:append (if (gslt:member "listed" $same) (LCons (Lists $listed) LNil) LNil)
-         (if (gslt:member "member" $same) (LCons (Members $member) LNil) LNil))))))))))
+         (if (gslt:member "member" $same) (LCons (Members $member) LNil) LNil)))))))))))
+(= (program:unknowns $env LNil) LNil)
+(= (program:unknowns $env (LCons $judgment $rest))
+   (let $more (program:unknowns $env $rest) (case (petta:function $env $judgment) (((token $function) (LCons (Unknowns $function "petta-variable?") $more)) ($_ $more)))))
 ; A call through a value, see QuietCallsOf in langdef/basis/Errors.module.
 (= (program:quietly $env $apply) (case (petta:function $env "quietly") (((token $quietly) (LCons (Quietly $quietly $apply) LNil)) ($_ LNil))))
 ; What the program has as it is written: the operand of eval, and a lock.
@@ -916,7 +1075,7 @@
 (= (program:host-terms)
    (gslt:tuple-list (quote
      (("Excess" "excess" LNil) ("Catch" "catch" LNil) ("Foldall" "foldall" LNil) ("Forall" "forall" LNil) ("Hyperpose" "hyperpose" LNil) ("HyperposeList" "hyperpose of a value" LNil)
-      ("Transaction" "transaction" LNil) ("AlphaUniqueStream" "alpha-unique" LNil) ("TraceForm" "trace!" LNil) ("WithMutex" "with_mutex" (LCons Written LNil)) ("AddAtoms" "add-atoms" (LCons Evaluated (LCons Written LNil))) ("AddAtomNodup" "add-atom-nodup" (LCons Evaluated (LCons Written LNil)))))))
+      ("Transaction" "transaction" LNil) ("AlphaUniqueStream" "alpha-unique" LNil) ("UniqueStream" "unique" LNil) ("TestForm" "test" LNil) ("TraceForm" "trace!" LNil) ("WithMutex" "with_mutex" (LCons Written LNil)) ("AddAtoms" "add-atoms" (LCons Evaluated (LCons Written LNil))) ("AddAtomNodup" "add-atom-nodup" (LCons Evaluated (LCons Written LNil)))))))
 (= (program:evaluated $env $same LNil) LNil)
 (= (program:evaluated $env $same (LCons ($constructor $word $kinds) $rest))
    (let* (($more (program:evaluated $env $same $rest)) ((token $value) (petta:function $env "value")) ((token $unevaluated) (petta:function $env "unevaluated")))
@@ -924,7 +1083,7 @@
 ; An expression that is asked beside a program of the language is a term too.
 (= (program:unfolded-expression $env $table $words $form)
    (case (program:known $env $table $words)
-     (((Known $world $passed) (program:unfolded-question $env $world $words $form)) ($bad $bad))))
+     (((Known $world $passed) (program:answered $env (program:unfolded-question $env $world $words $form))) ($bad $bad))))
 (= (program:unfolded-question $env $world $words $form)
    (let $term (program:body $words LNil $form)
      (case (program:wrong (LCons $term LNil))
@@ -933,6 +1092,13 @@
                 (program:finished $env
                   (Residual "" LNil (program:with-lambdas $env $world (program:asks-together? $form) (match:simplified LNil (unfold:call $world LNil "0" (petta:form1 $value $term))))
                     (Origin (program:data-heads (program:applying $words) $term) $form)))))))))
+; Whether CeTTa runs the whole language, so that anything can stay as it is written.
+(= (program:whole? (Words $functions $labels (Host $words $own $same))) (gslt:member Whole $same))
+; Where it does, a question that stays is a reason to leave the form alone, and
+; nothing becomes a function, see asked.metta.
+(= (program:answered-here $env $words $residuals) (if (program:whole? $words) (program:each-answered $env $residuals) $residuals))
+(= (program:each-answered $env LNil) LNil)
+(= (program:each-answered $env (LCons $residual $rest)) (LCons (program:answered $env $residual) (program:each-answered $env $rest)))
 ; The questions of a file. If the host runs the whole language, one that the
 ; definition cannot answer stays as it is written, (Remains WHY WHAT).
 (= (program:each-question $env $world $words LNil) LNil)
@@ -942,7 +1108,8 @@
        (((Held $_ $why $word) (Remains $why $word))
         ($_1 (program:question-or-as-written $words
                (case (program:unfolded-question $env $world $words $form)
-                 ((Empty (gslt:bad "a step of this compiler has no answer for this question" (gslt:transform-text $form))) ($done $done)))))))
+                 ((Empty (gslt:bad "a step of this compiler has no answer for this question" (gslt:transform-text $form)))
+                  ($done (if (program:whole? $words) (program:answered $env $done) $done))))))))
      (program:each-question $env $world $words $forms)))
 (= (program:question-or-as-written (Words $functions $labels (Host $words $own $same)) $done)
    (case $done (((gslt:bad $why $what) (if (gslt:member Whole $same) (Remains $why $what) $done)) ($_ $done))))
@@ -980,13 +1147,14 @@
      (LCons ($function (Clause $inputs (code:of "c" (petta:body $tree)))) (program:clauses $env $rest))))
 (= (program:each-passed $env $world LNil) LNil)
 (= (program:each-passed $env $world (LCons $function $rest)) (LCons (program:passed $env $world $function) (program:each-passed $env $world $rest)))
-(= (program:names $call LNil) LNil)
-(= (program:names $call (LCons (Passed $name $formals $items) $rest))
-   (let $own (program:own-name $name)
-     (LCons (Named $own $formals $call (LCons (program:symbol $name) (LCons (program:list $items) LNil))) (program:names $call $rest))))
-; A function of the program that has the name of a function of PeTTa, as append in
-; HE, gets another one. As data the word stays what it is.
-(= (program:own-name $name) (if (if (program:host-word? $name) (not (gslt:member $name (program:free-words))) False) (gslt:format "own:{}" $name) $name))
+(= (program:names $env $call LNil) LNil)
+(= (program:names $env $call (LCons (Passed $name $formals $items) $rest))
+   (let $own (program:own-name $env $name)
+     (LCons (Named $own $formals $call (LCons (program:symbol $name) (LCons (program:list $items) LNil))) (program:names $env $call $rest))))
+; A function of the program that has the name of a function of the host, as append
+; in HE, gets another one. As data the word stays what it is.
+(= (program:own-name (Env $prefix $ports $deep $runs $types $laws) $name)
+   (if (if (program:word-of? $runs $name) (if (== $runs petta) (not (gslt:member $name (program:free-words))) True) False) (gslt:format "own:{}" $name) $name))
 
 (= (program:each-unfolded $env $world $passed $words LNil) LNil)
 (= (program:each-unfolded $env $world $passed $words (LCons $equation $rest))
@@ -1008,7 +1176,7 @@
            (((some (gslt:bad $why2 $what2)) (gslt:bad $why2 ($name $what2)))
             (none (let (token $value) (petta:function $env "value")
                     (program:finished $env
-                      (Residual (program:own-name $name) $taken
+                      (Residual (program:own-name $env $name) $taken
                         (program:with-lambdas $env $world (program:asks-together? $body) (match:simplified (gslt:collect-fields petta:formals $taken) (unfold:call $world LNil "0" (petta:form1 $value $term))))
                         (Origin (program:data-heads (program:applying $words) $term) $body))))))))))))
 ; What the program takes for data although the host may have a function of that
@@ -1149,10 +1317,11 @@
 (= (program:one-more $env $name $arguments $tree)
    (if (== $tree (code:none)) LNil
        (LCons (program:finished $env
-                (Residual (program:own-name $name) $arguments (match:simplified (gslt:collect-fields petta:formals $arguments) $tree) (Origin LNil none)))
+                (Residual (program:own-name $env $name) $arguments (match:simplified (gslt:collect-fields petta:formals $arguments) $tree) (Origin LNil none)))
          LNil)))
 ; What a language that keeps calls has for each function: the call stays if no
-; equation applies.
+; equation applies. Relay does that itself.
+(= (program:runs-in? (Env $prefix $ports $deep $runs $types $laws) $asked) (== $runs $asked))
 (= (program:each-kept $env $world $words LNil) LNil)
 (= (program:each-kept $env $world $words (LCons (Passed $name $formals $items) $rest))
    (let* (((token $kept) (petta:function $env "kept")) ($arguments (program:unknown (gslt:length $formals) 1))
@@ -1176,15 +1345,21 @@
 (= (program:wrong (LCons $term $terms))
    (case (case $term (((gslt:bad $why $what) (some (gslt:bad $why $what))) ((form $fields) (program:wrong $fields)) ($_ none)))
      (((some $bad) (some $bad)) (none (program:wrong $terms)))))
-; What still asks the definition waits for a value that is code, or goes on for
-; ever.
 (= (program:finished (Env $prefix $ports $deep $dialect $types $laws) (Residual $name $patterns $tree $origin))
-   (case (program:asking (LCons (gslt:format "{}:" $prefix) (LCons "collection:" (LCons "binding:" LNil))) (host:terms-of $tree))
+   (case (program:asking (LCons "collection:" (LCons "binding:" LNil)) (host:terms-of $tree))
      ((none
        (case (host:looked-at LNil $tree)
          (((some $x) (gslt:bad "PeTTa decides here before anything has determined this variable" ($name (unfold:own-name $x))))
           ($_ (Residual $name $patterns (host:atoms-marked (let (Origin $data $source) $origin (program:asks-together? $source)) $tree) $origin)))))
       ((some $call) (gslt:bad "only a run can tell what this asks of the definition" ($name (gslt:transform-text $call)))))))
+; What still asks the definition waits for a value that is code, or goes on for
+; ever.
+(= (program:answered (Env $prefix $ports $deep $dialect $types $laws) $residual)
+   (case $residual
+     (((Residual $name $patterns $tree $origin)
+       (case (program:asking (LCons (gslt:format "{}:" $prefix) LNil) (host:terms-of $tree))
+         ((none $residual) ((some $call) (gslt:bad "only a run can tell what this asks of the definition" ($name (gslt:transform-text $call)))))))
+      ($bad $bad))))
 ; Whether a program has (match SPACE (, P Q) BODY).
 (= (program:asks-together? $form)
    (case $form
@@ -1228,8 +1403,9 @@
    (case $read
      (((Read $forms)
        (let* (($items (file:items $forms)) ((Host $words $own $same) $host) ($equations (program:equations $host (program:without-declarations (file:said $items)))))
-         (case (file:others $items)
-           (((LCons $other $_) (gslt:bad "a program consists of equations" $other))
+         (case (Said (gslt:bad-in $equations) (file:others $items))
+           (((Said (some $bad0) $_0) $bad0)
+            ((Said $_3 (LCons $other $_)) (gslt:bad "a program consists of equations" $other))
             ($_1 (case (file:refused (Host $words $own LNil) (gslt:dedup (program:functions $equations)) $items (file:changes $items)) (((some $bad) $bad) ($_2 $read))))))))
       ($bad2 $bad2))))
 (= (program:asked $env $table $labels $host $text)
@@ -1239,7 +1415,7 @@
          (((some $bad) (LCons $bad LNil))
           (none
        (let* (($equations (program:equations $host (program:without-declarations $forms))) ($functions (gslt:dedup (program:functions $equations)))
-              ($declared (program:declarations $functions $forms)) ($takes (program:taking $declared)) ($words (Words (gslt:append $functions $takes) $labels $host))
+              ($declared (program:declarations $functions $forms)) ($takes (program:taking (file:without-bad $declared))) ($words (Words (gslt:append $functions $takes) $labels $host))
               ($arities (gslt:append (program:kind-facts $env (gslt:append $functions $takes)) (program:arities $env $functions))) ((token $call) (petta:function $env "call"))
               ($open (World $table $arities (LCons (Named "" LNil $call LNil) LNil) (program:lawful $env)))
               ($passed (program:each-passed $env $open $functions)))

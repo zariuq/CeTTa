@@ -7,6 +7,8 @@ import "ArithmeticExt.module" as MArithExt
 import "Floats.module" as MFloats
 import "Repr.module" as MRepr
 import "Lambda.module" as MLambda
+import "Unknowns.module" as MUnknowns
+import "UnknownsExt.module" as MUnknownsExt
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- PeTTa type and metatype reflection (`get-type` and `get-metatype`):
@@ -60,7 +62,11 @@ Module TypeOf {
       registered(Term);
       -- Public type & metatype reflection judgments.
       typeOf(Term) -> (Term);
+      typeOfKnown(Term) -> (Term);
       metaType(Term) -> (Term);
+      metaTypeKnown(Term) -> (Term);
+      -- Extensible unknown-variable classifier (extended by `TypeOfVarOf`).
+      isTypeVar(Term);
       -- Internal classification & arrow-application helpers.
       isIntrinsicKind(Term);
       typeCandidate(Term) -> (Term);
@@ -89,11 +95,13 @@ Module TypeOf {
         splitArrow((Cons b rest), args, out)
         |- splitArrow((Cons a (Cons b rest)), (Cons a args), out);
 
-      -- Argument type checking (`%Undefined%` parameters are left unchecked).
+      -- Argument type checking (`%Undefined%` parameters are left unchecked,
+      -- while unbound type variables `$t` must NOT unify with `%Undefined%` here).
       CheckArgTypesNil   . |- checkArgTypes((Nil), (Nil));
-      CheckArgTypesUndef . x:Term, xs:TermList, ats:TermList |
+      CheckArgTypesUndef . x:Term, xs:TermList, at:Term, ats:TermList |
+        not isTypeVar(at), [Term] at == (Lit (UndefType)),
         checkArgTypes(xs, ats)
-        |- checkArgTypes((Cons x xs), (Cons (Lit (UndefType)) ats));
+        |- checkArgTypes((Cons x xs), (Cons at ats));
       CheckArgTypesTyped . x:Term, xs:TermList, at:Term, ats:TermList |
         [Term] at /= (Lit (UndefType)),
         typeOf(x, at), checkArgTypes(xs, ats)
@@ -129,15 +137,22 @@ Module TypeOf {
         not isIntrinsicKind(x), declared(x, ty)
         |- typeCandidate(x, ty);
 
-      -- Top-level `typeOf`: all candidates, or `%Undefined%` when none apply.
+      -- Top-level `typeOf`: non-variable terms delegate to `typeOfKnown`.
+      TypeOfKnownRule . x:Term, ty:Term |
+        not isTypeVar(x), typeOfKnown(x, ty)
+        |- typeOf(x, ty);
       TypeOfHit . x:Term, ty:Term |
         typeCandidate(x, ty)
-        |- typeOf(x, ty);
+        |- typeOfKnown(x, ty);
       TypeOfDef . x:Term |
         not typeCandidate(x)
-        |- typeOf(x, (Lit (UndefType)));
+        |- typeOfKnown(x, (Lit (UndefType)));
 
-      -- Metatype classification.
+      -- Metatype classification (non-variable terms delegate to `metaTypeKnown`).
+      MetaTypeKnownRule . x:Term, mt:Term |
+        not isTypeVar(x), metaTypeKnown(x, mt)
+        |- metaType(x, mt);
+
       HasArityRawRule  . x:Term, n:Arity | arity(x, n) |- hasArityRaw(x);
       HasArityOnceRule . x:Term | once hasArityRaw(x) |- hasArity(x);
 
@@ -147,17 +162,17 @@ Module TypeOf {
       IsGroundedLitReg  . v:Val     | registered((Lit v)) |- isGroundedLitRaw(v);
       IsGroundedLitOnce . v:Val     | once isGroundedLitRaw(v) |- isGroundedLit(v);
 
-      MetaTrue  . |- metaType((True),  (Lit (GroundedMT)));
-      MetaFalse . |- metaType((False), (Lit (GroundedMT)));
-      MetaExpr  . ts:TermList |- metaType((Expr ts), (Lit (ExprMT)));
+      MetaTrue  . |- metaTypeKnown((True),  (Lit (GroundedMT)));
+      MetaFalse . |- metaTypeKnown((False), (Lit (GroundedMT)));
+      MetaExpr  . ts:TermList |- metaTypeKnown((Expr ts), (Lit (ExprMT)));
       MetaClos  . name:LamName, n:Arity, lam:LamBody |-
-        metaType((Closure name n lam), (Lit (GroundedMT)));
+        metaTypeKnown((Closure name n lam), (Lit (GroundedMT)));
       MetaLitGrounded . v:Val |
         isGroundedLit(v)
-        |- metaType((Lit v), (Lit (GroundedMT)));
+        |- metaTypeKnown((Lit v), (Lit (GroundedMT)));
       MetaLitSymbol . v:Val |
         not isGroundedLit(v)
-        |- metaType((Lit v), (Lit (SymbolMT)));
+        |- metaTypeKnown((Lit v), (Lit (SymbolMT)));
 
       -- Public strict calls `get-type` and `get-metatype`.
       CallGetType . x:Term, ty:Term |
@@ -177,6 +192,24 @@ Module TypeOf {
       IntrinsicFloat     . f:F64 |- isIntrinsicKind((Lit (Float f)));
       CandFloat          . f:F64 |- typeCandidate((Lit (Float f)), (Lit (NumberType)));
       IsGroundedLitFloat . f:F64 |- isGroundedLitRaw((Float f));
+    }
+  }
+
+  -- Unbound-variable extension: `(get-metatype $x) -> Variable` and
+  -- `(get-type $x) -> fresh unknown` without unifying `$x`.
+  Theory TypeOfVarOf(to: TypeOfCoreOf, iv: MUnknownsExt.IsVarOf, unk: MUnknowns.UnknownsOf) {
+    { to \/ iv \/ unk }
+    Terms {
+      VarMT . |- "Variable" : Val;
+    }
+    Inferences {
+      IsTypeVarRule . x:Term | isUnknown(x) |- isTypeVar(x);
+      TypeOfVarRule . x:Term, u:Term |
+        isTypeVar(x), unknown((Nil), u)
+        |- typeOf(x, u);
+      MetaVarRule . x:Term |
+        isTypeVar(x)
+        |- metaType(x, (Lit (VarMT)));
     }
   }
 

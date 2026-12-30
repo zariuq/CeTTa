@@ -1,0 +1,12 @@
+; A function as a value: a word, a lambda, and what is none.
+(= (both $f $x $y) ($f (+ $x 1) $y))
+!(both + 3 4)
+!(both (|-> ($a $b) (- $a (* 2 $b))) 3 4)
+!(both 0 1 2)
+!(both pair 1 2)
+!(let $f (|-> ($x $y $z) ($x $y $z)) ($f 1 2 3))
+!((|-> ($x) (+ $x 1)) 2)
+(= (sum $l) (foldl-atom $l 0 +))
+!(sum (1 2 3))
+!(map-atom (1 2 3) $x (+ $x 1))
+!(filter-atom (1 2 3 4) $x (> $x 2))

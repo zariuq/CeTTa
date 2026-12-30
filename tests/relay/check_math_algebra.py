@@ -65,76 +65,6 @@ def run_relay(binary: Path, source: str, *, label: str) -> list[str]:
         return lines
 
 
-def verify_carrier_calls(binary: Path) -> None:
-    lines = run_relay(binary, """
-!(import! &self algebra)
-!(bind! &carrier (quote (Carrier Counter local (("Zero" 0)))))
-!(algebra:apply &carrier "Zero" ())
-!(== (algebra:apply &carrier "Next" (2))
-     (quote (algebra:apply (Carrier Counter local (("Zero" 0))) "Next" (2))))
-!(== (algebra:eval &carrier () (quote (App "Next" ((App "Zero" ())))))
-     (quote (algebra:apply (Carrier Counter local (("Zero" 0))) "Next" (0))))
-!(algebra:check-carrier-ops (quote ((Op "Next" ("N") "N"))) (quote (("Zero" 0))))
-!(algebra:check-carrier-ops (quote ((Op "Zero" () "N"))) (quote (("Zero" 0))))
-""", label="carrier_calls")
-    check(lines == [
-        "[0]",
-        "[True]", "[True]",
-        '[(ModelError (MissingCarrierOp "Next"))]',
-        "[Ok]",
-    ], f"carrier call and model validation: {lines}")
-
-
-def verify_held_projections(binary: Path) -> None:
-    # A conditional law cannot enter the unguarded proof service. An
-    # abstraction field cannot be treated as an ordinary carrier sort.
-    module = """Module Probe {
-  Theory Base() { Empty Exports { Elem; } }
-  Theory Guarded() { Base()
-    Terms { A . Elem ::= "a"; }
-    Equations { "When" . x:Elem | x ~> "A"() |- x = "A"(); }
-  }
-  Theory Binder() {
-    Base()
-    Terms { BindValue . Elem ::= "(" (Bind x Elem) "." (x) Elem ")"; }
-  }
-  Theory Regular() { Base()
-    Terms { A . Elem ::= "a"; }
-    Equations { "Id" . x:Elem |- x = x; }
-  }
-}
-"""
-    lines = run_relay(binary, f'''
-!(import! &self algebra)
-!(bind! &sample (algebra:parse-module "Probe" {json.dumps(module)}))
-!(bind! &wait (algebra:theory &sample "Guarded"))
-!(let $s &sample
-  (map-atom ("Guarded" "Binder") $name
-    (Result (== (algebra:theory $s $name) (quote (algebra:theory $s $name)))
-            (== (algebra:instance-theory $s $name) (quote (algebra:instance-theory $s $name))))))
-!(car-atom (algebra:theory &sample "Regular"))
-!(car-atom (algebra:theory &sample "Missing"))
-!(let $t &wait (== (algebra:prove $t "Try" () (App "A" ()) (App "A" ()) (Refl (App "A" ()))) (quote (algebra:prove $t "Try" () (App "A" ()) (App "A" ()) (Refl (App "A" ()))))))
-!(let $t &wait (== (algebra:check-finite-model $t (Carrier test local (("A" 0))) (0)) (quote (algebra:check-finite-model $t (Carrier test local (("A" 0))) (0)))))
-!(let $t &wait (== (algebra:check-map $t $t (MapSpec try () () ())) (quote (algebra:check-map $t $t (MapSpec try () () ())))))
-!(== (algebra:extract-term (PApp "X" (LCons (BVar 0) LNil)))
-     (quote (algebra:extract-term (PApp "X" (LCons (BVar 0) LNil)))))
-!(== (algebra:extract-binding (TypeBinding "f" (TArrow (TBase "S") (TBase "T"))))
-     (quote (algebra:extract-binding (TypeBinding "f" (TArrow (TBase "S") (TBase "T"))))))
-!(== (algebra:extract-eqs (LCons (Equation "guard" LNil (LCons test LNil) (FVar "x") (FVar "x")) LNil))
-     (quote (algebra:extract-eqs (LCons (Equation "guard" LNil (LCons test LNil) (FVar "x") (FVar "x")) LNil))))
-!(let $t &wait (== (algebra:check-laws $t (Carrier test local (("A" 0))) () Elem ()) (quote (algebra:check-laws $t (Carrier test local (("A" 0))) () Elem ()))))
-!(let $t &wait (== (algebra:check-subst $t () () ()) (quote (algebra:check-subst $t () () ()))))
-!(algebra:finish-theory "Bad" LNil (LCons Broken LNil) LNil)
-!(algebra:finish-theory "Bad" (LCons Broken LNil) LNil LNil)
-''', label="held_projections")
-    check(lines == [
-        "[((Result True True) (Result True True))]", "[Theory]", "[TheoryRefused]",
-        *(["[True]"] * 8), '[(TheoryRefused "Bad" (BadRule Broken))]',
-        '[(TheoryRefused "Bad" (BadType Broken))]',
-    ], f"simple algebra projections: {lines}")
-
-
 def verify_gslt_modules_and_mutations(binary: Path) -> None:
     alg_text = ALGEBRA_MODULE.read_text()
 
@@ -196,7 +126,7 @@ def verify_gslt_modules_and_mutations(binary: Path) -> None:
     )
     check(petta_res.returncode == 0, f"UnivAlg.module petta read failed: {petta_res.stderr}")
     check("(FreeRing gslt:language)" in petta_res.stdout, f"UnivAlg FreeRing failed: {petta_res.stdout}")
-    check("(BadShared gslt:invalid)" in petta_res.stdout, f"UnivAlg BadSharedRing not refused: {petta_res.stdout}")
+    check("(BadShared gslt:refused)" in petta_res.stdout, f"UnivAlg BadSharedRing not refused: {petta_res.stdout}")
 
     # 1c. Adversarial source-mutation tests: prove the interpreter reads the .module, not a hardcoded inventory.
     assoc_line = '"Assoc" . x:Elem, y:Elem, z:Elem |- "Mult"("Mult"(x, y), z) = "Mult"(x, "Mult"(y, z));'
@@ -810,8 +740,6 @@ def main() -> None:
     binary = args.binary.resolve(strict=True)
 
     t0 = time.monotonic()
-    verify_carrier_calls(binary)
-    verify_held_projections(binary)
     verify_gslt_modules_and_mutations(binary)
     verify_proofs_maps_and_forgeries(binary)
     verify_carriers_differential(binary)

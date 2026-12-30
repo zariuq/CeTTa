@@ -1,5 +1,6 @@
 #include "fixpoint.h"
 #include "prepared_pure_machine.h"
+#include "term_canon.h"
 #include "prepared_pure_native.h"
 #include "equation_choice.h"
 #ifdef CETTA_PREPARED_RULEC
@@ -36,6 +37,11 @@ typedef enum {
     PREPARED_PURE_REGISTER,
     PREPARED_PURE_INTRINSIC,
     PREPARED_PURE_BIND,
+    /* The value of child 0 is bound to the pattern as BIND binds it, and child
+     * 1 answers. Where child 0 has no answer, child 2 answers instead, with
+     * the locals as they stood before child 0 (PartialReturn.Frame): no answer
+     * of child 1 or child 2 comes back here. */
+    PREPARED_PURE_CASE,
     PREPARED_PURE_IF,
     PREPARED_PURE_CALL,
     /* Choice zero: no answer.  A producer's step lowering makes it a failing
@@ -101,6 +107,14 @@ typedef struct {
      * operation refuses a symbol or an expression itself, which hands the
      * run to the evaluator, where HE's check of the operands is made. */
     bool he_checks_values;
+    /* CASE: child 2 is a literal that stands for the missing value. It is
+     * bound as a value is, and child 1 answers. */
+    bool absent_is_value;
+    /* Whether it can have no answer, by itself or by one of its parts. */
+    bool may_lack_answer;
+    /* HE: the operands, a set, whose values show whether an error comes before
+     * another operand's missing answer (prepared_pure_he_operands_in_turn). */
+    uint8_t he_shown_operands;
 } PreparedPureNode;
 
 typedef struct {
@@ -414,6 +428,17 @@ typedef struct {
     bool unique_match;
     /* A type annotation names the head. */
     bool declares_type;
+    /* Some equation answers nothing (prepared_pure_compile_head leaves it
+     * out). A call that no other equation matches then has a meaning, and
+     * is not the call as it is written. */
+    bool answers_nothing;
+    /* What a call over values answers that no equation takes, in a program that
+     * answers once (CettaPreparedPureUnmatchedCall): in PeTTa nothing, where
+     * some equation has its arity; in HE and Relay the call itself, where no
+     * declaration has a say in it. Neither, as in a program without a host:
+     * the program declines. */
+    bool unmatched_fails;
+    bool unmatched_is_value;
     /* Its equations form one keyed group: decisions[first_decision]. */
     bool keyed;
     /* An HE head with one value-class signature: a call takes typed_arity
@@ -589,6 +614,16 @@ typedef enum {
     /* No answer here: the program declines. */
     PREPARED_PURE_CODE_DECLINE,
     PREPARED_PURE_CODE_FAIL,
+    /* Up to its RELEASE, an answer of none continues at `target` in this
+     * activation, however many calls it comes from. */
+    PREPARED_PURE_CODE_PROTECT,
+    /* The value is there: the protection ends, and it continues at `target`.
+     * What follows here is where an answer of none continues. */
+    PREPARED_PURE_CODE_RELEASE,
+    /* HE: declines unless its operand's value is of the class `auxiliary`
+     * (PreparedPureValueClass): an operand of a typed application, where a
+     * later one may have no answer. */
+    PREPARED_PURE_CODE_OF_CLASS,
     /* What `destination` takes next shows its typing itself, unless the
      * instruction that computes it says more (keeps_typing). */
     PREPARED_PURE_CODE_TYPING,
@@ -654,6 +689,8 @@ typedef struct {
     /* CALL and TAIL_CALL: the kind of its head's entry when the call has
      * the entry's arity, GENERAL otherwise (PreparedPureCodeEntryKind). */
     uint8_t entry;
+    /* CALL and TAIL_CALL: whether an equation of its head has its arity. */
+    bool takes_arity;
     /* SCALAR_TREE only: bounded compact register instruction count. */
     uint8_t scalar_count;
     /* CALL and TAIL_CALL into a head with structural positions: the
@@ -700,6 +737,18 @@ typedef struct {
      * `expected` lives, UINT32_MAX where it owns none. */
     uint32_t witness_slot;
 } PreparedPureCodeFrame;
+
+/* Where an answer of none goes while a protected key is computed: the
+ * activation of its PROTECT, by the number of activations up to it, and the
+ * instruction there.  Its registers are those below slot_len, which every
+ * activation above it leaves alone, and the range instances above witness_len
+ * are owed by activations that end (PartialReturn.Stack.guard). */
+typedef struct {
+    uint32_t pc;
+    uint32_t frames;
+    uint32_t slot_len;
+    uint32_t witness_len;
+} PreparedPureHandler;
 
 /* How a call of a head enters its equation, decided when the program is
  * lowered, as prepared_pure_direct_entry decides it at each call: SINGLE,
@@ -1058,6 +1107,13 @@ struct CettaPreparedPureProgram {
     PreparedPureCodeFrame *code_frames;
     size_t code_frame_len;
     size_t code_frame_cap;
+    /* Whether the last selection of an equation met one that matches and whose
+     * guard says that it has no answer. */
+    bool guard_refuted;
+    /* The keys being computed that are protected, the nearest last. */
+    PreparedPureHandler *handlers;
+    size_t handler_len;
+    size_t handler_cap;
     /* The running activation's call has returned into its destination
      * (a safe point at a return), rather than being about to read its
      * operands (a safe point at a call). */
@@ -1072,6 +1128,14 @@ struct CettaPreparedPureProgram {
     uint64_t interpreted_turns;
     bool native_tier_up_allowed;
     bool native_tier_up;
+    /* What the last run was worth, in calls and returns of register code; the
+     * number of the last one given back, and of those before it without another
+     * between; and for how many calls the host keeps to its own evaluator
+     * (cetta_prepared_pure_program_rests). */
+    uint64_t run_turns;
+    uint64_t runs, given_back;
+    uint32_t given_back_before;
+    uint64_t rest;
     PpnImage *native;
     PreparedPureNativeGuards native_guards;
     Atom **slots;
@@ -1110,13 +1174,27 @@ struct CettaPreparedPureProgram {
      * is compiled.  Keep it after execution-hot frames, values, slots, and
      * memo state so adding a source observer does not perturb their layout. */
     CettaPreparedPureSourceView source_view;
+    /* A host gave the view: the program runs in the current dialect. */
+    bool hosted;
     bool has_native_calls;
     /* Some application's head is bound at run time
      * (PREPARED_PURE_BUILD_DATA_HEAD). */
     bool applies_bound_head;
+    /* Some node is a PREPARED_PURE_CASE, whose second way on only register
+     * code has. */
+    bool catches_absence;
+    /* Whether some part of it makes an answer of none, rather than passing one
+     * on: choice zero, a pattern or a guard that a value may miss, an operation
+     * without a value for some operands. */
+    bool makes_absence;
     /* HE: an arithmetic or comparison over an argument the program computes
-     * (prepared_pure_add_node), and a node that answers nothing. */
+     * (prepared_pure_add_node); a typed application whose operands show whether
+     * an error comes before a missing answer, and one of which compilation
+     * cannot tell (prepared_pure_he_operands_in_turn); and a node that answers
+     * nothing. */
     bool he_typed_operation_computes;
+    bool he_shows_operands;
+    bool he_operand_error_may_precede;
     bool he_holds_zero;
     /* HE: the program applies a typed operation (prepared_pure_add_node),
      * whose operands' declared types its runs check. */
@@ -4001,6 +4079,168 @@ static bool prepared_pure_compile_bind_pattern(
     return true;
 }
 
+/* The classes of values HE's type cast decides by kind alone.  A parameter
+ * or range of class UNDEFINED (%Undefined%) accepts every value; UNKNOWN is
+ * only ever a static answer: nothing is known of the value. */
+typedef enum {
+    PREPARED_PURE_VALUE_UNDEFINED = 0,
+    PREPARED_PURE_VALUE_NUMBER,
+    PREPARED_PURE_VALUE_STRING,
+    PREPARED_PURE_VALUE_BOOL,
+    PREPARED_PURE_VALUE_UNKNOWN,
+    /* A parameter and the range written as one type variable that no other
+     * position names: the argument there has to be a value of some class,
+     * and the call's answer has that class. */
+    PREPARED_PURE_VALUE_PARAMETER,
+    /* A closed type that is no value class nor a metatype's name, as Tree or
+     * (List Number), of a PeTTa head with a trusted version: a call from
+     * outside the head checks its argument at it once, a call the head makes
+     * to itself keeps it by the version, and a range of the kind is the
+     * version's to prove. */
+    PREPARED_PURE_VALUE_STRUCTURAL,
+} PreparedPureValueClass;
+
+static uint8_t prepared_pure_node_value_class(
+    const CettaPreparedPureProgram *program, uint32_t node_index,
+    const uint8_t *slot_classes, uint32_t slot_count, uint32_t depth);
+
+/* Whether a value can miss the pattern: it is not a fresh variable alone. */
+static bool prepared_pure_pattern_may_mismatch(
+    const CettaPreparedPureProgram *program, uint32_t pattern_index) {
+    const PreparedPureBindPattern *pattern = &program->bind_patterns[pattern_index];
+    return !pattern->pattern || pattern->pattern->kind != ATOM_VAR ||
+        pattern->var_count != 1u ||
+        program->bind_vars[pattern->first_var].prebound;
+}
+
+/* Whether a node over values can itself have no answer: choice zero, a pattern
+ * that a value misses, an operation without a value for some operands.  A
+ * source that the evaluator reads may; a call has its callee's. */
+static bool prepared_pure_node_makes_absence(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node) {
+    switch (node->kind) {
+    case PREPARED_PURE_ZERO:
+    case PREPARED_PURE_SERVICE_SOURCE:
+    case PREPARED_PURE_EVAL_ENTRY_ARGUMENT:
+    case PREPARED_PURE_EVAL_SLOT:
+        return true;
+    case PREPARED_PURE_INTRINSIC:
+        return node->intrinsic_instruction ==
+                CETTA_GSLT_PREPARED_PURE_INTRINSIC_DECONSTRUCT_NONEMPTY_EXPRESSION ||
+            node->intrinsic_instruction ==
+                CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH;
+    case PREPARED_PURE_BIND:
+    case PREPARED_PURE_CASE:
+        return prepared_pure_pattern_may_mismatch(program, node->auxiliary);
+    default:
+        return false;
+    }
+}
+
+/* Whether a node over `children` can have no answer, by itself, as a call, or
+ * by a part.  An unmatched call and an operation that leaves its operands to
+ * the evaluator end the run, or answer; both count here, so false is certain. */
+static bool prepared_pure_node_may_lack_answer(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    const uint32_t *children, uint32_t child_count) {
+    if (node->kind == PREPARED_PURE_CALL ||
+        prepared_pure_node_makes_absence(program, node))
+        return true;
+    /* The key of a case may lack one. */
+    for (uint32_t i = node->kind == PREPARED_PURE_CASE ? 1u : 0u; i < child_count; i++)
+        if (program->nodes[children[i]].may_lack_answer)
+            return true;
+    return false;
+}
+
+/* Whether what is written there fits every formal in HE's check of a written
+ * application: a call without a declared type, and the control forms, whose
+ * type is a variable. */
+static bool prepared_pure_he_written_fits(const CettaPreparedPureProgram *program,
+                                          const PreparedPureNode *node) {
+    return node->kind == PREPARED_PURE_IF || node->kind == PREPARED_PURE_BIND ||
+        node->kind == PREPARED_PURE_CASE ||
+        (node->kind == PREPARED_PURE_CALL &&
+         !space_head_declares_type(program->space, node->head));
+}
+
+/* The class that HE asks of operand `operand` of a typed application, whose
+ * operand `beside` is another: that of the head's formal, a Number for an
+ * arithmetic or an order, and for an equality, whose formals are one variable,
+ * that of the other operand. */
+static uint8_t prepared_pure_he_formal_class(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    const uint32_t *children, uint32_t operand, uint32_t beside) {
+    if (node->kind == PREPARED_PURE_CALL)
+        return program->value_classes[
+            program->heads[node->auxiliary].first_value_class + operand];
+    if (node->kind == PREPARED_PURE_TYPED_BUILD)
+        return PREPARED_PURE_VALUE_STRUCTURAL;
+    if (node->head != g_builtin_syms.op_eq)
+        return PREPARED_PURE_VALUE_NUMBER;
+    return prepared_pure_he_written_fits(program, &program->nodes[children[beside]])
+        ? PREPARED_PURE_VALUE_UNDEFINED
+        : prepared_pure_node_value_class(program, children[beside], NULL, 0u, 0u);
+}
+
+/* HE checks the operands of a typed application as they are written, with the
+ * values of its variables in place; then it evaluates them in turn and casts
+ * each value at its formal as it returns.  An error of one operand is so the
+ * application's answer, although a later one has none.  A program that passes
+ * the missing answer on has to know that no error comes first: `shown` gets the
+ * operands whose values tell, which the code tests before it computes the
+ * operand without an answer.  False where compilation cannot tell. */
+static bool prepared_pure_he_operands_in_turn(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    const uint32_t *children, uint32_t child_count, uint8_t *shown) {
+    uint32_t first = node->kind == PREPARED_PURE_TYPED_BUILD ? 1u : 0u;
+    *shown = 0u;
+    if (node->kind == PREPARED_PURE_CALL) {
+        const PreparedPureHead *head = &program->heads[node->auxiliary];
+        if (!head->typed || child_count != head->typed_arity)
+            return true;
+    } else if (node->kind != PREPARED_PURE_TYPED_BUILD && !node->he_typed_operation) {
+        return true;
+    }
+    for (uint32_t i = first; i < child_count; i++) {
+        if (!program->nodes[children[i]].may_lack_answer)
+            continue;
+        for (uint32_t j = first; j < child_count; j++) {
+            const PreparedPureNode *operand = &program->nodes[children[j]];
+            uint8_t formal = child_count == 1u && node->head == g_builtin_syms.op_eq
+                ? PREPARED_PURE_VALUE_UNKNOWN
+                : prepared_pure_he_formal_class(
+                      program, node, children, j, j == i ? child_count - 1u - i : i);
+            bool classed = formal == PREPARED_PURE_VALUE_NUMBER ||
+                formal == PREPARED_PURE_VALUE_STRING ||
+                formal == PREPARED_PURE_VALUE_BOOL;
+            if (formal == PREPARED_PURE_VALUE_UNDEFINED ||
+                (classed && formal == prepared_pure_node_value_class(
+                                          program, children[j], NULL, 0u, 0u)) ||
+                (j >= i && prepared_pure_he_written_fits(program, operand)))
+                continue;
+            if (j == i || j >= 8u || !classed ||
+                !(operand->kind == PREPARED_PURE_SLOT ||
+                  operand->kind == PREPARED_PURE_ENTRY_ARGUMENT ||
+                  prepared_pure_he_written_fits(program, operand)))
+                return false;
+            *shown |= (uint8_t)(1u << j);
+        }
+    }
+    return true;
+}
+
+/* Whether a compiled program would end without an answer where HE answers an
+ * error of an operand: one that has choice zero, though compilation cannot
+ * tell what comes first; or an enumeration of answers, which computes operands
+ * without testing them. */
+static bool prepared_pure_he_loses_error(const CettaPreparedPureProgram *program) {
+    return program->answer_producer
+        ? program->makes_absence &&
+              (program->he_operand_error_may_precede || program->he_shows_operands)
+        : program->he_holds_zero && program->he_operand_error_may_precede;
+}
+
 static bool prepared_pure_add_node(
     CettaPreparedPureProgram *program, PreparedPureNode node,
     const uint32_t *children, uint32_t child_count,
@@ -4020,7 +4260,7 @@ static bool prepared_pure_add_node(
                 program, "a literal holds a space, which HE matches by query", node.atom);
         }
     }
-    if (node.kind == PREPARED_PURE_BIND) {
+    if (node.kind == PREPARED_PURE_BIND || node.kind == PREPARED_PURE_CASE) {
         if (node.auxiliary >= program->bind_pattern_len)
             return false;
         const PreparedPureBindPattern *pattern =
@@ -4033,6 +4273,8 @@ static bool prepared_pure_add_node(
         if (children[i] >= program->node_len)
             return false;
     }
+    node.may_lack_answer = prepared_pure_node_may_lack_answer(
+        program, &node, children, child_count);
     if (!prepared_pure_reserve(
             (void **)&program->children, sizeof(*program->children),
             &program->child_cap, program->child_len + child_count) ||
@@ -4060,6 +4302,8 @@ static bool prepared_pure_add_node(
             CETTA_GSLT_PREPARED_PURE_INTRINSIC_DECONSTRUCT_NONEMPTY_EXPRESSION;
     program->applies_bound_head |= node.kind == PREPARED_PURE_BUILD &&
         node.auxiliary == PREPARED_PURE_BUILD_DATA_HEAD;
+    program->catches_absence |= node.kind == PREPARED_PURE_CASE;
+    program->makes_absence |= prepared_pure_node_makes_absence(program, &node);
     program->has_native_calls |= node.kind == PREPARED_PURE_INTRINSIC &&
         node.intrinsic_instruction ==
             CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH;
@@ -4100,35 +4344,15 @@ static bool prepared_pure_add_node(
      * later argument can answer nothing, an earlier one's error is still
      * the call's answer, which a program that ends empty there would lose. */
     if (eval_current_language_id &&
-        eval_current_language_id() == CETTA_LANGUAGE_HE)
+        eval_current_language_id() == CETTA_LANGUAGE_HE) {
         program->he_holds_zero |= node.kind == PREPARED_PURE_ZERO;
-    if (program->he_holds_zero && program->he_typed_operation_computes)
-        return prepared_pure_reject(program,
-            "an HE typed operation over a computed argument beside an "
-            "answer of none", NULL);
+        PreparedPureNode *added = &program->nodes[program->node_len - 1u];
+        program->he_operand_error_may_precede |= !prepared_pure_he_operands_in_turn(
+            program, added, children, child_count, &added->he_shown_operands);
+        program->he_shows_operands |= added->he_shown_operands != 0u;
+    }
     return true;
 }
-
-/* The classes of values HE's type cast decides by kind alone.  A parameter
- * or range of class UNDEFINED (%Undefined%) accepts every value; UNKNOWN is
- * only ever a static answer: nothing is known of the value. */
-typedef enum {
-    PREPARED_PURE_VALUE_UNDEFINED = 0,
-    PREPARED_PURE_VALUE_NUMBER,
-    PREPARED_PURE_VALUE_STRING,
-    PREPARED_PURE_VALUE_BOOL,
-    PREPARED_PURE_VALUE_UNKNOWN,
-    /* A parameter and the range written as one type variable that no other
-     * position names: the argument there has to be a value of some class,
-     * and the call's answer has that class. */
-    PREPARED_PURE_VALUE_PARAMETER,
-    /* A closed type that is no value class nor a metatype's name, as Tree or
-     * (List Number), of a PeTTa head with a trusted version: a call from
-     * outside the head checks its argument at it once, a call the head makes
-     * to itself keeps it by the version, and a range of the kind is the
-     * version's to prove. */
-    PREPARED_PURE_VALUE_STRUCTURAL,
-} PreparedPureValueClass;
 
 /* The class a declared type names, or false when it names none. */
 static bool prepared_pure_type_value_class(const Atom *type, uint8_t *out) {
@@ -4969,6 +5193,16 @@ static uint8_t prepared_pure_node_value_class(
             ? prepared_pure_node_value_class(
                   program, children[1], slot_classes, slot_count, depth + 1u)
             : PREPARED_PURE_VALUE_UNKNOWN;
+    case PREPARED_PURE_CASE: {
+        if (!children || node->child_count != 3u)
+            return PREPARED_PURE_VALUE_UNKNOWN;
+        uint8_t arms = prepared_pure_node_value_class(
+            program, children[1], slot_classes, slot_count, depth + 1u);
+        return node->absent_is_value ||
+                arms == prepared_pure_node_value_class(
+                    program, children[2], slot_classes, slot_count, depth + 1u)
+            ? arms : PREPARED_PURE_VALUE_UNKNOWN;
+    }
     case PREPARED_PURE_SLOT:
     case PREPARED_PURE_EVAL_SLOT:
         return slot_classes && node->auxiliary < slot_count
@@ -5263,6 +5497,29 @@ typedef enum {
     PREPARED_PURE_GUARDED_EQUATION_READY = 1,
 } PreparedPureGuardedEquationState;
 
+/* Whether every equation of HEAD, a word without operands, says Empty, as the
+ * library's equation for (empty) does. True without equations. */
+static bool prepared_pure_equations_say_empty(
+        CettaPreparedPureProgram *program, SymbolId head) {
+    prepared_pure_note_read_head(program, head);
+    SpaceEquationCursor cursor;
+    if (!space_equation_cursor_init(program->space, head, &cursor))
+        return false;
+    for (;;) {
+        SpaceEquationOccurrenceId id;
+        SpaceEquationOccurrence occurrence = {0};
+        SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
+        if (step == SPACE_EQUATION_CURSOR_END)
+            return true;
+        if (step != SPACE_EQUATION_CURSOR_ITEM ||
+            !space_equation_occurrence_resolve(id, &occurrence) ||
+            !occurrence.lhs || occurrence.lhs->kind != ATOM_EXPR || occurrence.lhs->expr.len != 1u ||
+            !atom_is_symbol_id(occurrence.lhs->expr.elems[0], head) ||
+            !occurrence.rhs || !atom_is_symbol_id(occurrence.rhs, g_builtin_syms.empty))
+            return false;
+    }
+}
+
 static bool prepared_pure_expression_is_zero(
         CettaPreparedPureProgram *program, Atom *source,
         const void *source_view) {
@@ -5284,7 +5541,10 @@ static bool prepared_pure_expression_is_zero(
         source->expr.elems[0] &&
         source->expr.elems[0]->kind == ATOM_SYMBOL &&
         space_equations_may_match_known_head(
-            program->space, atom_symbol_current_id(source->expr.elems[0])))
+            program->space, atom_symbol_current_id(source->expr.elems[0])) &&
+        !(source->expr.len == 1u &&
+          atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.empty_form) &&
+          prepared_pure_equations_say_empty(program, g_builtin_syms.empty_form)))
         return false;
     CettaPreparedPureExpressionView view = {0};
     return program->expression_view(program->space, source, NULL, &view) ==
@@ -5673,6 +5933,19 @@ static bool prepared_pure_bound_head_builds_data(
     *memo = (PreparedPureBoundHeadMemo){
         .head = atom_symbol_current_id(head), .arity = arity, .state = data ? 1u : 2u};
     return data;
+}
+
+static Atom *prepared_pure_finish_bound_head_data(
+    CettaPreparedPureProgram *program, Arena *arena, Atom *built) {
+    if (!prepared_pure_bound_head_builds_data(program, built))
+        return NULL;
+    if (built && arena && eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        !eval_current_uses_rust_he_compat_semantics() &&
+        built->kind == ATOM_EXPR && built->expr.len > 0u &&
+        !atom_has_vars(built) && !atom_is_he_evaluated(built))
+        return atom_he_evaluated_copy(arena, built);
+    return built;
 }
 
 /* Whether `atom` is a list the evaluator materialized: open list cells of
@@ -7227,11 +7500,13 @@ static bool prepared_pure_ground_data(CettaPreparedPureProgram *program,
     if (!eval_current_language_id ||
         eval_current_language_id() != CETTA_LANGUAGE_HE)
         return false;
-    if (!source || source->kind != ATOM_EXPR || source->expr.len == 0u ||
+    if (!source || source->kind != ATOM_EXPR ||
         atom_has_vars(source) || atom_has_registry_refs(source) ||
         atom_has_identity_grounded(source) ||
         (source->flags & ATOM_FLAG_HAS_THREAD_LOCAL_RESOURCE))
         return false;
+    if (source->expr.len == 0u)
+        return true;
     Atom **stack = NULL;
     size_t len = 0u, cap = 0u;
     AtomVisitSet seen = {0};
@@ -7357,11 +7632,73 @@ static bool prepared_pure_compile_select_arm(
         branch, 3u, node_out);
 }
 
+/* What a case makes of a key without an answer, by dialect. */
+typedef enum {
+    /* The case has none either. */
+    PREPARED_PURE_ABSENCE_PASSES = 0,
+    /* The body of an arm written Empty answers, and no value reaches it. */
+    PREPARED_PURE_ABSENCE_ARM,
+    /* It goes through the arms as the word Empty. */
+    PREPARED_PURE_ABSENCE_WORD,
+    /* The arm that takes it reads Empty in evaluated position, which is for
+     * the evaluator to say. */
+    PREPARED_PURE_ABSENCE_DECLINES,
+} PreparedPureAbsence;
+
+static bool prepared_pure_arm_says_empty(const Atom *arm) {
+    return atom_is_symbol_id(arm->expr.elems[0], g_builtin_syms.empty);
+}
+
+/* PeTTa's Empty arm is the case's own wherever it stands, and is asked about no
+ * value: a word Empty that the key answers meets the other arms.  In HE and
+ * Relay the arms are asked in turn about the word Empty, so that a variable
+ * arm takes it too; HE drops an Empty that is evaluated, and Relay has it as
+ * data. */
+static PreparedPureAbsence prepared_pure_case_absence(
+    const Atom *arms, CettaExprIndex *arm_out) {
+    CettaLanguageId language = eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_PETTA;
+    for (CettaExprIndex index = 0u; index < arms->expr.len; index++) {
+        const Atom *arm = arms->expr.elems[index];
+        *arm_out = index;
+        if (prepared_pure_arm_says_empty(arm))
+            return language == CETTA_LANGUAGE_RELAY
+                ? PREPARED_PURE_ABSENCE_WORD : PREPARED_PURE_ABSENCE_ARM;
+        if (language == CETTA_LANGUAGE_PETTA ||
+            arm->expr.elems[0]->kind != ATOM_VAR)
+            continue;
+        VarId taken = arm->expr.elems[0]->var_id;
+        if (language == CETTA_LANGUAGE_RELAY ||
+            !prepared_pure_type_mentions_var(arm->expr.elems[1], taken, 0u))
+            return PREPARED_PURE_ABSENCE_WORD;
+        return arm->expr.elems[1]->kind == ATOM_VAR
+            ? PREPARED_PURE_ABSENCE_PASSES : PREPARED_PURE_ABSENCE_DECLINES;
+    }
+    return PREPARED_PURE_ABSENCE_PASSES;
+}
+
+/* The key bound to the pattern for the arms, and, unless its absence passes
+ * on, what answers instead of it. */
+static bool prepared_pure_add_selection(
+    CettaPreparedPureProgram *program, uint32_t pattern, uint32_t key,
+    uint32_t arms, PreparedPureAbsence absence, uint32_t absent,
+    uint32_t *node_out) {
+    if (absence == PREPARED_PURE_ABSENCE_PASSES)
+        return prepared_pure_compile_source_bind(
+            program, pattern, key, arms, node_out);
+    uint32_t children[3] = {key, arms, absent};
+    return prepared_pure_add_node(program, (PreparedPureNode){
+        .kind = PREPARED_PURE_CASE, .auxiliary = pattern,
+        .absent_is_value = absence == PREPARED_PURE_ABSENCE_WORD},
+        children, 3u, node_out);
+}
+
 /* A committed first-match selection (CETTA_PREPARED_PURE_EXPRESSION_SELECT):
  * the key's value is bound once to a fresh variable, and the arms, last to
  * first, become pattern tests of it.  After the last arm nothing answers:
- * a single-answer program declines to the canonical evaluator, and an
- * answer producer answers zero. */
+ * a single-answer program ends without an answer, and an answer producer
+ * answers zero.  A key that can have no answer has a second way on
+ * (PREPARED_PURE_CASE). */
 static bool prepared_pure_compile_select(
     CettaPreparedPureProgram *program, PreparedPureCompileContext *context,
     Atom *source, const void *source_view, uint32_t depth,
@@ -7370,6 +7707,10 @@ static bool prepared_pure_compile_select(
     CettaExprLen arity = source->expr.len - 1u;
     if (!cetta_control_operation_match_branches_layout(control, arity))
         return prepared_pure_reject(program, "invalid selection operand plan", source);
+    /* An equation for the word itself would change it. */
+    if (source->expr.elems[0]->kind == ATOM_SYMBOL)
+        prepared_pure_note_read_head(
+            program, atom_symbol_current_id(source->expr.elems[0]));
     CettaExprIndex key_child = (CettaExprIndex)control.source + 1u;
     CettaExprIndex arms_child = (CettaExprIndex)control.first + 1u;
     Atom *arms = source->expr.elems[arms_child];
@@ -7390,50 +7731,94 @@ static bool prepared_pure_compile_select(
         return prepared_pure_reject(
             program, "selection key is outside the fragment",
             source->expr.elems[key_child]);
+    CettaExprIndex absent_arm = 0u;
+    PreparedPureAbsence absence = program->nodes[key].may_lack_answer
+        ? prepared_pure_case_absence(arms, &absent_arm)
+        : PREPARED_PURE_ABSENCE_PASSES;
+    /* The register code of a program that answers once has the second way on;
+     * a cursor and an open program leave the case to the evaluator. */
+    if (absence != PREPARED_PURE_ABSENCE_PASSES &&
+        (!program->closed_program ||
+         program->call_mode != CETTA_GSLT_PURE_CALL_EAGER ||
+         prepared_pure_wants_answers(program))) {
+        program->compile_shared_view_refused = true;
+        return prepared_pure_reject(program,
+            "a case that takes an absent answer needs a program that answers once",
+            source);
+    }
     const void *arms_view =
         prepared_pure_source_child(program, source_view, arms_child);
-    /* PeTTa's case commits to the first arm matching each answer of its
-     * key; a fresh variable matches every one, so the case is (let $v key
-     * body).  A $v bound or retired once the key is compiled compares, and
-     * a mismatch falls through to the next arm, which the let cannot: only
-     * a lone arm is then the let.  An arm written Empty is the case's own. */
-    Atom *first_arm = arms->expr.elems[0];
-    bool empty_arm = false;
-    for (CettaExprIndex index = 0u; index < arms->expr.len; index++)
-        empty_arm = empty_arm || atom_is_symbol_id(
-            arms->expr.elems[index]->expr.elems[0], g_builtin_syms.empty);
-    if (first_arm->expr.elems[0]->kind == ATOM_VAR && !empty_arm &&
-        (arms->expr.len == 1u ||
-         (!prepared_pure_context_lookup(
-              context, first_arm->expr.elems[0]->var_id, NULL) &&
-          !prepared_pure_context_retired(
-              context, first_arm->expr.elems[0]->var_id))) &&
-        eval_current_language_id &&
-        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
-        cetta_prepared_pure_admission_normalize_enabled()) {
+    PreparedPureAlternatives alternatives =
+        prepared_pure_alternatives_begin(context);
+    uint32_t absent = 0u;
+    bool absent_ok = true;
+    if (absence == PREPARED_PURE_ABSENCE_ARM)
+        absent_ok = prepared_pure_compile_eval(
+            program, context, arms->expr.elems[absent_arm]->expr.elems[1],
+            prepared_pure_source_child(program,
+                prepared_pure_source_child(program, arms_view, absent_arm), 1u),
+            depth + 1u, &absent);
+    else if (absence != PREPARED_PURE_ABSENCE_PASSES)
+        absent_ok = prepared_pure_add_node(program,
+            absence == PREPARED_PURE_ABSENCE_WORD
+                ? (PreparedPureNode){.kind = PREPARED_PURE_LITERAL,
+                      .atom = atom_symbol_canonical(g_builtin_syms.empty)}
+                : (PreparedPureNode){.kind = PREPARED_PURE_DECLINE},
+            NULL, 0u, &absent);
+    if (!absent_ok)
+        return prepared_pure_reject(
+            program, "the body of an Empty arm is outside the fragment",
+            arms->expr.elems[absent_arm]);
+    prepared_pure_alternatives_next(context, &alternatives);
+    /* The arms a value meets.  No value of HE is the word Empty. */
+    CettaLanguageId language = eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_PETTA;
+    CettaExprIndex first = arms->expr.len;
+    CettaExprLen met = 0u;
+    for (CettaExprIndex index = arms->expr.len; index-- > 0u;) {
+        if (language != CETTA_LANGUAGE_RELAY &&
+            prepared_pure_arm_says_empty(arms->expr.elems[index]))
+            continue;
+        first = index;
+        met++;
+    }
+    /* A fresh variable matches every value of the key, so such a first arm is
+     * (let $v key body).  A $v bound or retired once the key is compiled
+     * compares, and a mismatch falls through to the next arm, which the let
+     * cannot: only a lone arm is then the let, in PeTTa. */
+    const Atom *first_pattern = first < arms->expr.len
+        ? arms->expr.elems[first]->expr.elems[0] : NULL;
+    if (first_pattern && first_pattern->kind == ATOM_VAR &&
+        cetta_prepared_pure_admission_normalize_enabled() &&
+        ((!prepared_pure_context_lookup(context, first_pattern->var_id, NULL) &&
+          !prepared_pure_context_retired(context, first_pattern->var_id)) ||
+         (met == 1u && absence == PREPARED_PURE_ABSENCE_PASSES &&
+          language == CETTA_LANGUAGE_PETTA))) {
+        Atom *arm = arms->expr.elems[first];
         const void *arm_view =
-            prepared_pure_source_child(program, arms_view, 0u);
+            prepared_pure_source_child(program, arms_view, first);
         size_t saved_bindings = context->len;
         uint32_t pattern_index = 0u;
         if (!prepared_pure_compile_inert_bind_pattern(
-                program, context, first_arm->expr.elems[0],
+                program, context, arm->expr.elems[0],
                 prepared_pure_source_child(program, arm_view, 0u),
                 &pattern_index))
             return prepared_pure_reject(
                 program, "selection pattern is outside the fragment",
-                first_arm->expr.elems[0]);
+                arm->expr.elems[0]);
         uint32_t body = 0u;
         bool body_ok = prepared_pure_compile_eval(
-            program, context, first_arm->expr.elems[1],
+            program, context, arm->expr.elems[1],
             prepared_pure_source_child(program, arm_view, 1u), depth + 1u,
             &body);
         prepared_pure_context_end_scope(context, saved_bindings);
+        prepared_pure_alternatives_end(context, &alternatives);
         if (!body_ok)
             return prepared_pure_reject(
                 program, "selection body is outside the fragment",
-                first_arm->expr.elems[1]);
-        return prepared_pure_compile_source_bind(
-            program, pattern_index, key, body, node_out);
+                arm->expr.elems[1]);
+        return prepared_pure_add_selection(program, pattern_index, key, body,
+            absence, absent, node_out);
     }
     Arena *arena = prepared_pure_syntax_arena(program);
     Atom *held = arena
@@ -7452,9 +7837,10 @@ static bool prepared_pure_compile_select(
             .kind = PREPARED_PURE_ZERO,
         },
         NULL, 0u, &next);
-    PreparedPureAlternatives alternatives =
-        prepared_pure_alternatives_begin(context);
     for (CettaExprIndex index = arms->expr.len; ok && index-- > 0u;) {
+        if (language != CETTA_LANGUAGE_RELAY &&
+            prepared_pure_arm_says_empty(arms->expr.elems[index]))
+            continue;
         prepared_pure_alternatives_next(context, &alternatives);
         ok = prepared_pure_compile_select_arm(
             program, context, held, arms->expr.elems[index],
@@ -7463,16 +7849,8 @@ static bool prepared_pure_compile_select(
     }
     prepared_pure_alternatives_end(context, &alternatives);
     prepared_pure_context_end_scope(context, saved_bindings);
-    if (!ok)
-        return false;
-    uint32_t children[2] = {key, next};
-    return prepared_pure_add_node(
-        program,
-        (PreparedPureNode){
-            .kind = PREPARED_PURE_BIND,
-            .auxiliary = held_pattern,
-        },
-        children, 2u, node_out);
+    return ok && prepared_pure_add_selection(program, held_pattern, key, next,
+        absence, absent, node_out);
 }
 
 /* Source ownership is separate from purity. Only the closed eager worker
@@ -8748,11 +9126,14 @@ static bool prepared_pure_compile_eval_with_role_in_source(
                 (CettaExprIndex)control.first + 1u,
                 two_armed ? 0u : (CettaExprIndex)control.last + 1u};
             uint32_t children[3];
-            /* No else answers nothing: zero for an answer producer; a
-             * single-answer program leaves the call to the canonical
-             * evaluator there, as on (empty). */
+            /* No else answers nothing, as (empty) does; a program that has to
+             * give a value leaves the call to the canonical evaluator there. */
+            bool zero = two_armed &&
+                (prepared_pure_wants_answers(program) || program->optional_result);
+            if (zero && !program->answer_producer)
+                program->has_choice_zero = true;
             if (two_armed && !prepared_pure_add_node(program,
-                    (PreparedPureNode){.kind = prepared_pure_wants_answers(program)
+                    (PreparedPureNode){.kind = zero
                         ? PREPARED_PURE_ZERO : PREPARED_PURE_DECLINE},
                     NULL, 0u, &children[2]))
                 return false;
@@ -9916,6 +10297,16 @@ static bool prepared_pure_mark_tail_spine(
             program, program->children[node->first_child + 1u],
             depth + 1u);
     }
+    if (node->kind == PREPARED_PURE_CASE) {
+        if (node->child_count != 3u)
+            return false;
+        uint32_t absent = program->children[node->first_child + 2u];
+        return prepared_pure_mark_tail_spine(
+                   program, program->children[node->first_child + 1u],
+                   depth + 1u) &&
+               (node->absent_is_value ||
+                prepared_pure_mark_tail_spine(program, absent, depth + 1u));
+    }
     return true;
 }
 
@@ -10211,6 +10602,29 @@ static bool prepared_pure_record_argument_slots(
     return true;
 }
 
+/* Whether no value of an argument meets both `lhs` and an equation of `head`
+ * compiled so far.  False past a bound on the work. */
+static bool prepared_pure_equation_stands_apart(
+    const CettaPreparedPureProgram *program, const PreparedPureHead *head,
+    Atom *lhs) {
+    enum { PREPARED_PURE_APART_EQUATIONS = 256u };
+    const PreparedPureEquation equation = {
+        .lhs = lhs, .arity = lhs->expr.len - 1u};
+    if (head->equation_count > PREPARED_PURE_APART_EQUATIONS)
+        return false;
+    for (uint32_t i = 0u; i < head->equation_count; i++)
+        if (!prepared_pure_equations_whnf_disjoint(
+                &equation, &program->equations[head->first_equation + i]))
+            return false;
+    return true;
+}
+
+/* CODE as its language scopes it. */
+static Atom *prepared_pure_scoped_code(CettaPreparedPureProgram *program, Atom *code) {
+    return program->source_view.scoped_lets
+        ? cetta_scope_let_names(prepared_pure_syntax_arena(program), code) : code;
+}
+
 static bool prepared_pure_compile_head(
     CettaPreparedPureProgram *program, uint32_t head_index) {
     if (!program || head_index >= program->head_len)
@@ -10226,12 +10640,25 @@ static bool prepared_pure_compile_head(
         return false;
     head->first_equation = (uint32_t)program->equation_len;
     size_t occurrence_ordinal = 0u;
+    bool without_answer = false;
     for (;;) {
         SpaceEquationOccurrenceId id;
         SpaceEquationCursorStep step =
             space_equation_cursor_next(&cursor, &id);
-        if (step == SPACE_EQUATION_CURSOR_END)
-            break;
+        if (step == SPACE_EQUATION_CURSOR_END) {
+            /* The equations that have no answer come last, where the program
+             * can say so. */
+            if (without_answer || !program->heads[head_index].answers_nothing ||
+                !(program->answer_producer || program->optional_result))
+                break;
+            without_answer = true;
+            program->heads[head_index].answers_nothing = false;
+            occurrence_ordinal = 0u;
+            if (!space_equation_cursor_init(
+                    program->space, program->heads[head_index].head, &cursor))
+                return false;
+            continue;
+        }
         if (step != SPACE_EQUATION_CURSOR_ITEM ||
             program->equation_len >= PREPARED_PURE_MAX_EQUATIONS ||
             program->equation_len >= UINT32_MAX)
@@ -10288,6 +10715,21 @@ static bool prepared_pure_compile_head(
             if (!occurrence.rhs)
                 return false;
         }
+        /* An equation whose body surely has no answer adds none, so calls do
+         * not try it beside another that matches. Where it meets no value that
+         * another equation meets it is compiled as they are. Otherwise it is
+         * left out, and where no other equation matches, the ordinary evaluator
+         * tells whether this one does. */
+        if (prepared_pure_expression_is_zero(program, occurrence.rhs, rhs_view) !=
+                without_answer) {
+            head->answers_nothing |= !without_answer;
+            continue;
+        }
+        if (without_answer &&
+            !prepared_pure_equation_stands_apart(program, head, occurrence.lhs)) {
+            head->answers_nothing = true;
+            continue;
+        }
 
         PreparedPureCompileContext context = {0};
         bool pattern_ok = true;
@@ -10325,6 +10767,11 @@ static bool prepared_pure_compile_head(
                 "matched before its arguments are values",
                 occurrence.lhs);
         }
+        occurrence.rhs = prepared_pure_scoped_code(program, occurrence.rhs);
+        if (!occurrence.rhs) {
+            prepared_pure_context_release(&context);
+            return false;
+        }
         uint32_t root = 0u;
         uint32_t scalar_guard = PREPARED_PURE_NO_SCALAR_GUARD;
         PreparedPureGuardedEquationState guarded =
@@ -10333,6 +10780,7 @@ static bool prepared_pure_compile_head(
                 rhs_view,
                 0u, &root, &scalar_guard);
         bool rhs_ok = guarded == PREPARED_PURE_GUARDED_EQUATION_READY;
+        program->makes_absence |= scalar_guard != PREPARED_PURE_NO_SCALAR_GUARD;
         if (guarded == PREPARED_PURE_GUARDED_EQUATION_NOT_APPLICABLE) {
             program->compile_shared_view_refused = false;
             program->compile_answer_gate_refused = false;
@@ -10448,6 +10896,12 @@ static bool prepared_pure_compile_head(
             program, "failed to compile shared match decision program",
             NULL);
     head = &program->heads[head_index];
+    CettaLanguageId language = eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_PRIME;
+    head->unmatched_fails = program->hosted && language == CETTA_LANGUAGE_PETTA;
+    head->unmatched_is_value = program->hosted &&
+        (language == CETTA_LANGUAGE_HE || language == CETTA_LANGUAGE_RELAY) &&
+        !head->declares_type && !head->typed && !head->answers_nothing;
     head->compiled = true;
     return true;
 }
@@ -10629,6 +11083,13 @@ static bool prepared_pure_value_certainly_meets(
         return node->child_count == 2u && children &&
             prepared_pure_value_certainly_meets(
                 program, check, children[1], pattern, depth + 1u);
+    case PREPARED_PURE_CASE:
+        return node->child_count == 3u && children &&
+            prepared_pure_value_certainly_meets(
+                program, check, children[1], pattern, depth + 1u) &&
+            (node->absent_is_value ||
+             prepared_pure_value_certainly_meets(
+                 program, check, children[2], pattern, depth + 1u));
     case PREPARED_PURE_CALL:
         return prepared_pure_call_destination(
             program, check, node->auxiliary, pattern, true, depth + 1u);
@@ -10768,6 +11229,10 @@ static bool prepared_pure_compile_pending_heads(
             return prepared_pure_reject(program,
                 "bound Need pattern has an uncertified call", node->atom);
     }
+    if (prepared_pure_he_loses_error(program))
+        return prepared_pure_reject(program,
+            "an HE typed operation whose operand may answer an error before "
+            "another answers none", NULL);
     return prepared_pure_source_current(program) &&
         prepared_pure_binds_meet_destinations(program);
 }
@@ -12441,8 +12906,10 @@ static bool PREPARED_PURE_HOT prepared_pure_consider_equation(
             program, equation, program->match_values);
     if (guard == PREPARED_PURE_GUARD_DECLINED)
         return cetta_equation_decline(choice);
-    if (guard == PREPARED_PURE_GUARD_REFUTED)
+    if (guard == PREPARED_PURE_GUARD_REFUTED) {
+        program->guard_refuted = true;
         return true;
+    }
     if (!cetta_equation_hit(choice, equation))
         return false;
     if (!prepared_pure_reserve(
@@ -12464,6 +12931,7 @@ static CettaEquationChoice prepared_pure_select_equation(
     const CettaEquationChoice declined = {.state = CETTA_EQUATION_DECLINED};
     if (!program || head_index >= program->head_len)
         return declined;
+    program->guard_refuted = false;
     const PreparedPureHead *head = &program->heads[head_index];
     if (head->checks_arguments) {
         uint64_t all_arguments = arity >= 64u
@@ -13015,8 +13483,20 @@ static bool prepared_pure_deconstruct_parts(Arena *arena, Atom *list,
         parts[0] = list->expr.elems[0];
         parts[1] = atom_expr_suffix(arena, list, 1u);
         if (parts[1] && atom_is_he_evaluated(list) && parts[1]->kind == ATOM_EXPR &&
-            parts[1]->expr.len > 0u && !atom_has_vars(parts[1]))
-            parts[1] = atom_he_evaluated_copy(arena, parts[1]);
+            parts[1]->expr.len > 0u && !atom_has_vars(parts[1])) {
+            if (!arena->hashcons && parts[1] != list) {
+                parts[1]->flags |= ATOM_FLAG_HE_EVALUATED;
+                parts[1]->hash_cache = 0u;
+                if (parts[1]->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) {
+                    parts[1]->structural_facts |= ATOM_STRUCTURAL_HAS_HE_EVALUATED;
+                    if (atom_is_he_evaluated_throughout(list))
+                        parts[1]->structural_facts |=
+                            ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT;
+                }
+            } else {
+                parts[1] = atom_he_evaluated_copy(arena, parts[1]);
+            }
+        }
     }
     return parts[1] != NULL;
 }
@@ -13801,9 +14281,8 @@ static Atom *prepared_pure_inline_value(
     if (node->kind == PREPARED_PURE_BUILD) {
         Atom *built = prepared_pure_build_value(
             program, arena, node, operands, node->child_count);
-        if (node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD &&
-            !prepared_pure_bound_head_builds_data(program, built))
-            return NULL;
+        if (node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD)
+            built = prepared_pure_finish_bound_head_data(program, arena, built);
         return built;
     }
     if (prepared_pure_node_drops_waiting(program, node, operands))
@@ -14227,6 +14706,8 @@ prepared_pure_direct_match(
 }
 
 typedef enum {
+    /* The candidate matches, and its guard says that it has no answer. */
+    PREPARED_PURE_DIRECT_REFUTED = -3,
     PREPARED_PURE_DIRECT_UNMATCHED = -2,
     PREPARED_PURE_DIRECT_FAILED = -1,
     PREPARED_PURE_DIRECT_NOT_APPLICABLE = 0,
@@ -14333,7 +14814,7 @@ prepared_pure_direct_entry_arguments(
     if (matched!=PREPARED_PURE_MATCH_MATCHED) return PREPARED_PURE_DIRECT_FAILED;
     if (equation->scalar_guard!=PREPARED_PURE_NO_SCALAR_GUARD) {
         PreparedPureGuardState guard=prepared_pure_evaluate_scalar_guard(program,equation,locals);
-        if (guard==PREPARED_PURE_GUARD_REFUTED) return PREPARED_PURE_DIRECT_UNMATCHED;
+        if (guard==PREPARED_PURE_GUARD_REFUTED) return PREPARED_PURE_DIRECT_REFUTED;
         if (guard!=PREPARED_PURE_GUARD_ACCEPTED) return PREPARED_PURE_DIRECT_FAILED;
     }
     *equation_out = equation;
@@ -14488,7 +14969,8 @@ continue_call:
     PreparedPureDirectState direct = prepared_pure_direct_entry(
         program, head_index, frame, arity, &equation);
     if (direct == PREPARED_PURE_DIRECT_FAILED) return false;
-    if (direct == PREPARED_PURE_DIRECT_UNMATCHED) {
+    if (direct == PREPARED_PURE_DIRECT_UNMATCHED ||
+        direct == PREPARED_PURE_DIRECT_REFUTED) {
         Atom *head=atom_symbol_id(arena,program->heads[head_index].head);
         (void)prepared_pure_stage_service(program,arena,head,arity,
             frame->ready_arguments,NULL);
@@ -14680,8 +15162,10 @@ static CettaPreparedPureProgram *prepared_pure_program_new(
     program->register_view = register_view;
     program->expression_view = expression_view;
     program->pattern_view = pattern_view;
-    if (source_view)
+    if (source_view) {
         program->source_view = *source_view;
+        program->hosted = true;
+    }
     program->call_mode = call_mode;
     program->parts_may_wait =
         call_mode == CETTA_GSLT_PURE_CALL_CALL_BY_NEED &&
@@ -14748,7 +15232,8 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_parameters(
             return NULL;
         }
     }
-    if (!prepared_pure_compile_eval(
+    expression = prepared_pure_scoped_code(program, expression);
+    if (!expression || !prepared_pure_compile_eval(
             program, &context, expression,
             program->source_view.root, 0u, &program->body.root)) {
         prepared_pure_context_release(&context);
@@ -15991,7 +16476,8 @@ static bool prepared_pure_code_operand(
     /* Not every way through a branch or a let ends in an instruction that
      * says more than its value shows. */
     if (lowering->keeps_typing &&
-        (node->kind == PREPARED_PURE_IF || node->kind == PREPARED_PURE_BIND) &&
+        (node->kind == PREPARED_PURE_IF || node->kind == PREPARED_PURE_BIND ||
+         node->kind == PREPARED_PURE_CASE) &&
         !prepared_pure_code_emit(
             program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_TYPING,
                                         .destination = reg}, NULL, 0u, NULL))
@@ -16129,6 +16615,7 @@ static bool prepared_pure_node_hides_type(
         break;
     case PREPARED_PURE_IF:
     case PREPARED_PURE_BIND:
+    case PREPARED_PURE_CASE:
     case PREPARED_PURE_TYPED_BUILD:
     case PREPARED_PURE_BUILD:
         break;
@@ -16267,13 +16754,25 @@ static bool prepared_pure_typed_operands(
     return true;
 }
 
+/* The test that `value`, an operand of the node, is of the class HE asks. */
+static bool prepared_pure_code_of_class(CettaPreparedPureProgram *program,
+                                        const PreparedPureNode *node,
+                                        uint32_t operand, uint32_t value) {
+    uint8_t class = prepared_pure_he_formal_class(
+        program, node, &program->children[node->first_child], operand,
+        node->child_count == 2u ? 1u - operand : operand);
+    return prepared_pure_code_emit(
+        program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_OF_CLASS,
+                                    .auxiliary = class}, &value, 1u, NULL);
+}
+
 /* The operands of a node's children, left to right, in a new array; the
  * typings of those of `typed` have the reader `reading`. */
 static bool prepared_pure_code_operands(
-    PreparedPureCodeLowering *lowering, uint32_t first_child,
-    uint32_t child_count, uint32_t depth, uint8_t typed, uint8_t reading,
-    uint32_t **operands_out) {
+    PreparedPureCodeLowering *lowering, const PreparedPureNode *node,
+    uint32_t depth, uint8_t typed, uint8_t reading, uint32_t **operands_out) {
     CettaPreparedPureProgram *program = lowering->program;
+    uint32_t first_child = node->first_child, child_count = node->child_count;
     if (first_child > program->child_len ||
         child_count > program->child_len - first_child)
         return false;
@@ -16281,16 +16780,32 @@ static bool prepared_pure_code_operands(
         malloc(sizeof(*operands) * (child_count ? child_count : 1u));
     if (!operands)
         return false;
-    for (uint32_t i = 0u; i < child_count; i++) {
+    /* What was there before the application is tested before any operand is
+     * computed, and a computed operand once its value is there. */
+    const uint8_t shown = program->makes_absence ? node->he_shown_operands : 0u;
+    bool ok = true;
+    for (uint32_t i = 0u; ok && shown && i < child_count && i < 8u; i++) {
+        PreparedPureNodeKind kind = program->nodes[program->children[first_child + i]].kind;
+        if (((shown >> i) & 1u) && (kind == PREPARED_PURE_SLOT ||
+                                    kind == PREPARED_PURE_ENTRY_ARGUMENT))
+            ok = prepared_pure_code_operand(lowering,
+                     program->children[first_child + i], depth + 1u, &operands[i]) &&
+                prepared_pure_code_of_class(program, node, i, operands[i]);
+    }
+    for (uint32_t i = 0u; ok && i < child_count; i++) {
+        uint32_t child = program->children[first_child + i];
+        PreparedPureNodeKind kind = program->nodes[child].kind;
         lowering->keeps_typing =
             i < PREPARED_PURE_TYPED_OPERANDS && ((typed >> i) & 1u)
                 ? reading : PREPARED_PURE_TYPING_SHOWN;
-        if (!prepared_pure_code_operand(
-                lowering, program->children[first_child + i], depth + 1u,
-                &operands[i])) {
-            free(operands);
-            return false;
-        }
+        ok = prepared_pure_code_operand(lowering, child, depth + 1u, &operands[i]);
+        if (ok && i < 8u && ((shown >> i) & 1u) && kind != PREPARED_PURE_SLOT &&
+            kind != PREPARED_PURE_ENTRY_ARGUMENT)
+            ok = prepared_pure_code_of_class(program, node, i, operands[i]);
+    }
+    if (!ok) {
+        free(operands);
+        return false;
     }
     *operands_out = operands;
     return true;
@@ -17552,8 +18067,7 @@ static bool prepared_pure_code_node(
         if (!prepared_pure_typed_operands(program, &node, discharged, keeps,
                                           tail, &typed, &reading) ||
             !prepared_pure_code_operands(
-                lowering, node.first_child, node.child_count, depth, typed,
-                reading, &operands))
+                lowering, &node, depth, typed, reading, &operands))
             return false;
         const PreparedPureNode *head =
             node.child_count > 0u
@@ -17655,7 +18169,7 @@ static bool prepared_pure_code_node(
                           PREPARED_PURE_TYPING_SHOWN, false, &typed,
                           &reading) &&
                 prepared_pure_code_operands(
-                          lowering, condition->first_child, 2u, depth + 1u,
+                          lowering, condition, depth + 1u,
                           typed, reading, &operands) &&
                 (!typed || prepared_pure_code_emit(
                     program,
@@ -17752,6 +18266,64 @@ static bool prepared_pure_code_node(
             lowering->bound_by[local] = outer;
         return ok;
     }
+    case PREPARED_PURE_CASE: {
+        /* The key between PROTECT and RELEASE; then where an answer of none
+         * continues; then the arms over the key's value.  A word that stands
+         * for the missing value takes the key's register and meets the arms. */
+        if (node.child_count != 3u ||
+            node.auxiliary >= program->bind_pattern_len ||
+            node.first_child > program->child_len ||
+            3u > program->child_len - node.first_child)
+            return false;
+        uint32_t key = program->children[node.first_child];
+        uint32_t arms = program->children[node.first_child + 1u];
+        uint32_t absent = program->children[node.first_child + 2u];
+        uint32_t bound = 0u, protect = 0u, release = 0u, join = 0u;
+        if (!prepared_pure_code_emit(
+                program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_PROTECT},
+                NULL, 0u, &protect) ||
+            !prepared_pure_code_operand(lowering, key, depth + 1u, &bound) ||
+            !prepared_pure_code_emit(
+                program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_RELEASE},
+                NULL, 0u, &release))
+            return false;
+        program->code[protect].target = (uint32_t)program->code_len;
+        if (node.absent_is_value) {
+            uint32_t word = 0u;
+            if ((bound & PREPARED_PURE_CODE_LITERAL) != 0u ||
+                bound < lowering->local_count ||
+                !prepared_pure_code_operand(lowering, absent, depth + 1u, &word) ||
+                !prepared_pure_code_emit(
+                    program,
+                    (PreparedPureCode){.kind = PREPARED_PURE_CODE_MOVE,
+                                       .destination = bound},
+                    &word, 1u, NULL))
+                return false;
+        } else {
+            lowering->keeps_typing = keeps;
+            if (!prepared_pure_code_node(
+                    lowering, absent, tail, destination, depth + 1u) ||
+                (!tail &&
+                 !prepared_pure_code_emit(
+                     program,
+                     (PreparedPureCode){.kind = PREPARED_PURE_CODE_JUMP},
+                     NULL, 0u, &join)))
+                return false;
+        }
+        program->code[release].target = (uint32_t)program->code_len;
+        lowering->keeps_typing = keeps;
+        if (!prepared_pure_code_emit(
+                program,
+                (PreparedPureCode){.kind = PREPARED_PURE_CODE_MATCH,
+                                   .auxiliary = node.auxiliary},
+                &bound, 1u, NULL) ||
+            !prepared_pure_code_node(
+                lowering, arms, tail, destination, depth + 1u))
+            return false;
+        if (!tail && !node.absent_is_value)
+            program->code[join].target = (uint32_t)program->code_len;
+        return true;
+    }
     case PREPARED_PURE_DECLINE:
         return prepared_pure_code_emit(
             program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_DECLINE},
@@ -17780,8 +18352,7 @@ static bool prepared_pure_code_node(
         if (!prepared_pure_typed_operands(program, &node, discharged, keeps,
                                           tail, &typed, &reading) ||
             !prepared_pure_code_operands(
-                lowering, node.first_child, node.child_count, depth, typed,
-                reading, &operands))
+                lowering, &node, depth, typed, reading, &operands))
             return false;
         /* A tail call says more than the body that it ends where its head
          * declares a structural range, or answers an argument that does. */
@@ -17834,7 +18405,10 @@ static void prepared_pure_code_live_clear(
  * body reads after the call returns.  One backward pass: every jump of a
  * body goes forward.  An instruction reads its register operands, and a
  * let pattern also the locals it compares against; it writes its
- * destination, and a let pattern the locals it binds. */
+ * destination, and a let pattern the locals it binds.  From an instruction
+ * between PROTECT and RELEASE an answer of none leads to the code behind the
+ * RELEASE, before anything is written: what that code reads is live across the
+ * instruction, its destination among it (PartialLive.across). */
 static bool prepared_pure_code_liveness(
     CettaPreparedPureProgram *program, uint32_t start, uint32_t end,
     uint32_t register_count) {
@@ -17842,7 +18416,11 @@ static bool prepared_pure_code_liveness(
     size_t atom_count = (size_t)(end - start) + 1u;
     uint64_t *live_in = calloc(atom_count * words, sizeof(*live_in));
     uint64_t *out = malloc(words * sizeof(*out));
-    if (!live_in || !out) {
+    /* The RELEASEs whose PROTECT is still to come, the innermost last. */
+    uint32_t *releases = malloc(atom_count * sizeof(*releases));
+    size_t release_len = 0u;
+    if (!live_in || !out || !releases) {
+        free(releases);
         free(out);
         free(live_in);
         return false;
@@ -17856,8 +18434,10 @@ static bool prepared_pure_code_liveness(
             code->kind != PREPARED_PURE_CODE_DECLINE &&
             code->kind != PREPARED_PURE_CODE_FAIL &&
             code->kind != PREPARED_PURE_CODE_TAIL_CALL &&
+            code->kind != PREPARED_PURE_CODE_RELEASE &&
             code->kind != PREPARED_PURE_CODE_JUMP && !code->returns;
         bool jumps = code->kind == PREPARED_PURE_CODE_JUMP ||
+            code->kind == PREPARED_PURE_CODE_RELEASE ||
             code->kind == PREPARED_PURE_CODE_BRANCH ||
             code->kind == PREPARED_PURE_CODE_BRANCH_REGISTER ||
             code->kind == PREPARED_PURE_CODE_MATCH_ELSE;
@@ -17919,6 +18499,25 @@ static bool prepared_pure_code_liveness(
         }
         if (writes)
             prepared_pure_code_live_clear(out, code->destination);
+        if (code->kind == PREPARED_PURE_CODE_RELEASE) {
+            releases[release_len++] = index;
+        } else if (code->kind == PREPARED_PURE_CODE_PROTECT) {
+            if (release_len == 0u || code->target != releases[--release_len] + 1u) {
+                ok = false;
+                break;
+            }
+        } else if (release_len > 0u) {
+            /* A body never ends inside a key. */
+            if (code->returns || code->kind == PREPARED_PURE_CODE_TAIL_CALL ||
+                code->kind == PREPARED_PURE_CODE_RETURN) {
+                ok = false;
+                break;
+            }
+            const uint64_t *absent = &live_in[
+                (size_t)(releases[release_len - 1u] + 1u - start) * words];
+            for (size_t w = 0u; w < words; w++)
+                out[w] |= absent[w];
+        }
         if (program->has_native_calls ||
             code->kind == PREPARED_PURE_CODE_CALL ||
             code->kind == PREPARED_PURE_CODE_TAIL_CALL) {
@@ -17964,9 +18563,10 @@ static bool prepared_pure_code_liveness(
         memcpy(&live_in[(size_t)(index - start) * words], out,
                words * sizeof(*out));
     }
+    free(releases);
     free(out);
     free(live_in);
-    return ok;
+    return ok && release_len == 0u;
 }
 
 /* A value's key as a keyed group tests it (prepared_pure_value_key),
@@ -19015,6 +19615,10 @@ static Atom *prepared_pure_run_fold_trusted(CettaPreparedPureProgram *program,
     return prepared_pure_run_fold_pass(program, arena, head, argument, true);
 }
 
+static bool prepared_pure_head_takes_arity(
+    const CettaPreparedPureProgram *program,
+    const PreparedPureHead *head, uint32_t arity);
+
 static bool prepared_pure_lower_code(CettaPreparedPureProgram *program) {
     if (!program || !program->closed_program ||
         program->call_mode != CETTA_GSLT_PURE_CALL_EAGER ||
@@ -19120,6 +19724,8 @@ entries:
             &program->code_entries[code->auxiliary];
         code->entry = entry->arity == code->operand_count
             ? entry->kind : PREPARED_PURE_CODE_ENTRY_GENERAL;
+        code->takes_arity = prepared_pure_head_takes_arity(
+            program, &program->heads[code->auxiliary], code->operand_count);
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
         code->scalar_reentry &= code->entry == PREPARED_PURE_CODE_ENTRY_SINGLE;
         if (code->scalar_reentry) {
@@ -19154,9 +19760,6 @@ typedef enum {
     PREPARED_PURE_RESULT_OPTIONAL,
     PREPARED_PURE_RESULT_INFER,
 } PreparedPureResultMode;
-static bool prepared_pure_head_takes_arity(
-    const CettaPreparedPureProgram *program,
-    const PreparedPureHead *head, uint32_t arity);
 
 /* Native-aware lowerings require elaborated arity and a fixed executable
  * head before entry. This admission belongs to the compiled plan, for roots
@@ -19206,7 +19809,7 @@ static void prepared_pure_compile_failure_report(
          * independent of the entry values. Only the current demand is
          * refuted. Keep the error-before-empty rule on the ordinary
          * route and replan when its program authority changes. */
-        if (program->he_typed_operation_computes && program->he_holds_zero) {
+        if (prepared_pure_he_loses_error(program)) {
             const char *recheck = getenv("CETTA_HE_RECHECK_CONFLICTS");
             if (!recheck || !*recheck || strcmp(recheck, "0") == 0)
                 report->refusals |= current;
@@ -19234,8 +19837,8 @@ static void prepared_pure_code_dump(const CettaPreparedPureProgram *program,
     static const char *const kinds[] = {
         "MOVE", "BUILD", "BUILD_EXPRESSION", "REGISTER", "SCALAR_TREE",
         "INTRINSIC", "OBSERVE", "BRANCH", "BRANCH_REGISTER", "JUMP", "MATCH",
-        "MATCH_ELSE", "DECONS_MATCH", "CALL", "TAIL_CALL", "RETURN",
-        "DECLINE", "FAIL", "TYPING", "SAME_TYPE",
+        "MATCH_ELSE", "DECONS_MATCH", "CALL", "TAIL_CALL", "RETURN", "EMPTY",
+        "DECLINE", "FAIL", "PROTECT", "RELEASE", "OF_CLASS", "TYPING", "SAME_TYPE",
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
         "SCALAR_ENTRY",
 #endif
@@ -19487,10 +20090,13 @@ prepared_pure_program_compile_closed_mode(
         cetta_prepared_pure_program_free(program);
         return NULL;
     }
-    if ((program->return_checks || program->structural_checks) &&
+    if ((program->return_checks || program->structural_checks ||
+         program->catches_absence ||
+         (program->makes_absence && program->he_shows_operands)) &&
         !program->code_ready) {
         (void)prepared_pure_reject(program,
-            "a value checked at return needs register code", NULL);
+            "a value checked at return, or an absent answer beside a case or an "
+            "HE operand, needs register code", NULL);
         prepared_pure_compile_failure_report(report, space, NULL, false,
             entry_arguments_are_values, call_mode, answer_producer);
         cetta_prepared_pure_program_free(program);
@@ -20363,9 +20969,12 @@ static bool prepared_pure_project_answer_value(
     if (ok)
         *value_out = prepared_pure_build_value(
             program, arena, node, children, node->child_count);
-    if (ok && node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD &&
-        !prepared_pure_bound_head_builds_data(program, *value_out))
-        ok = false;
+    if (ok && node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD) {
+        *value_out = prepared_pure_finish_bound_head_data(
+            program, arena, *value_out);
+        if (!*value_out)
+            ok = false;
+    }
     if (children != inline_children)
         free(children);
     return ok && *value_out != NULL;
@@ -22455,7 +23064,7 @@ prepared_pure_answer_cursor_next_kernel(
                      CETTA_PREPARED_PURE_UNMATCHED_DECLINES ||
                  (cursor->unmatched_call ==
                       CETTA_PREPARED_PURE_UNMATCHED_REDUCES_TO_ITSELF &&
-                  head->declares_type) ||
+                  (head->declares_type || head->answers_nothing)) ||
                  (cursor->unmatched_call ==
                       CETTA_PREPARED_PURE_UNMATCHED_FAILS &&
                   !prepared_pure_head_takes_arity(
@@ -23486,6 +24095,11 @@ enum {
     /* A work threshold for trying native compilation. The cost of the
      * remaining work and of crossing into native code varies by program. */
     PREPARED_PURE_NATIVE_TIER_TURNS = 1024u,
+    /* About how many turns of native code cost one of register code, and how
+     * many of these cost what one call costs the evaluator of a dialect. */
+    PREPARED_PURE_NATIVE_TURNS_PER_TURN = 8u,
+    PREPARED_PURE_TURNS_PER_EVALUATED_CALL = 64u,
+    PREPARED_PURE_MOST_REST_DOUBLINGS = 6u,
 };
 
 /* A safe point, every PREPARED_PURE_CODE_POLL_CALLS calls and returns: the
@@ -24192,6 +24806,20 @@ static void prepared_pure_init_root_code_frame(
         .witness_slot = UINT32_MAX,
     };
     program->code_frame_len = 1u;
+    program->handler_len = 0u;
+}
+
+/* A call that no equation takes, as the value it is. */
+static PREPARED_PURE_NOINLINE Atom *prepared_pure_call_value(
+    const CettaPreparedPureProgram *program, Arena *arena, SymbolId head,
+    Atom *const *arguments, uint32_t arity) {
+    Atom *elements[65];
+    if (arity > 64u)
+        return NULL;
+    elements[0] = atom_symbol_canonical(head);
+    memcpy(&elements[1], arguments, sizeof(*elements) * arity);
+    return elements[0]
+        ? program->construct_value(arena, elements, arity + 1u) : NULL;
 }
 
 static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
@@ -24221,6 +24849,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
     ArenaMark gc_anchor = arena_mark(arena);
     size_t gc_trigger_bytes = prepared_pure_gc_trigger_bytes(
         program, arena, gc_anchor, nursery_budget_bytes);
+    const uint64_t turns_before = program->interpreted_turns;
     /* The first call polls. */
     uint32_t polled_turns = 0u;
     uint32_t poll_countdown = execution ? execution->poll_countdown : 1u;
@@ -24258,21 +24887,33 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 decline = "empty instruction outside optional execution";
                 goto declined;
             }
-            /* HE casts each argument of a typed operation as it returns: an
-             * argument that answers nothing after one the operation does not
-             * take leaves that one's error, which this program does not
-             * check before it ends.  Its empty answer is the evaluator's. */
-            if (__builtin_expect(program->he_typed_operation_computes, 0)) {
-                decline = "an HE typed operation's earlier argument may "
-                          "answer an error";
-                goto declined;
-            }
+            if (program->handler_len > 0u ||
+                __builtin_expect(program->he_operand_error_may_precede, 0))
+                goto no_answer;
             program->optional_empty = true;
             program->code_frame_len = 0u;
             program->slot_len = 0u;
             prepared_pure_memo_clear(program);
             if (execution) execution->poll_countdown = poll_countdown;
             return true;
+        case PREPARED_PURE_CODE_PROTECT:
+            if (!prepared_pure_reserve(
+                    (void **)&program->handlers, sizeof(*program->handlers),
+                    &program->handler_cap, program->handler_len + 1u)) {
+                decline = "cannot protect a key";
+                goto declined;
+            }
+            program->handlers[program->handler_len++] = (PreparedPureHandler){
+                .pc = code->target,
+                .frames = (uint32_t)program->code_frame_len,
+                .slot_len = (uint32_t)program->slot_len,
+                .witness_len = program->witness_mark_len,
+            };
+            continue;
+        case PREPARED_PURE_CODE_RELEASE:
+            program->handler_len--;
+            frame->pc = code->target;
+            continue;
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
         case PREPARED_PURE_CODE_SCALAR_ENTRY:
             frame->pc = code->target;
@@ -24286,6 +24927,13 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
         case PREPARED_PURE_CODE_MOVE:
             registers[code->destination] =
                 prepared_pure_code_value(program, registers, operands[0]);
+            continue;
+        case PREPARED_PURE_CODE_OF_CLASS:
+            if (prepared_pure_value_class(prepared_pure_code_value(
+                    program, registers, operands[0])) != code->auxiliary) {
+                decline = "an HE operand may be an error before another has no answer";
+                goto declined;
+            }
             continue;
         case PREPARED_PURE_CODE_TYPING:
             if (!prepared_pure_keep_typing(
@@ -24411,10 +25059,13 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 value = prepared_pure_build_value(
                     program, arena, node, values, count);
                 if (node->kind == PREPARED_PURE_BUILD &&
-                    node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD &&
-                    !prepared_pure_bound_head_builds_data(program, value)) {
-                    decline = "a bound head is not data";
-                    goto declined;
+                    node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD) {
+                    value = prepared_pure_finish_bound_head_data(
+                        program, arena, value);
+                    if (!value) {
+                        decline = "a bound head is not data";
+                        goto declined;
+                    }
                 }
                 if (code->typed &&
                     !prepared_pure_build_admitted(program, arena, code, frame,
@@ -24528,7 +25179,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
              * a value that is no expression: the path fails there, as the
              * reference's does, rather than handing the call back. */
             if (!value && prepared_pure_petta_deconstruct_fails(node, values, count))
-                goto empty;
+                goto no_answer;
             if (!value) {
                 if (prepared_pure_debug_enabled() && node->atom) {
                     fputs("prepared-pure declined operands for ", stderr);
@@ -24625,7 +25276,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 value = NULL;
             if (!value) {
                 if (prepared_pure_petta_deconstruct_fails(node, &list, 1u))
-                    goto empty;
+                    goto no_answer;
                 decline_node = node;
                 decline = "operation declined";
                 goto declined;
@@ -24633,7 +25284,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             PreparedPureMatchState matched = prepared_pure_match_bind_pattern(
                 program, pair_pattern, frame->base, value);
             if (matched == PREPARED_PURE_MATCH_MISMATCH)
-                goto empty;
+                goto no_answer;
             if (matched != PREPARED_PURE_MATCH_MATCHED) {
                 decline = "let pattern matcher failed";
                 goto declined;
@@ -24655,7 +25306,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             }
             if (matched != PREPARED_PURE_MATCH_MATCHED) {
                 if (matched == PREPARED_PURE_MATCH_MISMATCH)
-                    goto empty;
+                    goto no_answer;
                 decline = "let pattern matcher failed";
                 goto declined;
             }
@@ -24703,7 +25354,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                             registers, operands, code->operand_count,
                             interrupt_poll, interrupt_context, &native)) {
                         if (native.kind == CETTA_CALL_FAILURE)
-                            goto empty;
+                            goto no_answer;
                         if (native.kind == CETTA_CALL_INTERRUPTED) {
                             if (outcome)
                                 *outcome = native;
@@ -24901,10 +25552,8 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 PreparedPureKeyLookup lookup = prepared_pure_key_lookup(
                     program, &program->decisions[entry->decision],
                     arguments, &admitted);
-                if (lookup == PREPARED_PURE_KEY_NONE) {
-                    decline = "user call was not uniquely matched";
-                    goto call_refused;
-                }
+                if (lookup == PREPARED_PURE_KEY_NONE)
+                    goto unmatched;
                 if (lookup == PREPARED_PURE_KEY_ADMITTED)
                     equation = &program->equations[admitted->equation];
             }
@@ -24946,20 +25595,26 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                                    equation->first_match_op].operand],
                                fields,
                                sizeof(*fields) * equation->code_key_length);
-                    if (prepared_pure_run_match_ops(
-                            program, equation, match_registers,
-                            equation->code_key_ops, locals) !=
-                        PREPARED_PURE_MATCH_MATCHED) {
+                    PreparedPureMatchState matched = prepared_pure_run_match_ops(
+                        program, equation, match_registers,
+                        equation->code_key_ops, locals);
+                    if (matched == PREPARED_PURE_MATCH_MISMATCH)
+                        goto unmatched;
+                    if (matched != PREPARED_PURE_MATCH_MATCHED) {
                         decline = "user call was not uniquely matched";
                         goto call_refused;
                     }
                 }
-                if (equation->scalar_guard != PREPARED_PURE_NO_SCALAR_GUARD &&
-                    prepared_pure_evaluate_scalar_guard(
-                        program, equation, locals) !=
-                        PREPARED_PURE_GUARD_ACCEPTED) {
-                    decline = "user call was not uniquely matched";
-                    goto call_refused;
+                if (equation->scalar_guard != PREPARED_PURE_NO_SCALAR_GUARD) {
+                    PreparedPureGuardState guard =
+                        prepared_pure_evaluate_scalar_guard(
+                            program, equation, locals);
+                    if (guard == PREPARED_PURE_GUARD_REFUTED)
+                        goto refuted;
+                    if (guard != PREPARED_PURE_GUARD_ACCEPTED) {
+                        decline = "user call was not uniquely matched";
+                        goto call_refused;
+                    }
                 }
             } else {
                 uint64_t ready = arity >= 64u
@@ -24968,8 +25623,11 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     prepared_pure_direct_entry_arguments(
                         program, code->auxiliary, arguments, ready, arity,
                         &equation);
-                if (direct == PREPARED_PURE_DIRECT_FAILED ||
-                    direct == PREPARED_PURE_DIRECT_UNMATCHED) {
+                if (direct == PREPARED_PURE_DIRECT_UNMATCHED)
+                    goto unmatched;
+                if (direct == PREPARED_PURE_DIRECT_REFUTED)
+                    goto refuted;
+                if (direct == PREPARED_PURE_DIRECT_FAILED) {
                     decline = "user call was not uniquely matched";
                     goto call_refused;
                 }
@@ -24978,6 +25636,11 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                         prepared_pure_select_equation(
                             program, code->auxiliary, arguments, arity,
                             ready);
+                    if (selection.state == CETTA_EQUATION_EMPTY) {
+                        if (program->guard_refuted)
+                            goto refuted;
+                        goto unmatched;
+                    }
                     equation = cetta_equation_selected(&selection);
                     if (!equation ||
                         !prepared_pure_reserve(
@@ -25050,6 +25713,29 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     goto declined;
             }
             continue;
+        refuted:
+            /* The one equation that takes the arguments has no answer. */
+            if (!cursor)
+                goto no_answer;
+        unmatched:
+            decline = "user call was not uniquely matched";
+            if (cursor)
+                goto call_refused;
+            /* No equation takes the arguments, which are values. */
+            if (callee->unmatched_fails && code->takes_arity)
+                goto no_answer;
+            if (callee->unmatched_is_value && !code->typed) {
+                Atom *self = prepared_pure_call_value(
+                    program, arena, callee->head, arguments, arity);
+                if (!self)
+                    goto declined;
+                if (tail) {
+                    returned = self;
+                    goto return_value;
+                }
+                registers[code->destination] = self;
+                continue;
+            }
         call_refused:
             if (cursor) {
                 (void)prepared_pure_code_enter_frontier(cursor, continuation,
@@ -25068,17 +25754,35 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             decline = "the program answers nothing here";
             goto declined;
         case PREPARED_PURE_CODE_FAIL:
-            /* An answer of none, as an empty one: under HE it may leave a
-             * typed operation's earlier argument's error. */
-            if (__builtin_expect(program->he_typed_operation_computes, 0)) {
-                decline = "an HE typed operation's earlier argument may "
-                          "answer an error";
-                goto declined;
-            }
-            goto empty;
+            goto no_answer;
         default:
             decline = "unknown code instruction";
             goto declined;
+        }
+    no_answer:
+        /* An answer of none goes to the nearest protected key in one step,
+         * over every call that waits between (PartialReturn.unwind), or is
+         * the program's. */
+        if (__builtin_expect(program->he_operand_error_may_precede, 0)) {
+            decline = "an HE operand before this one may answer an error";
+            goto declined;
+        }
+        if (program->handler_len == 0u)
+            goto empty;
+        {
+            const PreparedPureHandler *handler =
+                &program->handlers[--program->handler_len];
+            if (program->witness_mark_len > handler->witness_len) {
+                arena_reset(&program->witness,
+                            program->witness_marks[handler->witness_len]);
+                program->witness_mark_len = handler->witness_len;
+            }
+            program->code_frame_len = handler->frames;
+            program->slot_len = handler->slot_len;
+            frame = &program->code_frames[program->code_frame_len - 1u];
+            frame->pc = handler->pc;
+            registers = &program->slots[frame->base];
+            continue;
         }
     return_typed:
         /* HE's typing of the answer is beside it: the check of the range
@@ -25146,6 +25850,8 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
     }
 finished:
     program->code_frame_len = 0u;
+    program->run_turns = program->interpreted_turns - turns_before +
+        (polled_turns ? polled_turns - poll_countdown : 0u);
     if (!result ||
         !prepared_pure_memo_complete_deferred(program, result)) {
         decline="code did not produce one value";goto declined;
@@ -25184,6 +25890,8 @@ finished:
     *result_out = result;
     return true;
 declined:
+    program->run_turns = program->interpreted_turns - turns_before +
+        (polled_turns ? polled_turns - poll_countdown : 0u);
     if (cursor && cursor->native_started && active_code && decline_node &&
         decline_node->atom && decline_node->atom->kind == ATOM_SYMBOL &&
         active_code->operand_count <= 64u &&
@@ -25289,10 +25997,12 @@ static PreparedPureNativeTier prepared_pure_native_tier(void) {
     return (PreparedPureNativeTier)tier;
 }
 
-/* Whether this dialect's constructors build plain expressions, as the
- * native heap holds them (HE and Prime; PeTTa's build cons cells). */
+/* Whether the native heap can hold what this dialect's constructors build:
+ * plain expressions.  All of HE's and Prime's are; in PeTTa a cons is a list
+ * cell, and what builds, matches or hands over one stays with the register
+ * code. */
 static bool prepared_pure_native_terms(const CettaPreparedPureProgram *program) {
-    return program->construct_value == atom_expr;
+    return program->construct_value == atom_expr || program->constructs_expression;
 }
 
 /* A memo from keys (atoms copied in, records copied out) to what they
@@ -25603,14 +26313,16 @@ static bool prepared_pure_native_equation_ops(
     return true;
 }
 
-/* A first-order let pattern as a match program over register 0, the value
- * it meets: its variables bind their slots (a prebound or repeated one
- * compares), its atoms compare, its expressions load their elements. */
+/* A let's or an arm's pattern, all of whose parts are matched by structure,
+ * as a match program over register 0, the value it meets: its variables bind
+ * their slots (a prebound or repeated one compares), its atoms compare, its
+ * expressions load their elements. */
 static bool prepared_pure_native_pattern_ops(
     const CettaPreparedPureProgram *program, const PreparedPureBindPattern *pattern,
     PpnView *view, size_t cap, bool terms) {
     if (!pattern->pattern || pattern->destination_evidence ||
-        !(pattern->first_order || pattern->fresh_tuple || pattern->flat_fresh_fields))
+        !(pattern->first_order || pattern->fresh_tuple || pattern->flat_fresh_fields ||
+          pattern->view_free))
         return false;
     Atom *queue[PPN_MATCH_REGISTERS];
     bool bound[PPN_MATCH_REGISTERS] = {false};
@@ -25631,7 +26343,11 @@ static bool prepared_pure_native_pattern_ops(
             op.operand = var->slot;
             bound[v] = true;
         } else if (atom->kind == ATOM_EXPR) {
-            if (!terms || next + atom->expr.len > PPN_MATCH_REGISTERS)
+            if (!terms || atom_is_list_form(atom) ||
+                next + atom->expr.len > PPN_MATCH_REGISTERS ||
+                (atom->expr.len > 0u &&
+                 !prepared_pure_constructs_expression(program, atom->expr.elems[0],
+                                                      atom->expr.len)))
                 return false;
             op.kind = PPN_MATCH_EXPR;
             op.operand = next;
@@ -25685,6 +26401,41 @@ static const PreparedPureCode *prepared_pure_native_entry_call(
     return call;
 }
 
+/* A call of head h that no equation takes, as an equation over its arguments
+ * whose body builds the call, unless some equation takes them all.  The view
+ * has room for it. */
+static void prepared_pure_native_unmatched_value(
+        const CettaPreparedPureProgram *program, PpnView *view, uint32_t h) {
+    PpnHead *head = &view->heads[h];
+    for (uint32_t k = 0u; k < head->equation_count; k++) {
+        const PpnEquation *equation = &view->equations[head->first_equation + k];
+        uint32_t op = 0u;
+        while (op < equation->op_count &&
+               view->match_ops[equation->first_op + op].kind == PPN_MATCH_BIND)
+            op++;
+        if (op == equation->op_count && equation->arity == head->arity)
+            return;
+    }
+    head->unmatched = PPN_UNMATCHED_ENTERS;
+    head->unmatched_equation = (uint32_t)view->equation_len;
+    view->equations[view->equation_len++] = (PpnEquation){
+        .arity = head->arity,
+        .first_op = (uint32_t)view->match_op_len, .op_count = head->arity,
+        .first_code = (uint32_t)view->code_len, .end_code = (uint32_t)view->code_len + 1u,
+        .registers = head->arity};
+    view->code[view->code_len++] = (PpnCode){
+        .kind = PPN_BUILD, .returns = true,
+        .first_arg = (uint32_t)view->arg_len, .argc = head->arity + 1u};
+    view->args[view->arg_len++] = (PpnOperand){
+        .literal = true, .literal_type = PPN_TYPE_TERM,
+        .value = (int64_t)ppn_word_from_symbol(program->heads[h].head)};
+    for (uint32_t i = 0u; i < head->arity; i++) {
+        view->match_ops[view->match_op_len++] =
+            (PpnMatchOp){.kind = PPN_MATCH_BIND, .source = i, .operand = i};
+        view->args[view->arg_len++] = (PpnOperand){.reg = i};
+    }
+}
+
 /* The native view of a program's register code, or false where some part
  * of it is outside the fragment. */
 static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
@@ -25696,15 +26447,20 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
         program->body.end_code > program->code_len || program->body.end_code > UINT32_MAX / 2u ||
         program->entry_argument_count > PPN_MAX_ARITY)
         PPN_REFUSE("not a single-answer program of register code");
+    view->none_declines = program->he_operand_error_may_precede;
     /* The register interpreter appends reentry instructions outside the
      * bodies. Both native backends enter the bounded bodies directly. */
     view->code_len = program->body.end_code;
     bool terms = prepared_pure_native_terms(program);
-    size_t op_cap = program->match_op_len + program->equation_len * 16u +
+    /* and, for a head whose unmatched call is a value, one equation more */
+    size_t op_cap = program->match_op_len +
+                    (program->equation_len + program->head_len) * PPN_MAX_ARITY +
                     view->code_len * PPN_MATCH_REGISTERS + 1u;
-    view->code = calloc(view->code_len, sizeof(*view->code));
-    view->args = calloc(program->code_operand_len + 1u, sizeof(*view->args));
-    view->equations = calloc(program->equation_len + 1u, sizeof(*view->equations));
+    view->code = calloc(view->code_len + program->head_len, sizeof(*view->code));
+    view->args = calloc(program->code_operand_len +
+                        program->head_len * (PPN_MAX_ARITY + 1u) + 1u, sizeof(*view->args));
+    view->equations = calloc(program->equation_len + program->head_len + 1u,
+                             sizeof(*view->equations));
     view->heads = calloc(program->head_len, sizeof(*view->heads));
     view->match_ops = calloc(op_cap, sizeof(*view->match_ops));
     guards->heads = calloc(program->equation_len + 1u, sizeof(*guards->heads));
@@ -25722,6 +26478,7 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             .arity = program->equations[head->first_equation].arity,
             .first_equation = head->first_equation,
             .equation_count = head->equation_count,
+            .unmatched = head->unmatched_fails ? PPN_UNMATCHED_FAILS : PPN_UNMATCHED_DECLINES,
         };
         /* A typed head's value classes, which the native code checks where
          * the register code does: each argument on entry, and the range
@@ -25842,7 +26599,8 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             if (code->kind == PREPARED_PURE_CODE_BUILD) {
                 if (node->kind != PREPARED_PURE_BUILD ||
                     node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD ||
-                    (node->auxiliary != PREPARED_PURE_BUILD_SYNTAX && !terms))
+                    (node->auxiliary != PREPARED_PURE_BUILD_SYNTAX &&
+                     program->construct_value != atom_expr))
                     PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
             } else if (!terms) {
                 PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
@@ -25900,16 +26658,37 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             if (!prepared_pure_native_operand(program, view, terms, operands[0], &out->a))
                 PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
             break;
+        case PREPARED_PURE_CODE_EMPTY:
         case PREPARED_PURE_CODE_FAIL:
             out->kind = PPN_FAIL;
             break;
         case PREPARED_PURE_CODE_DECLINE:
             out->kind = PPN_DECLINE;
             break;
+        case PREPARED_PURE_CODE_PROTECT:
+            out->kind = PPN_PROTECT;
+            break;
+        case PREPARED_PURE_CODE_RELEASE:
+            out->kind = PPN_RELEASE;
+            break;
+        case PREPARED_PURE_CODE_OF_CLASS:
+            out->kind = PPN_OF_CLASS;
+            if (code->auxiliary == PREPARED_PURE_VALUE_NUMBER)
+                out->op = PPN_CLASS_NUMBER;
+            else if (code->auxiliary == PREPARED_PURE_VALUE_BOOL)
+                out->op = PPN_CLASS_BOOL;
+            else
+                PPN_REFUSE("an operand tested for a String");
+            if (!prepared_pure_native_operand(program, view, terms, operands[0], &out->a))
+                PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
+            break;
         default:
             PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
         }
     }
+    for (size_t h = 0u; terms && h < program->head_len; h++)
+        if (program->heads[h].unmatched_is_value && view->heads[h].arity <= PPN_MAX_ARITY)
+            prepared_pure_native_unmatched_value(program, view, (uint32_t)h);
     view->root_code = program->body.first_code;
     view->root_end = program->body.end_code;
     view->root_registers = program->body.register_count;
@@ -26187,6 +26966,7 @@ static PreparedPureNativeOutcome prepared_pure_run_image(
 #endif
         status = ppn_run(program->native, arguments, arity, interrupt_poll,
                          interrupt_context, &value, &type);
+    program->run_turns = ppn_turns(program->native) / PREPARED_PURE_NATIVE_TURNS_PER_TURN;
     switch (status) {
     case PPN_RUN_ANSWER:
 #ifdef CETTA_PREPARED_TERM_LOANS
@@ -26313,6 +27093,7 @@ static bool prepared_pure_run_code(
     size_t nursery_budget_bytes,
     CettaPreparedPureInterruptPollFn interrupt_poll,
     void *interrupt_context, Atom **result_out, CettaCallOutcome *outcome) {
+    program->runs++;
     uint32_t root_registers = program->body.register_count;
     if (!prepared_pure_reserve(
             (void **)&program->slots, sizeof(*program->slots),
@@ -26428,9 +27209,11 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
         return prepared_pure_run_code(
             program, arena, nursery_budget_bytes, interrupt_poll,
             interrupt_context, result_out, outcome);
-    if (program->return_checks || program->structural_checks)
+    if (program->return_checks || program->structural_checks ||
+        program->catches_absence)
         return prepared_pure_runtime_decline(
-            program, "the node executor keeps no return checks", NULL);
+            program, "the node executor keeps no return checks and no second "
+                     "way on", NULL);
     if (step) {
         program->slot_len = step_slot_count;
     } else {
@@ -27252,14 +28035,17 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_retained(
             }
             bool ready=prepared_pure_values_ready(program,frame->value_base,node->child_count);
             PreparedPureDemandOrigin built_origin=prepared_pure_fresh_origin(program,0u);
-            Atom *built = program->construct_value(
-                arena,
+            Atom *built = prepared_pure_build_value(
+                program, arena, node,
                 &program->values[frame->value_base],
                 node->child_count);
-            if (node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD &&
-                !prepared_pure_bound_head_builds_data(program, built))
-                return prepared_pure_runtime_decline(
-                    program, "a bound head is not data", node);
+            if (node->auxiliary == PREPARED_PURE_BUILD_DATA_HEAD) {
+                built = prepared_pure_finish_bound_head_data(
+                    program, arena, built);
+                if (!built)
+                    return prepared_pure_runtime_decline(
+                        program, "a bound head is not data", node);
+            }
             ready=ready && prepared_pure_template_head_is_inert(program,built);
             if (!ready && !prepared_pure_record_origin_children(program,frame->value_base,node->child_count,&built_origin))
                 return prepared_pure_runtime_decline(program,"cannot retain constructor child origins",node);
@@ -27692,6 +28478,29 @@ CettaPreparedPureOptionalResult cetta_prepared_pure_program_execute_closed_optio
         return CETTA_PREPARED_PURE_OPTIONAL_DECLINED;
     return program->optional_empty ? CETTA_PREPARED_PURE_OPTIONAL_EMPTY
                                   : CETTA_PREPARED_PURE_OPTIONAL_VALUE;
+}
+
+/* The rest is what the evaluator's calls cost against the run's, and doubles
+ * with each run given back after another: so the levels of a recursion whose
+ * last step gives every run back see few runs, and a function that is given
+ * back now and then keeps most of its runs. */
+void cetta_prepared_pure_program_given_back(CettaPreparedPureProgram *program) {
+    if (!program)
+        return;
+    if (program->runs != program->given_back + 1u)
+        program->given_back_before = 0u;
+    else if (program->given_back_before < PREPARED_PURE_MOST_REST_DOUBLINGS)
+        program->given_back_before++;
+    program->given_back = program->runs;
+    program->rest = program->run_turns / PREPARED_PURE_TURNS_PER_EVALUATED_CALL
+        << program->given_back_before;
+}
+
+bool cetta_prepared_pure_program_rests(CettaPreparedPureProgram *program) {
+    if (!program || program->rest == 0u)
+        return false;
+    program->rest--;
+    return true;
 }
 
 /* A service cut owns the mutable invocation prefix. Compiler tables,
@@ -28628,6 +29437,7 @@ void cetta_prepared_pure_program_free(
     free(program->code_binds);
     free(program->code_live);
     free(program->code_frames);
+    free(program->handlers);
     free(program->values);
     free(program->slots);
     free(program->typings);
@@ -28719,6 +29529,7 @@ void cetta_prepared_pure_program_storage_census(const CettaPreparedPureProgram *
     COUNT(code_binds, code_bind_cap);
     COUNT(code_live, code_live_cap);
     COUNT(code_frames, code_frame_cap);
+    COUNT(handlers, handler_cap);
     COUNT(slots, slot_cap);
     COUNT(slot_live, slot_live_cap);
     COUNT(match_values, match_cap);

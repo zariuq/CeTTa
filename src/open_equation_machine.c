@@ -332,6 +332,10 @@ typedef struct {
      * unset, the output the body's plan fixes (OemOutputKind). */
     uint8_t output_kind;
     uint32_t output;
+    /* The body stores its output slot before it reads it, on every path: a
+     * caller that waits for a value alone leaves the slot empty, and no cell
+     * stands for a value that is not there yet. */
+    bool fills_destination;
     /* From here in the program's `slot_stores`, one flag per slot: set
      * when the body stores the slot at its first occurrence on every path,
      * so the activation leaves it without a cell. */
@@ -3024,6 +3028,13 @@ static void oem_let_fills_pattern(OemCompile *compile, uint32_t pattern,
          * destination directly to both authority paths. The native shape is
          * still imposed only after the guard selects the native body. */
         node->exposed = pattern;
+        return;
+    }
+    if (node->kind == OEM_N_LET && !node->late_output &&
+        node->exposed == compile->nodes[node->body].exposed) {
+        /* A let has the value of its body. */
+        oem_let_fills_pattern(compile, pattern, node->body);
+        node->exposed = compile->nodes[node->body].exposed;
         return;
     }
     if (compile->program->templates[pattern].kind == OEM_T_SLOT &&
@@ -5794,9 +5805,14 @@ static bool oem_emit_branch(OemCompile *compile, const OemNode *node,
                             uint32_t branch) {
     OemNode *target = &compile->nodes[branch];
     const OemTemplate *output = &compile->program->templates[target->exposed];
-    if (target->kind == OEM_N_BUILTIN_ENTRY &&
-        output->kind == OEM_T_SLOT && output->slot >= compile->var_len)
-        oem_let_fills_pattern(compile, node->exposed, branch);
+    /* A hole of the branch's own becomes the output itself. As an alias of
+     * it, the value would be bound to a cell that the caller can see. */
+    if (output->kind == OEM_T_SLOT && output->slot >= compile->var_len) {
+        if (target->kind == OEM_N_BUILTIN_ENTRY || target->kind == OEM_N_LET)
+            oem_let_fills_pattern(compile, node->exposed, branch);
+        else if (target->kind == OEM_N_IF || target->kind == OEM_N_CASE)
+            target->exposed = node->exposed;
+    }
     bool meets = !((target->kind == OEM_N_CALL && target->tail) ||
                    target->kind == OEM_N_FAIL ||
                    target->exposed == node->exposed);
@@ -6252,6 +6268,8 @@ enum {
     /* A saved source can acquire this slot on the fallback path. It does
      * not make the native path allocate or read the slot early. */
     OEM_SLOT_FALLBACK = 4u,
+    /* The output slot, which the activation leaves empty or fills. */
+    OEM_SLOT_OUTPUT = 8u,
 };
 
 /* Whether each slot was unseen at its place: not read, stored or given a
@@ -6368,6 +6386,7 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
     uint8_t *candidate = entry_flow + slots;
     uint8_t *reached = candidate + steps;
     uint8_t *slot_flow = reached + steps;
+    uint32_t output = UINT32_MAX;
     bool ok = true;
     if (ok) {
         /* What the activation assigns: head variables and the output slot;
@@ -6377,32 +6396,41 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
             if (program->ops[op].kind == OEM_M_BIND)
                 assigned[program->ops[op].operand] = 1u;
         }
-        if (equation->dest_kind == OEM_DEST_SLOT)
+        if (equation->dest_kind == OEM_DEST_SLOT) {
+            if (!assigned[equation->destination] &&
+                equation->output_kind == OEM_OUTPUT_OPEN)
+                output = equation->destination;
             assigned[equation->destination] = 1u;
+        }
         if (equation->dest_kind == OEM_DEST_UNIFY)
             oem_template_slots(program, equation->destination, celled);
         if (equation->dest_kind == OEM_DEST_SLOT &&
             equation->output_kind == OEM_OUTPUT_TEMPLATE)
             oem_template_slots(program, equation->output, celled);
         for (uint32_t slot = 0u; slot < slots; slot++)
-            celled[slot] |= assigned[slot];
+            celled[slot] |= assigned[slot] && slot != output;
     }
     if (ok) {
         reached[0] = 1u;
         for (uint32_t slot = 0u; slot < slots; slot++)
             slot_flow[slot] = celled[slot]
-                ? OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN : 0u;
+                ? OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN
+                : slot == output ? OEM_SLOT_OUTPUT : 0u;
     }
     for (uint32_t pc = first; ok && pc < end; pc++) {
         if (!reached[pc - first])
             continue;
         uint8_t *flow = &slot_flow[(size_t)(pc - first) * slots];
         const OemStep *step = &program->steps[pc];
-        if (step->kind == OEM_S_BUILTIN_ENTRY && step->first_arg) {
-            oem_template_reads(program, step->pattern, flow, celled);
-            oem_template_reads(program, step->first_arg - 1u, flow, celled);
-        }
         uint32_t result = oem_step_result_slot(program, step);
+        if (step->kind == OEM_S_BUILTIN_ENTRY && step->first_arg) {
+            /* What the reader expects of the result meets the known part of
+             * it here, and may fill slots that are empty yet. An output slot
+             * that is empty itself expects nothing. */
+            if (result == UINT32_MAX || result != output)
+                oem_template_reads(program, step->pattern, flow, celled);
+            oem_template_fallback_reads(program, step->first_arg - 1u, flow);
+        }
         if (step->kind == OEM_S_CALL || step->kind == OEM_S_TAIL ||
             step->kind == OEM_S_PRIM || step->kind == OEM_S_TEST) {
             for (uint32_t arg = 0u; arg < step->arg_count; arg++)
@@ -6440,17 +6468,22 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
                 oem_template_reads(program, step->pattern, flow, celled) &&
                 program->templates[step->pattern].kind == OEM_T_BUILD;
         }
+        /* The return reads the output where the body has not stored it. */
+        if (step->kind == OEM_S_RET && output != UINT32_MAX &&
+            !(flow[output] & OEM_SLOT_MUST_SEEN))
+            celled[output] = 1u;
         uint8_t result_flow = result != UINT32_MAX ? flow[result] : 0u;
         if (step->kind == OEM_S_BIND && result != UINT32_MAX &&
-            (result_flow & OEM_SLOT_MUST_SEEN) &&
+            (result_flow & (OEM_SLOT_MUST_SEEN | OEM_SLOT_OUTPUT)) &&
             program->templates[step->value].kind == OEM_T_BUILD)
             program->steps[pc].meet_children = true;
         if (result != UINT32_MAX) {
             if (!(flow[result] & OEM_SLOT_MUST_SEEN))
                 stored[result] = 1u;
             if (!(flow[result] & OEM_SLOT_MAY_SEEN))
-                candidate[pc - first] = flow[result] & OEM_SLOT_FALLBACK
-                    ? OEM_STORE_IF_EMPTY : OEM_STORE_FIRST;
+                candidate[pc - first] =
+                    flow[result] & (OEM_SLOT_FALLBACK | OEM_SLOT_OUTPUT)
+                        ? OEM_STORE_IF_EMPTY : OEM_STORE_FIRST;
             flow[result] = OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN;
         }
         for (uint32_t slot = 0u; slot < slots; slot++)
@@ -6501,7 +6534,8 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
                     to_flow[slot] =
                         (to_flow[slot] & edge_flow[slot] & OEM_SLOT_MUST_SEEN) |
                         ((to_flow[slot] | edge_flow[slot]) &
-                         (OEM_SLOT_MAY_SEEN | OEM_SLOT_FALLBACK));
+                         (OEM_SLOT_MAY_SEEN | OEM_SLOT_FALLBACK |
+                          OEM_SLOT_OUTPUT));
             }
         }
     }
@@ -6514,6 +6548,8 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
                 (stored[slot] && !celled[slot]) || !mentioned[slot] ? 1u : 0u;
         program->slot_store_len = base + slots;
         equation->first_slot_store = base;
+        equation->fills_destination =
+            output != UINT32_MAX && program->slot_stores[base + output];
         /* The slots head matching leaves unset (no BIND, not the output
          * slot) that the body does not store: each activation's cells. */
         uint32_t cells = 0u;
@@ -14259,20 +14295,34 @@ static CettaOpenEquationHostDemand oem_host_demand(const OemCont *resume,
     }
 }
 
+static inline bool oem_store_is_undone(const CettaOpenEquationCursor *cursor,
+                                       Atom *const *locals);
+
+/* A returned output goes to the slot of the caller that waits for it. A cell
+ * that the slot holds has the output already. The output itself takes the
+ * cell's place, so that the caller reads no chain of bindings, only where no
+ * restored frame empties the slot again: the cell can be the caller's own
+ * destination, which its reader knows by the cell. */
+static inline bool oem_return_output(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, uint32_t output_template,
+    Atom **locals, const OemCont *cont) {
+    uint32_t slot = cont->program->templates[cont->pattern].slot;
+    Atom *held = cont->locals[slot];
+    Atom *output = held ? held
+        : oem_instantiate(cursor, program, locals, output_template);
+    Atom *value = output ? oem_deref(cursor, output) : NULL;
+    return value && (value == held ||
+        (held && oem_store_is_undone(cursor, cont->locals)) ||
+        oem_store_slot(cursor, cont->locals, slot, value));
+}
+
 static bool oem_host_return_stores(CettaOpenEquationCursor *cursor,
     const CettaOpenEquationProgram *program, uint32_t pc, Atom **locals,
     const OemCont *cont) {
     while (cont) {
-        if (cont->store) {
-            uint32_t slot = cont->program->templates[cont->pattern].slot;
-            Atom *held = cont->locals[slot];
-            Atom *output = held ? held : oem_instantiate(
-                cursor, program, locals, program->steps[pc].value);
-            Atom *value = output ? oem_deref(cursor, output) : NULL;
-            if (!value || (value != held &&
-                !oem_store_slot(cursor, cont->locals, slot, value)))
-                return false;
-        }
+        if (cont->store && !oem_return_output(cursor, program,
+                program->steps[pc].value, locals, cont))
+            return false;
         program = cont->program;
         pc = cont->pc;
         locals = cont->locals;
@@ -14741,15 +14791,21 @@ static inline uint32_t oem_slot_epoch(uintptr_t header) {
     return (uint32_t)(header >> 32);
 }
 
-/* Fill a slot at its first occurrence.  While a frame newer than the
- * activation is live, restoring it resumes the activation's code before the
- * store, so the store is trailed and the restore empties the slot again: no
- * slot outlives the path that stored it. */
+/* Whether a frame newer than the activation is live, whose restoring resumes
+ * the activation's code before a store made now. */
+static inline bool oem_store_is_undone(const CettaOpenEquationCursor *cursor,
+                                       Atom *const *locals) {
+    return cursor->trial_active ||
+        cursor->frame_len > oem_slot_birth(((const uintptr_t *)locals)[-1]);
+}
+
+/* Fill a slot at its first occurrence.  Where restoring a frame resumes the
+ * activation's code before the store, the store is trailed and the restore
+ * empties the slot again: no slot outlives the path that stored it. */
 static bool oem_store_slot(CettaOpenEquationCursor *cursor, Atom **locals,
                            uint32_t slot, Atom *value) {
     uintptr_t header = ((const uintptr_t *)locals)[-1];
-    if (cursor->trial_active ||
-        cursor->frame_len > oem_slot_birth(header)) {
+    if (oem_store_is_undone(cursor, locals)) {
         if (!oem_reserve((void **)&cursor->stores, &cursor->store_cap,
                          cursor->store_len + 1u, sizeof(*cursor->stores)))
             return false;
@@ -18444,7 +18500,9 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
         case OEM_S_BUILTIN_ENTRY: {
             bool current = oem_version_current(cursor, program);
             if (current && step->first_arg &&
-                    cursor->runtime.source_output_constraints) {
+                    cursor->runtime.source_output_constraints &&
+                    (!step->store ||
+                     locals[program->templates[step->pattern].slot])) {
                 Atom *demand = oem_instantiate(cursor, program, locals,
                                                step->pattern);
                 if (!demand)
@@ -18486,21 +18544,9 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
              * stores it: then it goes to the caller's slot. */
             if (!cont)
                 return oem_publish(cursor, cursor->destination, value_out);
-            if (cont->store) {
-                /* When the caller's slot holds the cell a chain of last
-                 * calls filled, the value it holds replaces it, so the
-                 * caller reads no chain of bindings. */
-                uint32_t slot = cont->program->templates[cont->pattern].slot;
-                Atom *held = cont->locals[slot];
-                Atom *output = held ? held
-                                    : oem_instantiate(cursor, program, locals,
-                                                      step->value);
-                Atom *value = output ? oem_deref(cursor, output) : NULL;
-                if (!value ||
-                    (value != held &&
-                     !oem_store_slot(cursor, cont->locals, slot, value)))
-                    return OEM_RUN_HANDOFF;
-            }
+            if (cont->store && !oem_return_output(cursor, program,
+                    step->value, locals, cont))
+                return OEM_RUN_HANDOFF;
             program = cont->program;
             locals = cont->locals;
             local_count = cont->local_count;
@@ -19267,7 +19313,7 @@ static inline __attribute__((always_inline)) OemRun oem_activate(
         uint32_t slot = cont->program->templates[cont->pattern].slot;
         destination = cont->locals[slot];
         if (!destination && eq->dest_kind == OEM_DEST_SLOT &&
-            !locals[eq->destination]) {
+            !eq->fills_destination && !locals[eq->destination]) {
             destination = oem_new_cell(cursor);
             if (!destination ||
                 !oem_store_slot(cursor, cont->locals, slot, destination))

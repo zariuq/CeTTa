@@ -208,7 +208,7 @@ static bool reg(Parser *p, uint8_t *v) { return u8f(p, v, UINT8_MAX, "a register
 
 static bool instr(Parser *p, TcIsaInstr *i) {
     static const char *const binops[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo",
-                                         "BinSAddChk", "BinSSubChk"};
+                                         "BinSAddChk", "BinSSubChk", "BinSMulChk", "BinSDiv", "BinSRem"};
     static const char *const shifts[] = {"ShiftLeft", "ShiftRightU", "ShiftRightS"};
     static const char *const conds[] = {"CondEq", "CondNe", "CondUlt", "CondUle", "CondSlt", "CondSle"};
     memset(i, 0, sizeof *i);
@@ -224,13 +224,13 @@ static bool instr(Parser *p, TcIsaInstr *i) {
     } else if (!strcmp(name, "TMov")) {
         i->op = TISA_OP_MOV;
         ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1);
-    } else if (!strcmp(name, "TBin")) {
+    } else if (!strcmp(name, "TBin") || !strcmp(name, "TBinImm")) {
         i->op = TISA_OP_BIN;
-        ok = choice(p, binops, 8, &k, "a binary operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
+        i->bit_width = !strcmp(name, "TBinImm");   /* the second operand is a constant */
+        ok = choice(p, binops, 11, &k, "a binary operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
              type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && reg(p, &i->src2);
-        if (ok && (i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK) &&
-            i->ty != TISA_TYPE_U64)
+             lit(p, " ") && (i->bit_width ? word(p, &i->imm64) : reg(p, &i->src2));
+        if (ok && tisa_bin_checked(i->subop) && i->ty != TISA_TYPE_U64)
             return fail_at(p, at, "checked binary operations accept only TyU64");
     } else if (!strcmp(name, "TShift")) {
         i->op = TISA_OP_SHIFT;
@@ -282,11 +282,13 @@ static bool instr(Parser *p, TcIsaInstr *i) {
         ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") &&
              natural(p, (uint64_t)INT32_MAX / 8u, &w, "a frame word index (its displacement 8w is an int32)");
         if (ok) i->disp32 = (int32_t)(8u * w);
-    } else if (!strcmp(name, "TStore")) {
+    } else if (!strcmp(name, "TStore") || !strcmp(name, "TStoreImm")) {
         i->op = TISA_OP_STORE; i->ty = TISA_TYPE_U64;
+        i->bit_width = !strcmp(name, "TStoreImm");  /* the value is a constant */
         ok = u8f(p, &i->subop, UINT8_MAX, "a width") && lit(p, " ") &&
              u8f(p, &i->region_id, UINT8_MAX, "a region") && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && integer(p, &i->disp32) && lit(p, " ") && reg(p, &i->src2);
+             lit(p, " ") && integer(p, &i->disp32) && lit(p, " ") &&
+             (i->bit_width ? word(p, &i->imm64) : reg(p, &i->src2));
     } else return fail_at(p, at, "\"%s\" is not an instruction constructor", name);
     return ok && lit(p, ")");
 }
@@ -295,12 +297,13 @@ static bool instr(Parser *p, TcIsaInstr *i) {
 
 static bool stmt(Parser *p, const TcIsaStmt **out, size_t depth) {
     if (depth > p->out->depth) p->out->depth = depth;
+    TcIsaStmt *s;
     if (starts(p, "TSkip")) { p->i += 5; *out = NULL; return true; }
+    if (starts(p, "TLeave")) { p->i += 6; *out = s = new_stmt(p, TISA_CTRL_LEAVE); return s != NULL; }
     if (!lit(p, "(")) return false;
     size_t at = p->i;
     char name[16];
-    if (!ident(p, name, sizeof name, "a statement constructor (or TSkip)") || !lit(p, " ")) return false;
-    TcIsaStmt *s;
+    if (!ident(p, name, sizeof name, "a statement constructor (or TSkip or TLeave)") || !lit(p, " ")) return false;
     bool ok;
     if (!strcmp(name, "TInstr")) {
         if (!(s = new_stmt(p, TISA_CTRL_INSTR))) return false;
@@ -334,6 +337,11 @@ static bool stmt(Parser *p, const TcIsaStmt **out, size_t depth) {
     } else if (!strcmp(name, "TFund")) {
         if (!(s = new_stmt(p, TISA_CTRL_FUND))) return false;
         ok = u32f(p, &s->u.fund.units, "FUND units");
+    } else if (!strcmp(name, "TFundedLoop")) {
+        if (!(s = new_stmt(p, TISA_CTRL_FUNDED_LOOP))) return false;
+        ok = u32f(p, &s->u.funded_loop.units, "the units of a funded loop's entry") && lit(p, " ") &&
+             stmt(p, &s->u.funded_loop.body, depth + 1) && lit(p, " ") &&
+             stmt(p, &s->u.funded_loop.pause, depth + 1);
     } else return fail_at(p, at, "\"%s\" is not a statement constructor", name);
     *out = s;
     return ok && lit(p, ")");

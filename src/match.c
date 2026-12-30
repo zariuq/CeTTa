@@ -17191,6 +17191,14 @@ bool match_atoms(Atom *left, Atom *right, Bindings *b, Arena *a) {
                                 binding_value_from_atom(right), b, a);
 }
 
+bool match_atoms_with_undefined_wildcard(Atom *left, Atom *right, Bindings *b,
+                                         Arena *a) {
+    BindingValue l = binding_value_from_atom(left);
+    BindingValue r = binding_value_from_atom(right);
+    return l.skeleton && r.skeleton &&
+        match_decoded_atoms_worklist(l, r, b, NULL, a, true);
+}
+
 bool match_binding_values_builder(BindingValue left, BindingValue right,
                                   BindingsBuilder *bb, Arena *a) {
     return left.skeleton && right.skeleton && bb &&
@@ -17226,6 +17234,14 @@ bool match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bb,
                          Arena *a) {
     return match_binding_values_builder(binding_value_from_atom(left),
                                         binding_value_from_atom(right), bb, a);
+}
+
+bool match_atoms_with_undefined_wildcard_builder(Atom *left, Atom *right,
+                                                 BindingsBuilder *bb, Arena *a) {
+    BindingValue l = binding_value_from_atom(left);
+    BindingValue r = binding_value_from_atom(right);
+    return l.skeleton && r.skeleton && bb &&
+        match_decoded_atoms_worklist(l, r, NULL, bb, a, true);
 }
 
 bool match_atoms_builder_with_attempt_frame(

@@ -1,0 +1,31 @@
+import "../../../langdef/basis/ValueCore.module" as V
+import "../../../langdef/basis/Branch.module" as B
+import "../../../langdef/basis/Sequence.module" as S
+import "../../../langdef/basis/MatchBranches.module" as M
+
+-- All four languages bind names. Only the two substitutions differ.
+-- The PeTTa rules insert Quote u and the HE rules insert u directly.
+Module Substitution {
+  Theory Common(v:V.Value, q:V.Quoted) {
+    let t = V.Truth(v) in { q \/ V.TruthValues(t) \/ B.BranchOf(t) }
+  }
+
+  Theory Held() {
+    let v = V.Value() in (let q = V.Quoted(v) in
+      { Common(v, q) \/ S.SequenceOf(q) \/ M.MatchBranchesOf(q, M.MatchBranchesCommon(v)) })
+  }
+  Theory RawBind() {
+    let v = V.Value() in (let q = V.Quoted(v) in
+      { Common(v, q) \/ S.SequenceHEOf(v) \/ M.MatchBranchesOf(q, M.MatchBranchesCommon(v)) })
+  }
+  Theory RawCase() {
+    let v = V.Value() in (let q = V.Quoted(v) in
+      { Common(v, q) \/ S.SequenceOf(q) \/ M.MatchBranchesHEOf(v) })
+  }
+  Theory RawBoth() {
+    let v = V.Value() in (let q = V.Quoted(v) in
+      { Common(v, q) \/ S.SequenceHEOf(v) \/ M.MatchBranchesHEOf(v) })
+  }
+
+  theory Held()
+}

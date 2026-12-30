@@ -11,8 +11,10 @@
 
 (= (checker:image $name)
    (if (not (theory:closed $name)) (Outside open)
-     (if (theory:member $name (theory:checkers))
-       (Image $name (theory:program $name check))
+     (if (foldl-atom (checker:names) False $ok $page (or $ok (== $page $name)))
+       (let $program (foldl-atom (checker:blocks $name) "" $s $k
+                         (str:concat $s (checker:block $k)))
+         (Image $name $program))
        (Outside theory))))
 
 (= (checker:open $name)

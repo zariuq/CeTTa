@@ -81,7 +81,7 @@
         ($h ("HashOk" (if (is-var $h) $h (n-term $h))))))))
 
 !(gslt:define &self
-   (MeTTa 3
+   (Beside 3
      (LCons "(= (LogicOpsLang:canUnify $a $b) (if (=? $a $b) True (empty)))"
      (LCons "(= (LogicOpsLang:hashTerm1 $x) (host-hash1 $x))"
      (LCons "(= (LogicOpsLang:hashTerm3 $x $d $r) (host-hash3 $x $d $r))"

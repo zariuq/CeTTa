@@ -1,26 +1,17 @@
 import argparse
-from itertools import count
+import json
 from pathlib import Path
-import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_views
-from check_contextual_checkers import judge
-
-sys.path.insert(0, str(ROOT / "tests/tcalc"))
-from transform_program import compile_module
+from relay_theories import compile_sources
 
 
 def run(binary, src):
-    with TemporaryDirectory() as work:
-        source = Path(work) / "model.metta"
-        source.write_text(src)
-        p = subprocess.run([binary, "--lang", "relay", "--quiet", source],
-                           cwd=ROOT, capture_output=True, text=True, timeout=90, check=True)
+    p = subprocess.run([binary, "--lang", "relay", "--quiet", "-e", src],
+                       cwd=ROOT, capture_output=True, text=True, timeout=90, check=True)
     if p.stderr:
         raise AssertionError(p.stderr[:500])
     return p.stdout.splitlines()
@@ -34,9 +25,9 @@ def check(binary, src, *expected):
 
 def transport(binary):
     path = Path("langdef/relay/ModelObservations.module")
-    code = compile_views(binary, [("T", path, "Example")])["T"]
+    code = compile_sources(binary, [("T", path, "Example")])["T"]
     top = f"""!(import! &self theory)
-!(bind! &code {code})
+!(bind! &code {json.dumps(code)})
 """
     worlds = '("Original") ("Image") ("Smaller")'
     push = '("Push" ("Image") ("Push" ("Original") ("Here")))'
@@ -47,40 +38,23 @@ def transport(binary):
     reflect = f'(reflect {pull} {worlds} ("A") ("B"))'
     uniform = f'(uniform {worlds} {ctx} {proof})'
     def dispatch(q):
-        return f'!(theory:inquire T &code (quote {q}) Check 5000000)\n'
+        return f'!(theory:dispatch T (quote {q}) 5000000 Check &code (quote {q}))\n'
 
     bad = [send.replace(push, pull), reflect.replace(pull, push),
            uniform.replace("x y", "x x"), send.replace(worlds, '("Original") ("Smaller") ("Image")')]
-    questions = [send, reflect, uniform, *bad]
-    # Exercise the ordinary executable separately from article reconstruction.
-    # Rule labels identify the source for people. Firing must be independent
-    # of those labels, even for a hypothesis below two binders.
-    with TemporaryDirectory() as work:
-        image = Path(work) / "Example.tcalc"
-        program = compile_module(binary, Path(work), path, "Example")
-        numbers = count()
-        indexed, changed = re.subn(r'(?m)^\(transform "(?:[^"\\]|\\.)*"',
-                                   lambda _: f'(transform "r{next(numbers)}"', program)
-        assert changed == program.count("(transform ") > 0
-        for text in (program, indexed):
-            image.write_text(text)
-            for i, q in enumerate(questions):
-                result = judge(binary, image, f"(goal {q} (@ (accepted)))\n", 5000000)
-                assert result is (i < 3), (q, result)
-
-    check(binary, top + "".join(map(dispatch, questions)),
+    check(binary, top + "".join(map(dispatch, [send, reflect, uniform, *bad])),
           *(["(Checked T)"] * 3 + ["(NotDerived T)"] * len(bad)))
     # Replay across processes with the goal independently supplied.
     receipt, = run(binary, top + f"""
-!(let (Evidence T $q $proof $fields)
-   (theory:inquire T &code (quote {send}) Explain 5000000) $proof)""")
-    if not receipt.startswith("[(ByProof T "):
+!(theory:article (theory:result T (quote {send})
+   (theory:run-command &code (quote (derive {send})) 5000000)))""")
+    if not receipt.startswith("[(derivation "):
         raise AssertionError(receipt)
     wrong = send[:-6] + '("A"))'
     check(binary, top + f"""
 !(bind! &proof (quote {receipt[1:-1]}))
-!(theory:review-in T &code (quote {send}) &proof 5000000 Check)
-!(theory:review-in T &code (quote {wrong}) &proof 5000000 Check)""",
+!(theory:inspect T &code (quote {send}) &proof 5000000 Check)
+!(theory:inspect T &code (quote {wrong}) &proof 5000000 Check)""",
           "(Checked T)", "(Rejected article)")
 
 

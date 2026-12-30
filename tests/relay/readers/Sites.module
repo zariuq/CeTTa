@@ -1,0 +1,18 @@
+Module Sites { Theory Core() {
+ Types { T; }
+ Terms {
+   A . |- "a" : T;
+   B . |- "b" : T;
+   C . |- "c" : T;
+   Bind . ^x.p:[T -> T] |- "bind" p : T;
+ }
+ Equations { Eq . |- "B" = "C"; }
+ Rewrites {
+   Under : if P ~> Q then "Bind"(^x.P) ~> "Bind"(^x.Q);
+   R . |- "A" ~> "B"; }
+ Judgments { holds(T); }
+ Inferences {
+   Done . |- holds("A");
+   Next . f:T -> T | fresh x:T in {with holds(x) in {holds(?f[x])}} |- holds("Bind"(^x.?f[x]));
+ }
+} }

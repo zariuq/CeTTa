@@ -100,6 +100,11 @@ static inline bool space_alias_term_touches_carrier(Space *s, const Atom *term) 
            space_alias_term_touches_carrier_slow(s, term);
 }
 
+/* Whether the active alias carrier contains any non-symbol leaf (numbers,
+ * strings, other grounded values, or the empty expression).  When false, a
+ * term touches the carrier iff at least one symbol in it is in the carrier. */
+bool space_alias_has_non_symbol_carrier(Space *s);
+
 /* Bottom-up normal form `N_E(term)` in `s`'s active `=e` theory.  Returns
  * `term` unchanged with zero allocations when no active alias applies. */
 Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term);

@@ -945,7 +945,9 @@ static bool native_dialect_prepare_he_type(
     if (head == g_builtin_syms.quote && source->expr.len == 2u) {
         outcome_set_add(values, source, &empty); return true;
     }
-    bool held_control = head == g_builtin_syms.if_text || head == g_builtin_syms.let;
+    bool held_control = head == g_builtin_syms.if_text || head == g_builtin_syms.let ||
+        ((head == g_builtin_syms.car_atom || head == g_builtin_syms.cdr_atom) &&
+         source->expr.len == 2u);
     /* Host syntax keeps its declared operand policy. In particular a
      * resource constructor is an operation, not an unmatched equation call.
      * The ordinary dispatcher still owns its permission and result. */
@@ -1130,6 +1132,34 @@ static bool native_dialect_reduce_he_call(void *raw, Space *space, Arena *arena,
         bindings_builder_free(&builder);
         return ok;
     }
+    if ((head == g_builtin_syms.car_atom || head == g_builtin_syms.cdr_atom) &&
+        call->expr.len == 2u) {
+        *handled = true;
+        Atom *e = call->expr.elems[1];
+        Atom *const *elems = NULL;
+        CettaExprLen len = 0u;
+        if (atom_sequence_view(e, &elems, &len) && len > 0u) {
+            Atom *proj = head == g_builtin_syms.car_atom
+                ? elems[0] : atom_sequence_rest(arena, e, elems, len);
+            if (!proj) return false;
+            if (head == g_builtin_syms.cdr_atom && prime_is_completed_value(e) &&
+                proj->kind == ATOM_EXPR && proj->expr.len > 0u &&
+                !atom_has_vars(proj)) {
+                proj = atom_he_evaluated_copy(arena, proj);
+                if (!proj) return false;
+            }
+            *interpret = true;
+            outcome_set_add(values, proj, environment);
+        } else {
+            outcome_set_add(values,
+                atom_error(arena, call, atom_string(arena,
+                    head == g_builtin_syms.car_atom
+                        ? "car-atom expects a non-empty expression as an argument"
+                        : "cdr-atom expects a non-empty expression as an argument")),
+                environment);
+        }
+        return true;
+    }
     if (is_grounded_op(head) && petta_semantics_form(head) == PETTA_FORM_NONE) {
         *handled = true; *interpret = true;
         CettaInvocation invocation = {
@@ -1193,10 +1223,15 @@ static bool native_dialect_owns_call(void *raw, const Atom *expression) {
     }
     /* Keep a whole Transform invocation on the owning evaluator. Its
      * suspended producer can carry live claims and cannot be cloned
-     * into each sibling of a dialect continuation. */
+     * into each sibling of a dialect continuation. Keep collapse/reify
+     * on the owning agenda as well so nested externalized equation choices
+     * and weighted forms are driven instead of suspending inside a private
+     * child machine. */
     return eval_transform_operation(expression) ||
         native_weight_form(expression) || native_interaction_form(expression) ||
         (native_control_profile_active() && space_match_where_grade(expression)) ||
+        (expression && expression->kind==ATOM_EXPR && expression->expr.len==2u &&
+         eval_is_reify_head(atom_head_symbol_id(expression))) ||
         (expression && expression->kind==ATOM_EXPR && expression->expr.len==4u &&
          atom_head_symbol_id(expression)==g_builtin_syms.match);
 }
@@ -1206,6 +1241,16 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
     const PettaPlanNode *source_plan, OutcomeSet *target) {
     if (!control || !space || !expression || !environment || !target ||
         !native_dialect_admits(space, expression)) return false;
+    if (eval_current_language_id() == CETTA_LANGUAGE_HE && type) {
+        Atom *resolved = bindings_apply_if_vars(
+            environment, control->driver.arena, expression);
+        if (!resolved) return false;
+        if (!registry_lookup_atom(resolved) && !atom_is_empty(resolved) &&
+            he_type_source_demand(resolved, type) == HE_TYPE_KEEP) {
+            outcome_set_add(target, resolved, environment);
+            return true;
+        }
+    }
     if (native_dialect_owns_call(NULL,expression))
         return prime_eval_stack_schedule_call(space,control->driver.arena,
             expression,type,fuel,true,-1,environment,environment,
@@ -1289,6 +1334,7 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
     host.equation_result_payload_observed = native_dialect_observes_body;
     host.first_witness_portfolio = false;
     host.classify = native_dialect_classify;
+    host.classify_may_override = true;
     /* This optimizer materializes derived equations in the live source.
      * A captured query cannot revise its own source authority. Retain the
      * canonical equation provider for this owner instead. */
@@ -1297,9 +1343,11 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
      * therefore belong to this machine, while immutable equation catalogs
      * retain their ordinary source leases. */
     host.match_decisions = NULL;
-    ready = ready && (type && owner->portable
-        ? petta_machine_init_he_interpret(&owner->machine,space,
-            control->driver.arena,expression,type,environment,&host)
+    Atom *he_type = owner->portable
+        ? (type ? type : atom_undefined_type(control->driver.arena)) : NULL;
+    ready = ready && (owner->portable
+        ? (he_type && petta_machine_init_he_interpret(&owner->machine,space,
+            control->driver.arena,expression,he_type,environment,&host))
         : petta_machine_init_with_plan(&owner->machine,space,
             control->driver.arena,expression,plan,environment,&host));
     if (ready && g_petta_eval_delay_service)

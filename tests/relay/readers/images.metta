@@ -1,0 +1,16 @@
+; Read complete compiler images from the shared blocks. Equal digests
+; compare all output bytes, including whitespace and order.
+!(import! &self "../../../lib/tcalc_gslt_transform.metta")
+(= (reading:compile $file $name)
+   (case (gslt:compile-transform $file $name (LCons "tests/module_values" LNil))
+     (((Compiled $rules $frames $text) (Image $rules $frames (str:sha256 $text)))
+      ($bad $bad))))
+!(println! (reading:compile "tests/module_values/BindingValues.module" "BindingCopy"))
+!(println! (reading:compile "tests/module_values/BindingValues.module" "BindingWeaken"))
+!(println! (reading:compile "tests/module_values/BindingValues.module" "BindingReference"))
+!(println! (reading:compile "tests/module_values/BindingValues.module" "BindingWeakenRenamed"))
+!(println! (reading:compile "tests/module_values/RewriteBundles.module" ("Arithmetic" "Naturals")))
+!(println! (reading:compile "tests/module_values/ComposedDerived.module" ""))
+!(println! (reading:compile "tests/ordered_module/OrderedRealizations.module" ("Ordered" "Naturals")))
+!(println! (reading:compile "tests/langdef/notation/rules.module" "Written"))
+!(println! (reading:compile "tests/langdef/notation/rules.module" "Spelled"))

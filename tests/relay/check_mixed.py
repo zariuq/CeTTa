@@ -116,10 +116,9 @@ def roundtrip(r, roots, rules):
     (RoundTrip (== $ls &lines) (== $end &end) (check:refutation &sig &roots $ls)))
 !(mixed:export &sig &roots &lines (- &end 1) 5000000)
 !(mixed:replay &sig &roots &lines &end &packet 0)
-!(let (Article $src $q (ByProof $site ($head $term) $fields)) &packet
-     (let* (($cut (cons-atom (car-atom $term) (cdr-atom (cdr-atom $term))))
-            ($bad (ByProof $site ($head $cut) $fields)))
-        (mixed:replay &sig &roots &lines &end (Article $src $q $bad) 5000000)))
+!(let (Article $src $q $proof) &packet
+     (let $cut (cons-atom derivation (cdr-atom (cdr-atom $proof)))
+        (mixed:replay &sig &roots &lines &end (Article $src $q $cut) 5000000)))
 """
     r.check(source, "(RoundTrip True True Accepted)", "Rejected", "(Pending budget)",
             "(Rejected article)", args=QUIET)
@@ -245,7 +244,7 @@ def edits(r):
      (mixed:replay &sig &roots &lines 4 (Article $src $question (derivation)) 5000000))""",
             "(Imported ((Line (Super either 0 0 forward 1 0 (1 1)) (Contextual 0 ((Pos (p (g a)))))) "
             "(Line (Resolve 3 0 2 0) (Contextual 0 ()))) 4)",
-            *["(Rejected input)"] * 4, "(Rejected article)", args=QUIET)
+            *["(Rejected input)"] * 4, "(Outside article)", args=QUIET)
     r.check("""!(import! &self mixed)
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1)))))
 !(bind! &roots (quote (((Pos (p (g $x)))) ((Neg (p $x)) (Pos (p (f $x)))))))

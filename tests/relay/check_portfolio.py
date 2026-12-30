@@ -57,11 +57,11 @@ def controls(binary):
         ($packet (App $read Archive))
         ((Cover $key $ask ((Reviewed $id $part (Using $names $slots $proof)) $other)) $packet)
         ($broken (quote (Reviewed $id (Courses (bad)) (Using $names $slots $proof))))
-        ($fake (quote (Reviewed $id $part (Using $names $slots (ByProof bogus))))))
+        ($fake (quote (Reviewed $id $part (Using $names $slots (derivation bogus))))))
    (Invalid (alter &old $packet bad) (alter &old $packet (quote (bad)))
      (alter &old $packet (quote ($broken $other))) (alter &old $packet (quote ($fake $other)))
      (alter &old $packet (quote ($other))) (interface:open-portfolio &old &orders $packet 0)))
-""", "(Invalid (Outside portfolio) (Outside packet) (Outside request) (Rejected article) "
+""", "(Invalid (Outside portfolio) (Outside packet) (Outside request) (Outside response) "
           "(Missing ((Course (Ref ticket) (zero (Refl zero)) (Nat (Id Nat zero zero)) Nat) "
           "(Course (Ref ticket) ((succ zero)) (Nat) (Pi (Id Nat (succ zero) (succ zero)) Nat)))) "
           "(Pending budget))")

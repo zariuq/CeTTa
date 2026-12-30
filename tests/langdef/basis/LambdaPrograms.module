@@ -55,7 +55,7 @@ Module LambdaPrograms {
       }
       Inferences {
         ForallCounterexample . gen:Term, p:Term, u:Term |
-          value(gen, u), not predHit(p, u)
+          value(gen, u), not predHit((ElemLoud), p, u)
           |- forallFails(gen, p);
         ForallFailOne . gen:Term, p:Term |
           once forallFails(gen, p)

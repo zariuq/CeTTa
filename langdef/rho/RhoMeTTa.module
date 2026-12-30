@@ -1,0 +1,382 @@
+import "RhoCore.module" as rc
+import "RhoPersistent.module" as rp
+import "../basis/ValueCore.module" as VCore
+import "../basis/Branch.module" as MBranch
+import "../basis/Failure.module" as MFailure
+import "../basis/OrderedChoice.module" as MChoice
+
+-- RhoMeTTa: reflective higher-order rho-calculus (with persistent receives)
+-- composed cleanly with `langdef/basis/` over a single open payload boundary.
+--
+-- Architecture:
+-- 1. `RhoMeTTaOf` extends `RhoPersistent` and `ValueCore.Value` with:
+--    - `PVal(v: Term)`  (`rho:val`): inert delivered host value;
+--    - `PEval(e: Term)` (`rho:eval-payload`): deferred host term evaluated only at COMM;
+--    - ONE open judgment `evalPayload(Term) -> (HostOutcome)` returning zero, one, or
+--      many `PayloadOk(v)` answers (forking one COMM successor per answer; zero answers
+--      leaves the redex stuck), `PayloadAliasFault` (affine owned-export violation), or
+--      `PayloadRaised(err)` (uncaught raised error);
+--    - `hostToProc(Term) -> (Proc)` classifying valid embedded processes vs inert `PVal`;
+--    - `topValues(ProcList) -> (HostList)` projecting top-level `PVal` payloads in
+--      occurrence order without re-evaluating them.
+-- 2. `RhoMeTTaClosed` composes `RhoMeTTaOf` directly with `langdef/basis/` modules
+--    (`ValueCore.TruthValues`, `Branch.BranchOf`, `Failure.FailureOf`, `OrderedChoice.OrderedChoiceOf`)
+--    plus a copy-on-write scratch `World` store where each COMM payload reads from a frozen
+--    shared world `w`, runs mutations in a local scratch store discarded on return (sibling
+--    isolation by construction), and enforces affine owned-handle export.
+Module RhoMeTTa {
+  Theory RhoMeTTaOf(base: rp.RhoPersistentSyntax, v: VCore.Value) {
+    { base \/ v }
+    Types {
+      HostOutcome;
+      RunStatus;
+      ProcList;
+      HostList;
+      RecvChoice;
+      SendChoice;
+    }
+    Terms {
+      PVal . x:Term |- "val" x : Proc;
+      PEval . e:Term |- "eval" e : Proc;
+      PJoin . a:Proc, b:Proc |- "pjoin" a b : Proc;
+      PayloadOk . x:Term |- "payload-ok" x : HostOutcome;
+      PayloadAliasFault . |- "payload-alias-fault" : HostOutcome;
+      PayloadRaised . err:Term |- "payload-raised" err : HostOutcome;
+      StepOk . ps:ProcList |- "step-ok" ps : RunStatus;
+      StepAliasFault . |- "step-alias-fault" : RunStatus;
+      StepRaised . err:Term |- "step-raised" err : RunStatus;
+      ProcNil . |- "proc-nil" : ProcList;
+      ProcCons . p:Proc, ps:ProcList |- "proc-cons" p ps : ProcList;
+      HNil . |- "hnil" : HostList;
+      HCons . x:Term, xs:HostList |- "hcons" x xs : HostList;
+      PickedIn . n:Name, body:Name -> Proc, rest:ProcList |- "picked-in" n body rest : RecvChoice;
+      PickedOut . q:Proc, rest:ProcList |- "picked-out" q rest : SendChoice;
+    }
+    Judgments {
+      -- Open host-answered payload boundary (no inferences in `RhoMeTTaOf`).
+      evalPayload(Term) -> (HostOutcome);
+      -- Open host-to-process classifier: holds when a host Term is a valid RhoMeTTa Proc.
+      hostToProc(Term) -> (Proc);
+      isEvalPayload(Proc);
+      isQuotedName(Name);
+      embedHost(Term) -> (Proc);
+      -- Reflective COMM-only dequotation via fresh rigid marker `m`:
+      -- substitutes `NQuote(q)` for `m` and `q` for `PDrop(m)` while leaving static
+      -- `PDrop(NQuote(_))` inert.
+      substName(Name, Proc, Name) -> (Name);
+      substProc(Name, Proc, Proc) -> (Proc);
+      flattenProc(Proc, ProcList) -> (ProcList);
+      observeProcBag(ProcList) -> (Proc);
+      pickIn(ProcList) -> (RecvChoice);
+      pickOut(Name, ProcList) -> (SendChoice);
+      rmStep(ProcList) -> (RunStatus);
+      topValues(ProcList) -> (HostList);
+    }
+    Inferences {
+      IsEval . e:Term |- isEvalPayload("PEval"(e));
+      IsQuotedName . p:Proc |- isQuotedName("NQuote"(p));
+
+      EmbedAsProc . x:Term, p:Proc |
+        hostToProc(x, p)
+        |- embedHost(x, p);
+      EmbedAsVal . x:Term |
+        not hostToProc(x)
+        |- embedHost(x, "PVal"(x));
+
+      -- Reflective marker substitution (recursing inside quoted processes).
+      SubstNameHit . m:Name, q:Proc |-
+        substName(m, q, m, "NQuote"(q));
+      SubstNameQuote . m:Name, q:Proc, p:Proc, p1:Proc |
+        substProc(m, q, p, p1)
+        |- substName(m, q, "NQuote"(p), "NQuote"(p1));
+      SubstNameAtom . m:Name, q:Proc, n:Name |
+        [Name] n /= m, not isQuotedName(n)
+        |- substName(m, q, n, n);
+
+      SubstZero . m:Name, q:Proc |-
+        substProc(m, q, "PZero", "PZero");
+      SubstVal . m:Name, q:Proc, x:Term |-
+        substProc(m, q, "PVal"(x), "PVal"(x));
+      SubstEval . m:Name, q:Proc, e:Term |-
+        substProc(m, q, "PEval"(e), "PEval"(e));
+      SubstDropHit . m:Name, q:Proc |-
+        substProc(m, q, "PDrop"(m), q);
+      SubstDropMiss . m:Name, q:Proc, n:Name, n1:Name |
+        [Name] n /= m, substName(m, q, n, n1)
+        |- substProc(m, q, "PDrop"(n), "PDrop"(n1));
+      SubstJoin . m:Name, q:Proc, a:Proc, b:Proc, a1:Proc, b1:Proc |
+        substProc(m, q, a, a1), substProc(m, q, b, b1)
+        |- substProc(m, q, "PJoin"(a, b), "PJoin"(a1, b1));
+      SubstOut . m:Name, q:Proc, n:Name, n1:Name, arg:Proc, arg1:Proc |
+        substName(m, q, n, n1), substProc(m, q, arg, arg1)
+        |- substProc(m, q, "POutput"(n, arg), "POutput"(n1, arg1));
+      SubstIn . m:Name, q:Proc, n:Name, n1:Name, body:Name -> Proc, body1:Name -> Proc |
+        substName(m, q, n, n1),
+        fresh y:Name in { substProc(m, q, ?body[y], ?body1[y]) }
+        |- substProc(m, q, "PInput"(n, ^y.?body[y]), "PInput"(n1, ^y.?body1[y]));
+      SubstInPersist . m:Name, q:Proc, n:Name, n1:Name, body:Name -> Proc, body1:Name -> Proc |
+        substName(m, q, n, n1),
+        fresh y:Name in { substProc(m, q, ?body[y], ?body1[y]) }
+        |- substProc(m, q, "PInputPersist"(n, ^y.?body[y]), "PInputPersist"(n1, ^y.?body1[y]));
+
+      -- Deterministic flattening of continuation processes onto `ProcList`.
+      FlatPZero . acc:ProcList |- flattenProc("PZero", acc, acc);
+      FlatPJoin . a:Proc, b:Proc, acc:ProcList, mid:ProcList, out:ProcList |
+        flattenProc(b, acc, mid), flattenProc(a, mid, out)
+        |- flattenProc("PJoin"(a, b), acc, out);
+      FlatPDrop . n:Name, acc:ProcList |-
+        flattenProc("PDrop"(n), acc, "ProcCons"("PDrop"(n), acc));
+      FlatPOut . n:Name, q:Proc, acc:ProcList |-
+        flattenProc("POutput"(n, q), acc, "ProcCons"("POutput"(n, q), acc));
+      FlatPIn . n:Name, b:Name -> Proc, acc:ProcList |-
+        flattenProc("PInput"(n, ^x.?b[x]), acc, "ProcCons"("PInput"(n, ^x.?b[x]), acc));
+      FlatPInPersist . n:Name, b:Name -> Proc, acc:ProcList |-
+        flattenProc("PInputPersist"(n, ^x.?b[x]), acc, "ProcCons"("PInputPersist"(n, ^x.?b[x]), acc));
+      FlatPVal . x:Term, acc:ProcList |-
+        flattenProc("PVal"(x), acc, "ProcCons"("PVal"(x), acc));
+      FlatPEval . e:Term, acc:ProcList |-
+        flattenProc("PEval"(e), acc, "ProcCons"("PEval"(e), acc));
+
+      -- Explicit observation erasure to `RhoCore`'s `PPar` multiset.
+      ObsProcNil . |- observeProcBag("ProcNil", "PZero");
+      ObsProcCons . p:Proc, ps:ProcList, bag:HashBag(Proc) |
+        observeProcBag(ps, "PPar"({...bag}))
+        |- observeProcBag("ProcCons"(p, ps), "PPar"({p, ...bag}));
+
+      -- Linear and persistent receiver selection (persistent receiver remains in `rest`).
+      PickLinHere . n:Name, b:Name -> Proc, xs:ProcList |-
+        pickIn("ProcCons"("PInput"(n, ^x.?b[x]), xs), "PickedIn"(n, ^x.?b[x], xs));
+      PickPersistHere . n:Name, b:Name -> Proc, xs:ProcList |-
+        pickIn("ProcCons"("PInputPersist"(n, ^x.?b[x]), xs),
+               "PickedIn"(n, ^x.?b[x], "ProcCons"("PInputPersist"(n, ^x.?b[x]), xs)));
+      PickInLater . p:Proc, xs:ProcList, n:Name, b:Name -> Proc, rem:ProcList |
+        pickIn(xs, "PickedIn"(n, ^x.?b[x], rem))
+        |- pickIn("ProcCons"(p, xs), "PickedIn"(n, ^x.?b[x], "ProcCons"(p, rem)));
+
+      PickOutHere . n:Name, q:Proc, xs:ProcList |-
+        pickOut(n, "ProcCons"("POutput"(n, q), xs), "PickedOut"(q, xs));
+      PickOutLater . n:Name, p:Proc, xs:ProcList, q:Proc, rem:ProcList |
+        pickOut(n, xs, "PickedOut"(q, rem))
+        |- pickOut(n, "ProcCons"(p, xs), "PickedOut"(q, "ProcCons"(p, rem)));
+
+      -- Open-seam COMM rules (pure payload, deferred eval payload, alias fault, raised error).
+      CommPure . ps:ProcList, n:Name, body:Name -> Proc, q:Proc,
+          afterIn:ProcList, rest:ProcList, cont:Proc, out:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"(q, rest)),
+        not isEvalPayload(q),
+        fresh m:Name in { substProc(m, q, ?body[m], cont) },
+        flattenProc(cont, rest, out)
+        |- rmStep(ps, "StepOk"(out));
+
+      CommEvalOk . ps:ProcList, n:Name, body:Name -> Proc, e:Term, v:Term, p:Proc,
+          afterIn:ProcList, rest:ProcList, cont:Proc, out:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalPayload(e, "PayloadOk"(v)),
+        embedHost(v, p),
+        fresh m:Name in { substProc(m, p, ?body[m], cont) },
+        flattenProc(cont, rest, out)
+        |- rmStep(ps, "StepOk"(out));
+
+      CommEvalAlias . ps:ProcList, n:Name, body:Name -> Proc, e:Term,
+          afterIn:ProcList, rest:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalPayload(e, "PayloadAliasFault")
+        |- rmStep(ps, "StepAliasFault");
+
+      CommEvalRaised . ps:ProcList, n:Name, body:Name -> Proc, e:Term, err:Term,
+          afterIn:ProcList, rest:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalPayload(e, "PayloadRaised"(err))
+        |- rmStep(ps, "StepRaised"(err));
+
+      -- Top-level inert `PVal` observation (`rhometta:values`), preserving order & multiplicity.
+      TopValsNil . |- topValues("ProcNil", "HNil");
+      TopValsHit . x:Term, ps:ProcList, xs:HostList |
+        topValues(ps, xs)
+        |- topValues("ProcCons"("PVal"(x), ps), "HCons"(x, xs));
+      TopValsSkipDrop . n:Name, ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("PDrop"(n), ps), xs);
+      TopValsSkipZero . ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("PZero", ps), xs);
+      TopValsSkipOut . n:Name, q:Proc, ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("POutput"(n, q), ps), xs);
+      TopValsSkipIn . n:Name, b:Name -> Proc, ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("PInput"(n, ^x.?b[x]), ps), xs);
+      TopValsSkipPersist . n:Name, b:Name -> Proc, ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("PInputPersist"(n, ^x.?b[x]), ps), xs);
+      TopValsSkipEval . e:Term, ps:ProcList, xs:HostList |
+        topValues(ps, xs) |- topValues("ProcCons"("PEval"(e), ps), xs);
+    }
+  }
+
+  -- Closed executable specification composing `RhoMeTTaOf` with `langdef/basis/`
+  -- (`ValueCore`, `Branch`, `Failure`, `OrderedChoice`) and a copy-on-write scratch
+  -- `World` store. Writes during payload evaluation mutate only the local scratch store,
+  -- which is discarded before sibling COMM evaluations run.
+  Theory RhoMeTTaClosed() {
+    let v = VCore.Value() in (
+    let t = VCore.Truth(v) in (
+    let ls = VCore.TermLists(v) in (
+      RhoMeTTaOf(rp.RhoPersistentSyntax(), v)
+      \/ VCore.TruthValues(t)
+      \/ MBranch.BranchOf(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+    )))
+    Types {
+      Sym = String;
+      World;
+      WRes;
+    }
+    Terms {
+      WSym . s:Sym |- "wsym" s : Term;
+      HostProc . p:Proc |- "host-proc" p : Term;
+      OwnHandle . tag:Sym |- "own-handle" tag : Term;
+      RaiseHost . err:Term |- "raise-host" err : Term;
+      -- Local copy-on-write space operations evaluated against frozen shared `World`.
+      WEmpty . |- "wempty" : World;
+      WAdd . fact:Term, rest:World |- "wadd" fact rest : World;
+      WRes . scratch:World, vals:TermList |- "wres" scratch vals : WRes;
+      -- Expressions interacting with the scratch world.
+      WPut . fact:Term, next:Term |- "wput" fact next : Term;
+      WReadAll . |- "wread-all" : Term;
+      WEither . a:Term, b:Term |- "weither" a b : Term;
+      WNone . |- "wnone" : Term;
+      WVal . x:Term |- "wval" x : Term;
+    }
+    Judgments {
+      appendTL(TermList, TermList) -> (TermList);
+      worldToList(World) -> (TermList);
+      inTL(Term, TermList);
+      hasAliasedOwn(TermList);
+      hasRaisedTL(TermList) -> (Term);
+      emitTL(TermList) -> (Term);
+      evalScratch(World, Term) -> (WRes);
+      evalInWorld(World, Term) -> (HostOutcome);
+      rmStepIn(World, ProcList) -> (RunStatus);
+    }
+    Inferences {
+      HostIsProc . p:Proc |- hostToProc("HostProc"(p), p);
+      ValueWSym . s:Sym |- value("WSym"(s), "WSym"(s));
+      ValueHostProc . p:Proc |- value("HostProc"(p), "HostProc"(p));
+      ValueOwnHandle . tag:Sym |- value("OwnHandle"(tag), "OwnHandle"(tag));
+      ValueRaiseHost . err:Term |- value("RaiseHost"(err), "RaiseHost"(err));
+
+      AppendTLNil . ys:TermList |- appendTL("Nil", ys, ys);
+      AppendTLCons . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        appendTL(xs, ys, zs)
+        |- appendTL("Cons"(x, xs), ys, "Cons"(x, zs));
+
+      WorldListNil . |- worldToList("WEmpty", "Nil");
+      WorldListCons . f:Term, w:World, xs:TermList |
+        worldToList(w, xs)
+        |- worldToList("WAdd"(f, w), "Cons"(f, xs));
+
+      InTLHere . x:Term, xs:TermList |- inTL(x, "Cons"(x, xs));
+      InTLLater . x:Term, y:Term, xs:TermList | inTL(x, xs) |- inTL(x, "Cons"(y, xs));
+
+      -- Affine export check: the same `OwnHandle(tag)` escaping twice fails.
+      AliasHit . tag:Sym, xs:TermList |
+        inTL("OwnHandle"(tag), xs)
+        |- hasAliasedOwn("Cons"("OwnHandle"(tag), xs));
+      AliasLater . u:Term, xs:TermList |
+        hasAliasedOwn(xs)
+        |- hasAliasedOwn("Cons"(u, xs));
+
+      RaisedHit . err:Term, xs:TermList |-
+        hasRaisedTL("Cons"("RaiseHost"(err), xs), err);
+      RaisedLater . u:Term, xs:TermList, err:Term |
+        hasRaisedTL(xs, err)
+        |- hasRaisedTL("Cons"(u, xs), err);
+
+      EmitHead . x:Term, xs:TermList |- emitTL("Cons"(x, xs), x);
+      EmitTail . u:Term, xs:TermList, x:Term | emitTL(xs, x) |- emitTL("Cons"(u, xs), x);
+
+      -- Scratch-world evaluation: `WPut` mutates only the local scratch copy.
+      EvalWVal . w:World, x:Term |-
+        evalScratch(w, "WVal"(x), "WRes"(w, "Cons"(x, "Nil")));
+      EvalWNone . w:World |-
+        evalScratch(w, "WNone", "WRes"(w, "Nil"));
+      EvalWPut . w:World, f:Term, next:Term, s1:World, vs:TermList |
+        evalScratch("WAdd"(f, w), next, "WRes"(s1, vs))
+        |- evalScratch(w, "WPut"(f, next), "WRes"(s1, vs));
+      EvalWReadAll . w:World, vs:TermList |
+        worldToList(w, vs)
+        |- evalScratch(w, "WReadAll", "WRes"(w, vs));
+      EvalWEither . w:World, a:Term, b:Term, s1:World, vs1:TermList, s2:World, vs2:TermList, vs:TermList |
+        evalScratch(w, a, "WRes"(s1, vs1)),
+        evalScratch(s1, b, "WRes"(s2, vs2)),
+        appendTL(vs1, vs2, vs)
+        |- evalScratch(w, "WEither"(a, b), "WRes"(s2, vs));
+      -- Delegate pure `Branch` / `Truth` / `OrderedChoice` / `Failure` terms to `langdef/basis/` `value`.
+      EvalWIf . w:World, c:Term, a:Term, b:Term, v:Term |
+        value("If"(c, a, b), v)
+        |- evalScratch(w, "If"(c, a, b), "WRes"(w, "Cons"(v, "Nil")));
+      EvalWSuperpose . w:World, xs:TermList, v:Term |
+        value("Superpose"(xs), v)
+        |- evalScratch(w, "Superpose"(xs), "WRes"(w, "Cons"(v, "Nil")));
+      EvalWEmpty . w:World, v:Term |
+        value("Empty", v)
+        |- evalScratch(w, "Empty", "WRes"(w, "Cons"(v, "Nil")));
+
+      -- Sibling-isolated world evaluation: scratch store `s1` is discarded!
+      EvalWorldOk . w:World, e:Term, s1:World, vs:TermList, v:Term |
+        evalScratch(w, e, "WRes"(s1, vs)),
+        not hasAliasedOwn(vs),
+        not hasRaisedTL(vs),
+        emitTL(vs, v)
+        |- evalInWorld(w, e, "PayloadOk"(v));
+
+      EvalWorldAlias . w:World, e:Term, s1:World, vs:TermList |
+        evalScratch(w, e, "WRes"(s1, vs)),
+        hasAliasedOwn(vs)
+        |- evalInWorld(w, e, "PayloadAliasFault");
+
+      EvalWorldRaised . w:World, e:Term, s1:World, vs:TermList, err:Term |
+        evalScratch(w, e, "WRes"(s1, vs)),
+        not hasAliasedOwn(vs),
+        hasRaisedTL(vs, err)
+        |- evalInWorld(w, e, "PayloadRaised"(err));
+
+      -- World-parameterized step relation (reads shared `w`, never mutates `w`).
+      WorldCommPure . w:World, ps:ProcList, n:Name, body:Name -> Proc, q:Proc,
+          afterIn:ProcList, rest:ProcList, cont:Proc, out:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"(q, rest)),
+        not isEvalPayload(q),
+        fresh m:Name in { substProc(m, q, ?body[m], cont) },
+        flattenProc(cont, rest, out)
+        |- rmStepIn(w, ps, "StepOk"(out));
+
+      WorldCommEvalOk . w:World, ps:ProcList, n:Name, body:Name -> Proc, e:Term, v:Term, p:Proc,
+          afterIn:ProcList, rest:ProcList, cont:Proc, out:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalInWorld(w, e, "PayloadOk"(v)),
+        embedHost(v, p),
+        fresh m:Name in { substProc(m, p, ?body[m], cont) },
+        flattenProc(cont, rest, out)
+        |- rmStepIn(w, ps, "StepOk"(out));
+
+      WorldCommEvalAlias . w:World, ps:ProcList, n:Name, body:Name -> Proc, e:Term,
+          afterIn:ProcList, rest:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalInWorld(w, e, "PayloadAliasFault")
+        |- rmStepIn(w, ps, "StepAliasFault");
+
+      WorldCommEvalRaised . w:World, ps:ProcList, n:Name, body:Name -> Proc, e:Term, err:Term,
+          afterIn:ProcList, rest:ProcList |
+        pickIn(ps, "PickedIn"(n, ^x.?body[x], afterIn)),
+        pickOut(n, afterIn, "PickedOut"("PEval"(e), rest)),
+        evalInWorld(w, e, "PayloadRaised"(err))
+        |- rmStepIn(w, ps, "StepRaised"(err));
+    }
+  }
+
+  theory RhoMeTTaClosed()
+}

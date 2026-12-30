@@ -1,0 +1,47 @@
+import "../../tcalc/modules/gslt/LocalFacts.module" as M
+import "../petta/Names.module" as N
+import "../../tcalc/modules/gslt/FullLambda.module" as L
+
+Module Limits {
+  -- same(x, y) means that flipping x produces y. Thus same(Off, Off)
+  -- has no ordinary proof. Negating the question below would ask it again.
+  Theory Flip() { M.After() }
+  Theory Liar() {
+    Flip()
+    Inferences {
+      Sentence . | not same((Off), (Off)) |- same((Off), (Off));
+    }
+  }
+
+  -- Neither relation alone reads its own complement. Together they do.
+  Theory Mirror() {
+    Flip()
+    Inferences {
+      Copy . | not other((On), (Off)) |- same((On), (On));
+    }
+  }
+  Theory Negation(s:Flip) {
+    s
+    Inferences {
+      Negate . | not same((On), (On)) |- other((On), (Off));
+    }
+  }
+  Theory Shadow() { Negation(Flip()) }
+  Theory Circle() { Negation(Mirror()) }
+
+  Theory Projections() { N.Dropping() }
+  Theory Collapse() {
+    Projections()
+    Equations { Second . x:T, y:T |- "Pair"(x, y) = y; }
+  }
+
+  Theory Ordinary() { L.FullLambda() }
+  Theory Quicksand() {
+    Ordinary()
+    Rewrites {
+      Invert . m:Term -> Term |- (App ?m[(Ok)] (Ok)) ~> (Lam ^x.?m[x]);
+    }
+  }
+
+  theory Flip()
+}

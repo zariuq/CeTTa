@@ -2,6 +2,7 @@ import "ValueCore.module" as VCore
 import "Invoke.module" as MInvoke
 import "Expressions.module" as MExpr
 import "ReturnValue.module" as MRetVal
+import "Listing.module" as MListing
 
 -- PeTTa test and assertion words (`test`, `assert`) over open host reporting
 -- predicates:
@@ -30,6 +31,30 @@ Module Testing {
       CallAssert . cond:Term |
         asserted(cond)
         |- call((Lit (AssertOp)), (Cons (Quote cond) (Nil)), (True));
+    }
+  }
+
+  -- Special-form `test`: collects the answer bag of `got` via `ListingOf`
+  -- (`0 -> ()`, `1 -> x`, `N -> (x1 ... xN)`, bag order up to `listed`) while
+  -- `expected` stays a single value, then invokes open `tested(g, e)`.
+  Theory TestingFormOf(to: TestingOf, l: MListing.ListingOf) {
+    { to \/ l }
+    Terms {
+      TestForm . got:Term, expected:Term |- "test-form" got expected : Term;
+    }
+    Judgments {
+      testCollectVal(TermList) -> (Term);
+    }
+    Inferences {
+      TestCollectEmpty . |- testCollectVal((Nil), (Expr (Nil)));
+      TestCollectOne   . x:Term |- testCollectVal((Cons x (Nil)), x);
+      TestCollectMany  . x:Term, y:Term, ys:TermList |-
+        testCollectVal((Cons x (Cons y ys)), (Expr (Cons x (Cons y ys))));
+
+      TestFormEval . got:Term, expected:Term, vs:HashBag(Term), ts:TermList, g:Term, e:Term |
+        collect(vs, x, value(got, x)), once listed(vs, ts),
+        testCollectVal(ts, g), value(expected, e), tested(g, e)
+        |- value((TestForm got expected), (True));
     }
   }
 

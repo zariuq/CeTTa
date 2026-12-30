@@ -92,10 +92,11 @@
           ($cetta (fs:metadata (system:executable) follow)))
      ; and the grammar of modules, and the CeTTa that runs it
      (str:sha256 (str:join "" ($texts $tops (prepared:digest (gslt:grammar-path)) (repr $cetta))))))
-; Those of the MeTTa files among these entries of a folder, also deeper.
+; Those of the MeTTa files among these entries of a folder, also deeper. What a run
+; answers, in the files outside*.metta, is no part of a definition.
 (= (prepared:digests-below $folder $entries)
    (if (== $entries ()) ""
        (let* ((($entry $more) (decons-atom $entries)) ($path (str:join "/" ($folder $entry))) ($rest (prepared:digests-below $folder $more)))
-         (if (str:ends-with $entry ".metta")
+         (if (and (str:ends-with $entry ".metta") (not (str:starts-with $entry "outside")))
              (case (prepared:text $path) (((some $text) (let $digest (str:sha256 $text) (str:concat $digest $rest))) ($_ $rest)))
              (if (== (str:find-index "." $entry) -1) (let* (($below (fs:entries $path)) ($found (prepared:digests-below $path $below))) (str:concat $found $rest)) $rest)))))

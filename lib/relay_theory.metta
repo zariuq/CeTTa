@@ -3,7 +3,7 @@
 ; names travel as strings, including nullaries; binders remain binders.
 
 (= (theory:text $name)
-   (str:join "" (map-atom (theory:blocks $name) $k (theory:block $k))))
+   (foldl-atom (theory:blocks $name) "" $s $k (str:concat $s (theory:block $k))))
 (= (theory:closed $value)
    (case (scope:generalize $value) (((Contextual 0 $term) True) ($open False))))
 (= (theory:variable $i) (str:string->symbol (format-args "v{}" ($i))))
@@ -28,7 +28,7 @@
      ((zero ("Zero")) (True ("Yes")) (False ("No"))
       ($other (if (== (get-metatype $x) Symbol)
                  (cons-atom (str:symbol->string $x) ())
-                 (if (== (get-type $x) (Typed String)) $x InvalidConstant))))))
+                 InvalidConstant)))))
 (= (theory:constructor $x)
    (case $x
      ((succ "Succ") (quote "Quote")
@@ -182,7 +182,7 @@
    (if (and (== (get-metatype $claim) Expression) (not (== $claim ())))
      (let ($name $args) (decons-atom $claim)
        (foldl-atom $forms False $ok $r
-         (if (== (car-atom $r) ports)
+         (if (== (car-atom $r) mode)
            (if (== $name (index-atom $r 1))
               (if (== (+ (size-atom $args) 2)
                       (+ (size-atom (index-atom $r 2)) (if $infer 1 (size-atom (index-atom $r 3)))))
@@ -192,13 +192,23 @@
 (= (theory:question $forms $claim $infer)
    (not (== (theory:question-mode $forms $claim $infer) False)))
 
-; A complete command must read back as the same single record.
+(= (theory:try $name $claim $budget)
+    (theory:request $name $claim $budget Discover))
+; Transform numbers the variables of a freshly parsed MeTTa expression.
+; Keep the authored names in the rule table: they are also the column
+; names of the exported assignments. Print only a closed command and
+; require it to read back as the same single record.
 (= (theory:command-text $program $command)
    (let* (($record (quote (Source (Record $command))))
           ($text (source:write metta $record)))
      (if (== (source:read metta $text) $record)
          (Command (str:concat $program $text))
          (Outside command))))
+
+(= (theory:run-command $program $command $budget)
+   (case (theory:command-text $program $command)
+     (((Command $text) (transform:outcomes $text (format-args "budget={}" ($budget))))
+      ($bad $bad))))
 
 (= (theory:preflight $t $budget)
    (if (not (theory:budget $budget)) (Outside budget)
@@ -208,6 +218,21 @@
         (if (< $cost 0) (Outside level)
           (if (> $cost $budget) (Pending level) Ok)))))))
 
+; Generated blocks separate mode declarations from inference rules.
+; Prefer one answer at the named judgment for discovery only. Other
+; modes and all rule texts stay in place, including their site order.
+(= (theory:prefer $label $text)
+   (if (str:starts-with $text "(mode ")
+     (let* (($modes (theory:records $text))
+            ($rows (map-atom $modes $m
+               (Record (if (== (index-atom $m 1) $label)
+                           (union-atom $m (quote ((first)))) $m)))))
+       (source:write metta (cons-atom Source $rows)))
+     $text))
+(= (theory:one-text $name $label)
+   (foldl-atom (theory:blocks $name) "" $s $k
+     (str:concat $s (theory:prefer $label (theory:block $k)))))
+
 (= (theory:request $name $claim $budget $action)
    (if (not (theory:installed $name)) (Outside theory)
      (case (theory:preflight $claim $budget)
@@ -215,24 +240,92 @@
          (if (not (theory:closed $action)) (Outside open)
            (let* (($modes (theory:records (theory:modes $name)))
                   ($select (or (== $action Select) (== $action SelectShared)))
-                  ($row (theory:question-mode $modes $claim (or $select (or (== $action Infer) (== $action Propose))))))
-             (if (== $row False) (Outside judgment)
-                 (let $goal (theory:question-for $name $claim $row)
-                   (if (theory:member $name (theory:checkers))
-                       (theory:receiver $name $claim $row $goal $action $budget)
-                       (if (== $action Check)
-                           (theory:decide $name $row $goal $budget)
-                           (theory:source-request $name $claim $row $goal $action $select $budget))))))))
+                  ($row (theory:question-mode $modes $claim (or $select (== $action Infer)))))
+             (if (not (== $row False))
+                 (theory:dispatch $name $claim $budget (if (== $action Select) Infer $action)
+                    (if $select (theory:one-text $name (car-atom $claim)) (theory:text $name))
+                    (theory:question-for $name $claim $row))
+                 (Outside judgment)))))
         ($bad $bad)))))
 
+; A discovery is data. Replay checks the receiver's intended conclusion.
+; Within a single call, use the same rulebook and elaborated question
+; for discovery, conclusion checking and reading the instantiations.
+(= (theory:dispatch $name $claim $budget $action $program $goal)
+   (case $action
+     ((Infer (theory:run-command $program (cons-atom derive $goal) $budget))
+      (SelectShared
+        (theory:run-command $program (cons-atom derive (union-atom $goal (quote ((shared))))) $budget))
+      ((Shared $mode)
+       (case (theory:result $name $claim
+               (theory:run-command $program (quote (derive $goal (shared))) $budget))
+         (((Derived $n $q $proof)
+           (if (== $mode Discover) (quote (Derived $n $q $proof))
+              (theory:inspect $name $program $goal $proof $budget $mode)))
+          ($other $other))))
+      ((Replay $article) (theory:inspect $name $program $goal $article $budget Check))
+      ((Instances $article) (theory:inspect $name $program $goal $article $budget Explain))
+      ($mode
+       (let $trace (theory:run-command $program (quote (derive $goal)) $budget)
+         (if (== $mode Discover) $trace
+           (case (theory:result $name $claim $trace)
+             (((Derived $n $q $proof)
+                (theory:inspect $name $program $goal $proof $budget $mode))
+              ($other $other)))))))))
 (= (theory:derive $name $claim $budget)
-   (case (theory:request $name $claim $budget Discover)
-      (((FoundProof $article) (quote (Derived $name $claim $article)))
-       ($other $other))))
+   (theory:result $name $claim (theory:try $name $claim $budget)))
+; A run that a limit has ended names the limit behind its verdict.
+(= (theory:verdict $trace)
+   (case (index-atom $trace (- (size-atom $trace) 1))
+      (((limit $which) (index-atom $trace (- (size-atom $trace) 2)))
+       ($verdict $verdict))))
+(= (theory:result $name $claim $raw)
+   (case $raw
+      (((Outside $reason) (Outside $reason))
+       ((Pending $reason) (Pending $reason))
+       ($trace (case (theory:verdict $trace)
+          (((queried $j answered)
+             (let $proof (index-atom $trace 1)
+               (if (== (car-atom $proof) derivation)
+                   (quote (Derived $name $claim $proof))
+                   (Outside receipt))))
+           ((queried $j refused) (NotDerived $name))
+           ((queried $j incomplete) (Pending search))
+           ($other (Outside response))))))))
 (= (theory:article $result)
     (case $result
        (((Derived $name $claim $proof) $proof)
         ($other $other))))
+(= (theory:inspect $name $program $goal $article $budget $mode)
+   (if (and (== (get-metatype $article) Expression) (not (== $article ())))
+      (if (and (== (car-atom $article) derivation) (> (size-atom $article) 1))
+         (case (theory:run-command $program
+                   (quote (read-judgment $article (conclusion $goal))) $budget)
+           ((((judgment-proof checked $conclusion))
+              (case $mode
+                ((Check (Checked $name))
+                 (Explain (theory:assignments $name $program $goal $article $budget))
+                 ($unknown (Outside operation)))))
+            (((judgment-proof invalid)) (Rejected article))
+            (((judgment-proof incomplete)) (Pending replay))
+            (((judgment-proof incomplete) (limit $which)) (Pending replay))
+            ((Outside $why) (Outside $why))
+            ($other (Outside response))))
+         (Outside article))
+      (Outside article)))
+
+; The native reader returns assignments separately from its conclusion
+; check. Only publish them after replay at the receiver's own question.
+(= (theory:assignments $name $program $goal $article $budget)
+   (case (theory:run-command $program (quote (read-judgment $article (instances))) $budget)
+     ((((judgment-proof checked (shared $terms $root)) $table)
+        (quote (Evidence $name $goal $article (Shared $terms $root $table))))
+      (((judgment-proof checked $answer) $table)
+        (quote (Evidence $name $goal $article $table)))
+      (((judgment-proof incomplete)) (Pending replay))
+      (((judgment-proof incomplete) (limit $which)) (Pending replay))
+      ($other (Outside response)))))
+
 (= (theory:replay $name $claim $article $budget)
    (theory:request $name $claim $budget (quote (Replay $article))))
 (= (theory:evidence $name $claim $article $budget)

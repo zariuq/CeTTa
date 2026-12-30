@@ -19489,7 +19489,9 @@ static inline bool space_indexes_no_rule_of(Space *s, SymbolId head) {
         return false;
     ensure_eq_index(s);
     const EqIndex *index = &s->native.eq_idx;
-    return !s->native.eq_idx_dirty && !s->native.has_graded_equations &&
+    return !s->native.eq_idx_dirty &&
+        (!s->native.has_graded_equations ||
+         !space_theory_head_has_graded_equation(s, head)) &&
         index->wildcard.len == 0u &&
         !space_head_chains_find(&index->head_occurrences, head) &&
         (!index->directional_present ||
@@ -19508,7 +19510,8 @@ static __attribute__((nonnull(1, 2))) bool space_equation_cursor_enter(
     cursor->member = space_read_token(s);
     cursor->own_only = own_only;
     cursor->overlay = space_has_overlay_base(s) || cursor->head == SYMBOL_ID_NONE ||
-        (cursor->include_graded && s->native.has_graded_equations) ||
+        (cursor->include_graded && s->native.has_graded_equations &&
+         space_theory_head_has_graded_equation(s, cursor->head)) ||
         s->native.eq_idx_dirty ||
         (reads_directional && s->native.eq_idx.directional_present && space_has_marks(s));
     /* Equation indexes hold occurrences; a marked data occurrence before an
@@ -21688,6 +21691,25 @@ static AtomId space_map_holder(Space *s, SpaceMapIndex *m, AtomId key,
     return held;
 }
 
+/* Single shared map-key admission law (`Cursor.SpacePlanOf` / `SpaceKindEngine.lean`):
+ * used by `space_map_admit`, `space_admits_firing`, and `space_replace_map_admits`. */
+typedef enum {
+    SPACE_MAP_KEY_FREE = 0,
+    SPACE_MAP_KEY_SAME,
+    SPACE_MAP_KEY_REPLACE,
+    SPACE_MAP_KEY_REFUSE,
+} SpaceMapKeyDecision;
+
+static inline SpaceMapKeyDecision space_map_decide_key(
+    TermUniverse *u, SpaceMapPolicy policy, AtomId atom, AtomId holder) {
+    if (holder == CETTA_ATOM_ID_NONE)
+        return SPACE_MAP_KEY_FREE;
+    if (space_map_same_atom(u, atom, holder))
+        return SPACE_MAP_KEY_SAME;
+    return policy == SPACE_MAP_REPLACE
+        ? SPACE_MAP_KEY_REPLACE : SPACE_MAP_KEY_REFUSE;
+}
+
 static SpaceMapAdmit space_map_admit(Space *s, AtomId atom, Atom *atom_term,
                                      AtomId *key_out) {
     SpaceMapIndex *m = space_map_index_current(s);
@@ -21700,13 +21722,17 @@ static SpaceMapAdmit space_map_admit(Space *s, AtomId atom, Atom *atom_term,
     CettaIndex hint = 0u;
     bool own = false;
     AtomId held = space_map_holder(s, m, key, &hint, &own);
-    if (held == CETTA_ATOM_ID_NONE)
+    switch (space_map_decide_key(s->native.universe, (SpaceMapPolicy)s->map_policy,
+                                 atom, held)) {
+    case SPACE_MAP_KEY_FREE:
         return SPACE_MAP_ADMIT_NEW;
-    if (space_map_same_atom(s->native.universe, atom, held))
+    case SPACE_MAP_KEY_SAME:
         return SPACE_MAP_ADMIT_HELD;
-    if ((SpaceMapPolicy)s->map_policy != SPACE_MAP_REPLACE) {
+    case SPACE_MAP_KEY_REFUSE:
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
         return SPACE_MAP_ADMIT_REFUSED;
+    case SPACE_MAP_KEY_REPLACE:
+        break;
     }
     if (!own) {
         m = space_map_take_over(s, hint) ? space_map_index_current(s) : NULL;
@@ -21839,25 +21865,27 @@ bool space_admits_firing(Space *s, Atom *const *taken, size_t taken_count,
         if (key == CETTA_ATOM_ID_NONE)
             break; /* the write decides it, and the makes after it */
         AtomId holder = space_map_holder_after(s, m, changes, n, key);
-        if (holder == CETTA_ATOM_ID_NONE) {
+        switch (space_map_decide_key(u, (SpaceMapPolicy)s->map_policy, atom, holder)) {
+        case SPACE_MAP_KEY_FREE:
             changes[n++] = (SpaceMapChange){key, atom};
             continue;
-        }
-        if (space_map_same_atom(u, atom, holder)) {
+        case SPACE_MAP_KEY_SAME:
             if (effects)
                 effects[i] = (SpaceMake){SPACE_MAKE_HOLDS, CETTA_ATOM_ID_NONE};
             continue;
-        }
-        if (replace) {
+        case SPACE_MAP_KEY_REPLACE:
             if (effects)
                 effects[i] = (SpaceMake){SPACE_MAKE_DISPLACES, holder};
             changes[n++] = (SpaceMapChange){key, atom};
             continue;
+        case SPACE_MAP_KEY_REFUSE:
+            *refused_out = i;
+            space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
+            admitted = false;
+            break;
         }
-        *refused_out = i;
-        space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
-        admitted = false;
-        break;
+        if (!admitted)
+            break;
     }
     if (changes != inline_changes)
         free(changes);
@@ -26906,9 +26934,10 @@ static bool space_replace_map_admits(Space *s, AtomId held, AtomId version) {
     if (!m)
         return false;
     AtomId other = space_map_holder(s, m, key, NULL, NULL);
-    if (other == CETTA_ATOM_ID_NONE || other == held ||
-        space_map_same_atom(s->native.universe, version, other) ||
-        (SpaceMapPolicy)s->map_policy == SPACE_MAP_REPLACE)
+    if (other == held)
+        other = CETTA_ATOM_ID_NONE; /* the take frees HELD's key */
+    if (space_map_decide_key(s->native.universe, (SpaceMapPolicy)s->map_policy,
+                             version, other) != SPACE_MAP_KEY_REFUSE)
         return true;
     space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
     return false;
@@ -40235,7 +40264,8 @@ bool space_rules_may_match_known_head_view(Space *space, SymbolId head,
                                            unsigned admitted_forms) {
     CETTA_SCOPED_SPACE_DEFINITIONS(observation, space);
     if (space_rules_may_match_known_head(space, head, admitted_forms)) return true;
-    if (!space_has_graded_equations(space)) return false;
+    if (!space_has_graded_equations(space) ||
+        !space_theory_head_has_graded_equation(space, head)) return false;
     SpaceEquationCursor cursor;
     SpaceEquationOccurrenceId occurrence;
     if (!space_rule_cursor_init_view(space, head, admitted_forms, true, &cursor)) return true;
@@ -40458,7 +40488,8 @@ bool space_equation_head_arity_bounds_view(Space *space, SymbolId head,
     bool found = space_equation_head_arity_bounds(space, head, minimum,
                                                  maximum, has_exact, query_arity);
     if (!space || !minimum || !maximum || !has_exact ||
-        !space_has_graded_equations(space)) return found;
+        !space_has_graded_equations(space) ||
+        !space_theory_head_has_graded_equation(space, head)) return found;
     SpaceEquationCursor cursor;
     SpaceEquationOccurrenceId id;
     if (!space_equation_cursor_init_view(space, head, true, &cursor)) return found;

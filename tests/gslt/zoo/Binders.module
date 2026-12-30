@@ -1,0 +1,25 @@
+import "../../tcalc/modules/gslt/FullLambda.module" as M
+
+Module Binders {
+  Theory Lambda() { M.FullLambda() }
+
+  -- Take an unopened function apart by applying it to Err.
+  Theory Brood() {
+    Lambda()
+    Rewrites {
+      Hatch . p:Term -> Term |- (Lam ^x.?p[x]) ~> ?p[(Err)];
+    }
+  }
+
+  -- An alternative beta step substitutes the function for its own argument.
+  Theory Narcissus() {
+    Lambda()
+    Rewrites {
+      Mirror . p:Term -> Term, a:Term |
+        [Term] a /= (Err)
+        |- (App (Lam ^x.?p[x]) a) ~> ?p[(Lam ^y.?p[y])];
+    }
+  }
+
+  theory Lambda()
+}

@@ -11,7 +11,7 @@ def warmer($n):
     1 + $n
 
 # Read the definition once. Compile its rules and the query separately.
-bind!(&rules, guest:compile-checked(document:text(&source), "Ordinary"))
+bind!(&rules, guest:firings(document:text(&source), "Ordinary"))
 bind!(&query, @(transform &self:
     temperature{$place, $value}
 yield warmer{$value}))

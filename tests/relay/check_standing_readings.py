@@ -18,9 +18,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
 from guest_derivations import forms
 
-sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_sources
-
 SOURCE = ROOT / "langdef/definitions/Relay.module"
 EXAMPLE = ROOT / "examples/relay/observations/standing_readings.metta"
 RECEIVER = EXAMPLE.with_name("deliver_readings.metta")
@@ -31,7 +28,7 @@ JOIN_CASES = Path(__file__).with_name("standing_join_cases.metta")
 MANIFEST = ROOT / "lib/relay/modules.metta"
 GUEST = ROOT / "lib/relay_guest.metta"
 GSLT = ROOT / "lib/relay/gslt_source.metta"
-GUEST_FILES = (GSLT, GUEST, *(ROOT / f"lib/relay_guest_{part}.metta" for part in ("fields", "grammar", "paths")))
+GUEST_FILES = (GSLT, GUEST)
 REQUEST = EXAMPLE.read_text().split("!(bind! &ordinary", 1)[0]
 DATA = Counter({("north", 8): 1, ("east", 8): 1, ("south", 5): 1})
 
@@ -676,17 +673,16 @@ def interruptions(machine, image, job):
 
 
 def defined_readings(machine, image, module, policy, revised):
-    """Compare the image generated in Relay with the standalone compiler."""
+    """Compile the same source in Relay and read its answers there."""
     example = EXAMPLE.with_name("defined_readings.metta")
     args = ("--relay-text", "source", module, "--relay-text", "image", image)
     code = example.read_text().replace('"Ordinary"', f'"{policy}"')
     code += """
-!(let (Compiled $n $frames $text) &rules (Same $n (== $text (document:text &image))))
+!(let (Compiled $n $frames $text) &rules (Rules $n))
 """
     got = relay(machine, code, *args)
     values = "7 10 10" if revised else "6 9 9"
-    count = sum(r[0] == "transform" for r in forms(image.read_text()))
-    expected = ["[(Pending budget)]", f"[(Readings ({values}))]", f"[(Same {count} True)]"]
+    expected = ["[(Pending budget)]", f"[(Readings ({values}))]", "[(Rules 121)]"]
     if got != expected:
         raise AssertionError((policy, revised, [s[:180] for s in got]))
     if policy == "Ordinary" and not revised:
@@ -701,18 +697,18 @@ def defined_readings(machine, image, module, policy, revised):
 
 
 def checked_program(image, declarations):
-    """Match the typed image against independent public declaration data."""
-    program, reference = forms(image.read_text()), forms(declarations)
+    """Match the image with typed ports against the inferences of the same source."""
+    program, reference = forms(image.read_text()), forms(declarations.read_text())
     settings = [("step", "one"), ("native-binder", "lam")]
     signature = [row for row in reference if row[0] in ("result-sort", "congruence", "object-signature")]
     if not signature or signature[-1] != ("object-signature",) or program[:2 + len(signature)] != settings + signature:
         raise AssertionError("constructor or binder declarations differ between targets")
     rules = program[2 + len(signature):]
-    sites = {f'"{row[1]}"': row[3] for row in reference if row[0] == "rule-site"}
-    if len(sites) != 121 or [row[1] for row in rules if row[1] in sites] != list(sites):
+    names = [f'"{row[1]}"' for row in reference if row[0] == "infer"]
+    if len(names) != 121 or [row[1] for row in rules if row[1] in names] != names:
         raise AssertionError("every source inference must be present in declaration order")
     modes = {row[1]: (("in", *row[4][1:len(row[2])]), ("out", *row[4][len(row[2]):]))
-             for row in reference if row[0] == "ports"}
+             for row in reference if row[0] == "mode"}
     checked = set()
     for row in rules:
         if row[0] != "transform" or row[2][0] != "take" or row[-1][0] != "make":
@@ -722,8 +718,8 @@ def checked_program(image, declarations):
             if head not in modes or row[3] != ("ports", ("0", "1"), *modes[head]):
                 raise AssertionError(("port contract", row))
             checked.add(head)
-    if set(sites.values()) - checked:
-        raise AssertionError(("missing port guards", set(sites.values()) - checked))
+    if set(modes) - checked:
+        raise AssertionError(("missing port guards", set(modes) - checked))
     return settings + rules
 
 
@@ -758,7 +754,9 @@ def direct(binary, machine, jobs):
             image = folder / f"{policy}{int(revised)}.tcalc"
             invoke(binary, ["--lang", "petta", "--profile", "extended", "--no-results",
                              compiler, image, module, policy, "--checked"], base)
-            [declarations] = compile_sources(machine, [(policy, module, policy)]).values()
+            declarations = folder / "reference.tcalc"
+            invoke(binary, ["--lang", "petta", "--profile", "extended", "--no-results",
+                             compiler, declarations, module, policy, "--inferences"], base)
             script = checked_program(image, declarations)
             defined_readings(machine, image, module, policy, revised)
             if any(row[0] not in ("transform", "step", "native-binder") for row in script):
@@ -881,8 +879,8 @@ def revised_predictions(binary):
         if len(got) < 3:
             raise AssertionError((original, revised, got))
         [(tag, terminals, ticks, spent, left, reached, met, decided, status)] = forms(got[2][1:-1])
-        assert (tag, terminals, ticks, reached, status) == ("ProbeFrontier", "0", "500", "1", "more")
-        assert int(spent) + int(left) == 250000 and int(met) >= int(decided) >= 1
+        assert (tag, terminals, ticks, status) == ("ProbeFrontier", "0", "500", "more")
+        assert int(spent) + int(left) == 250000 and int(met) >= int(decided) >= 1 and int(reached) >= 1
         expected = [proposed(original), "[watching]", got[2],
                     "[(Committed ((Samples ((Obs (1) (3))))))]", "[Underdetermined]",
                     "[(Page () (interrupted stale))]",

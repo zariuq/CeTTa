@@ -1,359 +1,536 @@
-import "ValueCore.module" as VCore
-import "Invoke.module" as MInvoke
-import "Expressions.module" as MExpr
-import "Keeping.module" as MKeeping
-import "ReturnValue.module" as MRetVal
-import "Quoting.module" as MQuoting
-import "Types.module" as MTypes
-import "MatchBranches.module" as MCase
-import "Numbers.module" as MNumbers
-import "TruthOps.module" as MTruthOps
-import "Floats.module" as MFloats
+import "HEMatching.module" as MHEMatching
+import "Listing.module" as MListing
 import "Repr.module" as MRepr
-import "HEWords.module" as MHEWords
-import "../definitions/ho/BinArithText.module" as MDigits
+import "Unknowns.module" as MUnknowns
+import "PlainWords.module" as MPlainWords
 
--- HE declared-type checking (`BadArgType`, `BadType`, `IncorrectNumberOfArguments`,
--- root `%Undefined%` / symmetric `Atom` wildcards, rigid nested `%Undefined%`,
--- `Expression` codomain relaxation, metatype parameters, multi-signature `Either`
--- pruning and multi-error reporting, `kept` fallback when no equation fits, and
--- typed-constructor checking).
+-- The types of HE's atoms.
 --
--- Mirrors `Types.CheckedCallsOf` (`Signature`, `Gives`, `GivesAny`, `Needs`,
--- `Skips`, `Either`, `body`, `checked`) so compiled typed functions plug directly
--- into `HECheckedCallsOf`, while exchanging PeTTa's silent branch pruning for
--- HE's first-class `Error` values.
+-- A program declares types, `(: a t)`, and which type is above another, `(:< t u)`. An
+-- atom can have several types and also none. A call has the result type of its head if
+-- its operands have the types of their places, and an expression whose parts all have a
+-- type has the expression of these types.
 --
--- - `HECheckedCallsOf`: drop-in HE replacement for `Types.CheckedCallsOf` +
---   `Types.HeldTypesOf`; joins cleanly onto `KeepingOf \/ HEWordsAllOf`.
--- - `HETypedHeadsOf`: extends `HEErrorsBaseOf.wrongArity` to arrow-declared
---   heads (functions and typed constructors called at an undeclared arity ->
---   `IncorrectNumberOfArguments`) and provides `heDeclBadArg` / `heTypedHeadError`
---   for typed constructors with zero equations (e.g. `(Box "a")`, `(Cons "a" (Cons 1 Nil))`).
+--    (: f (-> Number String))
+--    (f 1)        has the type String
+--    (f "a")      is ill typed, (BadArgType 1 Number String)
+--    (1 "a")      has the type (Number String)
+--    (g 1)        has none if nothing is said about g
+--
+-- `%Undefined%` says that nothing is known, and it agrees with every type.
+--
+-- Types are asked for with a purpose. `Run` is for a call that is evaluated, and `Check`
+-- for the operands of one. An operand of the type `Atom` can be anything, so it is taken
+-- wherever a type is wanted, and a type variable that it meets takes the type of the other
+-- operands. `Tell` is for `get-type`, which tells more apart: `Atom` is a type like any
+-- other there.
+--
+--    (: at (-> Expression Atom))   (: pair (-> $t $t (Pair $t)))
+--    (pair (at (a)) "b")           Check: (Pair String)   Tell: (Pair Atom)
+--    (+ 1 (at (a)))                Check: Number          Tell: no type
+--
+-- `%Undefined%` inside a type agrees with every type at every depth and on both sides.
+-- `Atom` inside a type is that type alone: `(Box Atom)` does not agree with `(Box Number)`.
+--
+-- Types are atoms, so there can be calls in them. Two types agree if they are the same
+-- once these have their values: `(Vec (+ 1 1))` and `(Vec 2)`. If a call waits for a type
+-- variable, the types are compared after all operands, so their order does not matter:
+--
+--    (: tail (-> (Vec (+ $n 1)) (Idx $n) Found))
+--    (tail v3 i2)       right if v3 has the type (Vec 3) and i2 the type (Idx 2)
 Module HETypes {
-  Theory HECheckedCallsOf(eb: MHEWords.HEErrorsBaseOf, ht: MHEWords.HETypeOf) {
-    { eb \/ ht }
-    Types { Signature; HETypeTag; HERetSpec; }
+  -- All types of an atom come as one list, in the order in which HE reads them: `(Has t)`
+  -- for a type, and `(Ill e f)` for a function type f that refuses the call with the error
+  -- e. Nothing is known about an atom without any.
+  --
+  -- A function type is read as the places of its operands and the one of its result.
+  -- What the program writes there is `Fixed`. A type variable is `Free`: it stands for one
+  -- type in all its places, and the operands tell which one.
+  Theory HETypesOf(m: MHEMatching.HEMatchingOf, l: MListing.ListingOf, repr: MRepr.ReprOf, uk: MUnknowns.UnknownsOf, al: MPlainWords.AlphaEqOf) {
+    { m \/ l \/ repr \/ uk \/ al }
+    Types { Purpose; Place; Places; Verdict; Equalities; }
     Terms {
-      Gives    . r:Term |- "gives" r : Signature;
-      GivesAny . |- "givesany" : Signature;
-      Needs    . t:Term, s:Signature |- "needs" t s : Signature;
-      Skips    . s:Signature |- "skips" s : Signature;
-      Either   . a:Signature, b:Signature |- "either" a b : Signature;
+      Typing . |- ":" : Val;
+      Above . |- ":<" : Val;
+      NumberType . |- "Number" : Val;
+      StringType . |- "String" : Val;
+      BoolType . |- "Bool" : Val;
+      SpaceType . |- "SpaceType" : Val;
+      StateMonad . |- "StateMonad" : Val;
+      BadArgType . |- "BadArgType" : Val;
+      BadType . |- "BadType" : Val;
+      WrongCount . |- "IncorrectNumberOfArguments" : Val;
 
-      HEBadType   . |- "BadType"   : HETypeTag;
-      HEErrorType . |- "ErrorType" : HETypeTag;
-
-      RetAny  . |- "ret-any" : HERetSpec;
-      RetNeed . r:Term |- "ret-need" r : HERetSpec;
+      Run . |- "run" : Purpose;
+      Check . |- "check" : Purpose;
+      Tell . |- "tell" : Purpose;
+      Has . t:Term |- "has" t : Term;
+      Ill . e:Term, f:Term |- "ill" e f : Term;
+      Unfit . t:Term |- "unfit" t : Term;
+      Fixed . p:Term |- "fixed" p : Place;
+      Free . p:Term |- "free" p : Place;
+      Gives . d:Place |- "gives" d : Places;
+      Takes . d:Place, ds:Places |- "takes" d ds : Places;
+      Fine . r:Term |- "fine" r : Verdict;
+      Refused . e:Term |- "refused" e : Verdict;
+      Later . t:Term |- "later" t : Term;
+      -- The type p at the operand i and the type s of the operand have to agree. They were p0
+      -- and s0 when the operand was looked at.
+      Settled . |- "settled" : Equalities;
+      Equality . i:Digits, p:Term, s:Term, p0:Term, s0:Term, es:Equalities |- "equality" i p s p0 s0 es : Equalities;
     }
     Judgments {
-      -- Open host spelling map for `"BadType"` and `"ErrorType"` (2 tags).
-      heTypeSym(HETypeTag) -> (Term);
-      -- Public checked-call interface matching `Types.CheckedCallsOf`.
-      body(Term, TermList) -> (Term);
-      checked(Term, Signature, TermList) -> (Term);
-      -- HE type-relation and signature-checking judgments.
-      heIsErrorVal(Term);
-      heAtomTypeKnown(Term) -> (Term);
-      heAtomType(Term) -> (Term);
-      heAtomArrowStep(TermList, TermList) -> (Term);
-      heAtomArrowResult(Term, TermList) -> (Term);
-      heAtomHasArrow(Term, TermList);
-      heIsWildcard(Term);
-      heIsMetaType(Term);
-      heResultUnchecked(Term);
-      heTypeFits(Term, Term);
-      heValueMatches(Term, Term);
-      heMkBadType(Term, Term, Term) -> (Term);
-      heSigAccepts(Signature, TermList) -> (HERetSpec);
-      heSigAcceptsAny(Signature, TermList);
-      heSigBadArg(Term, TermList, Signature, Z, TermList) -> (Term);
-      heResultCheck(HERetSpec, Term) -> (Term);
-      heRunChecked(Term, HERetSpec, TermList) -> (Term);
+      -- Only a run knows these. The types that the space declares for the atom, `(: b t)`
+      -- where b is a up to the values of variables, in their order. The types just above
+      -- one, `(:< t u)`. The atom is a space. It is the program or a module, whose space
+      -- has HE's library too. It is a state, for values of the type t.
+      declarations(Term, Term) -> (TermList);
+      supertypes(Term, Term) -> (TermList);
+      isSpace(Term);
+      isModule(Term);
+      stateType(Term) -> (Term);
+
+      -- The types of the operands and of the result of a word of HE, see HEWords.module. Most
+      -- words have this one type, and wordTypes has all of them.
+      from(Val) -> (TermList);
+
+      typings(Term, Purpose, Term) -> (TermList);
+      typingsIn(Term, Purpose, Term) -> (TermList);
+      typingsOfWord(Term, Purpose, Val) -> (TermList);
+      ownTypes(Term, Purpose, Val) -> (TermList);
+      inLibrary(Term, Val) -> (TermList);
+      wordTypes(Val) -> (TermList);
+      asTypings(TermList, TermList) -> (TermList);
+      upward(Term, TermList, TermList) -> (TermList);
+      justAbove(Term, TermList, TermList) -> (TermList);
+      newOnes(TermList, TermList) -> (TermList);
+      seen(Term, TermList);
+      tuples(Term, Purpose, TermList, TermList) -> (TermList);
+      tupleOf(Term, Purpose, TermList, TermList) -> (Term);
+      partTypes(Term, Purpose, TermList) -> (TermList);
+      partType(TermList) -> (Term);
+      hasData(TermList);
+      dataType(TermList) -> (Term);
+      applied(Term, Purpose, TermList, Term, TermList) -> (TermList);
+      callTyping(Term, Purpose, TermList, Places, Term, TermList) -> (Term);
+      asTyping(Verdict, Term) -> (Term);
+      functionIn(TermList) -> (TermList, Places);
+      calledAs(Term) -> (TermList, Places);
+      arrow(Term) -> (TermList);
+      read(TermList) -> (Places);
+      place(Term) -> (Place);
+      typeAt(Place) -> (Term);
+
+      verdict(Term, Purpose, Term, TermList, Places, Term) -> (Verdict);
+      countFits(TermList, Places);
+      describes(Term, TermList, Places, Equalities, Term);
+      describesBy(Term, TermList, Place, TermList, Places, Equalities, Term);
+      describesFirst(Term, TermList, Place, TermList, Places, Equalities, Term);
+      describesWith(Term, Term, Place, TermList, Places, Equalities, Term);
+      allHold(Term, Equalities);
+      failing(Term, Equalities) -> (Digits, Term, Term);
+      waits(Term, Term, Term);
+      waitsIn(Term, Term);
+      waitsAmong(Term, TermList);
+      computes(Term, Term, TermList);
+      isName(Val);
+      someEquation(Term, TermList);
+      judged(Term, Purpose, Term, TermList, Places, Digits, TermList, Equalities, Term) -> (Verdict);
+      resultFits(Term, Term, Term);
+      tupleAsked(Term);
+      holds(Place, Term);
+      heldAs(Term, Term);
+      operand(Term, Purpose, Place, Term) -> (Term);
+      typingsAt(Term, Purpose, Term, Term) -> (TermList);
+      weighed(Term, Purpose, Place, TermList) -> (Term);
+      rest(Term, Purpose, Term, TermList, Place, Places, Digits, TermList, Equalities, Term, Term) -> (Verdict);
+      misplaced(Term, Digits, Term, Term) -> (Term);
+      ownType(Term, Purpose, Val) -> (Term);
+      accepted(Term, Purpose, Place, TermList);
+      acceptedType(Term, Purpose, Place, TermList) -> (Term);
+      acceptedAs(Term, Purpose, Place, Term) -> (Term);
+      hasGood(TermList);
+      goodType(TermList) -> (Term);
+      accepts(Term, Purpose, Place, Term);
+      acceptsType(Term, Purpose, Term, Term);
+      metAtom(Purpose, Term, Term, TermList) -> (TermList);
+      areAtoms(TermList);
+
+      wild(Term);
+      isUndefined(Term);
+      fits(Term, Term, Term);
+      agrees(Term, Term, Term);
+      agree(Term, Term);
+      agreeClosed(Term, Term);
+      allAgree(TermList, TermList);
+      expression(Term, Term);
+      computed(Term, Term) -> (Term);
+      computedIn(Term, Term) -> (Term);
+      allComputed(Term, TermList) -> (TermList);
+      typeValue(Term, Term) -> (Term);
+
+      -- `(= ps b)` is in the space, with variables of its own. Only a run knows this, and it can
+      -- leave out an equation of which it sees that the call ts does not meet ps.
+      equation(Term, TermList) -> (TermList, Term);
+
+      -- The atom with new variables, except for those of the list. Only a run can make them.
+      sealedExcept(TermList, Term) -> (Term);
+
+      -- The value of an atom where a type is asked for, see HEValues.module.
+      as(Term, Term, Term) -> (Term);
     }
     Inferences {
-      -- Error values `(Error culprit reason)` have type `ErrorType` and bypass
-      -- result `BadType` wrapping so inner errors propagate verbatim.
-      HEIsErrValRule . er:Term, a:Term, b:Term |
-        heErrSym((HEError), er)
-        |- heIsErrorVal((Expr (Cons er (Cons a (Cons b (Nil))))));
+      GroundedInt . m:Z |- grounded((Int m));
+      GroundedFloat . f:F64 |- grounded((Float f));
+      GroundedText . s:StrText |- grounded((Str s));
+      GroundedSpace . x:Val | isSpace((Lit x)) |- grounded(x);
+      GroundedState . x:Val, t:Term | stateType((Lit x), t) |- grounded(x);
 
-      HEAtomTypeVar . v:Term, u:Term |
-        heIsVar(v), heErrSym((HEUndefTy), u)
-        |- heAtomType(v, u);
-      HEAtomTypeKnownRule . v:Term, ty:Term |
-        not heIsVar(v), heAtomTypeKnown(v, ty)
-        |- heAtomType(v, ty);
+      TypingsUnknown . here:Term, u:Purpose, a:Term | isUnknown(a) |- typings(here, u, a, (Nil));
+      TypingsKnown . here:Term, u:Purpose, a:Term, ks:TermList |
+        not isUnknown(a), typingsIn(here, u, a, ks) |- typings(here, u, a, ks);
+      TypingsTrue . here:Term, u:Purpose |- typingsIn(here, u, (True), (Cons (Has (Lit (BoolType))) (Nil)));
+      TypingsFalse . here:Term, u:Purpose |- typingsIn(here, u, (False), (Cons (Has (Lit (BoolType))) (Nil)));
+      TypingsWord . here:Term, u:Purpose, x:Val, ks:TermList |
+        typingsOfWord(here, u, x, ks) |- typingsIn(here, u, (Lit x), ks);
+      TypingsUnit . here:Term, u:Purpose, a:Term | partsOf(a, (Nil)) |- typingsIn(here, u, a, (Nil));
+      -- First what the parts of an expression tell, then what the program says of the atom,
+      -- and the types above these, and then what the head of the call gives.
+      TypingsExpression . here:Term, u:Purpose, a:Term, h:Term, as:TermList, hs:TermList, ts:TermList, us:TermList,
+        vs:TermList, ws:TermList, ns:TermList, ks:TermList |
+        partsOf(a, (Cons h as)), typings(here, u, h, hs), tuples(here, u, hs, (Cons h as), ts),
+        declarations(here, a, us), joined(ts, us, vs), upward(here, vs, vs, ws), applied(here, u, hs, a, as, ns),
+        asTypings(ws, ns, ks) |- typingsIn(here, u, a, ks);
+      -- A grounded atom has its own type, whatever a program says about it. A symbol has the
+      -- types that the space declares, and after these the one that the library has for it.
+      WordGrounded . here:Term, u:Purpose, x:Val, ts:TermList, ks:TermList |
+        grounded(x), ownTypes(here, u, x, ts), asTypings(ts, (Nil), ks) |- typingsOfWord(here, u, x, ks);
+      WordSymbol . here:Term, u:Purpose, x:Val, us:TermList, ts:TermList, vs:TermList, ws:TermList, ks:TermList |
+        not grounded(x), declarations(here, (Lit x), us), inLibrary(here, x, ts), joined(us, ts, vs),
+        upward(here, vs, vs, ws), asTypings(ws, (Nil), ks) |- typingsOfWord(here, u, x, ks);
+      InLibrary . here:Term, x:Val, ts:TermList | isModule(here), wordTypes(x, ts) |- inLibrary(here, x, ts);
+      InLibraryNot . here:Term, x:Val | isModule(here), not wordTypes(x) |- inLibrary(here, x, (Nil));
+      InLibraryElsewhere . here:Term, x:Val | not isModule(here) |- inLibrary(here, x, (Nil));
+      WordTypes . x:Val, ps:TermList | from(x, ps) |- wordTypes(x, (Cons (Expr (Cons (Lit (Arrow)) ps)) (Nil)));
+      OwnTypes . here:Term, u:Purpose, x:Val, t:Term | ownType(here, u, x, t) |- ownTypes(here, u, x, (Cons t (Nil)));
+      OwnOfWord . here:Term, u:Purpose, x:Val, ts:TermList |
+        not ownType(here, u, x), wordTypes(x, ts) |- ownTypes(here, u, x, ts);
+      OwnNone . here:Term, u:Purpose, x:Val |
+        not ownType(here, u, x), not wordTypes(x) |- ownTypes(here, u, x, (Nil));
+      OwnInteger . here:Term, u:Purpose, m:Z |- ownType(here, u, (Int m), (Lit (NumberType)));
+      OwnFloat . here:Term, u:Purpose, f:F64 |- ownType(here, u, (Float f), (Lit (NumberType)));
+      OwnText . here:Term, u:Purpose, s:StrText |- ownType(here, u, (Str s), (Lit (StringType)));
+      OwnSpace . here:Term, u:Purpose, x:Val | isSpace((Lit x)) |- ownType(here, u, x, (Lit (SpaceType)));
+      OwnState . here:Term, u:Purpose, x:Val, t:Term |
+        stateType((Lit x), t), [Term] t /= (Lit (Undefined))
+        |- ownType(here, u, x, (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))));
+      -- A state for values of any type is right for each.
+      OwnAnyState . here:Term, x:Val, t:Term, s:Term |
+        stateType((Lit x), t), [Term] t == (Lit (Undefined)), unknown((Nil), s)
+        |- ownType(here, (Check), x, (Expr (Cons (Lit (StateMonad)) (Cons s (Nil)))));
+      OwnAnyStateRun . here:Term, x:Val, t:Term, s:Term |
+        stateType((Lit x), t), [Term] t == (Lit (Undefined)), unknown((Nil), s)
+        |- ownType(here, (Run), x, (Expr (Cons (Lit (StateMonad)) (Cons s (Nil)))));
+      OwnAnyStateTold . here:Term, x:Val, t:Term |
+        stateType((Lit x), t), [Term] t == (Lit (Undefined))
+        |- ownType(here, (Tell), x, (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))));
+      TypingsEnd . ks:TermList |- asTypings((Nil), ks, ks);
+      TypingsMore . t:Term, ts:TermList, ns:TermList, ks:TermList |
+        [Term] t /= (Lit (Undefined)), asTypings(ts, ns, ks) |- asTypings((Cons t ts), ns, (Cons (Has t) ks));
+      TypingsSaysNothing . t:Term, ts:TermList, ns:TermList, ks:TermList |
+        [Term] t == (Lit (Undefined)), asTypings(ts, ns, ks) |- asTypings((Cons t ts), ns, ks);
 
-      HEAtomTypeErr . v:Term, et:Term |
-        heIsErrorVal(v), heTypeSym((HEErrorType), et)
-        |- heAtomTypeKnown(v, et);
-      -- Arrow-application typing using `heValueMatches` so metatype parameters
-      -- (`Symbol`, `Expression`, `Grounded`), polymorphic type variables (`$a`),
-      -- and root `%Undefined%`/`Atom` arguments match properly.
-      HEAtomArrStep0 . out:Term |- heAtomArrowStep((Cons out (Nil)), (Nil), out);
-      HEAtomArrStepS . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, out:Term |
-        once heValueMatches(a, p), heAtomArrowStep((Cons ps1 ps2), as, out)
-        |- heAtomArrowStep((Cons p (Cons ps1 ps2)), (Cons a as), out);
-      HEAtomArrRes . h:Term, arr:Term, ps:TermList, as:TermList, out:Term |
-        heErrSym((HEArrowSym), arr),
-        declared(h, (Expr (Cons arr ps))),
-        heAtomArrowStep(ps, as, out)
-        |- heAtomArrowResult(h, as, out);
-      HEAtomHasArr . h:Term, as:TermList, out:Term |
-        heAtomArrowResult(h, as, out)
-        |- heAtomHasArrow(h, as);
-      HEAtomTypeArrExpr . h:Term, as:TermList, out:Term |
-        not heIsErrorVal((Expr (Cons h as))),
-        not isQuotedExpr((Expr (Cons h as))),
-        heIsArrowHead(h),
-        heAtomArrowResult(h, as, out)
-        |- heAtomTypeKnown((Expr (Cons h as)), out);
-      HEAtomTypeOtherExpr . h:Term, as:TermList, ty:Term |
-        not heIsErrorVal((Expr (Cons h as))),
-        not heIsArrowHead(h),
-        heTypeOf((Expr (Cons h as)), ty)
-        |- heAtomTypeKnown((Expr (Cons h as)), ty);
-      HEAtomTypeQuotedExpr . h:Term, as:TermList, ty:Term |
-        not heIsErrorVal((Expr (Cons h as))),
-        isQuotedExpr((Expr (Cons h as))),
-        heTypeOf((Expr (Cons h as)), ty)
-        |- heAtomTypeKnown((Expr (Cons h as)), ty);
-      HEAtomTypeEmpty . ty:Term |
-        heTypeOf((Expr (Nil)), ty)
-        |- heAtomTypeKnown((Expr (Nil)), ty);
-      HEAtomTypeNonExpr . v:Term, ty:Term |
-        not isExpression(v), heTypeOf(v, ty)
-        |- heAtomTypeKnown(v, ty);
+      -- The types above some types come after them, the nearest first, and none twice.
+      UpwardDone . here:Term, all:TermList |- upward(here, (Nil), all, all);
+      UpwardMore . here:Term, t:Term, ts:TermList, all:TermList, us:TermList, more:TermList, out:TermList |
+        justAbove(here, (Cons t ts), all, us), joined(all, us, more), upward(here, us, more, out)
+        |- upward(here, (Cons t ts), all, out);
+      AboveNone . here:Term, all:TermList |- justAbove(here, (Nil), all, (Nil));
+      AboveMore . here:Term, t:Term, ts:TermList, all:TermList, us:TermList, vs:TermList, ws:TermList, out:TermList |
+        supertypes(here, t, us), newOnes(us, all, vs), justAbove(here, ts, all, ws), joined(vs, ws, out)
+        |- justAbove(here, (Cons t ts), all, out);
+      NewNone . all:TermList |- newOnes((Nil), all, (Nil));
+      NewSeen . t:Term, ts:TermList, all:TermList, us:TermList |
+        seen(t, all), newOnes(ts, all, us) |- newOnes((Cons t ts), all, us);
+      NewOne . t:Term, ts:TermList, all:TermList, us:TermList |
+        not seen(t, all), newOnes(ts, all, us) |- newOnes((Cons t ts), all, (Cons t us));
+      SeenHere . t:Term, u:Term, us:TermList | alphaSame(t, u) |- seen(t, (Cons u us));
+      SeenLater . t:Term, u:Term, us:TermList | not alphaSame(t, u), seen(t, us) |- seen(t, (Cons u us));
 
-      -- Root wildcards (`%Undefined%` and `Atom`) match symmetrically at the
-      -- top level only; nested `%Undefined%` inside compound types stays rigid.
-      -- Guarded by `not heIsVar` so unbound polymorphic type variables `$a`
-      -- stay free and unify against actual argument types.
-      HEWildUndef . u:Term | not heIsVar(u), heErrSym((HEUndefTy), u) |- heIsWildcard(u);
-      HEWildAtom  . a:Term | not heIsVar(a), heErrSym((HEAtomTy), a)  |- heIsWildcard(a);
+      -- An expression whose head has another type than a function type is a tuple. An
+      -- ill-typed part counts with the function type that refuses it.
+      Tuples . here:Term, u:Purpose, hs:TermList, as:TermList, bag:HashBag(Term), ts:TermList |
+        hasData(hs), collect(bag, t, tupleOf(here, u, hs, as, t)), once listed(bag, ts)
+        |- tuples(here, u, hs, as, ts);
+      TuplesNone . here:Term, u:Purpose, hs:TermList, as:TermList | not hasData(hs) |- tuples(here, u, hs, as, (Nil));
+      TupleOf . here:Term, u:Purpose, hs:TermList, h:Term, as:TermList, t:Term, ts:TermList |
+        dataType(hs, t), partTypes(here, u, as, ts) |- tupleOf(here, u, hs, (Cons h as), (Expr (Cons t ts)));
+      PartTypesNone . here:Term, u:Purpose |- partTypes(here, u, (Nil), (Nil));
+      PartTypesMore . here:Term, u:Purpose, a:Term, as:TermList, ks:TermList, t:Term, ts:TermList |
+        typings(here, u, a, ks), partType(ks, t), partTypes(here, u, as, ts)
+        |- partTypes(here, u, (Cons a as), (Cons t ts));
+      PartType . ks:TermList, t:Term | member(ks, (Has t)) |- partType(ks, t);
+      PartTypeIll . ks:TermList, e:Term, f:Term | member(ks, (Ill e f)) |- partType(ks, f);
+      HasData . hs:TermList, t:Term | once dataType(hs, t) |- hasData(hs);
+      DataType . hs:TermList, t:Term | member(hs, (Has t)), not arrow(t) |- dataType(hs, t);
 
-      -- Metatype expectations (`Expression`, `Symbol`, `Grounded`).
-      HEMetaTyExpr . e:Term | not heIsVar(e), heErrSym((HEExprMT), e)     |- heIsMetaType(e);
-      HEMetaTySym  . s:Term | not heIsVar(s), heErrSym((HESymbolMT), s)   |- heIsMetaType(s);
-      HEMetaTyGnd  . g:Term | not heIsVar(g), heErrSym((HEGroundedMT), g) |- heIsMetaType(g);
+      -- What each function type of the head says about the call, in their order.
+      AppliedNone . here:Term, u:Purpose, a:Term, as:TermList |- applied(here, u, (Nil), a, as, (Nil));
+      AppliedCall . here:Term, u:Purpose, k:Term, hs:TermList, a:Term, as:TermList, ps:TermList, ds:Places,
+        bag:HashBag(Term), ks:TermList, ns:TermList, all:TermList |
+        calledAs(k, ps, ds), collect(bag, r, callTyping(here, u, ps, ds, a, as, r)), once listed(bag, ks),
+        applied(here, u, hs, a, as, ns), joined(ks, ns, all) |- applied(here, u, (Cons k hs), a, as, all);
+      AppliedOther . here:Term, u:Purpose, k:Term, hs:TermList, a:Term, as:TermList, ns:TermList |
+        not calledAs(k), applied(here, u, hs, a, as, ns) |- applied(here, u, (Cons k hs), a, as, ns);
+      CallTyping . here:Term, u:Purpose, ps:TermList, ds:Places, a:Term, as:TermList, w:Verdict, k:Term |
+        verdict(here, u, a, as, ds, (Lit (Undefined)), w), asTyping(w, (Expr (Cons (Lit (Arrow)) ps)), k)
+        |- callTyping(here, u, ps, ds, a, as, k);
+      TypingFine . r:Term, f:Term |- asTyping((Fine r), f, (Has r));
+      TypingIll . e:Term, f:Term |- asTyping((Refused e), f, (Ill e f));
+      CalledFunction . t:Term, ps:TermList, ds:Places | arrow(t, ps), read(ps, ds) |- calledAs((Has t), ps, ds);
+      CalledIll . e:Term, f:Term, ps:TermList, ds:Places | arrow(f, ps), read(ps, ds) |- calledAs((Ill e f), ps, ds);
+      FunctionIn . hs:TermList, t:Term, ps:TermList, ds:Places |
+        member(hs, (Has t)), arrow(t, ps), read(ps, ds) |- functionIn(hs, ps, ds);
+      IsArrow . t:Term, h:Term, p:Term, ps:TermList |
+        parts(t, (Cons h (Cons p ps))), [Term] h == (Lit (Arrow)) |- arrow(t, (Cons p ps));
+      ReadResult . r:Term, d:Place | place(r, d) |- read((Cons r (Nil)), (Gives d));
+      ReadOperand . p:Term, q:Term, ps:TermList, d:Place, ds:Places |
+        place(p, d), read((Cons q ps), ds) |- read((Cons p (Cons q ps)), (Takes d ds));
+      PlaceFree . p:Term | isUnknown(p) |- place(p, (Free p));
+      PlaceFixed . p:Term | not isUnknown(p) |- place(p, (Fixed p));
+      AtFixed . p:Term |- typeAt((Fixed p), p);
+      AtFree . p:Term |- typeAt((Free p), p);
 
-      -- Codomain demand relaxation: `%Undefined%`, `Atom`, and `Expression`
-      -- codomains leave the reduced result unchecked.
-      HEResUnchWild . r:Term | heIsWildcard(r)                         |- heResultUnchecked(r);
-      HEResUnchExpr . r:Term | not heIsVar(r), heErrSym((HEExprTy), r) |- heResultUnchecked(r);
+      -- What a function type says about the call c with the operands as, where the type t is
+      -- asked for: `Fine` with the type of the result, or a reason against it.
+      VerdictCount . here:Term, u:Purpose, c:Term, as:TermList, ds:Places, t:Term, e:Term |
+        not countFits(as, ds), error(c, (Lit (WrongCount)), e) |- verdict(here, u, c, as, ds, t, (Refused e));
+      VerdictOperands . here:Term, u:Purpose, c:Term, as:TermList, ds:Places, t:Term, w:Verdict |
+        countFits(as, ds), judged(here, u, c, as, ds, (Odd (Zero)), (Nil), (Settled), t, w)
+        |- verdict(here, u, c, as, ds, t, w);
+      CountResult . d:Place |- countFits((Nil), (Gives d));
+      CountOperand . a:Term, as:TermList, d:Place, ds:Places |
+        countFits(as, ds) |- countFits((Cons a as), (Takes d ds));
+      -- The operand at the place i and the ones after it. The type variables ms have met
+      -- operands of the type `Atom`. If nothing else tells what they are, they are `Atom`. The
+      -- equalities es have waited for all operands.
+      JudgedResult . here:Term, u:Purpose, c:Term, d:Place, i:Digits, ms:TermList, es:Equalities, t:Term, r:Term |
+        areAtoms(ms), allHold(here, es), typeAt(d, r), resultFits(here, t, r)
+        |- judged(here, u, c, (Nil), (Gives d), i, ms, es, t, (Fine r));
+      JudgedResultNot . here:Term, u:Purpose, c:Term, d:Place, i:Digits, ms:TermList, es:Equalities, t:Term, r:Term,
+        e:Term |
+        areAtoms(ms), allHold(here, es), typeAt(d, r), not resultFits(here, t, r),
+        error(c, (Expr (Cons (Lit (BadType)) (Cons t (Cons r (Nil))))), e)
+        |- judged(here, u, c, (Nil), (Gives d), i, ms, es, t, (Refused e));
+      JudgedFailing . here:Term, u:Purpose, c:Term, d:Place, i:Digits, ms:TermList, es:Equalities, t:Term, j:Digits,
+        p:Term, s:Term, e:Term |
+        areAtoms(ms), not allHold(here, es), failing(here, es, j, p, s), misplaced(c, j, p, s, e)
+        |- judged(here, u, c, (Nil), (Gives d), i, ms, es, t, (Refused e));
+      JudgedOperand . here:Term, u:Purpose, c:Term, a:Term, as:TermList, d:Place, ds:Places, i:Digits, ms:TermList,
+        es:Equalities, t:Term, k:Term, w:Verdict |
+        operand(here, u, d, a, k), rest(here, u, c, as, d, ds, i, ms, es, t, k, w)
+        |- judged(here, u, c, (Cons a as), (Takes d ds), i, ms, es, t, w);
+      -- `(Has s)`: the operand is right with the type s. `(Later s)`: that is seen after the
+      -- other operands. `(Unfit s)` and `(Ill e f)` are reasons against the call.
+      RestGoesOn . here:Term, u:Purpose, c:Term, as:TermList, d:Place, ds:Places, i:Digits, j:Digits, ms:TermList,
+        ns:TermList, es:Equalities, t:Term, s:Term, p:Term, w:Verdict |
+        typeAt(d, p), metAtom(u, p, s, ms, ns), following(i, j), judged(here, u, c, as, ds, j, ns, es, t, w)
+        |- rest(here, u, c, as, d, ds, i, ms, es, t, (Has s), w);
+      RestLater . here:Term, u:Purpose, c:Term, as:TermList, d:Place, ds:Places, i:Digits, j:Digits, ms:TermList,
+        es:Equalities, t:Term, s:Term, p:Term, p0:Term, s0:Term, w:Verdict |
+        typeAt(d, p), sealedExcept((Nil), p, p0), sealedExcept((Nil), s, s0), following(i, j),
+        judged(here, u, c, as, ds, j, ms, (Equality i p s p0 s0 es), t, w)
+        |- rest(here, u, c, as, d, ds, i, ms, es, t, (Later s), w);
+      RestUnfit . here:Term, u:Purpose, c:Term, as:TermList, d:Place, ds:Places, i:Digits, ms:TermList, es:Equalities,
+        t:Term, s:Term, p:Term, e:Term |
+        typeAt(d, p), misplaced(c, i, p, s, e) |- rest(here, u, c, as, d, ds, i, ms, es, t, (Unfit s), (Refused e));
+      RestIll . here:Term, u:Purpose, c:Term, as:TermList, d:Place, ds:Places, i:Digits, ms:TermList, es:Equalities, t:Term, e:Term, f:Term |-
+        rest(here, u, c, as, d, ds, i, ms, es, t, (Ill e f), (Refused e));
+      Misplaced . c:Term, i:Digits, p:Term, s:Term, e:Term |
+        error(c, (Expr (Cons (Lit (BadArgType)) (Cons (Lit (Int (zPos i))) (Cons p (Cons s (Nil)))))), e)
+        |- misplaced(c, i, p, s, e);
+      -- A function that gives an `Expression` can give one of the type that is asked for.
+      ResultFits . here:Term, t:Term, r:Term | fits(here, t, r) |- resultFits(here, t, r);
+      ResultMayFit . here:Term, t:Term, r:Term |
+        not fits(here, t, r), [Term] r == (Lit (ExpressionKind)), tupleAsked(t) |- resultFits(here, t, r);
+      TupleAsked . t:Term, ts:TermList | parts(t, ts), not arrow(t) |- tupleAsked(t);
 
-      -- Type compatibility (3 disjoint cases): root wildcards match without
-      -- binding free type variables; non-wildcards unify directly (`t = t`),
-      -- instantiating `$a` while keeping nested `%Undefined%` rigid.
-      HETypeFitsWildA . a:Term, e:Term |
-        heIsWildcard(a)
-        |- heTypeFits(a, e);
-      HETypeFitsWildE . a:Term, e:Term |
-        not heIsWildcard(a), heIsWildcard(e)
-        |- heTypeFits(a, e);
-      HETypeFitsUnify . t:Term |
-        not heIsWildcard(t)
-        |- heTypeFits(t, t);
+      -- Whether a function type describes a call that is evaluated. The first type of each
+      -- operand that is right, from left to right, says what the type variables stand for.
+      DescribesResult . here:Term, d:Place, es:Equalities, t:Term, r:Term |
+        allHold(here, es), typeAt(d, r), resultFits(here, t, r) |- describes(here, (Nil), (Gives d), es, t);
+      DescribesHeld . here:Term, a:Term, as:TermList, d:Place, ds:Places, es:Equalities, t:Term |
+        holds(d, a), describes(here, as, ds, es, t) |- describes(here, (Cons a as), (Takes d ds), es, t);
+      DescribesTyped . here:Term, a:Term, as:TermList, d:Place, ds:Places, es:Equalities, t:Term, ks:TermList |
+        not holds(d, a), typings(here, (Check), a, ks), describesBy(here, ks, d, as, ds, es, t)
+        |- describes(here, (Cons a as), (Takes d ds), es, t);
+      DescribesUnknown . here:Term, d:Place, as:TermList, ds:Places, es:Equalities, t:Term |
+        describes(here, as, ds, es, t) |- describesBy(here, (Nil), d, as, ds, es, t);
+      DescribesKnown . here:Term, k:Term, ks:TermList, d:Place, as:TermList, ds:Places, es:Equalities, t:Term |
+        describesFirst(here, (Cons k ks), d, as, ds, es, t) |- describesBy(here, (Cons k ks), d, as, ds, es, t);
+      DescribesFirst . here:Term, k:Term, ks:TermList, d:Place, as:TermList, ds:Places, es:Equalities, t:Term |
+        describesWith(here, k, d, as, ds, es, t) |- describesFirst(here, (Cons k ks), d, as, ds, es, t);
+      DescribesLater . here:Term, k:Term, ks:TermList, d:Place, as:TermList, ds:Places, es:Equalities, t:Term |
+        not describesWith(here, k, d, as, ds, es, t), describesFirst(here, ks, d, as, ds, es, t)
+        |- describesFirst(here, (Cons k ks), d, as, ds, es, t);
+      DescribesWith . here:Term, s:Term, d:Place, as:TermList, ds:Places, es:Equalities, t:Term |
+        accepts(here, (Run), d, s), describes(here, as, ds, es, t) |- describesWith(here, (Has s), d, as, ds, es, t);
+      DescribesWaiting . here:Term, s:Term, d:Place, as:TermList, ds:Places, es:Equalities, t:Term, p:Term |
+        not accepts(here, (Run), d, s), typeAt(d, p), waits(here, p, s),
+        describes(here, as, ds, (Equality (Zero) p s p s es), t) |- describesWith(here, (Has s), d, as, ds, es, t);
 
-      -- Value-against-type check: root wildcard, metatype match, or inferred type.
-      HEValMatchWild . v:Term, e:Term |
-        heIsWildcard(e)
-        |- heValueMatches(v, e);
-      HEValMatchMeta . v:Term, e:Term |
-        not heIsWildcard(e), heIsMetaType(e), heMetaType(v, e)
-        |- heValueMatches(v, e);
-      HEValMatchType . v:Term, e:Term, got:Term |
-        not heIsWildcard(e), heAtomType(v, got), heTypeFits(got, e)
-        |- heValueMatches(v, e);
+      -- Two types that differ wait if a call in one of them has a type variable, because it can
+      -- become the other one. The call is one of a word, or there is an equation that could be
+      -- for it.
+      AllHoldNone . here:Term |- allHold(here, (Settled));
+      AllHoldMore . here:Term, i:Digits, p:Term, s:Term, p0:Term, s0:Term, es:Equalities |
+        allHold(here, es), agrees(here, p, s) |- allHold(here, (Equality i p s p0 s0 es));
+      FailingHere . here:Term, i:Digits, p:Term, s:Term, p0:Term, s0:Term, es:Equalities |
+        allHold(here, es), not agrees(here, p, s) |- failing(here, (Equality i p s p0 s0 es), i, p0, s0);
+      FailingBefore . here:Term, i:Digits, p:Term, s:Term, p0:Term, s0:Term, es:Equalities, j:Digits, p1:Term,
+        s1:Term |
+        failing(here, es, j, p1, s1) |- failing(here, (Equality i p s p0 s0 es), j, p1, s1);
+      WaitsHere . here:Term, p:Term, s:Term | waitsIn(here, p) |- waits(here, p, s);
+      WaitsThere . here:Term, p:Term, s:Term | not waitsIn(here, p), waitsIn(here, s) |- waits(here, p, s);
+      WaitsCall . here:Term, t:Term, h:Term, ts:TermList, x:Term, xs:TermList |
+        parts(t, (Cons h ts)), variables((Cons h ts), (Cons x xs)), computes(here, h, ts) |- waitsIn(here, t);
+      WaitsPart . here:Term, t:Term, h:Term, ts:TermList, x:Term, xs:TermList |
+        parts(t, (Cons h ts)), variables((Cons h ts), (Cons x xs)), not computes(here, h, ts), waitsAmong(here, ts)
+        |- waitsIn(here, t);
+      WaitsFirst . here:Term, t:Term, ts:TermList | waitsIn(here, t) |- waitsAmong(here, (Cons t ts));
+      WaitsAfter . here:Term, t:Term, ts:TermList |
+        not waitsIn(here, t), waitsAmong(here, ts) |- waitsAmong(here, (Cons t ts));
+      ComputesWord . here:Term, x:Val, ts:TermList | not isName(x) |- computes(here, (Lit x), ts);
+      ComputesEquation . here:Term, x:Val, ts:TermList |
+        isName(x), someEquation(here, (Cons (Lit x) ts)) |- computes(here, (Lit x), ts);
+      IsName . s:Name |- isName((Symbol s));
+      SomeEquation . here:Term, ts:TermList, ps:TermList, b:Term |
+        once equation(here, ts, ps, b) |- someEquation(here, ts);
 
-      HEMkBadTypeRule . val:Term, exp:Term, got:Term, bt:Term, out:Term |
-        heTypeSym((HEBadType), bt),
-        mkHEErr(val, (Expr (Cons bt (Cons exp (Cons got (Nil))))), out)
-        |- heMkBadType(val, exp, got, out);
+      -- What the types of an operand say at its place. If nothing is known, or if the place
+      -- holds the atom as it is written, there is nothing against it.
+      OperandHeld . here:Term, u:Purpose, d:Place, a:Term |
+        holds(d, a) |- operand(here, u, d, a, (Has (Lit (Undefined))));
+      OperandTyped . here:Term, u:Purpose, d:Place, a:Term, p:Term, ks:TermList, k:Term |
+        not holds(d, a), typeAt(d, p), typingsAt(here, u, p, a, ks), weighed(here, u, d, ks, k)
+        |- operand(here, u, d, a, k);
+      -- `%Undefined%` asks for no type, but a call that is evaluated has no ill-typed operand.
+      TypingsAtRun . here:Term, p:Term, a:Term, ks:TermList |
+        typings(here, (Check), a, ks) |- typingsAt(here, (Run), p, a, ks);
+      TypingsAtAny . here:Term, u:Purpose, p:Term, a:Term |
+        [Purpose] u /= (Run), [Term] p == (Lit (Undefined)) |- typingsAt(here, u, p, a, (Nil));
+      TypingsAtType . here:Term, u:Purpose, p:Term, a:Term, ks:TermList |
+        [Purpose] u /= (Run), [Term] p /= (Lit (Undefined)), typings(here, u, a, ks) |- typingsAt(here, u, p, a, ks);
+      WeighedNone . here:Term, u:Purpose, d:Place |- weighed(here, u, d, (Nil), (Has (Lit (Undefined))));
+      WeighedRight . here:Term, u:Purpose, d:Place, ks:TermList, k:Term |
+        acceptedType(here, u, d, ks, k) |- weighed(here, u, d, ks, k);
+      -- A type that is not right is a reason against the call. For the type of a call that is
+      -- so only if none is right.
+      WeighedWrong . here:Term, d:Place, ks:TermList, t:Term |
+        goodType(ks, t), not acceptedAs(here, (Run), d, t) |- weighed(here, (Run), d, ks, (Unfit t));
+      WeighedIll . here:Term, d:Place, ks:TermList, e:Term, f:Term |
+        member(ks, (Ill e f)) |- weighed(here, (Run), d, ks, (Ill e f));
+      WeighedAllWrong . here:Term, u:Purpose, d:Place, ks:TermList, t:Term |
+        [Purpose] u /= (Run), not accepted(here, u, d, ks), goodType(ks, t) |- weighed(here, u, d, ks, (Unfit t));
+      WeighedAllIll . here:Term, u:Purpose, d:Place, ks:TermList, e:Term, f:Term |
+        [Purpose] u /= (Run), not hasGood(ks), member(ks, (Ill e f)) |- weighed(here, u, d, ks, (Ill e f));
+      Accepted . here:Term, u:Purpose, d:Place, ks:TermList, k:Term |
+        once acceptedType(here, u, d, ks, k) |- accepted(here, u, d, ks);
+      AcceptedType . here:Term, u:Purpose, d:Place, ks:TermList, t:Term, k:Term |
+        goodType(ks, t), acceptedAs(here, u, d, t, k) |- acceptedType(here, u, d, ks, k);
+      AcceptedNow . here:Term, u:Purpose, d:Place, t:Term |
+        accepts(here, u, d, t) |- acceptedAs(here, u, d, t, (Has t));
+      AcceptedLater . here:Term, u:Purpose, d:Place, t:Term, p:Term |
+        not accepts(here, u, d, t), typeAt(d, p), waits(here, p, t) |- acceptedAs(here, u, d, t, (Later t));
+      HasGood . ks:TermList, t:Term | once goodType(ks, t) |- hasGood(ks);
+      GoodType . ks:TermList, t:Term | member(ks, (Has t)) |- goodType(ks, t);
+      -- `Atom` holds every atom, and a kind an atom of this kind. A type variable that
+      -- stands for `Expression` holds none: the expression is evaluated.
+      HoldsUnknown . d:Place, a:Term | isUnknown(a) |- holds(d, a);
+      HoldsFixed . p:Term, a:Term | not isUnknown(a), heldAs(p, a) |- holds((Fixed p), a);
+      HoldsFree . p:Term, a:Term | not isUnknown(a), not partsOf(a), heldAs(p, a) |- holds((Free p), a);
+      HeldAtom . p:Term, a:Term | [Term] p == (Lit (AtomKind)) |- heldAs(p, a);
+      HeldExpression . p:Term, a:Term, ts:TermList |
+        [Term] p == (Lit (ExpressionKind)), partsOf(a, ts) |- heldAs(p, a);
+      HeldSymbol . p:Term, a:Term, k:Term |
+        [Term] p == (Lit (SymbolKind)), kindOf(a, k), [Term] p == k |- heldAs(p, a);
+      HeldGrounded . p:Term, a:Term, k:Term |
+        [Term] p == (Lit (GroundedKind)), kindOf(a, k), [Term] p == k |- heldAs(p, a);
 
-      -- Signature acceptance (first matching arm of `Either` wins and fixes
-      -- the result demand; non-matching arms are pruned).
-      HESigAccGivesAny . |- heSigAccepts((GivesAny), (Nil), (RetAny));
-      HESigAccGivesUnch . r:Term |
-        heResultUnchecked(r)
-        |- heSigAccepts((Gives r), (Nil), (RetAny));
-      HESigAccGivesNeed . r:Term |
-        not heResultUnchecked(r)
-        |- heSigAccepts((Gives r), (Nil), (RetNeed r));
-      HESigAccSkips . s:Signature, u:Term, qs:TermList, ret:HERetSpec |
-        heSigAccepts(s, qs, ret)
-        |- heSigAccepts((Skips s), (Cons (Quote u) qs), ret);
-      HESigAccNeeds . t:Term, s:Signature, u:Term, qs:TermList, ret:HERetSpec |
-        once heValueMatches(u, t), heSigAccepts(s, qs, ret)
-        |- heSigAccepts((Needs t s), (Cons (Quote u) qs), ret);
-      HESigAccEitherL . a:Signature, b:Signature, qs:TermList, ret:HERetSpec |
-        heSigAccepts(a, qs, ret)
-        |- heSigAccepts((Either a b), qs, ret);
-      HESigAccEitherR . a:Signature, b:Signature, qs:TermList, ret:HERetSpec |
-        not heSigAcceptsAny(a, qs), heSigAccepts(b, qs, ret)
-        |- heSigAccepts((Either a b), qs, ret);
-      HESigAccAnyRule . s:Signature, qs:TermList, ret:HERetSpec |
-        heSigAccepts(s, qs, ret)
-        |- heSigAcceptsAny(s, qs);
+      -- An operand of the type t is right at the place d.
+      Accepts . here:Term, u:Purpose, d:Place, t:Term, p:Term |
+        typeAt(d, p), acceptsType(here, u, p, t) |- accepts(here, u, d, t);
+      WildUndefined . t:Term | [Term] t == (Lit (Undefined)) |- wild(t);
+      WildAtom . t:Term | [Term] t == (Lit (AtomKind)) |- wild(t);
+      IsUndefined . t:Term | not isUnknown(t), [Term] t == (Lit (Undefined)) |- isUndefined(t);
+      AcceptsAny . here:Term, u:Purpose, p:Term, t:Term | wild(p) |- acceptsType(here, u, p, t);
+      AcceptsUnknown . here:Term, u:Purpose, p:Term, t:Term |
+        not wild(p), [Term] t == (Lit (Undefined)) |- acceptsType(here, u, p, t);
+      AcceptsAtom . here:Term, u:Purpose, p:Term, t:Term |
+        not wild(p), [Term] t == (Lit (AtomKind)), [Purpose] u /= (Tell) |- acceptsType(here, u, p, t);
+      AcceptsAsAtom . here:Term, p:Term, t:Term |
+        not wild(p), [Term] t == (Lit (AtomKind)), isUnknown(p), same(p, t) |- acceptsType(here, (Tell), p, t);
+      AcceptsType . here:Term, u:Purpose, p:Term, t:Term |
+        not wild(p), [Term] t /= (Lit (Undefined)), [Term] t /= (Lit (AtomKind)), agrees(here, p, t)
+        |- acceptsType(here, u, p, t);
+      -- A type variable that has met `Atom` waits for the other operands. In an evaluation it
+      -- waits for the value.
+      MetRun . p:Term, t:Term, ms:TermList |- metAtom((Run), p, t, ms, ms);
+      MetTold . p:Term, t:Term, ms:TermList |- metAtom((Tell), p, t, ms, ms);
+      MetAtom . p:Term, t:Term, ms:TermList |
+        [Term] t == (Lit (AtomKind)), isUnknown(p) |- metAtom((Check), p, t, ms, (Cons p ms));
+      MetKnown . p:Term, t:Term, ms:TermList |
+        [Term] t == (Lit (AtomKind)), not isUnknown(p) |- metAtom((Check), p, t, ms, ms);
+      MetType . p:Term, t:Term, ms:TermList | [Term] t /= (Lit (AtomKind)) |- metAtom((Check), p, t, ms, ms);
+      AreAtomsNone . |- areAtoms((Nil));
+      AreAtomsLeft . p:Term, ps:TermList |
+        isUnknown(p), same(p, (Lit (AtomKind))), areAtoms(ps) |- areAtoms((Cons p ps));
+      AreAtomsKnown . p:Term, ps:TermList | not isUnknown(p), areAtoms(ps) |- areAtoms((Cons p ps));
 
-      -- Argument-type error reporting (invoked only when NO signature fits:
-      -- walks every arm of `Either` and reports the first mismatching operand).
-      HESigBadEitherL . f:Term, allUs:TermList, a:Signature, b:Signature, pos:Z, qs:TermList, err:Term |
-        heSigBadArg(f, allUs, a, pos, qs, err)
-        |- heSigBadArg(f, allUs, (Either a b), pos, qs, err);
-      HESigBadEitherR . f:Term, allUs:TermList, a:Signature, b:Signature, pos:Z, qs:TermList, err:Term |
-        heSigBadArg(f, allUs, b, pos, qs, err)
-        |- heSigBadArg(f, allUs, (Either a b), pos, qs, err);
-      HESigBadSkips . f:Term, allUs:TermList, s:Signature, pos:Z, pos1:Z, u:Term, qs:TermList, err:Term |
-        zAdd(pos, (zPos (Odd (Zero))), pos1),
-        heSigBadArg(f, allUs, s, pos1, qs, err)
-        |- heSigBadArg(f, allUs, (Skips s), pos, (Cons (Quote u) qs), err);
-      HESigBadNeedsHit . f:Term, allUs:TermList, t:Term, s:Signature, pos:Z, u:Term, qs:TermList, got:Term, err:Term |
-        not heValueMatches(u, t), once heAtomType(u, got),
-        mkHEBadArgType((Expr (Cons f allUs)), pos, t, got, err)
-        |- heSigBadArg(f, allUs, (Needs t s), pos, (Cons (Quote u) qs), err);
-      HESigBadNeedsNext . f:Term, allUs:TermList, t:Term, s:Signature, pos:Z, pos1:Z, u:Term, qs:TermList, err:Term |
-        once heValueMatches(u, t),
-        zAdd(pos, (zPos (Odd (Zero))), pos1),
-        heSigBadArg(f, allUs, s, pos1, qs, err)
-        |- heSigBadArg(f, allUs, (Needs t s), pos, (Cons (Quote u) qs), err);
+      -- A value of the type t where p is asked for. `Atom` says nothing on either side.
+      FitsAny . here:Term, p:Term, t:Term | wild(p) |- fits(here, p, t);
+      FitsUnknown . here:Term, p:Term, t:Term | not wild(p), wild(t) |- fits(here, p, t);
+      FitsType . here:Term, p:Term, t:Term |
+        not wild(p), not wild(t), agrees(here, p, t) |- fits(here, p, t);
+      AgreesWritten . here:Term, p:Term, t:Term | agree(p, t) |- agrees(here, p, t);
+      AgreesComputed . here:Term, p:Term, t:Term, p1:Term, t1:Term |
+        not agree(p, t), expression(p, t), computed(here, p, p1), computed(here, t, t1), agree(p1, t1)
+        |- agrees(here, p, t);
+      ExpressionLeft . p:Term, t:Term, ts:TermList | parts(p, ts) |- expression(p, t);
+      ExpressionRight . p:Term, t:Term, ts:TermList | not parts(p), parts(t, ts) |- expression(p, t);
+      AgreeWildLeft . p:Term, t:Term | isUndefined(p) |- agree(p, t);
+      AgreeWildRight . p:Term, t:Term | not isUndefined(p), isUndefined(t) |- agree(p, t);
+      AgreeLeft . p:Term, t:Term |
+        not isUndefined(p), not isUndefined(t), isUnknown(p), same(p, t) |- agree(p, t);
+      AgreeRight . p:Term, t:Term |
+        not isUndefined(p), not isUndefined(t), not isUnknown(p), isUnknown(t), same(p, t) |- agree(p, t);
+      AgreeKnown . p:Term, t:Term |
+        not isUndefined(p), not isUndefined(t), not isUnknown(p), not isUnknown(t), agreeClosed(p, t)
+        |- agree(p, t);
+      AgreeWords . p:Term, t:Term | not partsOf(p), meets(p, t) |- agreeClosed(p, t);
+      AgreeParts . p:Term, t:Term, ps:TermList, ts:TermList |
+        partsOf(p, ps), partsOf(t, ts), allAgree(ps, ts) |- agreeClosed(p, t);
+      AllAgreeNone . |- allAgree((Nil), (Nil));
+      AllAgreeMore . p:Term, ps:TermList, t:Term, ts:TermList |
+        agree(p, t), allAgree(ps, ts) |- allAgree((Cons p ps), (Cons t ts));
 
-      -- Codomain check on body answers.
-      HEResCheckAny . v:Term |- heResultCheck((RetAny), v, v);
-      HEResCheckErr . r:Term, v:Term |
-        heIsErrorVal(v)
-        |- heResultCheck((RetNeed r), v, v);
-      HEResCheckOk . r:Term, v:Term |
-        not heIsErrorVal(v), once heValueMatches(v, r)
-        |- heResultCheck((RetNeed r), v, v);
-      HEResCheckBad . r:Term, v:Term, got:Term, err:Term |
-        not heIsErrorVal(v), not heValueMatches(v, r), once heAtomType(v, got),
-        heMkBadType(v, r, got, err)
-        |- heResultCheck((RetNeed r), v, err);
-
-      -- Run body if an equation fits, otherwise keep `(f u1 ... un)` via `kept`.
-      HERunCheckedBody . f:Term, ret:HERetSpec, qs:TermList, v:Term, out:Term |
-        body(f, qs, v), heResultCheck(ret, v, out)
-        |- heRunChecked(f, ret, qs, out);
-      HERunCheckedKept . f:Term, ret:HERetSpec, qs:TermList, out:Term |
-        kept(f, qs, out)
-        |- heRunChecked(f, ret, qs, out);
-
-      HECheckedAccept . f:Term, s:Signature, qs:TermList, ret:HERetSpec, out:Term |
-        once heSigAccepts(s, qs, ret), heRunChecked(f, ret, qs, out)
-        |- checked(f, s, qs, out);
-      HECheckedReject . f:Term, s:Signature, qs:TermList, us:TermList, err:Term |
-        not heSigAcceptsAny(s, qs), unquoted(qs, us),
-        heSigBadArg(f, us, s, (zPos (Odd (Zero))), qs, err)
-        |- checked(f, s, qs, err);
+      -- A type with the values of the calls in it. A part with a variable waits for its
+      -- value, and a part that has not exactly one value stays as it is.
+      ComputedUnknown . here:Term, t:Term | isUnknown(t) |- computed(here, t, t);
+      ComputedKnown . here:Term, t:Term, v:Term | not isUnknown(t), computedIn(here, t, v) |- computed(here, t, v);
+      ComputedWord . here:Term, t:Term | not partsOf(t) |- computedIn(here, t, t);
+      ComputedUnit . here:Term, t:Term | partsOf(t, (Nil)) |- computedIn(here, t, t);
+      ComputedValue . here:Term, t:Term, v:Term, w:Term |
+        typeValue(here, t, v), plain(v, w) |- computedIn(here, t, w);
+      ComputedParts . here:Term, t:Term, h:Term, ts:TermList, us:TermList |
+        not typeValue(here, t), partsOf(t, (Cons h ts)), allComputed(here, ts, us)
+        |- computedIn(here, t, (Expr (Cons h us)));
+      TypeValue . here:Term, t:Term, h:Term, ts:TermList, vs:HashBag(Term), v:Term |
+        partsOf(t, (Cons h ts)), variables((Cons h ts), (Nil)), collect(vs, u, as(here, t, (Lit (Undefined)), u)),
+        once listed(vs, (Cons v (Nil))), not isError(v) |- typeValue(here, t, v);
+      AllComputedNone . here:Term |- allComputed(here, (Nil), (Nil));
+      AllComputedMore . here:Term, t:Term, ts:TermList, v:Term, vs:TermList |
+        computed(here, t, v), allComputed(here, ts, vs) |- allComputed(here, (Cons t ts), (Cons v vs));
     }
   }
-
-  -- Typed heads without a matching `call` (wrong-arity calls to arrow-declared
-  -- functions/constructors, and argument-type checks for typed constructors
-  -- with zero equations such as `(: Box (-> Number BoxT))` and
-  -- `(: Cons (-> $a (List $a) (List $a)))`).
-  Theory HETypedHeadsOf(hc: HECheckedCallsOf) {
-    hc
-    Judgments {
-      heArrowParamsLen(TermList, TermList);
-      heHasArrowArity(Term, TermList);
-      heArrowParamsAccept(TermList, TermList);
-      heDeclAccepts(Term, TermList);
-      heArrowParamsBad(Term, TermList, TermList, Z, TermList) -> (Term);
-      heDeclBadArg(Term, TermList) -> (Term);
-      heTypedHeadError(Term, TermList) -> (Term);
-    }
-    Inferences {
-      -- An arrow `(-> p1 ... pk ret)` has `k` parameters iff `ps` has `k + 1` elements.
-      HEArrLen0 . ret:Term |- heArrowParamsLen((Cons ret (Nil)), (Nil));
-      HEArrLenS . p:Term, ps1:Term, ps2:TermList, u:Term, us:TermList |
-        heArrowParamsLen((Cons ps1 ps2), us)
-        |- heArrowParamsLen((Cons p (Cons ps1 ps2)), (Cons u us));
-
-      HEHasArrArityRule . f:Term, us:TermList, arr:Term, ps:TermList |
-        heErrSym((HEArrowSym), arr),
-        declared(f, (Expr (Cons arr ps))),
-        heArrowParamsLen(ps, us)
-        |- heHasArrowArity(f, us);
-
-      -- Extends `HEErrorsBaseOf.wrongArity` cleanly to non-builtin arrow-declared
-      -- heads called at an undeclared arity (`(f 1 2)`, `(f)`, `(Box 1 2)`, `(Cons 1)`).
-      WrongArityDeclared . f:Term, us:TermList, ia:Term, out:Term |
-        not callable(f, us), heIsArrowHead(f), not heHasArrowArity(f, us),
-        heErrSym((HEIncorrectArity), ia),
-        mkHEErr((Expr (Cons f us)), ia, out)
-        |- wrongArity(f, us, out);
-
-      -- Check operands against declared arrows of matching arity (typed constructors).
-      HEArrParAcc0 . ret:Term |- heArrowParamsAccept((Cons ret (Nil)), (Nil));
-      HEArrParAccS . p:Term, ps1:Term, ps2:TermList, u:Term, us:TermList |
-        once heValueMatches(u, p), heArrowParamsAccept((Cons ps1 ps2), us)
-        |- heArrowParamsAccept((Cons p (Cons ps1 ps2)), (Cons u us));
-
-      HEDeclAccRule . f:Term, us:TermList, arr:Term, ps:TermList |
-        heErrSym((HEArrowSym), arr),
-        declared(f, (Expr (Cons arr ps))),
-        heArrowParamsAccept(ps, us)
-        |- heDeclAccepts(f, us);
-
-      HEArrParBadHit . f:Term, allUs:TermList, p:Term, ps1:Term, ps2:TermList, pos:Z, u:Term, us:TermList, got:Term, err:Term |
-        not heValueMatches(u, p), once heAtomType(u, got),
-        mkHEBadArgType((Expr (Cons f allUs)), pos, p, got, err)
-        |- heArrowParamsBad(f, allUs, (Cons p (Cons ps1 ps2)), pos, (Cons u us), err);
-      HEArrParBadNext . f:Term, allUs:TermList, p:Term, ps1:Term, ps2:TermList, pos:Z, pos1:Z, u:Term, us:TermList, err:Term |
-        once heValueMatches(u, p),
-        zAdd(pos, (zPos (Odd (Zero))), pos1),
-        heArrowParamsBad(f, allUs, (Cons ps1 ps2), pos1, us, err)
-        |- heArrowParamsBad(f, allUs, (Cons p (Cons ps1 ps2)), pos, (Cons u us), err);
-
-      HEDeclBadArgRule . f:Term, us:TermList, arr:Term, ps:TermList, err:Term |
-        not callable(f, us), heHasArrowArity(f, us), not heDeclAccepts(f, us),
-        heErrSym((HEArrowSym), arr),
-        declared(f, (Expr (Cons arr ps))),
-        heArrowParamsLen(ps, us),
-        heArrowParamsBad(f, us, ps, (zPos (Odd (Zero))), us, err)
-        |- heDeclBadArg(f, us, err);
-
-      -- Route typed-constructor argument mismatches into `KeepingOf.wrongArity`
-      -- (strictly disjoint from `WrongArityDeclared`, which requires
-      -- `not heHasArrowArity(f, us)`), so `KeepingOf.ApplyWrongArity` returns
-      -- `BadArgType` for `(Box "a")` directly through `value`/`apply`.
-      WrongArityDeclBadCtor . f:Term, us:TermList, err:Term |
-        heDeclBadArg(f, us, err)
-        |- wrongArity(f, us, err);
-
-      -- Unified error judgment for `not callable(f, us)` heads (covers both
-      -- undeclared arities and typed-constructor argument mismatches via `wrongArity`).
-      HETypedHeadWrongArity . f:Term, us:TermList, err:Term |
-        wrongArity(f, us, err)
-        |- heTypedHeadError(f, us, err);
-    }
-  }
-
-  Theory HETypesAllOf(eb: MHEWords.HEErrorsBaseOf, ht: MHEWords.HETypeOf) {
-    HETypedHeadsOf(HECheckedCallsOf(eb, ht))
-  }
-
-  Theory HETypes() {
-    let v = VCore.Value() in (
-    let q = VCore.Quoted(v) in (
-    let ls = VCore.TermLists(v) in (
-    let r = MRetVal.ReturnValueOf(v) in (
-    let t = VCore.Truth(v) in (
-    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
-    let k = MKeeping.KeepingOf(e) in (
-    let z = MDigits.ArithText() in (
-    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
-    let eb = MHEWords.HEErrorsBaseOf(k, nc) in (
-    let hq = MHEWords.HEQuoteOf(eb, d) in (
-    let ht = MHEWords.HETypeOf(eb, hq) in (
-      VCore.TruthValues(t) \/ HETypesAllOf(eb, ht)
-    )))))))))))))
-  }
-
-  theory HETypes()
 }

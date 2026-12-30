@@ -1,0 +1,26 @@
+import "../petta/Names.module" as M
+
+Module Ledgers {
+  Theory Books() { M.Bags() }
+
+  -- Each entry appears in both books. Only one book gets a duplicate.
+  Theory Debit(b:Books) {
+    b
+    Inferences { AgainL . |- left((A), (A)); }
+  }
+  Theory Credit(b:Books) {
+    b
+    Inferences { AgainR . |- right((A), (A)); }
+  }
+  Theory Overpaid() { Debit(Books()) }
+  Theory Overdrawn() { Credit(Books()) }
+  Theory Balanced() { Debit(Credit(Books())) }
+
+  -- The totals agree, but the wrong item was copied in the right book.
+  Theory Laundered() {
+    Overpaid()
+    Inferences { AgainB . |- right((A), (B)); }
+  }
+
+  theory Books()
+}

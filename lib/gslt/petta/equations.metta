@@ -313,7 +313,24 @@
    (let (token $name) (petta:function (Env $prefix $ports $deep $dialect $types $laws) $judgment)
      (token (if (== $dialect he) (gslt:format "{}-raw" $name) $name))))
 (= (petta:guards (Env $prefix $ports $deep $dialect $types $laws) $judgments)
-   (if (== $dialect he) (petta:each-guard (Env $prefix $ports $deep $dialect $types $laws) $judgments) LNil))
+   (case $dialect
+     ((he (petta:each-guard (Env $prefix $ports $deep $dialect $types $laws) $judgments))
+      (relay (petta:each-last (Env $prefix $ports $deep $dialect $types $laws) $judgments))
+      ($_ LNil))))
+; Relay keeps such a call as well, and there one more equation without an answer does.
+(= (petta:each-last $env LNil) LNil)
+(= (petta:each-last $env (LCons $judgment $rest))
+   (LCons (relay:no-other (petta:function $env $judgment) (petta:operands $env $judgment)) (petta:each-last $env $rest)))
+; Whatever a run by the definition uses is written here: an equation, or a question
+; without an equation around it. relay_definitions.metta says what is written in another
+; way in Relay.
+(= (petta:in-dialect $dialect $form)
+   (if (== $dialect relay)
+       (case $form (((form (LCons (token "=") (LCons $head (LCons $body LNil)))) (relay:defined-equation $form)) ($_ (relay:defined LNil $form)))) $form))
+(= (petta:text-in $dialect $form) (gslt:transform-text (petta:in-dialect $dialect $form)))
+(= (petta:texts-in $dialect LNil) LNil)
+(= (petta:texts-in $dialect (LCons $form $forms)) (LCons (petta:text-in $dialect $form) (petta:texts-in $dialect $forms)))
+(= (petta:dialect-of (Env $prefix $ports $deep $dialect $types $laws)) $dialect)
 (= (petta:each-guard $env LNil) LNil)
 (= (petta:each-guard $env (LCons $judgment $rest))
    (let* (($operands (petta:operands $env $judgment)) ($inner (petta:defined $env $judgment)))
@@ -325,7 +342,7 @@
    (if (> $n $count) LNil (LCons (token (gslt:format "${}" $n)) (petta:places $count (+ $n 1)))))
 (= (petta:texts $env LNil) LNil)
 (= (petta:texts $env (LCons $equation $equations))
-   (LCons (gslt:transform-text (petta:written $env $equation)) (petta:texts $env $equations)))
+   (LCons (petta:text-in (petta:dialect-of $env) (petta:written $env $equation)) (petta:texts $env $equations)))
 
 ; The program for the goals of a definition: (MeTTa COUNT EQUATIONS). COUNT is
 ; the number of its inferences with the sorts of its terms. An equation is a text. The other equations are

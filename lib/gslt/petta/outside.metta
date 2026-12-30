@@ -14,6 +14,7 @@
 !(bind! &outside-stopped (new-state none))
 !(bind! &outside-halted (new-state False))
 !(bind! &outside-lam-seq (new-state 0))
+!(bind! &outside-space-seq (new-state 0))
 !(bind! &outside-answers (new-state ()))
 !(bind! &outside-vocab (new-space))
 !(bind! &outside-spaces (new-space))
@@ -76,6 +77,7 @@
           ($_5 (change-state! &outside-stopped none))
           ($_6 (change-state! &outside-halted False))
           ($_7 (change-state! &outside-lam-seq 0))
+          ($_7b (change-state! &outside-space-seq 0))
           ($_8 (change-state! &outside-answers ())))
      True))
 
@@ -153,6 +155,7 @@
               (none (atom_concat $ctor "")))))
           (("Expr" $xs) (outside:termlist-to-host $xs))
           (("Partial" $f $gs) (partial (outside:to-host $f) (outside:termlist-to-host $gs)))
+          (("Guarded" $fn $_rs) (outside:to-host $fn))
           (("Closure" $name $n $lam) (closure $name))
           ($other $other)))))
 
@@ -164,6 +167,7 @@
           (("Lit" ("Float" ("fNaN"))) "nan")
           (("Lit" ("Str" $s)) (repr $s))
           (("Closure" $name $n $lam) (gslt:format "(closure {})" $name))
+          (("Guarded" $fn $_rs) (outside:to-host-text $fn))
           ($_ (repr (outside:to-host $t)))))))
 
 (= (outside:list-to-def $xs)
@@ -235,6 +239,7 @@
           (("Expr" ("Nil")) True)
           (("Expr" ("Cons" $_1 $_2)) False)
           (("Partial" $_1 $_2) False)
+          (("Guarded" $_1 $_2) False)
           (("Closure" $_1 $_2 $_3) False)
           (("Lit" ("Int" $_)) False)
           (("Lit" ("Float" $_)) False)
@@ -285,11 +290,18 @@
                                  ("Cons" $hole ("Nil")))))
                 ("Nil")))))))
 
+(= (outside:typed-space? $space)
+   (let $k (outside:term-key $space)
+     (not (== (collapse (match &outside-spaces (typed-space $k) True)) ()))))
+
 (= (language:holds $space)
    (if (and (not (is-var $space)) (not (outside:valid-state-atom? $space)))
        (language:stop (outside:space-type-error $space))
        (case (outside:find-space $space)
-         (((some $sp) (get-atoms $sp))
+         (((some $sp)
+           (if (outside:typed-space? $space)
+               (outside:to-def (copy_term (get-atoms $sp)))
+               (copy_term (get-atoms $sp))))
           (none (empty))))))
 
 (= (outside:instantiation-error)
@@ -310,19 +322,136 @@
    (if (is-var $atom)
        (language:stop (outside:instantiation-error))
        (let $sp (outside:ensure-space $space)
-         (add-atom $sp $atom))))
+         (if (outside:typed-space? $space)
+             (let $ha (outside:to-host $atom)
+               (let $_ (add-atom $sp $ha) True))
+             (add-atom $sp $atom)))))
 
 (= (language:removed $space $atom)
    (if (or (is-var $atom) (outside:unbound-equation-head? $space $atom))
        (language:stop (outside:instantiation-error))
        (case (outside:find-space $space)
-         (((some $sp) (if (remove-atom $sp $atom) ("True") ("False")))
+         (((some $sp)
+           (if (outside:typed-space? $space)
+               (let $ha (outside:to-host $atom)
+                 (if (remove-atom $sp $ha) ("True") ("False")))
+               (if (remove-atom $sp $atom) ("True") ("False"))))
           (none ("False"))))))
 
+(= (outside:next-free-space-name)
+   (let* (($k (+ (get-state &outside-space-seq) 1))
+          ($_ (change-state! &outside-space-seq $k))
+          ($cand ("Lit" ("Symbol" (str:concat "&space(" (str:concat (repr $k) ")"))))))
+     (case (outside:find-space $cand)
+       (((some $_sp) (outside:next-free-space-name))
+        (none $cand)))))
+
 (= (language:freshSpace ("Nil"))
-   (let* (($s ("Lit" ("Symbol" (str:concat "&space-" (system:uuid4-hex)))))
+   (let* (($s (outside:next-free-space-name))
           ($_ (outside:ensure-space $s)))
      $s))
+
+(= (language:freshSpace ("Cons" $k $rest))
+   (let* (($hopts (outside:termlist-to-host ("Cons" $k $rest)))
+          ($sp (case $hopts
+                 ((($a) (new-space $a))
+                  (($a $b) (new-space $a $b))
+                  (($a $b $c) (new-space $a $b $c)))))
+          ($name (outside:next-free-space-name))
+          ($registryKey (outside:term-key $name))
+          ($_1 (add-atom &outside-spaces (space $registryKey $sp)))
+          ($_2 (add-atom &outside-spaces (typed-space $registryKey))))
+     $name))
+
+; ---- typed spaces (TypedSpacesAllOf) ----
+
+(= (language:spaceLen $space)
+   (case (outside:find-space $space)
+     (((some $sp) (outside:int-to-z (space-len $sp)))
+      (none (empty)))))
+
+(= (language:spaceCleared $space)
+   (case (outside:find-space $space)
+     (((some $sp) (outside:clear-space $sp))
+      (none True))))
+
+(= (outside:register-derived-space $sp $typed)
+   (let* (($name (outside:next-free-space-name))
+          ($k (outside:term-key $name))
+          ($_1 (add-atom &outside-spaces (space $k $sp)))
+          ($_2 (if $typed (add-atom &outside-spaces (typed-space $k)) True)))
+     $name))
+
+(= (language:spaceUnion $a $b)
+   (case ((outside:find-space $a) (outside:find-space $b))
+     ((((some $spA) (some $spB))
+       (outside:register-derived-space (space-union $spA $spB)
+         (or (outside:typed-space? $a) (outside:typed-space? $b))))
+      ($_ (empty)))))
+
+(= (language:spaceIntersection $a $b)
+   (case ((outside:find-space $a) (outside:find-space $b))
+     ((((some $spA) (some $spB))
+       (outside:register-derived-space (space-intersection $spA $spB)
+         (or (outside:typed-space? $a) (outside:typed-space? $b))))
+      ($_ (empty)))))
+
+(= (language:spaceMapShape $space)
+   (case (outside:find-space $space)
+     (((some $sp)
+       (case (space:map:shape $sp)
+         (((MapShape $_id $ks)
+           ("Expr" ("Cons" ("Lit" ("Symbol" "MapShape")) ("Cons" (outside:to-def $ks) ("Nil")))))
+          ($other (outside:to-def $other)))))
+      (none (empty)))))
+
+(= (outside:seq-res $op-name $res)
+   (if (and (== (get-metatype $res) Expression) (== (car-atom $res) $op-name))
+       ("SeqWrongKind")
+       ("SeqVal" (outside:to-def $res))))
+
+(= (language:seqPop $k $space)
+   (case (outside:find-space $space)
+     (((some $sp)
+       (case $k
+         ((("KindStack")    (outside:seq-res space:stack:pop    (space:stack:pop $sp)))
+          (("KindQueue")    (outside:seq-res space:queue:pop    (space:queue:pop $sp)))
+          (("KindPriority") (outside:seq-res space:priority:pop (space:priority:pop $sp))))))
+      (none (empty)))))
+
+(= (language:seqPeek $k $space)
+   (case (outside:find-space $space)
+     (((some $sp)
+       (case $k
+         ((("KindStack")    (outside:seq-res space:stack:peek    (space:stack:peek $sp)))
+          (("KindQueue")    (outside:seq-res space:queue:peek    (space:queue:peek $sp)))
+          (("KindPriority") (outside:seq-res space:priority:peek (space:priority:peek $sp))))))
+      (none (empty)))))
+
+(= (language:seqGet $k $space $z)
+   (case (outside:find-space $space)
+     (((some $sp)
+       (let $i (outside:z-to-int $z)
+         (case $k
+           ((("KindStack")    (outside:seq-res space:stack:get    (space:stack:get $sp $i)))
+            (("KindQueue")    (outside:seq-res space:queue:get    (space:queue:get $sp $i)))
+            (("KindPriority") (outside:seq-res space:priority:get (space:priority:get $sp $i)))))))
+      (none (empty)))))
+
+(= (language:seqTruncate $k $space $z)
+   (case (outside:find-space $space)
+     (((some $sp)
+       (let $i (outside:z-to-int $z)
+         (case $k
+           ((("KindStack")    (outside:seq-res space:stack:truncate    (space:stack:truncate $sp $i)))
+            (("KindQueue")    (outside:seq-res space:queue:truncate    (space:queue:truncate $sp $i)))
+            (("KindPriority") (outside:seq-res space:priority:truncate (space:priority:truncate $sp $i)))))))
+      (none (empty)))))
+
+; ---- bind! (BindStateOf) ----
+
+(= (language:isNewStateSym ("Lit" ("Symbol" "new-state"))) True)
+(= (language:isNewStateSym $_) (empty))
 
 ; ---- transactions (TransactionOf) ----
 ; PeTTa transactions roll back space mutations on abort; non-backtrackable
@@ -420,13 +549,18 @@
        (case $h
          ((("Lit" ("Symbol" $s))
            (case $s
-             (("if" True) ("let" True) ("let*" True) ("case" True) ("switch" True)
-              ("match" True) ("add-atom" True) ("add-atoms" True) ("remove-atom" True)
+             (("if" True) ("let" True) ("let*" True) ("chain" True)
+              ("case" True) ("switch" True) ("match" True)
+              ("add-atom" True) ("add-atoms" True) ("add-atom-nodup" True) ("remove-atom" True)
               ("superpose" True) ("collapse" True) ("once" True) ("empty" True)
               ("progn" True) ("prog1" True) ("eval" True) ("transaction" True)
               ("catch" True) ("foldall" True) ("forall" True) ("hyperpose" True)
-              ("with_mutex" True) ("sealed" True) ("|->" True) ("unique" True)
-              ("union" True) ("intersection" True) ("subtraction" True)
+              ("with_mutex" True) ("sealed" True) ("|->" True)
+              ("unique" True) ("union" True) ("intersection" True) ("subtraction" True)
+              ("alpha-unique" True) ("trace!" True) ("unify" True)
+              ("evalc" True) ("eval-in" True) ("get-type-space" True)
+              ("collect" True) ("reify" True) ("select" True)
+              ("map-atom" True) ("filter-atom" True) ("foldl-atom" True)
               ($_1 False))))
           ($_2 False)))))
 
@@ -452,7 +586,8 @@
           (("False") $u)
           (("Lit" $_) $u)
           (("Closure" $n $a $b) $u)
-          (("Partial" $f $gs) $u)
+          (("Partial" $f $gs) ("Quote" $u))
+          (("Guarded" $fn $rs) ("Quote" $u))
           (("Expr" ("Nil")) $u)
           (("Expr" ("Cons" ("Lit" ("Symbol" "quote")) ("Cons" $x ("Nil"))))
            ("Quote" $x))
@@ -485,6 +620,7 @@
 (= (language:errSym ("TagNumMax")) ("Lit" ("Symbol" "num_max")))
 (= (language:errSym ("TagNbGetval")) ("Lit" ("Symbol" "nb_getval")))
 (= (language:errSym ("TagNbSetval")) ("Lit" ("Symbol" "nb_setval")))
+(= (language:errSym ("TagFloatOvf")) ("Lit" ("Symbol" "float_overflow")))
 
 (= (language:stop $err)
    (let* (($_ (change-state! &outside-stopped (some $err)))
@@ -500,6 +636,7 @@
 (= (outside:fn-name-for-excess $f)
    (case $f
      ((("Closure" $name $_n $_lam) (atom_concat $name ""))
+      (("Guarded" $fn $_rs) (outside:fn-name-for-excess $fn))
       ($_ (outside:to-host $f)))))
 
 (= (language:excess $f $us)
@@ -509,15 +646,18 @@
           ($err (outside:to-def (Error (domain_error (function_input_arities $fname $arities) $got) none))))
      (language:stop $err)))
 
-; A call whose function only a run gives. Too many operands for this function are an
-; error of the call. An error inside of it takes away the answer it happens in and
-; no other one, and CeTTa does the same for a call through a variable.
+; A call whose function only a run gives. An unbound variable in head position
+; builds an inert data expression without unifying against function arities.
+; Too many operands for a known function are an error of the call. An error
+; inside of it takes away the answer it happens in and no other one, and CeTTa
+; does the same for a call through a variable.
 (= (language:quietly $f $us)
-   (if (outside:too-many? $f $us) (language:excess $f $us)
-       (let* (($before (get-state &outside-stopped)) ($call language:apply-normal))
-         (case ($call $f $us)
-           ((Empty (let $_ (change-state! &outside-stopped $before) (empty)))
-            ($v (let $_1 (change-state! &outside-stopped $before) $v)))))))
+   (if (is-var $f) ("Expr" ("Cons" $f $us))
+       (if (outside:too-many? $f $us) (language:excess $f $us)
+           (let* (($before (get-state &outside-stopped)) ($call language:apply-normal))
+             (case ($call $f $us)
+               ((Empty (let $_ (change-state! &outside-stopped $before) (empty)))
+                ($v (let $_1 (change-state! &outside-stopped $before) $v))))))))
 ; Whether it takes operands, and never as many as these.
 (= (outside:too-many? $f $us)
    (let* (($got (outside:termlist-len $us)) ($arities (collapse (let $a (language:arity-normal $f) (outside:arity-to-int $a)))))
@@ -586,13 +726,56 @@
              (outside:dedup-list $t $seen)
              (cons-atom $h (outside:dedup-list $t (cons-atom $h $seen)))))))
 
-(= (language:declared $x)
-   (case (outside:find-space ("Lit" ("Symbol" "&self")))
+(= (language:declaredIn $space $x)
+   (case (outside:find-space $space)
      (((some $sp)
-       (let $raw (collapse (match $sp ("Expr" ("Cons" ("Lit" ("Symbol" ":")) ("Cons" $x ("Cons" $ty ("Nil"))))) $ty))
+       (let $raw
+         (if (outside:typed-space? $space)
+             (collapse (match $sp (: $subj $ty)
+                         (let ($s2 $t2) (copy_term ((outside:to-def $subj) (outside:to-def $ty)))
+                           (let $x $s2 (pair $s2 $t2)))))
+             (collapse (match $sp ("Expr" ("Cons" ("Lit" ("Symbol" ":")) ("Cons" $subj ("Cons" $ty ("Nil")))))
+                         (let ($s2 $t2) (copy_term ($subj $ty))
+                           (let $x $s2 (pair $s2 $t2))))))
          (let $uniq (outside:dedup-list $raw ())
-           (superpose $uniq))))
+           (let (pair $x $ty) (superpose $uniq) $ty))))
       (none (empty)))))
+
+(= (language:declared $x)
+   (language:declaredIn ("Lit" ("Symbol" "&self")) $x))
+
+; ---- space-scoped evaluation (EvalInSpaceOf) ----
+
+(= (language:evalInSpace $space $u)
+   (if (== $space ("Lit" ("Symbol" "&self")))
+       (language:value-normal (language:program-normal $u))
+       (case (outside:find-space $space)
+         (((some $sp)
+           (let* (($tmp (new-space))
+                  ($typed (outside:typed-space? $space))
+                  ($_ (collapse (let* (($a (copy_term (get-atoms $sp)))
+                                       ($ha (if $typed $a (outside:to-host $a))))
+                                  (add-atom $tmp $ha))))
+                  ($hu (outside:to-host $u))
+                  ($res (evalc $hu $tmp)))
+             (outside:to-def $res)))
+          (none $u)))))
+
+; ---- bounded stream selection (BoundedStreamOf) ----
+
+(= (outside:def-list-to-termlist $xs)
+   (if (== $xs ()) ("Nil")
+       (let ($h $t) (decons-atom $xs)
+         ("Cons" $h (outside:def-list-to-termlist $t)))))
+
+(= (language:selectBounded $z $body)
+   (let $k (outside:z-to-int $z)
+     (outside:def-list-to-termlist (select $k (language:value-normal $body)))))
+
+(= (language:selectBadBound $nv $u)
+   ("Expr" ("Cons" ("Lit" ("Symbol" "Error"))
+     ("Cons" ("Expr" ("Cons" ("Lit" ("Symbol" "select")) ("Cons" $nv ("Cons" $u ("Nil")))))
+       ("Cons" ("Lit" ("Symbol" "UnsignedIntegerIsExpected")) ("Nil"))))))
 
 (= (language:registered ("Lit" ("Symbol" "let"))) True)
 (= (language:registered ("Lit" ("Symbol" "let*"))) True)
@@ -643,6 +826,85 @@
 
 (= (language:textFormat $fmt $args)
    (format-args $fmt (outside:termlist-to-host $args)))
+
+; ---- math constants, transcendentals, logic ops, and host runtime ----------
+
+(= (outside:float-to-f64 $x)
+   (if (isnan-math $x) ("fNaN")
+       (if (isinf-math $x) (if (> $x 0.0) ("fPosInf") ("fNegInf"))
+           (case (gslt:as-definition-has (outside:definition) $x)
+             ((("Lit" ("Float" $f)) $f)
+              (("Lit" ("Int" $_z)) (let ("Lit" ("Float" $f2)) (gslt:as-definition-has (outside:definition) (+ $x 0.0)) $f2))
+              ($_ ("fNaN")))))))
+
+(= (language:mathConst $name)
+   (case $name
+     (("pi"      ("fFinite" ("fPlus") (outside:int-to-digits 7074237752028440) (outside:int-to-z -51)))
+      ("e"       ("fFinite" ("fPlus") (outside:int-to-digits 6121026514868073) (outside:int-to-z -51)))
+      ("epsilon" ("fFinite" ("fPlus") (outside:int-to-digits 4503599627370496) (outside:int-to-z -104)))
+      ("inf"     ("fPosInf"))
+      ("-inf"    ("fNegInf"))
+      ("nan"     ("fNaN"))
+      ($_        (empty)))))
+
+(= (outside:classify-fmath $r)
+   (case $r
+     (((Error $f $_c)
+       (case (repr $f)
+         (("(evaluation_error float_overflow)" ("FMathOverflow"))
+          ("(evaluation_error zero_divisor)"   ("FMathZeroDiv"))
+          ("(evaluation_error undefined)"      ("FMathUndef"))
+          ($_                                  ("FMathUndef")))))
+      ($num ("FMathOk" (outside:float-to-f64 $num))))))
+
+(= (language:fUnaryMath $w $fa)
+   (let* (($x (outside:f-to-num $fa))
+          ($r (catch
+                (case $w
+                  ((("ExpOp")    (exp $x))
+                   (("SinMath")  (sin-math $x))
+                   (("CosMath")  (cos-math $x))
+                   (("TanMath")  (tan-math $x))
+                   (("AsinMath") (asin-math $x))
+                   (("AcosMath") (acos-math $x))
+                   (("AtanMath") (atan-math $x))
+                   ($_           (empty)))))))
+     (outside:classify-fmath $r)))
+
+(= (language:fLogMath $fa $fb)
+   (let* (($a (outside:f-to-num $fa))
+          ($b (outside:f-to-num $fb))
+          ($r (catch (log-math $a $b))))
+     (outside:classify-fmath $r)))
+
+(= (language:canUnify $a $b)
+   (if (=? $a $b) True (empty)))
+
+(= (language:hashTerm1 $x)
+   (let $h (term_hash (outside:to-host $x))
+     (if (is-var $h) $h (outside:to-def $h))))
+
+(= (language:hashTerm3 $x $d $r)
+   (let $res (catch (term_hash (outside:to-host $x) (outside:to-host $d) (outside:to-host $r)))
+     (case $res
+       (((Error $_f $_c) ("HashErr" (outside:to-def (parse (repr $res)))))
+        ($h ("HashOk" (if (is-var $h) $h (outside:to-def $h))))))))
+
+(= (language:argvAt $z)
+   (let $a (argv (outside:z-to-int $z))
+     (outside:to-def $a)))
+
+(= (language:rngHandle $h)
+   (if (== $h ("Lit" ("Symbol" "&rng"))) True (empty)))
+
+(= (language:randIntBetween $lo $hi)
+   (outside:int-to-z (random-int (outside:z-to-int $lo) (outside:z-to-int $hi))))
+
+(= (language:randFloatBetween $fa $fb)
+   (outside:float-to-f64 (random-float (outside:f-to-num $fa) (outside:f-to-num $fb))))
+
+(= (language:formattedTime $fmt)
+   (repr (format-time $fmt)))
 
 ; ---- top-level evaluation helper (captures uncaught language:stop cleanly) ----
 

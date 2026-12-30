@@ -1,0 +1,13 @@
+; A definition that is put into a space again takes the place of the earlier one.
+!(import! &self (library gslt_petta))
+(= (program $theory) (gslt:to-metta small (gslt:dialect) "tests/gslt/petta/SmallPeTTa.module" $theory LNil))
+(= (values $term) (collapse (small:value $term)))
+!(let $p (program "Small") (gslt:define &self $p))
+!(println! (once-defined (values ("If" ("True") ("Red") ("Blue")))))
+!(let $p (program "Small") (gslt:define &self $p))
+!(println! (twice-defined (values ("If" ("True") ("Red") ("Blue")))))
+!(let $p (program "Exchanged") (gslt:define &self $p))
+!(println! (exchanged (values ("If" ("True") ("Red") ("Blue")))))
+!(let $p (program "Small") (gslt:define &self $p))
+!(println! (back (values ("If" ("True") ("Red") ("Blue")))))
+!(println! (either (values ("Either" ("Red") ("Red")))))

@@ -1,0 +1,29 @@
+import "../../tcalc/modules/gslt/LocalFacts.module" as M
+
+Module Scopes {
+  Theory Notebook() { M.ScopeChoice() }
+
+  -- Make one of the local facts true everywhere, for A only.
+  Theory Graffiti() {
+    Notebook()
+    Inferences { Public . |- note((A), (B)); }
+  }
+
+  -- A copy that reads its argument as its own note.
+  Theory Amnesiac() {
+    Notebook()
+    Inferences { Guess . a:Local_Tag |- copy(a, a); }
+  }
+
+  -- A longer scope lets the second copy see the first assumption.
+  Theory Gossip() {
+    Notebook()
+    Inferences {
+      Stay . a:Local_Tag, x:Local_Tag, y:Local_Tag |
+        with note(a, (A)) in { copy(a, x), copy(a, y) }
+        |- leak(a, (Pair x y));
+    }
+  }
+
+  theory Notebook()
+}

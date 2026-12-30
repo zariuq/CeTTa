@@ -74,7 +74,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 8
+     (Beside 8
        (LCons (gslt:formatted "(= (PlainWordsLang:unknown{} (\"Nil\")) $any)" ($suf))
        (LCons (gslt:formatted "(= (PlainWordsLang:isUnknown{} $x) (pw-is-unk? $x))" ($suf))
        (LCons (gslt:formatted "(= (PlainWordsLang:alphaSame{} $a $b) (pw-alpha-same? $a $b))" ($suf))
@@ -86,7 +86,7 @@
               LNil)))))))))))
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 1
+     (Beside 1
        (LCons (gslt:formatted "(= (PlainWordsLang:textFormat{} $fmt $args) (pw-format $fmt $args))" ($suf))
               LNil))))
 

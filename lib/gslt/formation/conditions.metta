@@ -268,7 +268,7 @@
    (case (condition:declaration judgment $j $items)
      (((some (item $o $l (djudgment $jn $ports $inputs $obs)))
        (if (not (== (gslt:length $args) (condition:port-count $ports)))
-           (gslt:bad "judgment argument count mismatch" ($asking $j))
+           (gslt:bad "an inference call has the wrong number of arguments" ($asking $j))
            (let $pvars (gslt:append $poly (condition:port-poly-vars $ports))
              (case (condition:check-terms-sort $items $env $bsorts $pvars (condition:port-types $ports) $args)
                ((ok none)

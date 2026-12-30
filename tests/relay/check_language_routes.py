@@ -72,7 +72,9 @@ TRIP = """
          (case $report
            (((Delivered $key $result $new)
              (let* (($ok ($send (quote (At $end (Query (Replay $new) $goal 60000)))))
-                    ((ByProof (GuestPort $n $fields $ordinals) $call $outputs) $new))
+                    ($rows (cdr-atom $new))
+                    ($ordinals (map-atom $rows $r
+                      (if (== (car-atom $r) inference) (index-atom $r 2) assumption))))
                (Via (size-atom $steps) (== $id $src) (== $goal $result) (== $ok (Checked $key))
                     (car-atom $plain) $ordinals)))
             ($failure $failure)))))
@@ -129,7 +131,7 @@ def changes(binary):
         "(Rejected uncovered)", "(Rejected extra-rules)", "(Rejected uncovered)", "(Rejected uncovered)",
         "(Rejected disjoint)", "(Rejected signature)",
         "(Outside route-kind)", "(Outside route)", "(Outside route-leg)",
-        '(Test Delivered (Pending (Scope valid 0 "Plan" search)) (Outside open) (Rejected article))',
+        '(Test Delivered (Pending (Scope valid 0 "Plan" search)) (Outside open) (Outside article))',
     ])
 
 

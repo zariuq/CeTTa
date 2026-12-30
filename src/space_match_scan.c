@@ -248,7 +248,7 @@ SpaceMatchScanStep space_match_scan_next_in_module_order(
         case SPACE_MATCH_SCAN_OWN: {
             SpaceMatchScanStep step =
                 space_match_scan_cursor_next(&scan->cursor, occurrence);
-            if (step == SPACE_MATCH_SCAN_INVALIDATED)
+            if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END)
                 return step;
             if (step == SPACE_MATCH_SCAN_END) {
                 module->occurrences_done = true;
@@ -268,7 +268,7 @@ SpaceMatchScanStep space_match_scan_next_in_module_order(
         case SPACE_MATCH_SCAN_IMPORTED: {
             SpaceMatchScanStep step =
                 space_match_scan_cursor_next(&module->imported, occurrence);
-            if (step == SPACE_MATCH_SCAN_INVALIDATED)
+            if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END)
                 return step;
             if (step == SPACE_MATCH_SCAN_OCCURRENCE &&
                 occurrence->index < module->imported_len)

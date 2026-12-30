@@ -1,0 +1,35 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/BoundedStream.module" as MBStream
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Standalone test harness theory for `BoundedStream.module` with `superpose`
+-- and `empty` sharing one `VCore.Value()` instance.
+Module BoundedStreamPrograms {
+  Theory BoundedStreamTest() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+      VCore.TruthValues(t)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MFailure.FailureOf(v)
+      \/ MBStream.BoundedStreamOf(l, k, nc)
+    ))))))))))
+  }
+
+  theory BoundedStreamTest()
+}

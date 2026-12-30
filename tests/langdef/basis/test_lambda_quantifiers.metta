@@ -58,7 +58,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-normal-raw" "-normal")
    (gslt:define &self
-     (MeTTa 7
+     (Beside 7
        (LCons (gslt:formatted "(= (LambdaLang:made{} (\"Nil\")) (fresh-lam-name!))" ($suf))
        (LCons (gslt:formatted "(= (LambdaLang:arity{} (\"Lit\" (\"Symbol\" \"eff-drop\"))) (\"Operand\" (\"NoMore\")))" ($suf))
        (LCons (gslt:formatted "(= (LambdaLang:arity{} (\"Lit\" (\"Symbol\" \"eff-tail\"))) (\"Operand\" (\"NoMore\")))" ($suf))

@@ -100,6 +100,12 @@ typedef enum {
     PPN_MARK,         /* record an independent observation at position */
     PPN_EXTEND,       /* build at one open result position, leaving field dst
                          for a root tail call after this group of extensions */
+    PPN_PROTECT,      /* up to the matching RELEASE no answer continues at
+                         target in this activation, whatever calls it comes
+                         from; target is the code behind the RELEASE */
+    PPN_RELEASE,      /* the value is there: the protection ends, and it
+                         continues at target */
+    PPN_OF_CLASS,     /* a value of the PpnClass op, or the run declines */
 } PpnKind;
 enum { PPN_MARK_SLOTS = 2 };
 #define PPN_NO_TARGET UINT32_MAX
@@ -235,6 +241,15 @@ typedef enum {
     PPN_CLASS_KNOWN,
 } PpnClass;
 
+/* What a call answers that no equation takes. */
+typedef enum {
+    PPN_UNMATCHED_DECLINES = 0,
+    PPN_UNMATCHED_FAILS,    /* it has no answer */
+    PPN_UNMATCHED_ENTERS,   /* what the equation `unmatched_equation` does,
+                               whose patterns bind the arguments; declines
+                               where the head's other answers are no terms */
+} PpnUnmatched;
+
 typedef struct {
     uint32_t arity;
     uint32_t first_equation;
@@ -247,6 +262,8 @@ typedef struct {
     uint8_t range;
     bool range_from_parameter;
     uint32_t range_parameter;
+    uint8_t unmatched;            /* PpnUnmatched */
+    uint32_t unmatched_equation;  /* outside of every head's equations */
 } PpnHead;
 
 /* A heap of expression records, word by word. */
@@ -317,6 +334,9 @@ typedef struct {
      * the final call returns. Both modes observe most_bytes. */
     size_t piece_bytes;
     uint32_t piece_results; /* independently extensible components of the answer */
+    /* A run without an answer declines: only the register code's host can tell
+     * whether it is one. */
+    bool none_declines;
     PpnCapturePrefix *capture_prefix; /* one private result, with no piece delivery */
 } PpnView;
 

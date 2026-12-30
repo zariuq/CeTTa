@@ -1,0 +1,44 @@
+import "Reply.module" as R
+
+-- A correction can return the question to its original text.
+-- Red and Blue stand for two texts. The right to publish survives edits.
+Module Revision {
+  Theory Change() {
+    R.Room()
+    Terms {
+      Now . n:Revision, text:Block |- : Msg;
+      Was . n:Revision, text:Block |- : Msg;
+    }
+    Rewrites {
+      Correct . n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Edit"(), "Head"(n,r), "Now"(n,"Red"()), ...rest}
+        ~> {"Head"("Next"(n),r), "Was"(n,"Red"()), "Now"("Next"(n),"Blue"()), ...rest};
+    }
+  }
+
+  Theory Undo() {
+    Change()
+    Rewrites {
+      Restore . n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Edit"(), "Head"(n,r), "Now"(n,"Blue"()), ...rest}
+        ~> {"Head"("Next"(n),r), "Was"(n,"Blue"()), "Now"("Next"(n),"Red"()), ...rest};
+    }
+  }
+
+  -- A current answer uses Reply's original publish rule. The additional
+  -- rule allows an earlier answer if the words of the question match.
+  Theory SameText(net: Change) {
+    R.Current(net)
+    Rewrites {
+      Reuse . w:Voter, b:Block, m:Revision, n:Revision, x:Block, rest:HashBag(Msg) |-
+        {"Ready"(w,b,m), "Head"(n,"Free"()), "Was"(m,x), "Now"(n,x), ...rest}
+        ~> {"Sent"(w,b,m,n), "Head"(n,"Spent"()), "Was"(m,x), "Now"(n,x), ...rest};
+    }
+  }
+
+  Theory StrictChange() { R.Current(Change()) }
+  Theory StrictUndo()   { R.Current(Undo()) }
+  Theory TextChange()   { SameText(Change()) }
+  Theory TextUndo()     { SameText(Undo()) }
+  theory StrictChange()
+}

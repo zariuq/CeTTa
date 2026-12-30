@@ -15,6 +15,8 @@
 !(import! &self "gslt/petta/variables.metta")
 !(import! &self "gslt/petta/files.metta")
 !(import! &self "gslt/petta/programs.metta")
+!(import! &self "gslt/petta/asked.metta")
+!(import! &self "gslt/petta/relay.metta")
 !(import! &self "gslt/petta/host.metta")
 !(import! &self (library syntax))
 
@@ -25,20 +27,22 @@
 ; (Unfoldable ENV TABLE LABELS HOST) has the equations by function, the
 ; constructors of the language, and what it has in common with the host.
 ; It is read once, see gslt/petta/prepared.metta.
-(= (gslt:definition-of $path $theory $library)
-   (let $host (program:host-path)
-     (case (prepared:kept (LCons $path (LCons $host LNil)) program:definition-of ($path $theory $library))
+(= (gslt:definition-of $path $theory $library) (gslt:definition-for petta $path $theory $library))
+; The same for a program that RUNS in petta or in relay.
+(= (gslt:definition-for $runs $path $theory $library)
+   (let $host (program:host-path $runs)
+     (case (prepared:kept (LCons $path (LCons $host LNil)) program:definition-of ($runs $path $theory $library))
        (((Kept $env $groups $labels $common) (Unfoldable $env (Grouped (gslt:str-map-build $groups)) $labels $common)) ($bad $bad)))))
 ; (Kept ENV GROUPS LABELS HOST) has the table as a list of pairs (KEY CLAUSES), see
 ; unfold:table-get. A map has a vector, and not every profile of the reader has a
 ; form for one.
-(= (program:definition-of $path $theory $library)
-   (case (program:table-of $path $theory $library)
+(= (program:definition-of $runs $path $theory $library)
+   (case (program:table-of $runs $path $theory $library)
      (((Table $env $table $terms $words)
        (let* (((token $arity) (petta:function $env "arity")) ($own (program:owned $words (gslt:str-map-get $table $arity))) ($labels (program:labels $terms))
-              ((Table $host-env $host-table $host-terms $host-words) (program:host-table (if (gslt:member "Float" $labels) "HostWithFloats" "Host")))
-              ($common (program:in-common $env $table $words $own $host-env $host-table $host-words))
-              ($whole (if (program:all-of-petta? $path $theory) (LCons Whole $common) $common))
+              ($host-theory (if (gslt:member "Float" $labels) "HostWithFloats" "Host")) ((Table $host-env $host-table $host-terms $host-words) (program:host-table $runs $host-theory))
+              ($all (program:in-common $env $table $words $own $host-env $host-table $host-words)) ($common (if (== $runs relay) (relay:has $host-theory $words $all) $all))
+              ($whole (if (== $runs petta) (if (program:all-of-petta? $path $theory) (LCons Whole $common) $common) (LCons (Runs $runs) (LCons (Inner (program:inner $env $terms $table)) $common))))
               ($same (if (program:keeps-calls? $env) (LCons Keeps $whole) $whole)) ((token $call) (petta:function $env "call")))
          (Kept $env (LCons ("|names" (program:own-names $call $words $same)) (program:groups-in (program:needed $env $table $same))) $labels (Host $words (gslt:append (let (token $kinds) (petta:function $env "kinds") (program:own-kinds $words (unfold:table-get $table $kinds))) $own) $same))))
       ($bad $bad))))
@@ -53,7 +57,9 @@
 ; question about a function that the host has the same way never gets here, so its
 ; arithmetic is not needed.
 (= (program:needed $env $table $same)
-   (program:needed-from $env $table $same (LCons "value" (LCons "call" (LCons "unevaluated" (LCons "kept" LNil)))) LNil))
+   (let $first (LCons "value" (LCons "call" (LCons "unevaluated" (LCons "kept" LNil))))
+     ; Relay has the checks of declared types from the definition.
+     (program:needed-from $env $table $same (if (== (program:runs $same) relay) (LCons "checked" $first) $first) LNil)))
 (= (program:needed-from $env $table $same $judgments $found)
    (case $judgments
      ((LNil $found)
@@ -94,12 +100,12 @@
    (LCons ((gslt:format "{}|{}" $function (unfold:key-of $clause)) $clause) (program:keyed-by-front $function $rest)))
 (= (program:groups-only $buckets) (program:buckets-joined $buckets 0 (size-atom $buckets)))
 (= (program:buckets-joined $buckets $i $n) (if (== $i $n) LNil (gslt:append (index-atom $buckets $i) (program:buckets-joined $buckets (+ $i 1) $n))))
-(= (program:table-of $path $theory $library)
+(= (program:table-of $runs $path $theory $library)
    (case (gslt:compiler-page $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value ())
          (((Presentation $language $page)
-           (case (petta:definition petta "language" (gslt:goals-of direct $language $page LNil))
+           (case (petta:definition $runs "language" (gslt:goals-of direct $language $page LNil))
              (((Definition (Env $prefix $ports $deep $dialect $types $laws) $count $joined)
                (if (not (program:free-terms? $laws)) (gslt:invalid "terms with laws have no form of PeTTa yet" $name)
                    (let* (($env (Env $prefix $ports $deep $dialect $types $laws)) ($terms (gslt:language-terms $language))
@@ -108,29 +114,44 @@
               ($bad3 $bad3))))
           ($bad $bad))))
       ($bad2 $bad2))))
-; What CeTTa does itself, read once.
-(= (program:host-path) (let $root (system:runtime-root) (str:concat $root "/langdef/basis/Host.module")))
+; What CeTTa does itself, read once. Relay has a part of it, see gslt/petta/relay.metta.
+(= (program:host-path $runs) (let $root (system:runtime-root) (str:concat $root "/langdef/basis/Host.module")))
 !(bind! &program-host (new-space))
 ; A language without numbers that have a point is compared with the host as it is
 ; without them.
-(= (program:host-table) (program:host-table "Host"))
-(= (program:host-table $theory)
-   (case (collapse (match &program-host (host $theory $files $table) ($files $table)))
+(= (program:host-table $runs) (program:host-table $runs "Host"))
+(= (program:host-table $runs $theory)
+   (case (collapse (match &program-host (host $runs $theory $files $table) ($files $table)))
      (((($files $found)) (let* (($before (gslt:files-asked)) ($_ (gslt:files-asked-are (gslt:append $files $before)))) $found))
-      ($_1 (let* (($path (program:host-path)) ($before2 (gslt:files-asked)) ($_2 (gslt:files-asked-are (LCons ($path $path) LNil)))
-                  ($table2 (program:table-of $path $theory LNil)) ($files2 (gslt:dedup (gslt:files-asked)))
-                  ($_3 (gslt:files-asked-are (gslt:append $files2 $before2))) ($_4 (add-atom &program-host (host $theory $files2 $table2))))
+      ($_1 (let* (($path (program:host-path $runs)) ($before2 (gslt:files-asked)) ($_2 (gslt:files-asked-are (LCons ($path $path) LNil)))
+                  ($table2 (program:table-of $runs $path $theory LNil)) ($files2 (gslt:dedup (gslt:files-asked)))
+                  ($_3 (gslt:files-asked-are (gslt:append $files2 $before2))) ($_4 (add-atom &program-host (host $runs $theory $files2 $table2))))
              $table2)))))
 ; A value of the host is equal to no other one. So the terms may have no laws,
 ; except that the members of a bag have no order.
 (= (program:free-terms? (Laws $carriers $reductions)) (and (== $reductions LNil) (== (petta:joining $carriers) LNil)))
 (= (gslt:unfolded-program $unfoldable $text) (gslt:unfolded-beside $unfoldable $text LNil))
+; The program in a file, together with the files that it imports, see
+; gslt/petta/files.metta. FOLDERS are those in which (library NAME) is looked up.
+(= (gslt:unfolded-file $unfoldable $path $folders)
+   (case (file:with-imports $path $folders)
+     (((Read $forms) (case (gslt:unfolded-program $unfoldable (Read $forms)) (((gslt:invalid $why $what) (gslt:unfolded-asked $unfoldable $forms (gslt:invalid $why $what))) ($program $program))))
+      ($bad (gslt:diagnostic $bad)))))
+; A function that cannot be unfolded matters only if a question can reach it. The program
+; without the others says in a comment which ones these are.
+(= (gslt:unfolded-asked $unfoldable $forms $refused)
+   (let* (($asked (file:asked-for $forms)) ($names (file:left-out $forms $asked)))
+     (if (== $names LNil) $refused
+         (case (gslt:unfolded-program $unfoldable (Read $asked))
+           (((MeTTa $count $texts) (MeTTa $count (LCons (gslt:formatted "; Left out, as no question comes to them: {}. Reason: {}" ((str:join ", " (gslt:list-to-tuple $names)) (gslt:shown-reason $refused))) $texts)))
+            ($_ $refused))))))
+(= (gslt:shown-reason (gslt:invalid $why $what)) (let $text (repr $what) (gslt:format "{}, {}" $why $text)))
 ; THERE are functions that the program finds where it is defined, (There NAME TYPES)
 ; with the texts of their types. The host runs them.
 (= (gslt:unfolded-beside $unfoldable $text $there)
    (case $unfoldable
      (((Unfoldable $env $table $labels $host)
-       (case (host:program $host (program:unfolded $env $table $labels $host $text $there))
+       (case (program:for-host $host (program:unfolded $env $table $labels $host $text $there))
          ((Empty (gslt:invalid "a step of this compiler has no answer for this program" $text))
           ; If the host runs the whole language, every form with that word stays.
           ((gslt:invalid "the definition does not say what this word of the host does" $word)
@@ -139,6 +160,8 @@
                  (gslt:invalid "the definition does not say what this word of the host does" $word))))
           ($written $written))))
       ($bad $bad))))
+(= (program:for-host $host $unfolded)
+   (let (Host $words $own $same) $host (if (== (program:runs $same) relay) (relay:program $host $unfolded) (host:program $host $unfolded))))
 ; A program for SPACE, with the functions that the space has already.
 (= (gslt:unfolded-in $space $unfoldable $text) (gslt:unfolded-in-with $space $unfoldable $text LNil))
 (= (gslt:unfolded-in-with $space $unfoldable $text $there)
@@ -190,24 +213,36 @@
 
 ; Without unfolding, to compare: the program as equations beside the ones that
 ; (gslt:to-metta "language" petta PATH THEORY LIBRARY) gives for the definition,
-; and an expression of the program as the question for the value it has.
-(= (gslt:asked-program $unfoldable $text)
+; and an expression of the program as the question for the value it has. They are
+; (Beside COUNT EQUATIONS), because they add to functions of the language. The DIALECT is
+; that of the equations of the definition, petta or relay.
+(= (gslt:asked-program $unfoldable $text) (gslt:asked-program petta $unfoldable $text))
+(= (gslt:asked-program $dialect $unfoldable $text)
    (case $unfoldable
      (((Unfoldable $env $table $labels $host)
        (let $equations (program:asked $env $table $labels $host $text)
          (case (program:wrong $equations)
-           (((some $bad) (gslt:diagnostic $bad)) ($_ (MeTTa (gslt:length $equations) (host:texts $equations)))))))
+           (((some $bad) (gslt:diagnostic $bad)) ($_ (Beside (gslt:length $equations) (petta:texts-in $dialect $equations)))))))
       ($bad2 $bad2))))
-(= (gslt:question (Unfoldable $env $table $labels $host) $program $expression)
-   (let* (((Read $forms) (program:read $program)) ((Read (LCons $form LNil)) (program:read $expression)) ((token $value) (petta:function $env "value"))
+(= (gslt:question $unfoldable $program $expression) (gslt:question petta $unfoldable $program $expression))
+(= (gslt:question $dialect (Unfoldable $env $table $labels $host) $program $expression)
+   (let* (((Read $forms) (program:read $program)) ((Read (LCons $form LNil)) (program:read $expression))
           ($words (Words (program:functions-of $host $forms) $labels $host)))
-     (gslt:transform-text (petta:form1 $value (program:nameless (program:body $words LNil $form))))))
+     (program:question-in $dialect $env (program:body $words LNil $form))))
+; The question for the value of TERM.
+(= (program:question-in $dialect $env $term)
+   (let (token $value) (petta:function $env "value") (petta:text-in $dialect (petta:form1 $value (program:nameless $term)))))
 ; A value of the definition as the host writes it.
-(= (gslt:as-host-writes $value) (let (Table $env $table $terms $words) (program:host-table) (program:printed $words $value)))
+(= (gslt:as-host-writes $value) (let (Table $env $table $terms $words) (program:host-table petta) (program:printed $words $value)))
 (= (gslt:as-host-writes (Unfoldable $env $table $labels (Host $words $own $same)) $value) (program:printed $words $value))
 (= (program:printed $words $value)
-   (let* (($text (repr $value)) ((Read (LCons $form LNil)) (program:read $text))) (gslt:transform-text (host:term (As printed LNil $words) $form))))
+   (let* (($text (repr $value)) ((Read (LCons $form LNil)) (program:read $text))) (gslt:transform-text (host:term (As printed LNil $words petta) $form))))
 ; And a value of the host as the definition has it.
-(= (gslt:as-definition-has (Unfoldable $env $table $labels $host) $value)
-   (let* (($text (repr $value)) ((Read (LCons $form LNil)) (program:read $text)) ($words (Words LNil $labels $host)))
-     (parse (gslt:transform-text (program:data $words LNil LNil $form)))))
+(= (gslt:as-definition-has $definition $value) (let* (($text (repr $value)) ($term (gslt:atom petta $definition $text))) (parse $term)))
+; An atom of a program as the definition has it, written in the DIALECT of a run. Its
+; variables stay what they are.
+(= (gslt:atom $dialect (Unfoldable $env $table $labels $host) $text)
+   (let* (((Read (LCons $form LNil)) (program:read $text)) ($words (Words LNil $labels $host)) ($values (program:themselves (gslt:dedup (petta:formals $form)))))
+     (petta:text-in $dialect (program:data $words $values LNil $form))))
+(= (program:themselves LNil) LNil)
+(= (program:themselves (LCons $name $names)) (LCons ($name (token $name)) (program:themselves $names)))

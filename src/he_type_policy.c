@@ -111,7 +111,7 @@ static const char *const HE_LIBRARY_EQUATIONS[] = {
     "(= (switch-minimal $atom $cases) (function (chain (decons-atom $cases) $list (chain (eval (switch-internal $atom $list)) $res (chain (eval (if-equal $res NotReducible Empty $res)) $x (return $x))))))",
 };
 
-/* HE-fixed's library rows that he-dtt takes in place of upstream's: an
+/* HE-fixed library rows installed in place of legacy upstream rows: an
  * unknown part of a type matches any type in match-types too, as in the
  * type checker. */
 static const char *const HE_DTT_LIBRARY_ATOMS[] = {
@@ -785,7 +785,8 @@ bool he_type_refine(Atom *actual, Atom *expected, Bindings *bindings,
         he_type_same_symbol(actual, expected))
         return true;
     if (type_match_shares_space_class(actual, expected, bindings)) return true;
-    return match_atoms(actual, expected, bindings, arena);
+    return match_atoms_with_undefined_wildcard(actual, expected, bindings,
+                                               arena);
 }
 
 bool he_type_refine_builder(Atom *actual, Atom *expected,
@@ -796,7 +797,8 @@ bool he_type_refine_builder(Atom *actual, Atom *expected,
     if (type_match_shares_space_class(actual, expected,
                                       bindings_builder_bindings(builder)))
         return true;
-    return match_atoms_builder(actual, expected, builder, arena);
+    return match_atoms_with_undefined_wildcard_builder(actual, expected,
+                                                       builder, arena);
 }
 
 void he_type_errors_init(HeTypeErrors *errors) {

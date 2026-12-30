@@ -142,6 +142,12 @@ Atom *cetta_atom_rewrite_vars(Arena *dst, Atom *src,
  * distinct identities remain distinct even when their spellings agree.
  * Reuse the map across all terms belonging to the same frame. */
 Atom *cetta_compile_frame_syntax(Arena *dst, Atom *src, CettaVarMap *inventory);
+/* CODE in which the names that a let, let* or chain binds are variables of
+ * their own: a new identity with the same spelling, in its pattern and its
+ * body. For a language whose lets are lexical, and compilers that have one
+ * place for each identity. CODE itself where it has no let. NULL without
+ * storage. */
+Atom *cetta_scope_let_names(Arena *dst, Atom *code);
 /* Import a live term: allocate coordinates for authored variables and preserve
  * identities that already belong to another activation. No substitution is applied. */
 Atom *cetta_import_frame_syntax(Arena *dst, Atom *src, CettaVarMap *inventory,

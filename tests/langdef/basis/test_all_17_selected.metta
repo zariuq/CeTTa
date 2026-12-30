@@ -72,7 +72,7 @@
 ; targeting `-normal-raw` under HE (so `binding:answered` stays intact) and `-normal` under PeTTa.
 !(let $suf (if (== (gslt:dialect) he) "-normal-raw" "-normal")
    (gslt:define &self
-     (MeTTa 3
+     (Beside 3
        (LCons (gslt:formatted "(= (SmallPeTTaValue:call{} (\"Red\") (\"Cons\" (\"Quote\" $x) (\"Nil\"))) $x)" ($suf))
        (LCons (gslt:formatted "(= (SmallPeTTaValue:apply{} (\"Blue\") (\"Cons\" $x (\"Nil\"))) $x)" ($suf))
        (LCons (gslt:formatted "(= (SmallHEValue:call{} (\"Red\") (\"Cons\" $x (\"Nil\"))) $x)" ($suf))

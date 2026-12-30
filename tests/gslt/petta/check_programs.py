@@ -9,14 +9,26 @@ at their places, its questions and other atoms as they are written. With
 lib/gslt/petta/outside.metta, and printed answers are compared as bags. A
 program can be refused, with a reason. It must not answer differently, and no
 program may be passed over in silence.
+
+The equations of a definition are a PeTTa program, and with --engine relay a program
+of Relay, see lib/gslt/petta/outside_in_relay.metta. There is one more reason to refuse
+a program then: that file does not answer a judgment that the program needs.
+
+With --by-steps --dialect he, the programs are HE's and the definition is
+langdef/basis/HE.module. An HE program is a list of atoms, so its atoms go into
+the space or are evaluated as they are written, one after the other, see
+lib/gslt/petta/outside_he.metta. The answers are compared with those of CeTTa, or
+with those of the interpreter that --reference-he names.
 """
 import argparse
 import collections
 import concurrent.futures
+import itertools
 import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -67,6 +79,7 @@ BATCH += """(= (stays $name $functions LNil) $functions)
 
 STEPS_BEGIN = "---STEPS-BEGIN---"
 STEPS_END = "---STEPS-END---"
+ANOTHER_ORDER = "(outside:another-order)"
 
 
 def metta_quote(text):
@@ -154,7 +167,9 @@ def step_directives(program):
     return None, non_asked, directives
 
 
-def steps_batch_header(language, theory):
+def steps_batch_header(language, theory, engine):
+    """Functions that write the equations, the questions and the data of a program as terms of the
+    definition, in the dialect of the ENGINE."""
     return f"""!(import! &self (library gslt_programs))
 !(bind! &languages (new-space))
 !(bind! &batch-state (new-state none))
@@ -162,37 +177,30 @@ def steps_batch_header(language, theory):
 (= (tried-program $name $text)
    (match &languages (language $definition)
      (let* (((Unfoldable $env $table $labels $host) $definition)
-            ((token $value) (petta:function $env "value")))
-       (if (== $text "")
-           (let $_1 (change-state! &batch-state (some ($name $value (Words LNil $labels $host))))
-             (println! (Asked $name "")))
-           (let $program (gslt:asked-program $definition $text)
+            ($functions (case (if (== $text "") none (program:read $text)) (((Read $forms) (program:functions-of $host $forms)) ($_ LNil))))
+            ($_1 (change-state! &batch-state (some ($name (Words $functions $labels $host))))))
+       (if (== $text "") (println! (Asked $name ""))
+           (let $program (gslt:asked-program {engine} $definition $text)
              (case $program
-               (((MeTTa $count $equations)
-                 (let* (($words
-                         (case (program:read $text)
-                           (((Read $forms) (Words (program:functions-of $host $forms) $labels $host))
-                            ($_ (Words LNil $labels $host)))))
-                        ($_2 (change-state! &batch-state (some ($name $value $words))))
-                        ($written (gslt:metta-text $program)))
-                   (println! (Asked $name $written))))
-                ((gslt:invalid $why $what)
-                 (let $_3 (change-state! &batch-state none)
-                   (println! (Refused $name $why $what)))))))))))
+               (((Beside $count $equations) (let $written (gslt:metta-text $program) (println! (Asked $name $written))))
+                ((gslt:invalid $why $what) (let $_2 (change-state! &batch-state none) (println! (Refused $name $why $what)))))))))))
 (= (tried-question $name $idx $expr)
    (case (get-state &batch-state)
-     (((some ($cur $value $words))
+     (((some ($cur $words))
        (if (== $cur $name)
            (case (program:read $expr)
              (((Read (LCons $form LNil))
                (let $body (program:body $words LNil $form)
                  (case (program:wrong (LCons $body LNil))
                    (((some (gslt:bad $why $what)) (println! (StepQBad $name $idx $why)))
-                    (none (println! (StepQ $name $idx (gslt:transform-text (petta:form1 $value (program:nameless $body))))))))))
+                    (none (match &languages (language (Unfoldable $env $table $labels $host))
+                            (println! (StepQ $name $idx (program:question-in {engine} $env $body)))))))))
               ((gslt:bad $why2 $_) (println! (StepQBad $name $idx $why2)))
               ($_1 (println! (StepQFail $name $idx)))))
            True))
       (none True))))
+(= (tried-atom $name $idx $text)
+   (match &languages (language $definition) (println! (StepA $name $idx (gslt:atom {engine} $definition $text)))))
 """
 
 
@@ -237,7 +245,7 @@ def bag_diff_summary(orig_bag, steps_bag):
 
 
 def he_forms(text):
-    """Top-level forms of an HE file, including bare `! atom` queries."""
+    """The atoms of an HE file, each with whether it is a question. `!foo` is a symbol."""
     found, at, asked = [], 0, False
     n = len(text)
     while at < n:
@@ -246,7 +254,7 @@ def he_forms(text):
             at += 1
         elif ch == ";":
             at = text.find("\n", at) % (n + 1)
-        elif ch == "!":
+        elif ch == "!" and (at + 1 == n or text[at + 1].isspace() or text[at + 1] in "(;"):
             asked, at = True, at + 1
         elif ch == "(":
             depth, end = 0, at
@@ -318,15 +326,27 @@ def split_he_items(inner):
     return items
 
 
-def normalize_he_line(line):
-    """Canonicalize an HE bracketed answer line `[a, b]` by sorting its bag items."""
-    s = line.strip()
-    if len(s) >= 2 and s[0] == "[" and s[-1] == "]":
-        inner = s[1:-1].strip()
-        if not inner:
-            return "[]"
-        return "[" + ", ".join(sorted(split_he_items(inner))) + "]"
-    return s
+def named_anew(text):
+    """An answer with its variables named by their places."""
+    names = {}
+    return re.sub(r"\$[^\s()\[\],]+", lambda name: names.setdefault(name[0], f"$v{len(names) + 1}"), text)
+
+
+def he_answers(text, collects):
+    """What an HE program prints: first what it says by println! and the like, then the answers.
+    CeTTa prints both in this order. The answers to a question come in any order, and so do the
+    elements of an expression if the program collects answers. A question with no answer, or
+    with none but `()`, says nothing."""
+    said, found = [], []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            items = split_he_items(line[1:-1])
+            if not all(item == "()" for item in items):
+                found.append("[" + ", ".join(sorted(named_anew(sort_sexpr_lists(item) if collects else item) for item in items)) + "]")
+        elif line:
+            said.append(line)
+    return said + found
 
 
 def forms(text):
@@ -385,6 +405,23 @@ def text_of(program):
     return " ".join(types + equations)
 
 
+def copied(folder, to):
+    """A program can write beside itself, so it runs in a copy of its folder. That is a folder of
+    programs and what they import, not a place where all kinds of things lie."""
+    size = files = 0
+    for here, _, names in os.walk(folder, followlinks=True):
+        for name in names:
+            try:
+                size += os.stat(os.path.join(here, name)).st_size
+            except OSError:
+                continue
+            files += 1
+            if size > 512 << 20 or files > 20000:
+                sys.exit(f"{folder} holds more than programs (over {size >> 20} MB in {files} files): "
+                         "give a folder with the programs and what they import")
+    shutil.copytree(folder, to, ignore_dangling_symlinks=True, dirs_exist_ok=True)
+
+
 class Check:
     def __init__(self, cetta, folder, jobs, seconds):
         self.cetta, self.folder, self.jobs, self.seconds = cetta, folder, jobs, seconds
@@ -406,16 +443,24 @@ class Check:
             if not (self.beside.parent / name).exists():
                 (self.beside.parent / name).symlink_to(ROOT / name)
 
-    def run(self, path, cwd, seconds, lang="petta"):
+    def run(self, path, cwd, seconds, lang="petta", count=None):
+        """What CeTTa prints for a file, and NO_END if it takes longer. perf writes the number of
+        instructions into the file count, if there is one."""
         command = [self.cetta, "--quiet", "--lang", lang]
         if lang == "petta":
             command.extend(["--profile", "extended"])
         command.append(str(path))
+        if count:
+            command = ["perf", "stat", "-x,", "-e", "instructions:u", "-o", str(count), "timeout", str(seconds), *command]
+        # A session of its own, so that nothing goes on running after the time is over.
+        running = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, errors="replace", start_new_session=True)
         try:
-            done = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=seconds)
-            return done.stdout + done.stderr
-        except subprocess.TimeoutExpired as late:
-            return (late.stdout or b"").decode(errors="replace") + NO_END
+            printed, said = running.communicate(timeout=seconds + (10 if count else 0))
+        except subprocess.TimeoutExpired:
+            os.killpg(running.pid, signal.SIGKILL)
+            return running.communicate()[0] + NO_END
+        return printed + (NO_END if count and running.returncode == 124 else said)
 
     def translated(self, programs, there={}):
         """Each program as (functions that stay as written, data, text), or the reason why it is refused."""
@@ -514,8 +559,8 @@ class Check:
                        cwd=self.beside, stdin=subprocess.DEVNULL, capture_output=True, timeout=20 * self.seconds)
         return int(next(line for line in counted.read_text().splitlines() if "instructions" in line).split(",")[0])
 
-    def printed(self, path, lang="petta"):
-        return self.run(path, self.beside, self.seconds, lang=lang).replace(str(self.beside), "FOLDER").replace(str(path.parent), "FOLDER").replace(".unfolded.", ".").replace(".steps.", ".")
+    def printed(self, path, lang="petta", count=None):
+        return self.run(path, self.beside, self.seconds, lang=lang, count=count).replace(str(self.beside), "FOLDER").replace(str(path.parent), "FOLDER").replace(".unfolded.", ".").replace(".steps.", ".")
 
     def warm_steps_definition(self, language, theory):
         """Ensure the prepared definition cache is warm before parallel batches run."""
@@ -541,11 +586,11 @@ class Check:
             raise RuntimeError(f"failed to compile {language} ({theory}): {out[:400]}")
         return out_path
 
-    def translate_steps(self, programs, directives_by_name, language, theory):
-        """Translate equations and !(...) questions for --by-steps in batches."""
+    def translate_steps(self, programs, directives_by_name, data_by_name, language, theory, engine):
+        """Translate equations, !(...) questions and data for --by-steps in batches."""
         names = list(programs)
         if not names:
-            return {}, {}, {}
+            return {}, {}, {}, {}
         # Isolate oversized programs (> 20 KB) so one slow translation cannot starve siblings.
         large, small = [], []
         for name in names:
@@ -555,7 +600,7 @@ class Check:
         if small:
             num_parts = max(1, min(len(small), max(1, len(small) // 10)))
             parts.extend(small[k::num_parts] for k in range(num_parts))
-        header = steps_batch_header(language, theory)
+        header = steps_batch_header(language, theory, engine)
 
         def batch(numbered):
             number, part = numbered
@@ -569,6 +614,8 @@ class Check:
                         lines.append(f'!(tried-question "{name}" {idx} "{metta_quote(item[1])}")')
                     elif item[0] == "bind-state":
                         lines.append(f'!(tried-question "{name}" {idx} "{metta_quote(item[2])}")')
+                for idx, form in enumerate(data_by_name[name] if engine == "relay" else []):
+                    lines.append(f'!(tried-atom "{name}" {idx} "{metta_quote(form)}")')
             path.write_text("\n".join(lines) + "\n")
             return self.run(path, ROOT, max(60, 20 * len(part)))
 
@@ -583,6 +630,9 @@ class Check:
         q_failed = collections.defaultdict(list)
         for m in re.finditer(r'^\(StepQ "([^"]*)" (\d+) "((?:[^"\\]|\\.)*)"\)$', printed, re.M | re.S):
             questions[m[1]][int(m[2])] = metta_unquote(m[3])
+        atoms = collections.defaultdict(dict)
+        for m in re.finditer(r'^\(StepA "([^"]*)" (\d+) "((?:[^"\\]|\\.)*)"\)$', printed, re.M | re.S):
+            atoms[m[1]][int(m[2])] = metta_unquote(m[3])
         for m in re.finditer(r'^\(StepQBad "([^"]*)" (\d+) "([^"]*)"\)$', printed, re.M):
             q_bad.setdefault(m[1], (m[3], int(m[2])))
         for m in re.finditer(r'^\(StepQFail "([^"]*)" (\d+)\)$', printed, re.M):
@@ -610,13 +660,18 @@ class Check:
                     if "(gslt:invalid " in q:
                         bad_reason = ("invalid question", item[-1][:80])
                         break
+            if not bad_reason and engine == "relay" and len(atoms[name]) < len(data_by_name[name]):
+                left = next(form for idx, form in enumerate(data_by_name[name]) if idx not in atoms[name])
+                bad_reason = ("an atom could not be translated", left[:80])
             if bad_reason:
                 asked.pop(name, None)
                 refused[name] = bad_reason
-        return asked, questions, refused
+        return asked, questions, atoms, refused
 
-    def printed_he_reference(self, path, reference_he):
-        """Run a reference HE binary (e.g. metta-repl) on a file."""
+    def printed_he(self, path, reference_he):
+        """What CeTTa's HE prints for a file, or what the interpreter reference_he does."""
+        if not reference_he:
+            return self.printed(path, lang="he")
         try:
             finished = subprocess.run(
                 [reference_he, str(path)],
@@ -626,18 +681,105 @@ class Check:
             return NO_END
         return finished.stdout
 
-    def compared_by_steps(self, name, program, non_asked, directives, asked_text, questions, lang_file, language, theory, dialect="petta", reference_he=None):
+    def prepare_in_relay(self, language, theory, dialect):
+        """The equations of the definition as a program of Relay, with what the run answers and
+        the words of the definition."""
+        out_path, script = self.work / "language.relay.metta", self.work / "compile_relay.metta"
+        path, name = metta_quote(language), metta_quote(theory)
+        if not (ROOT / "lib/gslt/petta" / f"outside_{dialect}_in_relay.metta").exists():
+            sys.exit(f"nothing answers for a run in Relay what only the definition of {theory} asks: "
+                     f"lib/gslt/petta/outside_{dialect}_in_relay.metta is missing")
+        outside = [f'(fs:read-text "lib/gslt/petta/{file}.metta")' for file in ("outside_in_relay", f"outside_{dialect}_in_relay")]
+        script.write_text("\n".join([
+            '!(import! &self (library gslt_programs))',
+            '!(import! &self (library fs))',
+            '(= (words LNil) "")',
+            '(= (words (LCons ($word $constructor) $rest))',
+            '   (let* (($more (words $rest)) ($w (repr $word)) ($c (repr $constructor))) (str:join "" ("!(outside:word " $w " (" $c "))\\n" $more))))',
+            f'!(let* (((MeTTa $count $texts) (gslt:to-metta "language" relay "{path}" "{name}" LNil))',
+            f'        ((Unfoldable $env $table $labels (Host $words $own $same)) (gslt:definition-of "{path}" "{name}" LNil))',
+            f'        ($equations (str:join "\\n" (gslt:list-to-tuple $texts))) ($both {outside[0]}) ($own-part {outside[1]}) ($told (words $words)))',
+            f'   (fs:write "{metta_quote(str(out_path))}" (str:join "\\n" ($equations $both $own-part $told))))',
+        ]) + "\n")
+        out = self.run(script, ROOT, 600)
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            raise RuntimeError(f"failed to compile {language} ({theory}) for Relay: {out[:400]}")
+        return out_path
+
+    def steps_of_he(self, name, program, lang_file, language, theory, engine):
+        """The program as a question after the other to the definition, and what they print."""
+        steps = self.beside / f"{name}.steps.metta"
+        if engine == "relay":
+            quoted = lambda form: form.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+            lines = [f'!(include "{quoted(str(lang_file))}")', f'!(println! {STEPS_BEGIN})']
+            lines += [f'!(outside:{"ask" if asked else "atom"} "{quoted(form)}")' for asked, form in program]
+        else:
+            outside = self.work / "lib" / "gslt" / "petta" / "outside_he.metta"
+            lines = [
+                f'!(import! &self "{metta_quote(str(lang_file))}")',
+                f'!(import! &self "{metta_quote(str(outside))}")',
+                f'!(let $d (gslt:definition-of "{metta_quote(language)}" "{metta_quote(theory)}" LNil) (outside:use $d))',
+                f'!(println! {STEPS_BEGIN})',
+            ]
+            lines += [f'!(let $_ (outside:{"ask" if asked else "atom"} (quote {form})) (empty))' for asked, form in program]
+        steps.write_text("\n".join(lines + [f'!(println! {STEPS_END})']) + "\n")
+        if not self.cost:
+            return self.printed(steps, lang=engine)
+        count = self.work / f"{name}.count"
+        printed = self.printed(steps, lang=engine, count=count)
+        self.costs[name] = self.counted_in(count)
+        return printed
+
+    def counted_in(self, count):
+        """The number that perf wrote into a file, or None."""
+        numbers = re.findall(r"^(\d+),", count.read_text(), re.M) if count.exists() else []
+        return int(numbers[0]) if numbers else None
+
+    def compared_he(self, name, program, lang_file, language, theory, reference_he=None, engine="petta"):
+        """Run an HE program atom by atom through the definition and compare the answers."""
+        source = self.folder / f"{name}.metta"
+        original = self.printed_he(source, reference_he)
+        if original.endswith(NO_END):
+            return name, ("without an end", None)
+        printed = self.steps_of_he(name, program, lang_file, language, theory, engine)
+        (self.work / f"{name}.printed").write_text(printed)
+        collects = "collapse" in source.read_text(errors="replace")
+        wanted = he_answers(original, collects)
+        # What trace! says comes after everything else, here and in HE. PeTTa says true there for
+        # each import of these steps, and nothing of HE is written like that.
+        body, _, rest = printed.split(STEPS_BEGIN, 1)[-1].partition(STEPS_END)
+        found = he_answers("\n".join([body, *(line for line in rest.splitlines() if line != "true")]), collects)
+        if wanted == found and STEPS_END in printed:
+            return name, ("same", None)
+        if printed.endswith(NO_END):
+            return name, ("timed out", None)
+        if he_answers(self.printed_he(source, reference_he), collects) != wanted:
+            return name, ("its own output varies", None)
+        places = [(x, y) for x, y in itertools.zip_longest(wanted, found, fillvalue="nothing") if x != y]
+        return name, ("different", f"{len(places)} of {len(wanted)} lines; first: {places[0][0][:80]} | by steps: {places[0][1][:80]}" if places else "it stopped")
+
+    def steps_in_relay(self, directives, asked_text, questions, atoms, lang_file):
+        """The program for a run in Relay: its equations, its data and its questions."""
+        name = lambda text: f'("Lit" ("Symbol" "{metta_quote(text)}"))'
+        lines = [f'!(include "{metta_quote(str(lang_file))}")', asked_text.strip()]
+        lines += [f"!(outside:hold {atoms[idx]})" for idx in sorted(atoms)] + [f"!(println! {STEPS_BEGIN})"]
+        for idx, item in enumerate(directives):
+            if item[0] == "bind-space":
+                lines.append(f"!(outside:bind-space {name(item[1])})")
+            elif item[0] == "bind-state":
+                lines.append(f"!(outside:bind-state {name(item[1])} (work:live {questions[idx]}))")
+            else:
+                lines.append(f"!(outside:ask (work:live {questions[idx]}))")
+        return lines + ["!(outside:end)", f"!(println! {STEPS_END})"]
+
+    def compared_by_steps(self, name, program, non_asked, directives, asked_text, questions, atoms, lang_file, language, theory, engine):
         """Run a program step by step through the definition and compare answer bags."""
-        outside_name = "outside_he.metta" if dialect == "he" else "outside.metta"
-        outside_path = self.work / "lib" / "gslt" / "petta" / outside_name
+        outside_path = self.work / "lib" / "gslt" / "petta" / "outside.metta"
         eq_txt = metta_quote(text_of(program))
         lines = [
             f'!(import! &self "{metta_quote(str(lang_file))}")',
             f'!(import! &self "{metta_quote(str(outside_path))}")',
         ]
-        if dialect == "he":
-            he_mode = "rust" if reference_he else "cetta"
-            lines.append(f'!(outside:set-he-mode "{he_mode}")')
         if asked_text.strip():
             lines.append(asked_text.strip())
         lines.append(
@@ -650,54 +792,43 @@ class Check:
         for idx, item in enumerate(directives):
             kind = item[0]
             if kind == "bind-space":
-                if dialect == "he" and reference_he:
-                    lines.append(
-                        f'!(let $_ (if (get-state &outside-halted) True '
-                        f'(let* (($_a (outside:bind-space (quote {item[1]}))) ($_b (println! (atom_concat "[()]" "")))) True)) (empty))'
-                    )
-                else:
-                    lines.append(
-                        f'!(let $_ (if (get-state &outside-halted) True '
-                        f'(outside:bind-space (quote {item[1]}))) (empty))'
-                    )
+                lines.append(
+                    f'!(let $_ (if (get-state &outside-halted) True '
+                    f'(outside:bind-space (quote {item[1]}))) (empty))'
+                )
             elif kind == "bind-state":
                 q = questions[idx]
-                if dialect == "he":
-                    emit_unit = '(println! (atom_concat "[()]" ""))' if reference_he else 'True'
-                    lines.append(
-                        f'!(let $_ (if (get-state &outside-halted) True '
-                        f'(let* (($_r (collapse (let $v {q} (outside:bind-state (quote {item[1]}) $v)))) ($_u {emit_unit})) True)) (empty))'
-                    )
-                else:
-                    lines.append(
-                        f'!(let $_ (if (get-state &outside-halted) True '
-                        f'(let $_r (collapse (let $v {q} '
-                        f'(let* (($_a (outside:bind-state (quote {item[1]}) $v)) ($_b (outside:record-answer True))) True))) True)) (empty))'
-                    )
-            elif dialect == "he":
-                q = questions[idx]
-                lines.append(f'!(let $_ (outside:emit-he (quote {q})) (empty))')
+                lines.append(
+                    f'!(let $_ (if (get-state &outside-halted) True '
+                    f'(let $_r (collapse (let $v {q} '
+                    f'(let* (($_a (outside:bind-state (quote {item[1]}) $v)) ($_b (outside:record-answer True))) True))) True)) (empty))'
+                )
             else:
                 q = questions[idx]
                 lines.append(f'!(let $_ (collapse (outside:emit-question (quote {q}))) (empty))')
-        if dialect != "he":
-            lines.append('!(let $_ (outside:flush-answers) (empty))')
+        lines.append('!(let $_ (outside:flush-answers) (empty))')
         lines.append(f'!(let $_ (println! {STEPS_END}) (empty))')
 
+        if engine == "relay":
+            lines = self.steps_in_relay(directives, asked_text, questions, atoms, lang_file)
         steps_path = self.beside / f"{name}.steps.metta"
         source = self.folder / f"{name}.metta"
         steps_path.write_text("\n".join(lines) + "\n")
 
-        if dialect == "he" and reference_he:
-            original_raw = self.printed_he_reference(source, reference_he)
-        else:
-            original_raw = self.printed(source, lang=dialect)
+        original_raw = self.printed(source)
         if original_raw.endswith(NO_END):
             return name, ("without an end", None)
 
-        steps_raw = self.printed(steps_path, lang="petta")
+        count = self.work / f"{name}.count" if self.cost else None
+        steps_raw = self.printed(steps_path, lang=engine, count=count)
+        if count:
+            self.costs[name] = self.counted_in(count)
+        (self.work / f"{name}.printed").write_text(steps_raw)
         if steps_raw.endswith(NO_END):
             return name, ("timed out", None)
+        refused = re.search(r'^\(outside:refused "(.*)"\)$', steps_raw, re.M)
+        if refused:
+            return name, ("refused", refused[1])
 
         if STEPS_BEGIN not in steps_raw:
             return name, ("different", f"runner failed before {STEPS_BEGIN}: {steps_raw.strip()[:140]}")
@@ -709,22 +840,15 @@ class Check:
 
         orig_lines = normalize_output_lines(original_raw)
         steps_lines = normalize_output_lines(steps_body)
-        if dialect == "he":
-            orig_bag = collections.Counter(normalize_he_line(x) for x in orig_lines)
-            steps_bag = collections.Counter(normalize_he_line(x) for x in steps_lines)
-        else:
-            orig_bag = collections.Counter(orig_lines)
-            steps_bag = collections.Counter(steps_lines)
+        # A run says so where a test passes with the answers of a collapse in another order.
+        another_order = ANOTHER_ORDER in steps_lines
+        steps_lines = [line for line in steps_lines if line != ANOTHER_ORDER]
+        orig_bag = collections.Counter(orig_lines)
+        steps_bag = collections.Counter(steps_lines)
         if orig_bag == steps_bag:
-            return name, ("same", None)
+            return name, ("same up to collapse order" if another_order else "same", None)
         # Re-run original once to detect nondeterministic/time-varying programs.
-        if dialect == "he" and reference_he:
-            orig2_raw = self.printed_he_reference(source, reference_he)
-        else:
-            orig2_raw = self.printed(source, lang=dialect)
-        orig2_lines = normalize_output_lines(orig2_raw)
-        orig2_bag = collections.Counter(normalize_he_line(x) for x in orig2_lines) if dialect == "he" else collections.Counter(orig2_lines)
-        if orig2_bag != orig_bag:
+        if collections.Counter(normalize_output_lines(self.printed(source))) != orig_bag:
             return name, ("its own output varies", None)
         # Listing.module leaves collapse list order open (HashBag).
         if "collapse" in source.read_text(errors="replace"):
@@ -740,21 +864,25 @@ def main():
     arguments.add_argument("cetta")
     arguments.add_argument("folder", type=pathlib.Path)
     arguments.add_argument("--only", nargs="+", default=[])
-    arguments.add_argument("--cost", action="store_true", help="also count the instructions of both runs, with perf")
+    arguments.add_argument("--cost", action="store_true", help="also count instructions, with perf: those of both runs, or with --by-steps those of the definition")
     arguments.add_argument("--names", action="store_true", help="also name the programs that are refused")
     arguments.add_argument("--by-steps", action="store_true", help="run each program step by step through the definition and compare answer bags")
-    arguments.add_argument("--language", default="langdef/basis/PeTTa.module", help="language module path for --by-steps")
-    arguments.add_argument("--theory", default="PeTTa", help="theory name for --by-steps")
-    arguments.add_argument("--dialect", choices=("petta", "he"), default="petta", help="reference dialect for --by-steps comparison")
+    arguments.add_argument("--dialect", choices=("petta", "he"), default="petta", help="the language of the programs, for --by-steps")
+    arguments.add_argument("--language", default=None, help="language module path for --by-steps, by default the one of the dialect in langdef/basis")
+    arguments.add_argument("--theory", default=None, help="theory name for --by-steps, by default PeTTa or HE")
     arguments.add_argument("--reference-he", default=None, help="external reference HE binary (e.g. metta-repl) for --by-steps --dialect he")
+    arguments.add_argument("--engine", choices=("petta", "relay"), default="petta", help="the language in which the definition runs, for --by-steps")
     arguments.add_argument("--compiled-language", type=pathlib.Path, default=None, help="reuse a precompiled language.metta for --by-steps")
     arguments.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     arguments.add_argument("--seconds", type=int, default=60)
     given = arguments.parse_args()
+    name = {"petta": "PeTTa", "he": "HE"}[given.dialect]
+    given.language, given.theory = given.language or f"langdef/basis/{name}.module", given.theory or name
     folder = given.folder.resolve()
     check = Check(os.path.abspath(given.cetta), folder, given.jobs, given.seconds)
     # A copy, because a program can write into its folder.
-    shutil.copytree(folder, check.beside, ignore_dangling_symlinks=True, dirs_exist_ok=True)
+    copied(folder, check.beside)
+    check.cost = given.cost
 
     if given.by_steps:
         programs, non_asked_by_name, directives_by_name, refused = {}, {}, {}, {}
@@ -765,6 +893,13 @@ def main():
             program = parse_forms(path.read_text(errors="replace"))
             if not any(asked for asked, _ in program):
                 continue
+            if given.dialect == "he":
+                imports = [form for asked, form in program if asked and has_import_call(form)]
+                if imports:
+                    refused[path.stem] = ("imports a file", imports[0])
+                else:
+                    programs[path.stem] = program
+                continue
             why, non_asked, directives = step_directives(program)
             if why:
                 refused[path.stem] = (why, "")
@@ -774,21 +909,30 @@ def main():
                 directives_by_name[path.stem] = directives
         lang_path = str((ROOT / given.language).resolve())
         if given.compiled_language:
-            check.warm_steps_definition(lang_path, given.theory)
+            # An HE program for Relay needs nothing else.
+            if (given.dialect, given.engine) != ("he", "relay"):
+                check.warm_steps_definition(lang_path, given.theory)
             lang_file = given.compiled_language.resolve()
+        elif given.engine == "relay":
+            lang_file = check.prepare_in_relay(lang_path, given.theory, given.dialect).resolve()
         else:
             lang_file = check.prepare_steps_language(lang_path, given.theory)
-        asked, questions, more = check.translate_steps(programs, directives_by_name, lang_path, given.theory)
-        refused.update(more)
-        silent = [name for name in programs if name not in asked and name not in more]
+        if given.dialect == "he":
+            silent = []
+            compared = lambda name: check.compared_he(name, programs[name], lang_file, lang_path, given.theory, given.reference_he, given.engine)
+        else:
+            asked, questions, atoms, more = check.translate_steps(programs, directives_by_name, non_asked_by_name, lang_path, given.theory, given.engine)
+            refused.update(more)
+            silent = [name for name in programs if name not in asked and name not in more]
+            programs = {name: programs[name] for name in asked}
+            compared = lambda name: check.compared_by_steps(
+                name, programs[name], non_asked_by_name[name], directives_by_name[name],
+                asked[name], questions[name], atoms[name], lang_file, lang_path, given.theory, given.engine)
         with concurrent.futures.ThreadPoolExecutor(given.jobs) as pool:
-            results = dict(pool.map(
-                lambda name: check.compared_by_steps(
-                    name, programs[name], non_asked_by_name[name], directives_by_name[name],
-                    asked[name], questions[name], lang_file, lang_path, given.theory,
-                    dialect=given.dialect, reference_he=given.reference_he),
-                asked,
-            ))
+            results = dict(pool.map(compared, programs))
+        # What the run of the definition does not answer is said by the run itself.
+        refused.update({name: ("the run does not answer", detail) for name, (result, detail) in results.items() if result == "refused"})
+        results = {name: result for name, result in results.items() if name not in refused}
         count = collections.Counter(result for result, _ in results.values())
         count["refused"] = len(refused)
         different = sorted((name, detail) for name, (result, detail) in results.items() if result == "different")
@@ -798,6 +942,10 @@ def main():
         for why, number in collections.Counter(why for why, _ in refused.values()).most_common():
             named = [f"{name} {what}".strip() for name, (reason, what) in sorted(refused.items()) if reason == why]
             print(f"  {number} refused: {why}" + ("".join(f"\n      {name[:150]}" for name in named) if given.names else ""))
+        if check.costs:
+            for name, (result, _) in sorted(results.items()):
+                spent = check.costs.get(name)
+                print(f"  {name}: {result}" + (f", {spent / 1e9:.1f} billion instructions" if spent else ""))
         for name, detail in different:
             print(f"  different: {name}" + (f" ({detail})" if detail else ""))
         if timed_out and given.names:
@@ -805,7 +953,7 @@ def main():
         for name in silent:
             print(f"  no answer from the compiler: {name}")
         if failed:
-            print(f"the programs are in {check.work}")
+            print(f"the programs are in {check.work}, and what each of them prints is in NAME.printed")
         else:
             shutil.rmtree(check.work)
         return int(failed)
@@ -817,7 +965,6 @@ def main():
         program = forms(path.read_text(errors="replace"))
         if any(is_equation(*form) for form in program):
             programs[path.stem] = program
-    check.cost = given.cost
     written, more = check.translated(programs)
     imported = check.with_functions_there(programs, written, more)
     refused.update(more)

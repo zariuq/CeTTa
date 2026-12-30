@@ -1,0 +1,350 @@
+import "HEAtoms.module" as MHEAtoms
+import "Numbers.module" as MNumbers
+import "Floats.module" as MFloats
+
+-- HE's arithmetic: functions of numbers, each with an arity and inferences for `call`,
+-- as in Numbers.module. What a word does with an operand that is no number is said in
+-- HEWords.module.
+--
+-- What differs from PeTTa:
+--
+--    (/ 7 2)          3: the quotient of two integers is one, cut toward zero
+--    (/ 1 0)          (Error (/ 1 0) DivisionByZero), but (/ 1.0 0) is inf
+--    (% -7 2)         -1: the rest has the sign of the dividend
+--    (pow-math 2 3)   8.0: always a float, also from min-atom and max-atom
+--    (sqrt-math -1)   NaN
+--    (floor-math 2)   2: rounding leaves an integer as it is, and gives a float for a float
+--    (< 1 1.5)        an integer is compared with a float exactly
+Module HENumbers {
+  Theory HENumbersOf(a: MHEAtoms.HEAtomsOf, n: MNumbers.NumbersCoreOf, fa: MFloats.F64Arith) {
+    { a \/ n \/ fa }
+    Terms {
+      Float     . f:F64 |- "float" f : Val;
+      DivOp     . |- "/"          : Val;
+      ModOp     . |- "%"          : Val;
+      LessEq    . |- "<="         : Val;
+      GreaterEq . |- ">="         : Val;
+      AbsMath   . |- "abs-math"   : Val;
+      PowMath   . |- "pow-math"   : Val;
+      FloorMath . |- "floor-math" : Val;
+      CeilMath  . |- "ceil-math"  : Val;
+      TruncMath . |- "trunc-math" : Val;
+      RoundMath . |- "round-math" : Val;
+      SqrtMath  . |- "sqrt-math"  : Val;
+      SinMath   . |- "sin-math"   : Val;
+      CosMath   . |- "cos-math"   : Val;
+      TanMath   . |- "tan-math"   : Val;
+      AsinMath  . |- "asin-math"  : Val;
+      AcosMath  . |- "acos-math"  : Val;
+      AtanMath  . |- "atan-math"  : Val;
+      LogMath   . |- "log-math"   : Val;
+      IsNaNMath . |- "isnan-math" : Val;
+      IsInfMath . |- "isinf-math" : Val;
+      MinAtom   . |- "min-atom"   : Val;
+      MaxAtom   . |- "max-atom"   : Val;
+      DivisionByZero . |- "DivisionByZero" : Val;
+    }
+    Judgments {
+      heNumToF64(Term) -> (F64);
+      heNumCmp(Term, Term) -> (FCmp);
+      heFCmpLt(FCmp) -> (Term);
+      heFCmpGt(FCmp) -> (Term);
+      heFCmpLe(FCmp) -> (Term);
+      heFCmpGe(FCmp) -> (Term);
+      heBoolTruth(Bool) -> (Term);
+      zTruncDivMod(Z, Z) -> (Z, Z);
+      fDivZeroHE(F64, F64) -> (F64);
+      fDivHE(F64, F64) -> (F64);
+      fRemStepHE(F64, F64, ZOpt) -> (F64);
+      fRemHE(F64, F64) -> (F64);
+      -- Only a run knows the value of `sin-math` and the like at a float, and for `log-math` that
+      -- of the natural logarithm.
+      floatOf(Val, F64) -> (F64);
+      asFloat(Val) -> (F64);
+      fPowIntHE(F64, Z) -> (F64);
+      fRoundToF64(F64, ZOpt) -> (F64);
+      heAllNumeric(TermList);
+      heFMin(F64, F64) -> (F64);
+      heFMax(F64, F64) -> (F64);
+      heMinFList(F64, TermList) -> (F64);
+      heMaxFList(F64, TermList) -> (F64);
+      heIsFracFloat(F64);
+      heWholeFloat(F64) -> (Z);
+    }
+    Inferences {
+      IsDiv       . |- arity((Lit (DivOp)),     (Operand (Operand (NoMore))));
+      IsMod       . |- arity((Lit (ModOp)),     (Operand (Operand (NoMore))));
+      IsLessEq    . |- arity((Lit (LessEq)),    (Operand (Operand (NoMore))));
+      IsGreaterEq . |- arity((Lit (GreaterEq)), (Operand (Operand (NoMore))));
+      IsAbsMath   . |- arity((Lit (AbsMath)),   (Operand (NoMore)));
+      IsPowMath   . |- arity((Lit (PowMath)),   (Operand (Operand (NoMore))));
+      IsFloorMath . |- arity((Lit (FloorMath)), (Operand (NoMore)));
+      IsCeilMath  . |- arity((Lit (CeilMath)),  (Operand (NoMore)));
+      IsTruncMath . |- arity((Lit (TruncMath)), (Operand (NoMore)));
+      IsRoundMath . |- arity((Lit (RoundMath)), (Operand (NoMore)));
+      IsSqrtMath  . |- arity((Lit (SqrtMath)),  (Operand (NoMore)));
+      IsSinMath   . |- arity((Lit (SinMath)),   (Operand (NoMore)));
+      IsCosMath   . |- arity((Lit (CosMath)),   (Operand (NoMore)));
+      IsTanMath   . |- arity((Lit (TanMath)),   (Operand (NoMore)));
+      IsAsinMath  . |- arity((Lit (AsinMath)),  (Operand (NoMore)));
+      IsAcosMath  . |- arity((Lit (AcosMath)),  (Operand (NoMore)));
+      IsAtanMath  . |- arity((Lit (AtanMath)),  (Operand (NoMore)));
+      IsLogMath   . |- arity((Lit (LogMath)),   (Operand (Operand (NoMore))));
+      IsIsNaNMath . |- arity((Lit (IsNaNMath)), (Operand (NoMore)));
+      IsIsInfMath . |- arity((Lit (IsInfMath)), (Operand (NoMore)));
+      IsMinAtom   . |- arity((Lit (MinAtom)),   (Operand (NoMore)));
+      IsMaxAtom   . |- arity((Lit (MaxAtom)),   (Operand (NoMore)));
+
+      IsFloatHE . f:F64 |- isNumber((Lit (Float f)));
+
+      HENumToF64Int   . m:Z, f:F64 | zToF64(m, f) |- heNumToF64((Lit (Int m)), f);
+      HENumToF64Float . f:F64 |- heNumToF64((Lit (Float f)), f);
+
+      -- Helpers.
+      HEBoolT . |- heBoolTruth((tt), (True));
+      HEBoolF . |- heBoolTruth((ff), (False));
+      HEFCmpLtT . |- heFCmpLt((fcLt), (True));
+      HEFCmpLtE . |- heFCmpLt((fcEq), (False));
+      HEFCmpLtG . |- heFCmpLt((fcGt), (False));
+      HEFCmpLtU . |- heFCmpLt((fcUnord), (False));
+      HEFCmpGtL . |- heFCmpGt((fcLt), (False));
+      HEFCmpGtE . |- heFCmpGt((fcEq), (False));
+      HEFCmpGtT . |- heFCmpGt((fcGt), (True));
+      HEFCmpGtU . |- heFCmpGt((fcUnord), (False));
+      HEFCmpLeL . |- heFCmpLe((fcLt), (True));
+      HEFCmpLeE . |- heFCmpLe((fcEq), (True));
+      HEFCmpLeG . |- heFCmpLe((fcGt), (False));
+      HEFCmpLeU . |- heFCmpLe((fcUnord), (False));
+      HEFCmpGeL . |- heFCmpGe((fcLt), (False));
+      HEFCmpGeE . |- heFCmpGe((fcEq), (True));
+      HEFCmpGeG . |- heFCmpGe((fcGt), (True));
+      HEFCmpGeU . |- heFCmpGe((fcUnord), (False));
+
+      HENumCmpIF . m:Z, f:F64, c:FCmp | zCmpF64(m, f, c) |- heNumCmp((Lit (Int m)), (Lit (Float f)), c);
+      HENumCmpFI . f:F64, m:Z, c:FCmp, out:FCmp | zCmpF64(m, f, c), fCmpFlip(c, out) |- heNumCmp((Lit (Float f)), (Lit (Int m)), out);
+      HENumCmpFF . a:F64, b:F64, c:FCmp | fCmp(a, b, c) |- heNumCmp((Lit (Float a)), (Lit (Float b)), c);
+
+      -- Truncated integer division & remainder toward zero (`n /= 0`).
+      ZTruncDMZeroP . b:Digits |- zTruncDivMod((zZero), (zPos b), (zZero), (zZero));
+      ZTruncDMZeroN . b:Digits |- zTruncDivMod((zZero), (zNeg b), (zZero), (zZero));
+      ZTruncDMPP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz), mkPos(r, rz)
+        |- zTruncDivMod((zPos a), (zPos b), qz, rz);
+      ZTruncDMNP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz), mkNeg(r, rz)
+        |- zTruncDivMod((zNeg a), (zPos b), qz, rz);
+      ZTruncDMPN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz), mkPos(r, rz)
+        |- zTruncDivMod((zPos a), (zNeg b), qz, rz);
+      ZTruncDMNN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz), mkNeg(r, rz)
+        |- zTruncDivMod((zNeg a), (zNeg b), qz, rz);
+
+      -- IEEE 754 float division (HE yields `inf`/`-inf`/`NaN` on `±0.0`).
+      FDivZNaN   . b:F64 |- fDivZeroHE((fNaN), b, (fNaN));
+      FDivZZ     . b:F64 |- fDivZeroHE((fZero), b, (fNaN));
+      FDivZNZ    . b:F64 |- fDivZeroHE((fNegZero), b, (fNaN));
+      FDivZPP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fZero),    (fPosInf));
+      FDivZPN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fNegZero), (fNegInf));
+      FDivZMP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fZero),    (fNegInf));
+      FDivZMN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fNegZero), (fPosInf));
+      FDivZPIP   . |- fDivZeroHE((fPosInf), (fZero),    (fPosInf));
+      FDivZPIN   . |- fDivZeroHE((fPosInf), (fNegZero), (fNegInf));
+      FDivZNIP   . |- fDivZeroHE((fNegInf), (fZero),    (fNegInf));
+      FDivZNIN   . |- fDivZeroHE((fNegInf), (fNegZero), (fPosInf));
+
+      FDivHEZero  . a:F64, out:F64 | fDivZeroHE(a, (fZero), out) |- fDivHE(a, (fZero), out);
+      FDivHENZero . a:F64, out:F64 | fDivZeroHE(a, (fNegZero), out) |- fDivHE(a, (fNegZero), out);
+      FDivHENonZ  . a:F64, b:F64, out:F64 |
+        [F64] b /= (fZero), [F64] b /= (fNegZero), fDiv(a, b, (fSome out))
+        |- fDivHE(a, b, out);
+
+      -- IEEE 754 truncated float remainder (`a - trunc(a / b) * b`).
+      FRemStepNone . a:F64, b:F64 |- fRemStepHE(a, b, (zNone), (fNaN));
+      FRemStepSome . a:F64, b:F64, q:Z, fq:F64, p:F64, out:F64 |
+        zToF64(q, fq), fMul(fq, b, p), fSub(a, p, out)
+        |- fRemStepHE(a, b, (zSome q), out);
+      FRemHEExec . a:F64, b:F64, qf:F64, qz:ZOpt, out:F64 |
+        fDivHE(a, b, qf), fTrunc(qf, qz), fRemStepHE(a, b, qz, out)
+        |- fRemHE(a, b, out);
+
+      -- HE integer-exponent `pow-math`: `0^(-k) -> +inf`, `(-0.0)^(-odd) -> -inf`.
+      FPowIntHEZero . base:F64, one:F64 | zToF64((zPos (Odd (Zero))), one) |- fPowIntHE(base, (zZero), one);
+      FPowIntHEPos  . base:F64, d:Digits, out:F64 | fPowDigits(base, d, out) |- fPowIntHE(base, (zPos d), out);
+      FPowIntHENeg  . base:F64, d:Digits, p:F64, one:F64, out:F64 |
+        fPowDigits(base, d, p), zToF64((zPos (Odd (Zero))), one), fDivHE(one, p, out)
+        |- fPowIntHE(base, (zNeg d), out);
+
+      FRoundF64None . f:F64 |- fRoundToF64(f, (zNone), f);
+      FRoundF64Some . f:F64, z:Z, out:F64 | zToF64(z, out) |- fRoundToF64(f, (zSome z), out);
+
+      -- Mixed/float `+`, `-`, `*`.
+      HEPlusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fAdd(fm, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEPlusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fAdd(a, fn, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEPlusFF . a:F64, b:F64, r:F64 | fAdd(a, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      HEMinusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fSub(fm, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEMinusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fSub(a, fn, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEMinusFF . a:F64, b:F64, r:F64 | fSub(a, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      HETimesIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fMul(fm, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HETimesFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fMul(a, fn, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HETimesFF . a:F64, b:F64, r:F64 | fMul(a, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      -- HE `/` (truncated Int/Int, DivisionByZero on Int/0, IEEE float otherwise).
+      HEDivIIOk . m:Z, n:Z, q:Z, r:Z |
+        zTruncDivMod(m, n, q, r)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int q)));
+      HEDivIIZero . m:Z, err:Term |
+        error((Expr (Cons (Lit (DivOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), (Lit (DivisionByZero)), err)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
+      HEDivIF . m:Z, b:F64, fm:F64, q:F64 |
+        zToF64(m, fm), fDivHE(fm, b, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+      HEDivFI . a:F64, n:Z, fn:F64, q:F64 |
+        zToF64(n, fn), fDivHE(a, fn, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float q)));
+      HEDivFF . a:F64, b:F64, q:F64 |
+        fDivHE(a, b, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+
+      -- HE `%` (truncated Int%Int, DivisionByZero on Int%0, IEEE float remainder).
+      HEModIIOk . m:Z, n:Z, q:Z, r:Z |
+        zTruncDivMod(m, n, q, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+      HEModIIZero . m:Z, err:Term |
+        error((Expr (Cons (Lit (ModOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), (Lit (DivisionByZero)), err)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
+      HEModIF . m:Z, b:F64, fm:F64, r:F64 |
+        zToF64(m, fm), fRemHE(fm, b, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEModFI . a:F64, n:Z, fn:F64, r:F64 |
+        zToF64(n, fn), fRemHE(a, fn, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEModFF . a:F64, b:F64, r:F64 |
+        fRemHE(a, b, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      -- HE comparisons `<, >, <=, >=` using exact `zCmpF64` on mixed Int/Float.
+      HELessIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HELessFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HELessFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HEGreaterIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HEGreaterFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HEGreaterFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HELessEqII1 . m:Z, n:Z | zLess(n, m, (tt)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+      HELessEqII2 . m:Z, n:Z | zLess(n, m, (ff)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      HELessEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HELessEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HELessEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HEGreaterEqII1 . m:Z, n:Z | zLess(m, n, (tt)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+      HEGreaterEqII2 . m:Z, n:Z | zLess(m, n, (ff)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      HEGreaterEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HEGreaterEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HEGreaterEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      -- Math functions (`abs-math`, `pow-math`, rounding, `sqrt-math`, `isnan-math`, `isinf-math`).
+      HEAbsIntZ . |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zZero)))) (Nil)), (Lit (Int (zZero))));
+      HEAbsIntP . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zPos d)))) (Nil)), (Lit (Int (zPos d))));
+      HEAbsIntN . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Int (zPos d))));
+      HEAbsFloat . f:F64, out:F64 | fAbs(f, out) |- call((Lit (AbsMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      HEIsFracFloat . f:F64, fl:Z, ce:Z |
+        fFloor(f, (zSome fl)), fCeil(f, (zSome ce)), [Z] fl /= ce
+        |- heIsFracFloat(f);
+      HEWholeFloat . f:F64, z:Z |
+        fFloor(f, (zSome z)), fCeil(f, (zSome z))
+        |- heWholeFloat(f, z);
+
+      HEPowIntInt . m:Z, n:Z, fm:F64, out:F64 |
+        zToF64(m, fm), fPowIntHE(fm, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+      HEPowFloatInt . a:F64, n:Z, out:F64 |
+        fPowIntHE(a, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+      HEPowIntWholeFloat . m:Z, b:F64, fm:F64, n:Z, out:F64 |
+        heWholeFloat(b, n), zToF64(m, fm), fPowIntHE(fm, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
+      HEPowFloatWholeFloat . a:F64, b:F64, n:Z, out:F64 |
+        heWholeFloat(b, n), fPowIntHE(a, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
+      HEPowNegIntFrac . d:Digits, b:F64 |
+        heIsFracFloat(b)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
+      HEPowNegFloatFrac . m:Digits, e:Z, b:F64 |
+        heIsFracFloat(b)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float (fFinite (fMinus) m e)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
+
+      HEFloorInt   . m:Z |- call((Lit (FloorMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HEFloorFloat . f:F64, zo:ZOpt, out:F64 | fFloor(f, zo), fRoundToF64(f, zo, out) |- call((Lit (FloorMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      HECeilInt   . m:Z |- call((Lit (CeilMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HECeilFloat . f:F64, zo:ZOpt, out:F64 | fCeil(f, zo), fRoundToF64(f, zo, out) |- call((Lit (CeilMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      HETruncInt   . m:Z |- call((Lit (TruncMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HETruncFloat . f:F64, zo:ZOpt, out:F64 | fTrunc(f, zo), fRoundToF64(f, zo, out) |- call((Lit (TruncMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      HERoundInt   . m:Z |- call((Lit (RoundMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HERoundFloat . f:F64, zo:ZOpt, out:F64 | fRoundHalfAway(f, zo), fRoundToF64(f, zo, out) |- call((Lit (RoundMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      -- `sqrt-math`: negative returns IEEE 754 `fNaN` (not error).
+      HESqrtIntPos  . m:Z, fm:F64, out:F64 | zToF64(m, fm), fSqrt(fm, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Float out)));
+      HESqrtIntNeg  . d:Digits |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Float (fNaN))));
+      HESqrtFlSome  . f:F64, out:F64 | fSqrt(f, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HESqrtFlNone  . f:F64 | fSqrt(f, (fNone)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float (fNaN))));
+      -- `(log-math b x)` is the logarithm of x to the base b.
+      AsFloatInt . m:Z, f:F64 | zToF64(m, f) |- asFloat((Int m), f);
+      AsFloatIs . f:F64 |- asFloat((Float f), f);
+      HESinAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((SinMath), f, g) |- call((Lit (SinMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HECosAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((CosMath), f, g) |- call((Lit (CosMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HETanAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((TanMath), f, g) |- call((Lit (TanMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HEAsinAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((AsinMath), f, g) |- call((Lit (AsinMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HEAcosAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((AcosMath), f, g) |- call((Lit (AcosMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HEAtanAt . x:Val, f:F64, g:F64 | asFloat(x, f), floatOf((AtanMath), f, g) |- call((Lit (AtanMath)), (Cons (Quote (Lit x)) (Nil)), (Lit (Float g)));
+      HELogAt . b:Val, x:Val, fb:F64, fx:F64, lb:F64, lx:F64, out:F64 |
+        asFloat(b, fb), asFloat(x, fx), floatOf((LogMath), fb, lb), floatOf((LogMath), fx, lx), fDivHE(lx, lb, out)
+        |- call((Lit (LogMath)), (Cons (Quote (Lit b)) (Cons (Quote (Lit x)) (Nil))), (Lit (Float out)));
+
+      HEIsNaNInt   . m:Z |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      HEIsNaNFloat . f:F64, b:Bool, out:Term | fIsNaN(f, b), heBoolTruth(b, out) |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+
+      HEIsInfInt   . m:Z |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      HEIsInfFloat . f:F64, b:Bool, out:Term | fIsInf(f, b), heBoolTruth(b, out) |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+
+      -- `min-atom` / `max-atom`: always a `Float`.
+      HEAllNumNil  . |- heAllNumeric((Nil));
+      HEAllNumCons . x:Term, xs:TermList | not isUnknown(x), isNumber(x), heAllNumeric(xs) |- heAllNumeric((Cons x xs));
+
+      HEFMinLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMin(a, b, a);
+      HEFMinEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMin(a, b, a);
+      HEFMinGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMin(a, b, b);
+      HEFMinUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMin(a, b, (fNaN));
+
+      HEFMaxLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMax(a, b, b);
+      HEFMaxEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMax(a, b, a);
+      HEFMaxGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMax(a, b, a);
+      HEFMaxUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMax(a, b, (fNaN));
+
+      HEMinFListNil  . cur:F64 |- heMinFList(cur, (Nil), cur);
+      HEMinFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
+        heNumToF64(x, fx), heFMin(cur, fx, cur1), heMinFList(cur1, xs, out)
+        |- heMinFList(cur, (Cons x xs), out);
+
+      HEMaxFListNil  . cur:F64 |- heMaxFList(cur, (Nil), cur);
+      HEMaxFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
+        heNumToF64(x, fx), heFMax(cur, fx, cur1), heMaxFList(cur1, xs, out)
+        |- heMaxFList(cur, (Cons x xs), out);
+
+      HEMinAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
+        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMinFList(fx, xs, out)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
+
+      HEMaxAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
+        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMaxFList(fx, xs, out)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
+    }
+  }
+}

@@ -1,203 +1,195 @@
-import "ValueCore.module" as VCore
-import "Failure.module" as MFailure
-import "OrderedChoice.module" as MChoice
-import "Invoke.module" as MInvoke
-import "Expressions.module" as MExpr
-import "Keeping.module" as MKeeping
-import "ReturnValue.module" as MRetVal
-import "Quoting.module" as MQuoting
-import "Types.module" as MTypes
-import "Numbers.module" as MNumbers
-import "TruthOps.module" as MTruthOps
-import "Floats.module" as MFloats
-import "Repr.module" as MRepr
 import "HEWords.module" as MHEWords
-import "../definitions/ho/BinArithText.module" as MDigits
 
--- Minimal-MeTTa control instructions for HE (`function`, `chain`, `eval`,
--- plus minimal-step `unify`, `cons-atom`, `decons-atom`, and `return`),
--- verified against reference HE (`metta-repl-dba95a17`):
--- - `MinChain` uses a native higher-order binder `^x.body` so destination
---   shadowing and simultaneous substitution work by capture-avoiding
---   substitution without manual renaming.
--- - Inside `MinFunction`, evaluation runs under `minEval`: ONLY minimal
---   instructions (`chain`, `eval`, `function`, `unify`, `cons-atom`,
---   `decons-atom`) step, while ordinary expressions such as `(+ 1 2)`,
---   `(return (+ 1 2))`, and `(superpose (1 2))` remain passive values.
--- - Outside `MinFunction`, `(return (+ 1 2))` is an ordinary expression
---   evaluating to `(return 3)`, so `(let $r (return (+ 1 2)) (function $r))`
---   naturally unwraps `3`.
--- - Inside `minEval`, `(eval e)` performs a single head step without
---   evaluating operands (`(eval (empty))` -> `Empty`, `(eval (superpose ()))`
---   -> `Empty`, `(eval (superpose (1 2)))` -> `1`/`2`, `callable` `call`
---   exposing `NotReducible` directly, and any non-reducible term -> `NotReducible`).
--- - `MinFunction` unwraps `(return u)` to `u` (keeping `(function (return NotReducible))`
---   when `u = NotReducible`) and produces `(Error (function body) NoReturn)`
---   for any non-return result or empty `minEval`.
+-- Minimal MeTTa: the instructions that HE's own library is written in.
+--
+-- `(function b)` returns what the instructions of b return. An instruction does one step
+-- and evaluates none of its operands: `(eval (+ (+ 1 1) 2))` leaves the sum as it is. HE
+-- evaluates what an instruction gives, so there is no difference on the outside between
+-- `(chain (eval (f 1)) $x (g $x))` and `(let $x (f 1) (g $x))` in most programs.
+--
+--    (chain a $x b)          the instruction a gives a value, and b goes on with it for $x
+--    (eval a)                one step of the call a, NotReducible if there is none
+--    (unify a p y n)         y if a meets p, and otherwise n, both as they are written
+--    (metta a t &self)       the value of a at the type t
+--    (function (return a))   a
+--    (collapse-bind a)       all that the instruction a gives, each as (u (Bindings ((x v) ...) ()))
+--                            with what it has found out about the variables of a
+--    (superpose-bind l)      each u of such a list, with these values for the variables
 Module HEMinimal {
-  Theory HEMinimalOf(
-    hs: MHEWords.HESpacesAndOutsideOf,
-    hl: MHEWords.HEListsOf,
-    fl: MFailure.FailureOf,
-    ch: MChoice.OrderedChoiceOf
-  ) {
-    { hs \/ hl \/ fl \/ ch }
-    Types { HEMinTag; }
+  Theory HEMinimalOf(w: MHEWords.HEWordsOf) {
+    w
     Terms {
-      MinFunction    . body:Term                       |- "function" body  : Term;
-      MinChain       . e:Term, ^x.body:[Term -> Term]  |- "chain" e x body : Term;
-      MinEval        . e:Term                          |- "eval" e         : Term;
-      HENoReturn     . |- "NoReturn"     : HEMinTag;
-      HENotReducible . |- "NotReducible" : HEMinTag;
-      HEEmptySym     . |- "Empty"        : HEMinTag;
-      HEReturnSym    . |- "return"       : HEMinTag;
-      HEFunctionSym  . |- "function-sym" : HEMinTag;
+      FunctionWord . |- "function" : Val;
+      ChainWord . |- "chain" : Val;
+      EvalWord . |- "eval" : Val;
+      EvalcWord . |- "evalc" : Val;
+      ContextWord . |- "context-space" : Val;
+      CollapseBindWord . |- "collapse-bind" : Val;
+      SuperposeBindWord . |- "superpose-bind" : Val;
+      BindingsWord . |- "Bindings" : Val;
+      NoReturn . |- "NoReturn" : Val;
     }
     Judgments {
-      -- Open host spellings for minimal-MeTTa symbols (no inferences here).
-      heMinSym(HEMinTag) -> (Term);
-      -- Minimal-instruction classification & step relation.
-      isMinInstr(Term);
-      minSupElem(TermList) -> (Term);
-      minStepRaw(Term) -> (Term);
-      hasMinStepRaw(Term);
-      minEval(Term) -> (Term);
-      hasMinEval(Term);
-      minIsReturn(Term);
-      minUnwrapReturn(Term, Term) -> (Term);
+      instruction(Term) -> (Val, TermList);
+      instructs(Val);
+      instructed(Term, Term) -> (Term);
+      apart(TermList, Term) -> (Term);
+      apartIn(TermList, Val, TermList) -> (Term);
+      does(Term, Val, TermList) -> (Term);
+      returnOf(Term) -> (Term);
+      returnedFrom(Term, Term, Term) -> (Term);
+      oneStep(Term, Term) -> (Step);
+      afterStep(Term, Step) -> (Term);
+      stepValue(Step) -> (Term);
+      givenWith(Term, Term, TermList) -> (Term);
+      asBindings(TermList, TermList) -> (TermList);
+      values(TermList, TermList) -> (TermList);
+      restored(Term);
+      allGiven(TermList);
     }
     Inferences {
-      -- Minimal instructions that step inside `minEval`.
-      IsMinFunc   . body:Term |- isMinInstr((MinFunction body));
-      IsMinChain  . e:Term, body:Term -> Term |- isMinInstr((MinChain e ^x.?body[x]));
-      IsMinEval   . e:Term |- isMinInstr((MinEval e));
-      IsMinUnify  . a:Term, pat:Pattern, yes:Scoped, no:Term |- isMinInstr((UnifyForm a pat yes no));
-      IsMinCons   . h:Term, t:Term |- isMinInstr((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))));
-      IsMinDecons . x:Term |- isMinInstr((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))));
+      FunctionFrom . |- from1((FunctionWord), (AtomKind), (AtomKind));
+      ChainFrom . |- from3((ChainWord), (AtomKind), (VariableKind), (AtomKind), (Undefined));
+      EvalFrom . |- from1((EvalWord), (AtomKind), (AtomKind));
+      EvalcFrom . |- from2((EvalcWord), (AtomKind), (SpaceType), (AtomKind));
+      ContextFrom . |- from0((ContextWord), (SpaceType));
+      CollapseBindFrom . |- from1((CollapseBindWord), (AtomKind), (ExpressionKind));
+      SuperposeBindFrom . |- from1((SuperposeBindWord), (ExpressionKind), (AtomKind));
 
-      -- Everything else is passive under `minEval` (never evaluated by `value`).
-      MinEvalPassive . t:Term |
-        not isMinInstr(t)
-        |- minEval(t, t);
+      BodyOfFunction . a:Term, k:Term, b:Term |
+        parts(a, (Cons k (Cons b (Nil)))), [Term] k == (Lit (FunctionWord)) |- functionBody(a, b);
+      -- A function goes on as long as there is an instruction, and ends with `(return u)`.
+      Returns . here:Term, c:Term, b:Term, r:Term, u:Term |
+        minimal(here, b, r), returnedFrom(here, c, r, u) |- returns(here, c, b, u);
+      ReturnedValue . here:Term, c:Term, r:Term, u:Term | returnOf(r, u) |- returnedFrom(here, c, r, u);
+      ReturnedLater . here:Term, c:Term, r:Term, x:Val, us:TermList, r1:Term, u:Term |
+        not returnOf(r), instruction(r, x, us), does(here, x, us, r1), returnedFrom(here, c, r1, u)
+        |- returnedFrom(here, c, r, u);
+      ReturnedNot . here:Term, c:Term, r:Term, e:Term |
+        not returnOf(r), not instruction(r), error(c, (Lit (NoReturn)), e) |- returnedFrom(here, c, r, e);
+      ReturnOf . r:Term, k:Term, u:Term |
+        parts(r, (Cons k (Cons u (Nil)))), [Term] k == (Lit (ReturnWord)) |- returnOf(r, u);
 
-      -- Single-step head evaluation for minimal `(eval e)`.
-      MinSupHere . x:Term, xs:TermList |- minSupElem((Cons x xs), x);
-      MinSupTail . x:Term, xs:TermList, r:Term | minSupElem(xs, r) |- minSupElem((Cons x xs), r);
+      -- What the instructions of an atom give. An atom that is none gives itself. `Empty` is
+      -- an atom here like any other, and only a value that is asked for is never `Empty`.
+      Minimal . here:Term, a:Term, b:Term, v:Term | apart((Nil), a, b), instructed(here, b, v) |- minimal(here, a, v);
+      InstructedDoes . here:Term, a:Term, x:Val, us:TermList, v:Term |
+        instruction(a, x, us), does(here, x, us, v) |- instructed(here, a, v);
+      InstructedRests . here:Term, a:Term | not instruction(a) |- instructed(here, a, a);
+      -- `chain` writes the value of its variable into what comes after it. A value that a
+      -- variable of the same name gets by itself, as from `unify`, does not come there. So each
+      -- chain gets a variable of its own first, except where the name is that of a chain xs
+      -- around it: the value of that one is written there, and then it is no variable.
+      ApartNone . xs:TermList, a:Term | not instruction(a) |- apart(xs, a, a);
+      Apart . xs:TermList, a:Term, x:Val, us:TermList, b:Term |
+        instruction(a, x, us), apartIn(xs, x, us, b) |- apart(xs, a, b);
+      ApartNot . xs:TermList, a:Term, x:Val, us:TermList |
+        instruction(a, x, us), not apartIn(xs, x, us) |- apart(xs, a, a);
+      ApartChain . xs:TermList, a:Term, a1:Term, x:Term, y:Term, b:Term, b1:Term, b2:Term |
+        isUnknown(x), not oneOf(x, xs), unknown((Nil), y), apart(xs, a, a1), put(x, y, b, b1),
+        apart((Cons y xs), b1, b2)
+        |- apartIn(xs, (ChainWord), (Cons a (Cons x (Cons b (Nil)))), (Expr (Cons (Lit (ChainWord)) (Cons a1 (Cons y (Cons b2 (Nil)))))));
+      ApartUnify . xs:TermList, a:Term, p:Term, y:Term, y1:Term, n:Term, n1:Term |
+        apart(xs, y, y1), apart(xs, n, n1)
+        |- apartIn(xs, (UnifyWord), (Cons a (Cons p (Cons y (Cons n (Nil))))), (Expr (Cons (Lit (UnifyWord)) (Cons a (Cons p (Cons y1 (Cons n1 (Nil))))))));
+      ApartFunction . xs:TermList, b:Term, c:Term |
+        apart(xs, b, c)
+        |- apartIn(xs, (FunctionWord), (Cons b (Nil)), (Expr (Cons (Lit (FunctionWord)) (Cons c (Nil)))));
+      Instruction . a:Term, h:Term, us:TermList, x:Val |
+        parts(a, (Cons h us)), not isUnknown(h), wordOf(h, x), instructs(x) |- instruction(a, x, us);
+      InstructsFunction . |- instructs((FunctionWord));
+      InstructsChain . |- instructs((ChainWord));
+      InstructsEval . |- instructs((EvalWord));
+      InstructsEvalc . |- instructs((EvalcWord));
+      InstructsUnify . |- instructs((UnifyWord));
+      InstructsCons . |- instructs((ConsWord));
+      InstructsDecons . |- instructs((DeconsWord));
+      InstructsMetta . |- instructs((MettaWord));
+      InstructsContext . |- instructs((ContextWord));
+      InstructsCollapseBind . |- instructs((CollapseBindWord));
+      InstructsSuperposeBind . |- instructs((SuperposeBindWord));
+      DoesFunction . here:Term, b:Term, v:Term |
+        returns(here, (Expr (Cons (Lit (FunctionWord)) (Cons b (Nil)))), b, v)
+        |- does(here, (FunctionWord), (Cons b (Nil)), v);
+      DoesChain . here:Term, a:Term, x:Term, b:Term, u:Term, v:Term |
+        isUnknown(x), instructed(here, a, u), same(x, u), instructed(here, b, v)
+        |- does(here, (ChainWord), (Cons a (Cons x (Cons b (Nil)))), v);
+      DoesChainNot . here:Term, a:Term, x:Term, b:Term, e:Term |
+        not isUnknown(x), noFit((ChainWord), (Cons a (Cons x (Cons b (Nil)))), (WrongCount), e)
+        |- does(here, (ChainWord), (Cons a (Cons x (Cons b (Nil)))), e);
+      DoesEval . here:Term, a:Term, s:Step, v:Term |
+        oneStep(here, a, s), stepValue(s, v) |- does(here, (EvalWord), (Cons a (Nil)), v);
+      DoesEvalc . here:Term, a:Term, p:Term, s:Step, v:Term |
+        oneStep(p, a, s), stepValue(s, v) |- does(here, (EvalcWord), (Cons a (Cons p (Nil))), v);
+      DoesUnify . here:Term, us:TermList, r:Term | acts(here, (UnifyWord), us, r) |- does(here, (UnifyWord), us, r);
+      DoesCons . here:Term, us:TermList, r:Term | acts(here, (ConsWord), us, r) |- does(here, (ConsWord), us, r);
+      DoesDecons . here:Term, us:TermList, r:Term |
+        acts(here, (DeconsWord), us, r) |- does(here, (DeconsWord), us, r);
+      DoesMetta . here:Term, us:TermList, r:Term |
+        acts(here, (MettaWord), us, r), [Term] r /= (Lit (EmptyWord)) |- does(here, (MettaWord), us, r);
+      DoesContext . here:Term |- does(here, (ContextWord), (Nil), (Lit (Self)));
+      DoesCollapseBind . here:Term, us:TermList, r:Term |
+        acts(here, (CollapseBindWord), us, r) |- does(here, (CollapseBindWord), us, r);
+      DoesSuperposeBind . here:Term, us:TermList, r:Term |
+        acts(here, (SuperposeBindWord), us, r), [Term] r /= (Lit (EmptyWord))
+        |- does(here, (SuperposeBindWord), us, r);
+      OneStep . here:Term, a:Term, h:Term, us:TermList, s:Step |
+        parts(a, (Cons h us)), step(here, (Cons h us), s) |- oneStep(here, a, s);
+      NoStep . here:Term, a:Term | not nonempty(a) |- oneStep(here, a, (Stays));
+      StepGives . r:Term |- stepValue((Becomes r), r);
+      StepGivesNone . |- stepValue((Stays), (Lit (NotReducible)));
 
-      MinStepEmpty . em:Term |
-        heMinSym((HEEmptySym), em)
-        |- minStepRaw((Empty), em);
-      MinStepSupEmpty . em:Term |
-        heMinSym((HEEmptySym), em)
-        |- minStepRaw((Superpose (Nil)), em);
-      MinStepSupCons . x:Term, xs:TermList, r:Term |
-        minSupElem((Cons x xs), r)
-        |- minStepRaw((Superpose (Cons x xs)), r);
-      MinStepCall . f:Term, as:TermList, qs:TermList, v:Term |
-        callable(f, as), quoted(as, qs), call(f, qs, v)
-        |- minStepRaw((Expr (Cons f as)), v);
-
-      HasMinStepRawRule . e:Term, v:Term | minStepRaw(e, v) |- hasMinStepRaw(e);
-
-      MinEvalStepHit . e:Term, v:Term |
-        minStepRaw(e, v)
-        |- minEval((MinEval e), v);
-      MinEvalStepMiss . e:Term, nr:Term |
-        not hasMinStepRaw(e), heMinSym((HENotReducible), nr)
-        |- minEval((MinEval e), nr);
-
-      -- Native higher-order `chain`: capture-avoiding substitution of `u` into `^x.body`.
-      MinEvalChain . e:Term, u:Term, body:Term -> Term, v:Term |
-        minEval(e, u), minEval(?body[u], v)
-        |- minEval((MinChain e ^x.?body[x]), v);
-
-      -- Nested `function` inside `minEval`.
-      MinEvalFunc . body:Term, v:Term |
-        value((MinFunction body), v)
-        |- minEval((MinFunction body), v);
-
-      -- Minimal `unify`: matches target without evaluating it and steps the chosen branch under `minEval`.
-      MinEvalUnifySpaceHit . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, u:Term, next:Term, v:Term |
-        unevaluated(a, sp), isSpaceHandle(sp),
-        holds(sp, u), fits(pat, u, yes, next), minEval(next, v)
-        |- minEval((UnifyForm a pat yes no), v);
-      MinEvalUnifySpaceMiss . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
-        unevaluated(a, sp), isSpaceHandle(sp),
-        not spaceMatched(sp, pat, yes), minEval(no, v)
-        |- minEval((UnifyForm a pat yes no), v);
-      MinEvalUnifyTermHit . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, next:Term, v:Term |
-        unevaluated(a, u), not isSpaceHandle(u),
-        fits(pat, u, yes, next), minEval(next, v)
-        |- minEval((UnifyForm a pat yes no), v);
-      MinEvalUnifyTermMiss . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
-        unevaluated(a, u), not isSpaceHandle(u),
-        not fits(pat, u, yes), minEval(no, v)
-        |- minEval((UnifyForm a pat yes no), v);
-
-      -- Minimal `cons-atom` and `decons-atom`: direct reuse of `HEListsOf.call` without operand evaluation.
-      MinEvalCons . h:Term, t:Term, out:Term |
-        call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), out)
-        |- minEval((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), out);
-      MinEvalDecons . x:Term, out:Term |
-        call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), out)
-        |- minEval((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), out);
-
-      -- `function` unwrapping & `NoReturn` / `NotReducible` boundary.
-      HasMinEvalRule . body:Term, r:Term | minEval(body, r) |- hasMinEval(body);
-
-      MinIsReturnRule . rs:Term, u:Term |
-        heMinSym((HEReturnSym), rs)
-        |- minIsReturn((Expr (Cons rs (Cons u (Nil)))));
-
-      MinUnwrapVal . body:Term, rs:Term, nr:Term, u:Term |
-        heMinSym((HEReturnSym), rs), heMinSym((HENotReducible), nr), [Term] u /= nr
-        |- minUnwrapReturn(body, (Expr (Cons rs (Cons u (Nil)))), u);
-      MinUnwrapNotRed . body:Term, rs:Term, nr:Term, fs:Term |
-        heMinSym((HEReturnSym), rs), heMinSym((HENotReducible), nr), heMinSym((HEFunctionSym), fs)
-        |- minUnwrapReturn(body, (Expr (Cons rs (Cons nr (Nil)))), (Expr (Cons fs (Cons body (Nil)))));
-      MinUnwrapNoRet . body:Term, r:Term, fs:Term, nret:Term, err:Term |
-        not minIsReturn(r), heMinSym((HEFunctionSym), fs), heMinSym((HENoReturn), nret),
-        mkHEErr((Expr (Cons fs (Cons body (Nil)))), nret, err)
-        |- minUnwrapReturn(body, r, err);
-
-      ValueFunctionHit . body:Term, r:Term, v:Term |
-        minEval(body, r), minUnwrapReturn(body, r, v)
-        |- value((MinFunction body), v);
-      ValueFunctionEmpty . body:Term, fs:Term, nret:Term, err:Term |
-        not hasMinEval(body), heMinSym((HEFunctionSym), fs), heMinSym((HENoReturn), nret),
-        mkHEErr((Expr (Cons fs (Cons body (Nil)))), nret, err)
-        |- value((MinFunction body), err);
-
-      -- Top-level `chain` and `eval` under ordinary `value`.
-      ValueChain . e:Term, u:Term, body:Term -> Term, v:Term |
-        value(e, u), value(?body[u], v)
-        |- value((MinChain e ^x.?body[x]), v);
-      ValueMinEval . e:Term, v:Term |
-        value(e, v)
-        |- value((MinEval e), v);
+      -- The same instructions as words of a program.
+      Function . here:Term, b:Term, ts:TermList, u:Term |
+        parts(b, ts), returns(here, (Expr (Cons (Lit (FunctionWord)) (Cons b (Nil)))), b, u)
+        |- in1(here, (FunctionWord), b, u);
+      FunctionNone . here:Term, b:Term, ts:TermList |
+        parts(b, ts), not returns(here, (Expr (Cons (Lit (FunctionWord)) (Cons b (Nil)))), b)
+        |- in1(here, (FunctionWord), b, (Lit (EmptyWord)));
+      FunctionNot . b:Term, e:Term |
+        not parts(b), noFit((FunctionWord), (Cons b (Nil)), (WrongCount), e) |- on1((FunctionWord), b, e);
+      Chain . here:Term, a:Term, x:Term, b:Term, v:Term |
+        isUnknown(x), minimal(here, (Expr (Cons (Lit (ChainWord)) (Cons a (Cons x (Cons b (Nil)))))), v)
+        |- in3(here, (ChainWord), a, x, b, v);
+      ChainNone . here:Term, a:Term, x:Term, b:Term |
+        isUnknown(x), not minimal(here, (Expr (Cons (Lit (ChainWord)) (Cons a (Cons x (Cons b (Nil)))))))
+        |- in3(here, (ChainWord), a, x, b, (Lit (EmptyWord)));
+      ChainNot . a:Term, x:Term, b:Term, e:Term |
+        not isUnknown(x), noFit((ChainWord), (Cons a (Cons x (Cons b (Nil)))), (WrongCount), e)
+        |- on3((ChainWord), a, x, b, e);
+      Eval . here:Term, a:Term, s:Step, v:Term |
+        oneStep(here, a, s), afterStep(a, s, v) |- in1(here, (EvalWord), a, v);
+      Evalc . a:Term, p:Term, s:Step, v:Term |
+        isSpace(p), oneStep(p, a, s), afterStep(a, s, v) |- on2((EvalcWord), a, p, v);
+      EvalcNot . a:Term, p:Term, e:Term |
+        not isSpace(p), noFitAtom((EvalcWord), (Cons a (Cons p (Nil))), (EvalcTakes), e) |- on2((EvalcWord), a, p, e);
+      AfterStep . a:Term, r:Term |- afterStep(a, (Becomes r), r);
+      AfterNone . a:Term |- afterStep(a, (Stays), a);
+      Context . |- on0((ContextWord), (Lit (Self)));
+      CollapseBind . here:Term, a:Term, xs:TermList, bag:HashBag(Term), rs:TermList, ps:TermList |
+        variablesOf(a, xs), collect(bag, r, givenWith(here, a, xs, r)), once listed(bag, rs), asBindings(xs, rs, ps)
+        |- in1(here, (CollapseBindWord), a, (Expr ps));
+      GivenWith . here:Term, a:Term, xs:TermList, u:Term |
+        minimal(here, a, u), [Term] u /= (Lit (EmptyWord))
+        |- givenWith(here, a, xs, (Expr (Cons (Expr xs) (Cons u (Nil)))));
+      AsBindingsNone . xs:TermList |- asBindings(xs, (Nil), (Nil));
+      AsBindingsMore . xs:TermList, ys:TermList, u:Term, bs:TermList, rs:TermList, ps:TermList |
+        named(xs, ys), values(xs, ys, bs), asBindings(xs, rs, ps)
+        |- asBindings(xs, (Cons (Expr (Cons (Expr ys) (Cons u (Nil)))) rs), (Cons (Expr (Cons u (Cons (Expr (Cons (Lit (BindingsWord)) (Cons (Expr bs) (Cons (Expr (Nil)) (Nil))))) (Nil)))) ps));
+      ValuesNone . |- values((Nil), (Nil), (Nil));
+      ValuesOpen . x:Term, xs:TermList, y:Term, ys:TermList, bs:TermList |
+        isUnknown(y), values(xs, ys, bs) |- values((Cons x xs), (Cons y ys), bs);
+      ValuesKnown . x:Term, xs:TermList, y:Term, ys:TermList, bs:TermList |
+        not isUnknown(y), values(xs, ys, bs)
+        |- values((Cons x xs), (Cons y ys), (Cons (Expr (Cons x (Cons y (Nil)))) bs));
+      SuperposeBind . a:Term, ps:TermList, q:Term, u:Term, b:Term |
+        parts(a, ps), member(ps, q), pair(q, u, b), restored(b) |- on1((SuperposeBindWord), a, u);
+      SuperposeBindNone . a:Term | parts(a, (Nil)) |- on1((SuperposeBindWord), a, (Lit (EmptyWord)));
+      Restored . b:Term, k:Term, xs:Term, ts:TermList, bs:TermList |
+        parts(b, (Cons k (Cons xs ts))), [Term] k == (Lit (BindingsWord)), parts(xs, bs), allGiven(bs) |- restored(b);
+      GivenNone . |- allGiven((Nil));
+      GivenMore . x:Term, bs:TermList, v:Term, u:Term |
+        pair(x, v, u), meets(v, u), allGiven(bs) |- allGiven((Cons x bs));
     }
   }
-
-  Theory HEMinimal() {
-    let v = VCore.Value() in (
-    let q = VCore.Quoted(v) in (
-    let ls = VCore.TermLists(v) in (
-    let r = MRetVal.ReturnValueOf(v) in (
-    let t = VCore.Truth(v) in (
-    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
-    let k = MKeeping.KeepingOf(e) in (
-    let z = MDigits.ArithText() in (
-    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let o = MTruthOps.TruthOpsOf(e, r, t) in (
-    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
-    let fa = MFloats.F64Arith(z) in (
-    let repr = MRepr.ReprOf(e, r) in (
-    let hp = MHEWords.HEPatternsOf(k) in (
-    let hw = MHEWords.HEWordsAllOf(k, nc, o, d, fa, repr, hp) in (
-      VCore.TruthValues(t)
-      \/ HEMinimalOf(hw, hw, MFailure.FailureOf(v), MChoice.OrderedChoiceOf(ls))
-    )))))))))))))))
-  }
-
-  theory HEMinimal()
 }

@@ -1554,78 +1554,19 @@ static PettaMachineHostMode he_dispatch_host_mode(Space *space,
                   : PETTA_MACHINE_HOST_READY_APPLICATION;
 }
 
-#define HE_TYPED_REACH_HEADS 256u
-
-typedef struct {
-    Space *space;
-    SymbolId *heads;
-    size_t len;
-    bool exhausted;
-} HeTypedReach;
-
-static bool he_typed_reach_head(HeTypedReach *reach, SymbolId head,
-                                CettaExprLen arity, uint32_t depth);
-
-/* Whether evaluating `term` can reach a typed call with a dispatch
- * signature: one in the term, or in the equations of a head it calls. */
-static bool he_typed_reach_term(HeTypedReach *reach, const Atom *term,
-                                uint32_t depth) {
-    if (!term || term->kind != ATOM_EXPR || term->expr.len == 0u)
-        return false;
-    if (depth > 64u) {
-        reach->exhausted = true;
-        return true;
-    }
-    SymbolId head = atom_head_symbol_id(term);
-    if (head != SYMBOL_ID_NONE &&
-        he_typed_reach_head(reach, head, term->expr.len - 1u, depth + 1u))
-        return true;
-    for (CettaExprIndex i = 0u; i < term->expr.len; i++)
-        if (he_typed_reach_term(reach, term->expr.elems[i], depth + 1u))
-            return true;
-    return false;
-}
-
-static bool he_typed_reach_head(HeTypedReach *reach, SymbolId head,
-                                CettaExprLen arity, uint32_t depth) {
-    if (he_dispatch_signature(reach->space, head, arity))
-        return true;
-    if (!eval_space_has_equations(reach->space, head))
-        return false;
-    for (size_t i = 0u; i < reach->len; i++)
-        if (reach->heads[i] == head)
-            return false;
-    if (reach->len == HE_TYPED_REACH_HEADS) {
-        reach->exhausted = true;
-        return true;
-    }
-    reach->heads[reach->len++] = head;
-    SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(
-            reach->space, head, eval_admitted_rule_forms(), &cursor)) {
-        reach->exhausted = true;
-        return true;
-    }
-    for (;;) {
-        SpaceEquationOccurrenceId id;
-        SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
-        if (step == SPACE_EQUATION_CURSOR_END)
-            return false;
-        SpaceEquationOccurrence occurrence;
-        if (step != SPACE_EQUATION_CURSOR_ITEM ||
-            !space_rule_occurrence_resolve(id, eval_admitted_rule_forms(),
-                                           &occurrence)) {
-            reach->exhausted = true;
-            return true;
-        }
-        if (he_typed_reach_term(reach, occurrence.rhs, depth))
-            return true;
-    }
+static bool he_typed_dispatch_match_expr(Space *space, const Atom *expr,
+                                         bool eval_pos, void *ctx) {
+    (void)eval_pos;
+    (void)ctx;
+    SymbolId head = atom_head_symbol_id(expr);
+    return head != SYMBOL_ID_NONE &&
+           he_dispatch_signature(space, head, expr->expr.len - 1u) != NULL;
 }
 
 typedef struct {
     const Space *space;
     SpaceTheoryToken program;
+    SpaceReadToken data;
     SymbolId head;
     CettaExprLen arity;
     bool ready;
@@ -1636,8 +1577,8 @@ static _Thread_local HeTypedReachMemo g_he_typed_reach_memo[64];
 
 /* Whether a call of `head` can reach a typed call at the dispatch boundary
  * (he_dispatch_signature), through the equations it and its callees have;
- * kept per program, head and arity.  The open tier, whose typed checks are
- * not HE's, declines such a call. */
+ * kept per program, head and arity.  Delegates to the unified reachability
+ * walk in space_theory.{h,c}. */
 static bool he_head_reaches_typed_dispatch(Space *space, SymbolId head,
                                            CettaExprLen arity) {
     if (!space || head == SYMBOL_ID_NONE)
@@ -1645,22 +1586,38 @@ static bool he_head_reaches_typed_dispatch(Space *space, SymbolId head,
     HeTypedReachMemo *memo =
         &g_he_typed_reach_memo[((size_t)head * 31u + arity) & 63u];
     if (memo->ready && memo->space == space && memo->head == head &&
-        memo->arity == arity && space_theory_token_is_current(memo->program))
+        memo->arity == arity && space_theory_token_is_current(memo->program) &&
+        space_read_token_unmoved(memo->data, space))
         return memo->reaches;
-    SymbolId heads[HE_TYPED_REACH_HEADS];
-    HeTypedReach reach = {.space = space, .heads = heads};
-    bool reaches = he_typed_reach_head(&reach, head, arity, 0u);
+    bool reaches = he_dispatch_signature(space, head, arity) != NULL;
+    if (!reaches) {
+        SpaceTheoryReachTarget target = {
+            .match_expr = he_typed_dispatch_match_expr,
+            .admitted_rule_forms = eval_admitted_rule_forms(),
+            .check_data_on_match = true,
+        };
+        reaches = space_theory_head_reaches(space, head, &target) !=
+                  SPACE_THEORY_REACH_NO;
+    }
     *memo = (HeTypedReachMemo){.space = space,
-        .program = space_theory_token(space), .head = head, .arity = arity,
+        .program = space_theory_token(space),
+        .data = space_read_token(space),
+        .head = head, .arity = arity,
         .ready = true, .reaches = reaches};
     return reaches;
 }
 
 /* The same for a body term. */
 static bool he_term_reaches_typed_dispatch(Space *space, const Atom *term) {
-    SymbolId heads[HE_TYPED_REACH_HEADS];
-    HeTypedReach reach = {.space = space, .heads = heads};
-    return space && he_typed_reach_term(&reach, term, 0u);
+    if (!space || !term)
+        return false;
+    SpaceTheoryReachTarget target = {
+        .match_expr = he_typed_dispatch_match_expr,
+        .admitted_rule_forms = eval_admitted_rule_forms(),
+        .check_data_on_match = true,
+    };
+    return space_theory_term_reaches(space, term, &target) !=
+           SPACE_THEORY_REACH_NO;
 }
 
 /* Whether HE's check of `term` by its argument expressions' types passes
@@ -1967,7 +1924,9 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
     if (__builtin_expect(
             space_may_have_equational_aliases(admission->space), 0) &&
         (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-        space_has_active_equations_slow(admission->space))
+        space_theory_term_reaches_equational(
+            admission->space, source, eval_admitted_rule_forms()) !=
+            SPACE_THEORY_REACH_NO)
         return false;
     if (!he_execution_push(admission, source))
         return false;
@@ -2402,15 +2361,27 @@ typedef enum {
     HE_RETURN_UNKNOWN = 16u,
     HE_RETURN_COLLECTED = 32u,
     HE_RETURN_STUCK = 64u,
-    /* Separate argument tags, never joined as return markings. These
-     * distinguish literal fields from recursively inert projections. */
+    /* Separate argument tags (fit in uint8_t), never joined as return
+     * markings. These distinguish marked literal tuples, recursively inert
+     * projections, inert grounded scalars, and unmarked literal lists. */
     HE_ARGUMENT_LITERAL_TUPLE = 128u,
     HE_ARGUMENT_INERT_TREE = 129u,
+    HE_ARGUMENT_LITERAL_SCALAR = 130u,
+    HE_ARGUMENT_LITERAL_LIST = 131u,
+    /* Return-only provenances (never stored in uint8_t argument keys):
+     *   LITERAL_LIST  unmarked literal list from cons-atom (or joined with
+     *                 already-marked literal tuples, keeping exact marks);
+     *   EXACT_MARKED  value already carrying its exact HE marks at runtime;
+     *   EMPTY_TUPLE   the empty expression `()`, carrying no marks and valid
+     *                 as a literal list tail. */
+    HE_RETURN_LITERAL_LIST = 256u,
+    HE_RETURN_EXACT_MARKED = 512u,
+    HE_RETURN_EMPTY_TUPLE = 1024u,
 } HeReturnProvenance;
 
 #define HE_RETURN_MARKINGS \
     (HE_RETURN_COMPLETED | HE_RETURN_RAW | HE_RETURN_COLLECTED | \
-     HE_RETURN_STUCK)
+     HE_RETURN_STUCK | HE_RETURN_LITERAL_LIST | HE_RETURN_EXACT_MARKED)
 /* A value: what a collected tuple's items and an atom's parts are. */
 #define HE_RETURN_VALUE \
     ((HeReturnProvenance)(HE_RETURN_SCALAR | HE_RETURN_COMPLETED))
@@ -2647,11 +2618,43 @@ static void he_return_analysis_free(HeReturnAnalysis *analysis) {
     analysis->metavariable_len = analysis->metavariable_cap = 0u;
 }
 
+static inline bool he_return_is_scalar_arg(HeReturnProvenance value) {
+    return value == HE_RETURN_SCALAR || value == HE_ARGUMENT_LITERAL_SCALAR;
+}
+
+static inline bool he_return_is_scalar_value(HeReturnProvenance value) {
+    return value != HE_RETURN_NONE &&
+        (value & ~(unsigned)(HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE)) == 0u;
+}
+
+static inline bool he_return_is_pure_literal_list(HeReturnProvenance value) {
+    return (value & HE_RETURN_LITERAL_LIST) != 0u &&
+        (value & ~(unsigned)(HE_RETURN_EMPTY_TUPLE |
+                             HE_RETURN_LITERAL_LIST)) == 0u;
+}
+
+static inline bool he_return_is_pure_exact_marked(HeReturnProvenance value) {
+    return (value & HE_RETURN_EXACT_MARKED) != 0u &&
+        (value & ~(unsigned)(HE_RETURN_EMPTY_TUPLE |
+                             HE_RETURN_EXACT_MARKED)) == 0u;
+}
+
 static HeReturnProvenance he_return_join(HeReturnProvenance left,
                                          HeReturnProvenance right) {
     unsigned joined = (unsigned)left | (unsigned)right;
+    if (joined & HE_RETURN_UNKNOWN)
+        return HE_RETURN_UNKNOWN;
+    /* EXACT_MARKED already carries its exact HE marks at runtime: beside
+     * COMPLETED post-marking is idempotent; beside LITERAL_LIST skipping
+     * post-marking keeps exact marks on both paths. */
+    if (joined & HE_RETURN_EXACT_MARKED) {
+        if (joined & HE_RETURN_COMPLETED)
+            joined &= ~(unsigned)HE_RETURN_EXACT_MARKED;
+        else if (joined & HE_RETURN_LITERAL_LIST)
+            joined &= ~(unsigned)HE_RETURN_EXACT_MARKED;
+    }
     unsigned markings = joined & HE_RETURN_MARKINGS;
-    return (joined & HE_RETURN_UNKNOWN) || (markings & (markings - 1u))
+    return (markings & (markings - 1u))
         ? HE_RETURN_UNKNOWN : (HeReturnProvenance)joined;
 }
 
@@ -2684,6 +2687,18 @@ static bool he_return_bind(HeReturnEnvironment *env, const Atom *pattern,
     if (value == HE_ARGUMENT_LITERAL_TUPLE || value == HE_ARGUMENT_INERT_TREE) {
         structure = (uint8_t)value;
         value = HE_RETURN_VALUE;
+    } else if (value == HE_ARGUMENT_LITERAL_SCALAR) {
+        structure = (uint8_t)HE_ARGUMENT_LITERAL_SCALAR;
+        value = HE_RETURN_SCALAR;
+    } else if (value == HE_ARGUMENT_LITERAL_LIST ||
+               he_return_is_pure_literal_list(value)) {
+        structure = (uint8_t)HE_ARGUMENT_LITERAL_LIST;
+        value = HE_RETURN_COLLECTED;
+    } else if (he_return_is_pure_exact_marked(value)) {
+        structure = (uint8_t)HE_ARGUMENT_LITERAL_TUPLE;
+        value = HE_RETURN_VALUE;
+    } else if (value == HE_RETURN_EMPTY_TUPLE) {
+        structure = (uint8_t)HE_ARGUMENT_LITERAL_TUPLE;
     }
     if (pattern->kind == ATOM_VAR) {
         bool found_prev = false;
@@ -2751,7 +2766,7 @@ static bool he_return_part_refused(const Atom *atom, void *context) {
  * its atoms (match_space_custom). */
 static bool he_return_never_matches(const Atom *parameter,
                                     HeReturnProvenance value) {
-    return value == HE_RETURN_SCALAR && parameter->kind == ATOM_EXPR &&
+    return he_return_is_scalar_arg(value) && parameter->kind == ATOM_EXPR &&
         parameter->expr.len != 0u && !eval_he_dtt_active();
 }
 
@@ -2827,7 +2842,7 @@ static bool he_return_syntax_unmarked(const HeReturnEnvironment *env,
     if (!syntax || depth >= HE_EXECUTION_WALK_MAX_DEPTH)
         return false;
     if (syntax->kind == ATOM_VAR)
-        return he_return_variable(env, syntax->var_id) == HE_RETURN_SCALAR;
+        return he_return_is_scalar_value(he_return_variable(env, syntax->var_id));
     if (syntax->kind != ATOM_EXPR)
         return true;
     if (atom_is_he_evaluated(syntax))
@@ -2864,8 +2879,8 @@ static bool he_return_quote(HeReturnAnalysis *analysis, const Atom *call,
     for (CettaExprIndex i = 0u; i + 1u < call->expr.len; i++) {
         const Atom *field = call->expr.elems[i + 1u];
         bool unmarked = arguments[i] == HE_MACRO_ARGUMENT_EVALUATED
-            ? he_return_body(analysis, field, env, depth + 1u) ==
-                  HE_RETURN_SCALAR
+            ? he_return_is_scalar_value(
+                  he_return_body(analysis, field, env, depth + 1u))
             : he_return_syntax_unmarked(env, field, 0u);
         if (!unmarked) {
             *result = HE_RETURN_UNKNOWN;
@@ -3278,6 +3293,66 @@ static HeReturnProvenance he_projection_slot(const HeReturnEnvironment *env,
     return slot ? (HeReturnProvenance)slot->structure : HE_RETURN_NONE;
 }
 
+/* Whether EXPR produces an inert grounded literal (never a callable symbol):
+ * a literal atom, a variable bound to one, or a scalar primitive call. */
+static bool he_return_expr_is_literal_scalar(HeReturnAnalysis *analysis,
+                                             const HeReturnEnvironment *env,
+                                             const Atom *expr) {
+    if (!expr)
+        return false;
+    if (he_execution_literal_head(expr))
+        return true;
+    if (expr->kind == ATOM_VAR)
+        return he_projection_slot(env, expr) == HE_ARGUMENT_LITERAL_SCALAR;
+    if (expr->kind == ATOM_EXPR && expr->expr.len >= 2u) {
+        SymbolId head = atom_head_symbol_id(expr);
+        return head != SYMBOL_ID_NONE &&
+            he_return_primitive(analysis->space, head, expr->expr.len);
+    }
+    return false;
+}
+
+/* Whether BODY is a literal cons-atom call whose head is a grounded literal
+ * (or variable holding one) and whose tail is a literal list (empty, literal
+ * tuple, or variable holding a marked or unmarked literal list), with HE's
+ * standard raw Atom range intact. */
+static bool he_return_cons_literal_list(HeReturnAnalysis *analysis,
+                                        const HeReturnEnvironment *env,
+                                        const Atom *body) {
+    if (!analysis->prepared || !body || body->kind != ATOM_EXPR ||
+        body->expr.len != 3u ||
+        atom_head_symbol_id(body) != g_builtin_syms.cons_atom ||
+        !cetta_prepared_pure_he_structural_enabled() ||
+        !cetta_prepared_pure_intrinsic_scope_supported(
+            g_builtin_syms.cons_atom, 2u) ||
+        eval_space_has_equations(analysis->space, g_builtin_syms.cons_atom) ||
+        !space_type_atoms_type_no_expression_of(
+            analysis->space, g_builtin_syms.cons_atom) ||
+        space_equations_may_match_unnamed_head(analysis->space) ||
+        he_dtt_types_unfinished())
+        return false;
+    const Atom *head_arg = body->expr.elems[1];
+    const Atom *tail_arg = body->expr.elems[2];
+    bool head_ok = he_execution_literal_head(head_arg) ||
+        (head_arg->kind == ATOM_VAR &&
+         he_projection_slot(env, head_arg) == HE_ARGUMENT_LITERAL_SCALAR);
+    if (!head_ok)
+        return false;
+    bool tail_ok =
+        (tail_arg->kind == ATOM_EXPR &&
+         (tail_arg->expr.len == 0u ||
+          he_literal_tuple_argument(analysis->space, tail_arg))) ||
+        (tail_arg->kind == ATOM_VAR &&
+         (he_projection_slot(env, tail_arg) == HE_ARGUMENT_LITERAL_TUPLE ||
+          he_projection_slot(env, tail_arg) == HE_ARGUMENT_LITERAL_LIST));
+    if (!tail_ok)
+        return false;
+    HeMacroArgument modes[HE_MACRO_MAX_ARITY];
+    bool raw = false;
+    return he_macro_signature(analysis->space, (Atom *)body, modes, &raw) &&
+        raw && !he_dtt_types_unfinished();
+}
+
 /* A held argument can be read by the prepared strict intrinsic only if
  * the two readings agree. Its result has a fresh root. An uninspected
  * binding needs no assertion about the marks inside it. */
@@ -3291,6 +3366,8 @@ static bool he_read_structural_binding(HeReturnAnalysis *analysis,
     if ((!split && !(head == g_builtin_syms.cons_atom && producer->expr.len == 3u)) ||
         !cetta_prepared_pure_intrinsic_scope_supported(head, producer->expr.len - 1u) ||
         eval_space_has_equations(analysis->space, head))
+        return false;
+    if (!split && he_return_cons_literal_list(analysis, env, producer))
         return false;
     if (pattern->kind == ATOM_VAR) {
         if (he_return_lookup(env, pattern->var_id) ||
@@ -3319,9 +3396,9 @@ static bool he_read_structural_binding(HeReturnAnalysis *analysis,
         he_return_lookup(env, rest->var_id))
         return false;
     HeReturnProvenance shape = he_projection_slot(env, producer->expr.elems[1]);
-    if (shape == HE_RETURN_NONE)
+    if (shape == HE_RETURN_NONE || shape == HE_ARGUMENT_LITERAL_SCALAR)
         return false;
-    if (shape == HE_ARGUMENT_INERT_TREE) {
+    if (shape == HE_ARGUMENT_INERT_TREE || shape == HE_ARGUMENT_LITERAL_LIST) {
         HeMacroArgument modes[HE_MACRO_MAX_ARITY];
         bool raw = false;
         if (!he_macro_signature(analysis->space, (Atom *)producer, modes, &raw) ||
@@ -3331,8 +3408,10 @@ static bool he_read_structural_binding(HeReturnAnalysis *analysis,
     }
     /* StructuralRead.resume. Mark the new tail as collected until a
      * consumer independently admits re-evaluating it as a value. */
-    if (!he_return_bind(env, first, shape == HE_ARGUMENT_LITERAL_TUPLE
-                                ? HE_RETURN_SCALAR : HE_ARGUMENT_INERT_TREE) ||
+    HeReturnProvenance head_prov =
+        (shape == HE_ARGUMENT_LITERAL_TUPLE || shape == HE_ARGUMENT_LITERAL_LIST)
+            ? HE_ARGUMENT_LITERAL_SCALAR : HE_ARGUMENT_INERT_TREE;
+    if (!he_return_bind(env, first, head_prov) ||
         !he_return_bind(env, rest, HE_RETURN_COLLECTED))
         return false;
     env->items[env->length - 1u].structure = (uint8_t)shape;
@@ -3353,7 +3432,7 @@ static bool he_return_grounded_step(HeReturnAnalysis *analysis,
         const Atom *operand = call->expr.elems[i];
         if (operand->kind == ATOM_EXPR ||
             (operand->kind == ATOM_VAR &&
-             he_return_variable(env, operand->var_id) != HE_RETURN_SCALAR))
+             !he_return_is_scalar_value(he_return_variable(env, operand->var_id))))
             return false;
     }
     return true;
@@ -3803,18 +3882,24 @@ static HeReturnProvenance he_return_bound_head(HeReturnAnalysis *analysis,
                                                const Atom *body,
                                                HeReturnEnvironment *env,
                                                uint32_t depth) {
-    if (he_return_variable(env, body->expr.elems[0]->var_id) !=
-            HE_RETURN_SCALAR ||
+    if (!he_return_is_scalar_value(he_return_variable(env, body->expr.elems[0]->var_id)) ||
         space_equations_may_match_unnamed_head(analysis->space))
         return HE_RETURN_UNKNOWN;
+    bool all_literal_scalars =
+        !active_profile_uses_rust_he_compat_semantics() &&
+        he_projection_slot(env, body->expr.elems[0]) == HE_ARGUMENT_LITERAL_SCALAR;
     for (CettaExprIndex i = 1u; i < body->expr.len; i++) {
         HeReturnProvenance field =
             he_return_body(analysis, body->expr.elems[i], env, depth + 1u);
         if (field == HE_RETURN_NONE ||
-            (field & ~(unsigned)HE_RETURN_VALUE))
+            (field & ~(unsigned)(HE_RETURN_VALUE | HE_RETURN_EMPTY_TUPLE |
+                                 HE_RETURN_EXACT_MARKED)))
             return HE_RETURN_UNKNOWN;
+        all_literal_scalars = all_literal_scalars &&
+            field == HE_RETURN_SCALAR &&
+            he_return_expr_is_literal_scalar(analysis, env, body->expr.elems[i]);
     }
-    return HE_RETURN_COMPLETED;
+    return all_literal_scalars ? HE_RETURN_EXACT_MARKED : HE_RETURN_COMPLETED;
 }
 
 static bool he_return_same_functions(const PpnSymbols *left,
@@ -3899,21 +3984,30 @@ static HeReturnProvenance he_return_call_read(HeReturnAnalysis *analysis,
         CettaExprLen parameter = 0u;
         if (!cetta_prepared_pure_parameter_range(analysis->space, head, arity,
                                                  &parameter) ||
-            parameter >= arity || arguments[parameter] != HE_RETURN_SCALAR ||
+            parameter >= arity || !he_return_is_scalar_arg(arguments[parameter]) ||
             !space_scalar_types_name_no_metatype(analysis->space))
             return HE_RETURN_UNKNOWN;
         checks_range = true;
     }
     const HeReturnProvenance candidates[] = {
-        HE_RETURN_SCALAR, HE_RETURN_SCALAR | HE_RETURN_COMPLETED,
-        HE_RETURN_SCALAR | HE_RETURN_RAW, HE_RETURN_SCALAR | HE_RETURN_COLLECTED,
-        HE_RETURN_SCALAR | HE_RETURN_STUCK,
-        HE_RETURN_SCALAR | HE_RETURN_VARIABLE,
-        HE_RETURN_SCALAR | HE_RETURN_VARIABLE | HE_RETURN_COMPLETED,
-        HE_RETURN_SCALAR | HE_RETURN_VARIABLE | HE_RETURN_RAW,
-        HE_RETURN_SCALAR | HE_RETURN_VARIABLE | HE_RETURN_COLLECTED};
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_COMPLETED,
+        HE_RETURN_EMPTY_TUPLE | HE_RETURN_EXACT_MARKED,
+        HE_RETURN_EMPTY_TUPLE | HE_RETURN_LITERAL_LIST,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_EXACT_MARKED,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_LITERAL_LIST,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_RAW,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_COLLECTED,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_STUCK,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_VARIABLE,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_VARIABLE | HE_RETURN_COMPLETED,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_VARIABLE | HE_RETURN_RAW,
+        HE_RETURN_SCALAR | HE_RETURN_EMPTY_TUPLE | HE_RETURN_VARIABLE | HE_RETURN_COLLECTED};
     for (size_t trial = 0u; trial < sizeof(candidates) / sizeof(candidates[0]); trial++) {
         if ((candidates[trial] & HE_RETURN_STUCK) && !analysis->marks_roots)
+            continue;
+        if ((candidates[trial] & (HE_RETURN_LITERAL_LIST | HE_RETURN_EXACT_MARKED)) &&
+            (!analysis->prepared || structural_range))
             continue;
         HeReturnAssumption assumption = {
             .parent = analysis->assumptions, .head = head, .arity = arity,
@@ -3994,7 +4088,8 @@ static HeReturnProvenance he_return_call_read(HeReturnAnalysis *analysis,
          * value checked at the range answers as it is. */
         if (structural_range &&
             (result & (HE_RETURN_RAW | HE_RETURN_COLLECTED |
-                       HE_RETURN_VARIABLE | HE_RETURN_UNKNOWN)))
+                       HE_RETURN_VARIABLE | HE_RETURN_UNKNOWN |
+                       HE_RETURN_LITERAL_LIST | HE_RETURN_EXACT_MARKED)))
             return HE_RETURN_UNKNOWN;
         if (result != HE_RETURN_UNKNOWN &&
             (((unsigned)result & ~(unsigned)candidates[trial]) == 0u))
@@ -4007,6 +4102,10 @@ static HeReturnProvenance he_return_call_read(HeReturnAnalysis *analysis,
                  result != HE_RETURN_UNKNOWN &&
                  later < sizeof(candidates) / sizeof(candidates[0]); later++) {
                 if ((candidates[later] & HE_RETURN_STUCK) && !analysis->marks_roots)
+                    continue;
+                if ((candidates[later] &
+                     (HE_RETURN_LITERAL_LIST | HE_RETURN_EXACT_MARKED)) &&
+                    (!analysis->prepared || structural_range))
                     continue;
                 if (((unsigned)result & ~(unsigned)candidates[later]) == 0u)
                     return result;
@@ -4094,13 +4193,24 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
          * when the entry certified every suffix head. A consumer that
          * holds the operand still reads the original unmarked binding. */
         HeReturnProvenance bound = he_return_variable(env, body->var_id);
-        if (bound == HE_RETURN_COLLECTED &&
-            he_projection_slot(env, body) == HE_ARGUMENT_INERT_TREE)
+        HeReturnProvenance slot = he_projection_slot(env, body);
+        if (analysis->prepared &&
+            !space_equations_may_match_unnamed_head(analysis->space)) {
+            if (bound == HE_RETURN_VALUE &&
+                slot == HE_ARGUMENT_LITERAL_TUPLE)
+                return HE_RETURN_EXACT_MARKED;
+            if (bound == HE_RETURN_COLLECTED &&
+                slot == HE_ARGUMENT_LITERAL_LIST)
+                return HE_RETURN_COMPLETED;
+        }
+        if (bound == HE_RETURN_COLLECTED && slot == HE_ARGUMENT_INERT_TREE)
             return HE_RETURN_COMPLETED;
         return (bound & (HE_RETURN_RAW | HE_RETURN_COLLECTED))
             ? HE_RETURN_UNKNOWN : bound;
     }
     if (body->kind != ATOM_EXPR || !body->expr.len) {
+        if (body->kind == ATOM_EXPR)
+            return analysis->prepared ? HE_RETURN_EMPTY_TUPLE : HE_RETURN_SCALAR;
         if (body->kind == ATOM_SYMBOL && eval_space_has_equations(analysis->space, atom_symbol_current_id(body))) {
             SpaceEquationCursor cursor;
             if (!space_rule_cursor_init(
@@ -4164,7 +4274,8 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
              * repeated pattern is a constraint, not an assignment. */
             bool fresh = analysis->prepared && pattern->kind == ATOM_VAR &&
                 !he_return_lookup(env, pattern->var_id);
-            if (sequence && analysis->prepared && (!fresh || value != HE_RETURN_SCALAR))
+            if (sequence && analysis->prepared &&
+                (!fresh || !he_return_is_scalar_value(value)))
                 goto leave_let;
             /* The machine compiles what follows with the function in the
              * variable's place. */
@@ -4181,10 +4292,14 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
             }
             bool comparison = fresh && value == HE_RETURN_SCALAR &&
                 he_prepared_comparison(analysis, env, producer);
+            bool literal_scalar = fresh && value == HE_RETURN_SCALAR &&
+                he_return_expr_is_literal_scalar(analysis, env, producer);
             if (!he_return_bind(env, pattern, value))
                 goto leave_let;
             if (comparison)
                 env->items[before].comparison = true;
+            if (literal_scalar && env->items[before].structure == 0u)
+                env->items[before].structure = (uint8_t)HE_ARGUMENT_LITERAL_SCALAR;
         }
         result = he_return_body(analysis, scope, env, depth + 1u);
     leave_let:
@@ -4230,8 +4345,8 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
         /* collapse answers the tuple of its argument's values, unmarked (its
          * range is Atom), each item keeping the marks its evaluation set. */
         HeReturnProvenance child = he_return_body(analysis, body->expr.elems[1], env, depth + 1u);
-        return (child & ~(unsigned)HE_RETURN_VALUE) ? HE_RETURN_UNKNOWN
-            : HE_RETURN_COLLECTED;
+        return (child & ~(unsigned)(HE_RETURN_VALUE | HE_RETURN_EMPTY_TUPLE))
+            ? HE_RETURN_UNKNOWN : HE_RETURN_COLLECTED;
     }
     if (head == g_builtin_syms.case_text && length == 3u &&
         body->expr.elems[2]->kind == ATOM_EXPR) {
@@ -4293,6 +4408,9 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
     if (!has_equations && analysis->prepared && head == g_builtin_syms.get_metatype &&
         length == 2u && cetta_prepared_pure_he_structural_enabled())
         return HE_RETURN_SCALAR;
+    if (!has_equations && head == g_builtin_syms.cons_atom &&
+        he_return_cons_literal_list(analysis, env, body))
+        return HE_RETURN_LITERAL_LIST;
     if (has_equations && (analysis->marks_roots || analysis->prepared)) {
         /* A call of a definition that takes some arguments as written (a
          * quote or a macro), or of one that takes every argument as a value
@@ -4371,8 +4489,22 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
             if (!depth && argument->kind == ATOM_EXPR && !atom_is_he_evaluated(argument))
                 shape = he_entry_shape(analysis, argument);
         }
-        arguments[i] = shape && !space_head_declares_type(analysis->space, head)
-            ? shape : he_return_body(analysis, argument, env, depth + 1u);
+        if (shape && !space_head_declares_type(analysis->space, head)) {
+            arguments[i] = shape;
+        } else {
+            arguments[i] = he_return_body(analysis, argument, env, depth + 1u);
+            if (has_equations && !primitive && analysis->prepared &&
+                !space_head_declares_type(analysis->space, head)) {
+                if (he_return_is_pure_literal_list(arguments[i]))
+                    arguments[i] = HE_ARGUMENT_LITERAL_LIST;
+                else if (arguments[i] == HE_RETURN_EMPTY_TUPLE ||
+                         he_return_is_pure_exact_marked(arguments[i]))
+                    arguments[i] = HE_ARGUMENT_LITERAL_TUPLE;
+                else if (arguments[i] == HE_RETURN_SCALAR &&
+                         he_return_expr_is_literal_scalar(analysis, env, argument))
+                    arguments[i] = HE_ARGUMENT_LITERAL_SCALAR;
+            }
+        }
         valid &= arguments[i] != HE_RETURN_UNKNOWN && arguments[i] != HE_RETURN_NONE;
     }
     if (!valid) result = HE_RETURN_UNKNOWN;
@@ -4380,7 +4512,7 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
         result = HE_RETURN_SCALAR;
         for (CettaExprIndex i = 0u; i < arity; i++)
             if (arguments[i] & (HE_RETURN_RAW | HE_RETURN_VARIABLE |
-                                HE_RETURN_COLLECTED))
+                                HE_RETURN_COLLECTED | HE_RETURN_LITERAL_LIST))
                 result = HE_RETURN_UNKNOWN;
     }
     else if (has_equations) {
@@ -4407,7 +4539,7 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
         result = HE_RETURN_COMPLETED;
         for (CettaExprIndex i = 0u; i < arity; i++) {
             if (arguments[i] & (HE_RETURN_RAW | HE_RETURN_COLLECTED |
-                                HE_RETURN_STUCK))
+                                HE_RETURN_STUCK | HE_RETURN_LITERAL_LIST))
                 result = HE_RETURN_UNKNOWN;
             else if (result != HE_RETURN_UNKNOWN &&
                      (arguments[i] & HE_RETURN_VARIABLE))
@@ -5143,11 +5275,13 @@ static HeExpectedCast he_expected_cast_at(Space *space, Atom *call,
 static HePreparedMarks he_prepared_marks_of(HeReturnProvenance provenance) {
     bool completed = (provenance & HE_RETURN_COMPLETED) != 0u;
     bool stuck = (provenance & HE_RETURN_STUCK) != 0u;
+    bool literal_list =
+        (provenance & (HE_RETURN_LITERAL_LIST | HE_RETURN_EXACT_MARKED)) != 0u;
     /* A prepared call reports one marking for all its answers; a collected
      * tuple's items need their own marks, which its finish cannot give. */
     bool decided = provenance != HE_RETURN_UNKNOWN &&
         !(provenance & HE_RETURN_COLLECTED) &&
-        !((completed || stuck) &&
+        !((completed || stuck || literal_list) &&
           ((provenance & HE_RETURN_VARIABLE) ||
            active_profile_uses_rust_he_compat_semantics()));
     if (!decided)
@@ -5168,7 +5302,9 @@ static HePreparedMarks he_prepared_marks_of(HeReturnProvenance provenance) {
 
 _Static_assert((HE_RETURN_SCALAR | HE_RETURN_VARIABLE | HE_RETURN_COMPLETED |
                 HE_RETURN_RAW | HE_RETURN_UNKNOWN | HE_RETURN_COLLECTED |
-                HE_RETURN_STUCK | HE_ARGUMENT_LITERAL_TUPLE | HE_ARGUMENT_INERT_TREE) <= UINT8_MAX,
+                HE_RETURN_STUCK | HE_ARGUMENT_LITERAL_TUPLE |
+                HE_ARGUMENT_INERT_TREE | HE_ARGUMENT_LITERAL_SCALAR |
+                HE_ARGUMENT_LITERAL_LIST) <= UINT8_MAX,
                "an argument's marks fit a byte");
 
 typedef struct {
@@ -6831,16 +6967,28 @@ static HePreparedMarks he_prepared_completion_admit(Space *space, Arena *arena,
         HeReturnProvenance *arguments = arity <= 8u ? local
             : cetta_fallible_malloc((size_t)arity * sizeof(*arguments));
         if (arity > 8u && !arguments) return HE_PREPARED_MARKS_DECLINED;
+        SymbolId entry_head = atom_symbol_current_id(call->expr.elems[0]);
+        bool untyped_head = !space_head_declares_type(space, entry_head);
         bool valid = true;
         for (CettaExprIndex i = 0u; i < arity; i++) {
             Atom *value = call->expr.elems[i + 1u];
-            arguments[i] = atom_is_he_evaluated(value)
-                ? (he_return_marked_throughout(value)
-                       ? HE_RETURN_VALUE : HE_RETURN_UNKNOWN)
-                : value->kind != ATOM_EXPR
-                ? he_return_body(&analysis, value, &env, 0u)
-                : atom_is_constructor_normal_form(space, arena, value, -1)
-                ? HE_RETURN_VALUE : HE_RETURN_RAW;
+            if (atom_is_he_evaluated(value)) {
+                arguments[i] = he_return_marked_throughout(value)
+                    ? HE_RETURN_VALUE : HE_RETURN_UNKNOWN;
+            } else if (value->kind != ATOM_EXPR) {
+                arguments[i] = untyped_head && he_execution_literal_head(value)
+                    ? HE_ARGUMENT_LITERAL_SCALAR
+                    : he_return_body(&analysis, value, &env, 0u);
+            } else if (value->expr.len == 0u) {
+                arguments[i] = untyped_head
+                    ? HE_ARGUMENT_LITERAL_TUPLE : HE_RETURN_VALUE;
+            } else if (untyped_head && he_literal_tuple_argument(space, value)) {
+                arguments[i] = HE_ARGUMENT_LITERAL_LIST;
+            } else {
+                arguments[i] =
+                    atom_is_constructor_normal_form(space, arena, value, -1)
+                    ? HE_RETURN_VALUE : HE_RETURN_RAW;
+            }
             if (arguments[i] == HE_RETURN_VALUE && value->kind == ATOM_EXPR) {
                 HeReturnProvenance shape = he_entry_shape(&analysis, value);
                 if (shape) arguments[i] = shape;
@@ -8270,25 +8418,190 @@ static bool he_binding_order_bind(HeBindingOrder *order, const Atom *pattern) {
                                         atom_is_closed, order);
 }
 
-static bool he_binding_order_unbound(const Atom *atom, void *context) {
-    const HeBindingOrder *order = context;
-    return atom->kind == ATOM_VAR &&
-        !he_bound_contains(&order->bound, atom->var_id);
+static bool he_binding_order_free_in(HeBoundVariables *bound, const Atom *term,
+                                     AtomPairMemory *closed) {
+    if (!term || !atom_has_vars(term))
+        return false;
+    if (term->kind == ATOM_VAR)
+        return !he_bound_contains(bound, term->var_id);
+    if (term->kind != ATOM_EXPR || term->expr.len == 0u)
+        return false;
+    SymbolId head = atom_head_symbol_id(term);
+    if (head == g_builtin_syms.quote)
+        return false;
+    const AtomPair here = {.left = (uint64_t)(uintptr_t)term,
+                           .left_context = he_bound_state(bound)};
+    if (atom_pair_memory_knows(closed, here))
+        return false;
+    uint64_t begun = atom_pair_memory_begin(closed, term->expr.len);
+    size_t mark = bound->len;
+    bool free_found = false;
+    if (head == g_builtin_syms.match && term->expr.len == 4u) {
+        free_found = he_binding_order_free_in(bound, term->expr.elems[1], closed);
+        he_bound_add_pattern(bound, term->expr.elems[2]);
+        free_found = free_found ||
+            he_binding_order_free_in(bound, term->expr.elems[3], closed);
+    } else if ((head == g_builtin_syms.let || head == g_builtin_syms.chain) &&
+               term->expr.len == 4u) {
+        bool chain = head == g_builtin_syms.chain;
+        free_found = he_binding_order_free_in(
+            bound, term->expr.elems[chain ? 1u : 2u], closed);
+        he_bound_add_pattern(bound, term->expr.elems[chain ? 2u : 1u]);
+        free_found = free_found ||
+            he_binding_order_free_in(bound, term->expr.elems[3], closed);
+    } else if (head == g_builtin_syms.let_star && term->expr.len == 3u &&
+               term->expr.elems[1]->kind == ATOM_EXPR) {
+        Atom *pairs = term->expr.elems[1];
+        for (CettaExprIndex index = 0u; !free_found && index < pairs->expr.len;
+             index++) {
+            Atom *pair = pairs->expr.elems[index];
+            if (pair->kind != ATOM_EXPR || pair->expr.len != 2u) {
+                free_found = he_binding_order_free_in(bound, pair, closed);
+                continue;
+            }
+            free_found = he_binding_order_free_in(bound, pair->expr.elems[1],
+                                                  closed);
+            he_bound_add_pattern(bound, pair->expr.elems[0]);
+        }
+        free_found = free_found ||
+            he_binding_order_free_in(bound, term->expr.elems[2], closed);
+    } else if (head == g_builtin_syms.case_text && term->expr.len == 3u &&
+               term->expr.elems[2]->kind == ATOM_EXPR) {
+        free_found = he_binding_order_free_in(bound, term->expr.elems[1], closed);
+        Atom *branches = term->expr.elems[2];
+        for (CettaExprIndex index = 0u; !free_found && index < branches->expr.len;
+             index++) {
+            Atom *branch = branches->expr.elems[index];
+            if (branch->kind != ATOM_EXPR || branch->expr.len != 2u) {
+                free_found = he_binding_order_free_in(bound, branch, closed);
+                continue;
+            }
+            size_t branch_mark = bound->len;
+            he_bound_add_pattern(bound, branch->expr.elems[0]);
+            free_found = he_binding_order_free_in(bound, branch->expr.elems[1],
+                                                  closed);
+            bound->len = branch_mark;
+        }
+    } else {
+        for (CettaExprIndex index = 0u; !free_found && index < term->expr.len;
+             index++)
+            free_found = he_binding_order_free_in(bound, term->expr.elems[index],
+                                                  closed);
+    }
+    bound->len = mark;
+    if (!free_found)
+        atom_pair_memory_finish(closed, here, begun);
+    return free_found;
 }
 
-static bool he_binding_order_reads_nothing(const Atom *atom, void *context) {
-    (void)context;
-    return !atom_has_vars(atom) ||
-        atom_head_symbol_id(atom) == g_builtin_syms.quote;
-}
-
-/* Whether `term` reads a variable that is unbound at this point. A pattern
+/* Whether `term` reads a variable that is unbound at this point, respecting
+ * inner lexical binders (match, let, chain, let*, case) and quote. A pattern
  * other than a variable, unified with such a value, can bind inside it. */
-static bool he_binding_order_reads_unbound(const HeBindingOrder *order,
+static bool he_binding_order_reads_unbound(HeBindingOrder *order,
                                            const Atom *term) {
-    return term && atom_shared_any(term, he_binding_order_unbound,
-                                   he_binding_order_reads_nothing,
-                                   (void *)order);
+    if (!term || !atom_has_vars(term))
+        return false;
+    AtomPairMemory closed = {0};
+    bool free_found = he_binding_order_free_in(&order->bound, term, &closed);
+    atom_pair_memory_end(&closed);
+    return free_found;
+}
+
+static bool he_inert_constructor_head(Space *space, SymbolId head) {
+    return head != SYMBOL_ID_NONE &&
+        head != g_builtin_syms.error &&
+        !symbol_id_is_builtin_for(head, CETTA_LANGUAGE_HE) &&
+        !is_grounded_op(head) &&
+        !eval_space_has_equations(space, head) &&
+        !space_equations_may_match_unnamed_head(space) &&
+        !space_head_declares_type(space, head) &&
+        space_type_atoms_type_no_expression_of(space, head);
+}
+
+static bool he_atom_uses_pattern_var(const Atom *atom, void *context) {
+    const Atom *pattern = context;
+    if (atom->kind != ATOM_VAR)
+        return false;
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; i++)
+        if (var_id_eq(pattern->expr.elems[i]->var_id, atom->var_id))
+            return true;
+    return false;
+}
+
+/* Whether every non-Empty, non-Error output of `value` is guaranteed to be a
+ * non-variable expression with inert constructor head `head` and length `len`
+ * (or a non-variable stuck control call that fails to match `head`). */
+static bool he_value_has_inert_ctor_shape(Space *space, const Atom *value,
+                                          SymbolId head, CettaExprLen len,
+                                          uint32_t depth) {
+    if (!value || value->kind != ATOM_EXPR || value->expr.len == 0u ||
+        depth > 64u)
+        return false;
+    SymbolId vhead = atom_head_symbol_id(value);
+    if (vhead == head && value->expr.len == len)
+        return true;
+    if (vhead == g_builtin_syms.match && value->expr.len == 4u)
+        return he_value_has_inert_ctor_shape(space, value->expr.elems[3],
+                                             head, len, depth + 1u);
+    if ((vhead == g_builtin_syms.let || vhead == g_builtin_syms.chain) &&
+        value->expr.len == 4u)
+        return he_value_has_inert_ctor_shape(space, value->expr.elems[3],
+                                             head, len, depth + 1u);
+    if (vhead == g_builtin_syms.let_star && value->expr.len == 3u)
+        return he_value_has_inert_ctor_shape(space, value->expr.elems[2],
+                                             head, len, depth + 1u);
+    if (vhead == g_builtin_syms.if_text &&
+        (value->expr.len == 3u || value->expr.len == 4u))
+        return he_value_has_inert_ctor_shape(space, value->expr.elems[2],
+                                             head, len, depth + 1u) &&
+            (value->expr.len == 3u ||
+             he_value_has_inert_ctor_shape(space, value->expr.elems[3],
+                                           head, len, depth + 1u));
+    if (vhead == g_builtin_syms.case_text && value->expr.len == 3u &&
+        value->expr.elems[2]->kind == ATOM_EXPR &&
+        value->expr.elems[2]->expr.len > 0u) {
+        const Atom *branches = value->expr.elems[2];
+        for (CettaExprIndex i = 0u; i < branches->expr.len; i++) {
+            const Atom *b = branches->expr.elems[i];
+            if (b->kind != ATOM_EXPR || b->expr.len != 2u ||
+                !he_value_has_inert_ctor_shape(space, b->expr.elems[1],
+                                               head, len, depth + 1u))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+/* A flat linear constructor pattern `(c $v_1 ... $v_k)` with inert head `c`
+ * and pairwise-distinct fresh variables disjoint from `value`, matched against
+ * a value guaranteed to have root constructor `(c ...)`, only projects each
+ * child into `$v_i`: it can never bind any variable inside `value`, leave any
+ * pattern variable unbound, or invoke a nested Space matcher. */
+static bool he_flat_linear_fresh_ctor_pattern(HeBindingOrder *order,
+                                              const Atom *pattern,
+                                              const Atom *value) {
+    if (!pattern || pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
+        return false;
+    SymbolId head = atom_head_symbol_id(pattern);
+    if (!he_inert_constructor_head(order->space, head))
+        return false;
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; i++) {
+        const Atom *arg = pattern->expr.elems[i];
+        if (arg->kind != ATOM_VAR ||
+            he_bound_contains(&order->bound, arg->var_id) ||
+            he_bound_contains(&order->unbound_reads, arg->var_id))
+            return false;
+        for (CettaExprIndex j = 1u; j < i; j++)
+            if (var_id_eq(pattern->expr.elems[j]->var_id, arg->var_id))
+                return false;
+    }
+    if (pattern->expr.len > 1u &&
+        atom_shared_any(value, he_atom_uses_pattern_var, atom_is_closed,
+                        (void *)pattern))
+        return false;
+    return he_value_has_inert_ctor_shape(order->space, value, head,
+                                         pattern->expr.len, 0u);
 }
 
 /* A value that may be open: a call, or a term with variables. */
@@ -8362,7 +8675,7 @@ static bool he_case_row_key(Space *space, const Atom *pattern, const Atom *key) 
 /* Literal arms cannot bind in a scalar or in a stuck comparison. The
  * outer admission walk independently checks intrinsics, effects and the
  * actual rows before execution, including on a summary hit. */
-static bool he_case_observes_truth(const HeBindingOrder *order,
+static bool he_case_observes_truth(HeBindingOrder *order,
                                    const Atom *key, const Atom *arms) {
     if (key->kind != ATOM_EXPR || !key->expr.len)
         return false;
@@ -8398,7 +8711,8 @@ static bool he_binding_order_pair(HeBindingOrder *order, const Atom *pattern,
     if (pattern && pattern->kind != ATOM_VAR &&
         he_binding_order_may_be_open(value)) {
         bool fields = he_literal_tuple_argument(order->space, value) ||
-            he_literal_split(order->space, pattern, value);
+            he_literal_split(order->space, pattern, value) ||
+            he_flat_linear_fresh_ctor_pattern(order, pattern, value);
         if (!fields)
             order->structured_binder = true;
     }

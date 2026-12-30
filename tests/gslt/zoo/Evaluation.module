@@ -1,0 +1,47 @@
+import "../petta/SmallPeTTa.module" as M
+
+Module Evaluation {
+  Theory Small() { M.Small() }
+
+  -- A quote can run its contents too. A held failure still has only one answer.
+  Theory Shredder() {
+    Small()
+    Inferences {
+      Unseal . a:Term, v:Term | value(a, v) |- value((Quote a), v);
+    }
+  }
+
+  -- Eval has a way to stop one step early.
+  Theory Sleepwalker() {
+    Small()
+    Inferences {
+      Drowse . a:Term, v:Term | value(a, v) |- value((Eval a), v);
+    }
+  }
+
+  -- A failing condition can now select the first branch.
+  Theory Gambler() {
+    Small()
+    Inferences {
+      Guess . c:Term, a:Term, b:Term, v:Term |
+        not value(c), value(a, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Change only names and the position of two named operands.
+  Theory Backwards() {
+    Small()
+    Replacements {
+      If => Unless . c:Term, b:Term, a:Term |- "unless" c b a : Term;
+      Quote => Frame . a:Term |- "frame" a : Term;
+    }
+  }
+  Theory Forgery() {
+    Backwards()
+    Inferences {
+      Spoof . a:Term |- value((Frame a), (True));
+    }
+  }
+
+  theory Small()
+}

@@ -550,6 +550,9 @@ typedef enum {
 PettaProgram *petta_program_new_with_rules_and_host_intrinsics(unsigned admitted_forms,
     CettaEquationOrder order,
     bool (*is_host_intrinsic)(SymbolId head));
+/* The program's language scopes a let: the names it binds are variables of
+ * their own, seen only in its body. Chosen before any equation is recorded. */
+void petta_program_scope_lets(PettaProgram *program);
 bool petta_program_admits_equation(const PettaProgram *program, Atom *atom);
 /* Published resource cleanup can outlive the execution context. These
  * references keep only the program identity alive after free closes its

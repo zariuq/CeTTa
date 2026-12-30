@@ -776,6 +776,9 @@ def test_same_session_alternating_bodies_and_arities(binary: Path) -> None:
         "(= (f2 $x $y) (+ (* $x 10) $y))",
         "(= (f2 $x) (* $x 100))",
         "(= (run-lam $body $xs) ((fn ys (run $body)) $xs))",
+        "(= (tag $a $b) (cons-atom $b $a))",
+        "(= (listed $f $xs) (foldl-atom $xs () $a $x ($f $a \"text\")))",
+        "(= (paired $f $xs) (map-atom $xs $x ($f () (pair $x \"text\" 7 b))))",
     ]
     expected: list[str] = []
     # Alternate distinct top-level queries of identical AST size/shape so
@@ -810,6 +813,12 @@ def test_same_session_alternating_bodies_and_arities(binary: Path) -> None:
         expected.append(f"[({1 + k} {2 + k})]")
         lines.append(f"!(let $a {k} (let $b 10 (map-atom (1 2) $x (+ (+ $x $a) $b))))")
         expected.append(f"[({11 + k} {12 + k})]")
+        # A body that calls a function held in a variable and has constants of
+        # its own, compiled once and used again by later queries.
+        lines.append(f"!(listed tag (1 {k}))")
+        expected.append('[("text" "text")]')
+        lines.append(f"!(paired tag (1 {k}))")
+        expected.append(f'[(((pair 1 "text" 7 b)) ((pair {k} "text" 7 b)))]')
 
     verify_differential(
         binary,
@@ -1322,7 +1331,7 @@ def test_inverse_clauses(binary: Path) -> None:
 
 def test_fresh_constructor_fields(binary: Path) -> None:
     # Keep both occurrences of the same answer and all nine combinations.
-    # A repeated name and a shadowing name require the general binder rules.
+    # A repeated name requires the general binder rules.
     source = """(= (choices demo) (Cut 1 11))
 (= (choices demo) (Other 2 22))
 (= (choices demo) (Cut 1 11))
@@ -1340,7 +1349,7 @@ def test_fresh_constructor_fields(binary: Path) -> None:
         "[(Answer 3 33), (Answer 1 11), (Answer 1 11)]\n"
         "[" + ", ".join(f"(Seen {x} {y})" for x in (3, 1, 1) for y in (3, 1, 1)) + "]\n"
     )
-    check_shared_answers(binary, "fresh_fields", source, expected, ["3", "3", "0", "9"])
+    check_shared_answers(binary, "fresh_fields", source, expected, ["3", "3", "0", "3", "9"])
 
 
 def check_shared_answers(binary: Path, label: str, source: str, expected: str,
@@ -1688,8 +1697,9 @@ def test_finite_scan(binary: Path) -> None:
                       run.stdout == ref.stdout and (not error or run.stderr == ref.stderr),
                       f"{lang}: changed guard answers {run.stdout[:240]} {ref.stdout[:240]}")
                 check("finite-scan:" not in ref.stderr and
-                      ("finite-scan: indexed" in run.stderr) == indexed and
-                      ("finite-scan: reused" in run.stderr) == indexed and
+                      (indexed is None or
+                       ("finite-scan: indexed" in run.stderr) == indexed and
+                       ("finite-scan: reused" in run.stderr) == indexed) and
                       ("finite-scan: outside window" in run.stderr) == wide,
                       f"{lang}: wrong scan decision {run.stderr[:240]} {code[-170:]}")
                 return run
@@ -1724,8 +1734,9 @@ def test_finite_scan(binary: Path) -> None:
             # an arithmetic error where Relay leaves the operation open.
             observe(re.sub(r"\(link [45] end\)", "(link unknown open)", stateful),
                     indexed=False, error=lang == "petta")
+            # The rest of the list, behind the item outside the window, may be indexed.
             observe(stateful.replace("link 3", "link 9223372036854775807"),
-                    indexed=False, wide=True)
+                    indexed=None, wide=True)
 
 
 def test_eager_region_shared_machine_agreement(binary: Path) -> None:

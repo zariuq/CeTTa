@@ -1,72 +1,86 @@
 import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
 import "Failure.module" as MFailure
 import "OrderedChoice.module" as MChoice
 import "Sequence.module" as MSequence
 import "SequenceMany.module" as MSeqMany
-import "Invoke.module" as MInvoke
-import "Expressions.module" as MExpr
 import "Keeping.module" as MKeeping
-import "ReturnValue.module" as MRetVal
 import "MatchBranches.module" as MCase
 import "Patterns.module" as MPatterns
+import "Quoting.module" as MQuoting
 import "Listing.module" as MListing
 import "Numbers.module" as MNumbers
 import "TruthOps.module" as MTruthOps
-import "Quoting.module" as MQuoting
-import "Unknowns.module" as MUnknowns
-import "Types.module" as MTypes
 import "Floats.module" as MFloats
 import "Repr.module" as MRepr
-import "HEWords.module" as MHEWords
+import "Unknowns.module" as MUnknowns
+import "PlainWords.module" as MPlainWords
+import "HEAtoms.module" as MHEAtoms
+import "HENumbers.module" as MHENumbers
+import "HEMatching.module" as MHEMatching
 import "HETypes.module" as MHETypes
+import "HEValues.module" as MHEValues
+import "HEWords.module" as MHEWords
+import "HEMinimal.module" as MHEMinimal
+import "HELibrary.module" as MHELibrary
 import "../definitions/ho/BinArithText.module" as MDigits
 
--- HE, put together from the parts that PeTTa has too. Keeping.module is exchanged:
--- what has no meaning stays as it is, a call as well as an `if`. HEWords.module has
--- the words that answer differently, and HETypes.module what HE does with declared
--- types.
+-- HE evaluates atoms, each at the type of its place, in a space. The modules say this in
+-- parts:
 --
--- In `HE()` a variable of a `let` or a `case` stands for a term, which is evaluated
--- once more. That matters for what was taken out from under `quote`: `(let (quote
--- $y) (quote (f 1)) $y)` is the value of `(f 1)`. For everything else the value of a
--- value is the value itself. `HEWithoutQuote()` uses that, so its programs need no
--- evaluation of terms that only a run knows.
+--    HEAtoms      what an atom is, and that a value is not evaluated again
+--    HENumbers    arithmetic
+--    HEMatching   when two atoms are equal, and when they can be made equal
+--    HETypes      the types of an atom, and whether a function type describes a call
+--    HEValues     the value of an atom where a type is asked for
+--    HEWords      the words, each with its type and with what it gives
+--    HEMinimal    the instructions that HE's library is written in
+--    HELibrary    the names of the library that have a type and are data here
+--
+-- Integers, truth values, texts and the lists of answers are the modules that PeTTa has
+-- too. What only a run knows, as whether a variable has a value or which equations a space
+-- has, is listed in README.md.
 Module HE {
+  -- The value of an expression is its value in the program, where no type is asked for.
+  Theory HEOf(m: MHEMinimal.HEMinimalOf, l: MHELibrary.HELibraryOf, t: VCore.TruthValues) {
+    { m \/ l \/ t }
+    Inferences {
+      AllQuiet . h:Term |- quiet(h);
+      ValueOfExpression . h:Term, ts:TermList, v:Term |
+        as((Lit (Self)), (Expr (Cons h ts)), (Lit (Undefined)), v) |- value((Expr (Cons h ts)), v);
+    }
+  }
+
   Theory HE() {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (
     let ls = VCore.TermLists(v) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
-    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
-    let keep = MKeeping.KeepingOf(e) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(ql)) in (
     let z = MDigits.ArithText() in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
-    let hp = MHEWords.HEPatternsOf(keep) in (
-    let eb = MHEWords.HEErrorsBaseOf(keep, nc) in (
-    let hq = MHEWords.HEQuoteOf(eb, d) in (
-    let ha = MHEWords.HEArithOf(eb, MFloats.F64Arith(z)) in (
-    let ht = MHEWords.HETypeOf(eb, hq) in (
-      VCore.TruthValues(t)
-      \/ hq
-      \/ ha
-      \/ MHEWords.HETruthsOf(eb, MTruthOps.TruthOpsOf(e, r, t))
-      \/ MHEWords.HEStrOf(eb, MRepr.ReprOf(e, r))
-      \/ MHEWords.HEListsOf(eb, d, ha)
-      \/ MHEWords.HESpacesAndOutsideOf(eb, d, hp)
-      \/ ht
-      \/ MHETypes.HETypesAllOf(eb, ht)
-      \/ MSequence.SequenceHEOf(v)
-      \/ MSeqMany.SequenceManyHEOf(v)
-      \/ MHEWords.HEPatternArmsOf(hp, MCase.MatchBranchesCommon(v))
-      \/ MFailure.FailureOf(v)
-      \/ MChoice.OrderedChoiceOf(ls)
-      \/ MListing.ListingOf(e)
-      \/ MUnknowns.UnknownsOf(VCore.QuotedLists(q, ls))
+    let repr = MRepr.ReprOf(e, r) in (
+    let a = MHEAtoms.HEAtomsOf(e, r, t) in (
+    let n = MHENumbers.HENumbersOf(a, nc, MFloats.F64Arith(z)) in (
+    let ty = MHETypes.HETypesOf(MHEMatching.HEMatchingOf(n), MListing.ListingOf(e), repr, MUnknowns.UnknownsOf(ql), MPlainWords.AlphaEqOf(e, r, t)) in (
+    let hv = MHEValues.HEValuesOf(ty) in (
+    let w = MHEWords.HEWordsOf(hv, MTruthOps.TruthOpsOf(e, r, t), MPlainWords.FormatArgsOf(nc, repr)) in (
+      HEOf(MHEMinimal.HEMinimalOf(w), MHELibrary.HELibraryOf(w), VCore.TruthValues(t))
     )))))))))))))))
   }
-
+  -- HE for a program that is to become a PeTTa program, see lib/gslt/README.md. It is made
+  -- of PeTTa's own terms with one exchange, Keeping.module: what has no meaning stays as it
+  -- is. It has integers, truth values, `if`, `let`, `let*`, `case`, `switch`, `superpose`,
+  -- `collapse` and `empty`, and every other word is data. It is right for a program whose
+  -- functions have no declared types, that takes nothing out from under a `quote`, and in
+  -- which no value waits for a variable:
+  --
+  --    (let $a (+ $b 1) (let $b 1 $a))         2 in HE, and (+ 1 1) here
+  --    (let (quote $c) (quote (id 5)) $c)      5 in HE, and (id 5) here
   Theory HEWithoutQuote() {
     let v = VCore.Value() in (
     let q = VCore.Quoted(v) in (

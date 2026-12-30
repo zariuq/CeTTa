@@ -1,0 +1,36 @@
+import "RhoCore.module" as rc
+
+-- Persistent receive extension (`for ($y <= x) { P }` / `rho:recv-persistent`)
+-- layered cleanly over `RhoCore`. The receiver stays in the parallel soup after
+-- each communication; under space-program compilation this lowers to `(read ...)`
+-- in fixed-transform mode and `(whenever ...)` in rendezvous mode.
+Module RhoPersistent {
+  Theory RhoPersistentSyntaxOf(base: rc.RhoCoreSyntax) {
+    base
+    Terms {
+      "PInputPersist" . n:Name, ^p:[Name -> Proc] |- n "??" "." "{" p "}" : Proc;
+    }
+  }
+
+  Theory RhoPersistentSyntax() {
+    RhoPersistentSyntaxOf(rc.RhoCoreSyntax())
+  }
+
+  Theory RhoPersistentOf(base: rc.RhoCore) {
+    base
+    Terms {
+      "PInputPersist" . n:Name, ^p:[Name -> Proc] |- n "??" "." "{" p "}" : Proc;
+    }
+    Rewrites {
+      "CommPersist" . n:Name, p:Proc, q:Proc |-
+        {"PInputPersist"(n, ^.p), "POutput"(n, q), ...rest} ~>
+        {"PInputPersist"(n, ^.p), ["NQuote"(q)/#0]p, ...rest};
+    }
+  }
+
+  Theory RhoPersistent() {
+    RhoPersistentOf(rc.RhoCore())
+  }
+
+  theory RhoPersistent()
+}

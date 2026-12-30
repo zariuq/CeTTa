@@ -19,9 +19,11 @@ bool tisa_print_program(FILE *f, TcIsaTextStyle style, const TcIsaProgram *p);
 bool tisa_print_stmt(FILE *f, TcIsaTextStyle style, const TcIsaStmt *s);
 
 /* The statement each span of the image realizes, as child indices joined by
- * '.' ("" is the root): SEQ first 0, second 1; IF then 1, else 2; loop body 0;
+ * '.' ("" is the root): SEQ first 0, second 1; IF then 1, else 2; loop body 0,
+ * a funded loop's pause 1;
  * "-" for the wrapper and handler spans. paths holds code->nspans entries.
- * Returns code->nspans, or 0 if a span's statement is not the program's. */
+ * Returns code->nspans, or 0 if a span's statement is not the program's or a
+ * path is longer than an entry (the image record below has no such limit). */
 size_t tisa_span_paths(const TcIsaProgram *p, const TcIsaX86 *code, char (*paths)[256]);
 
 /* One record for the HOL image prover (hol/tisa_x86_image.ml):

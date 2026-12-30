@@ -1,0 +1,40 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/basis/Evaluation.module" as MEvaluation
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/Lambda.module" as MLambda
+import "../../../langdef/basis/TypeOf.module" as MTypeOf
+import "../../../langdef/basis/Sequence.module" as MSeq
+import "../../../langdef/basis/EvalSpaces.module" as MEvalSp
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Standalone test harness theory for `EvalSpaces.module` (`evalc`, `eval-in`,
+-- `metta`, `get-type-space`) sharing one `VCore.Value()` instance with `let`.
+Module EvalSpacesPrograms {
+  Theory EvalSpacesWithLet() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ql = VCore.QuotedLists(q, VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let sp = MSpaces.SpacesOf(k, MPatterns.PatternsOf(e)) in (
+    let ev = MEvaluation.EvaluationOf(k) in (
+    let to = MTypeOf.TypeOfCoreOf(nc, MRepr.ReprOf(e, r), MLambda.LambdaOf(e)) in (
+      VCore.TruthValues(t)
+      \/ MSeq.SequenceOf(q)
+      \/ MEvalSp.MettaInOf(MEvalSp.EvalInSpaceOf(ev, sp))
+      \/ MEvalSp.GetTypeSpaceOf(to, sp)
+    )))))))))))
+  }
+
+  theory EvalSpacesWithLet()
+}

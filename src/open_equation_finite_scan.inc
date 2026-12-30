@@ -86,7 +86,11 @@ static OemFiniteScan *oem_finite_scan(CettaOpenEquationProgram *program,
         SymbolId head, uint32_t arity, const PettaEquationCandidate *rows) {
     if (!host || !host->builtin_allowed || host->evaluates_instances ||
         om_declared(program, head) || om_declared(program, g_builtin_syms.if_text) ||
-        space_may_have_equational_aliases(program->space)) return NULL;
+        (space_may_have_equational_aliases(program->space) &&
+         space_theory_head_reaches_equational(
+             program->space, head,
+             CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL |
+                 CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) != SPACE_THEORY_REACH_NO)) return NULL;
     Atom *eq[2] = {rows[0].equation, rows[1].equation};
     /* Both clauses were compiled at this arity with unifying heads. */
     if (!om_form(eq[0]->expr.elems[2], g_builtin_syms.if_text, 3)) {

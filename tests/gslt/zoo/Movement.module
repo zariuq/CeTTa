@@ -1,0 +1,27 @@
+import "../petta/Steps.module" as M
+
+Module Movement {
+  Theory Steps() { M.Steps() }
+
+  -- Admit one more destination at the checkpoint.
+  Theory Permit(s:Steps) {
+    s
+    Inferences { AlsoB . |- good((B)); }
+  }
+  -- The shortcut preserves reachability but changes the number of paths.
+  Theory Tunnel(s:Steps) {
+    s
+    Rewrites { Express . |- (C) ~> (A); }
+  }
+  Theory Lenient() { Permit(Steps()) }
+  Theory Shortcut() { Tunnel(Steps()) }
+  Theory Both() { Permit(Tunnel(Steps())) }
+
+  -- The very same edge has two witnesses.
+  Theory Stutter() {
+    Steps()
+    Rewrites { EchoBA . |- (B) ~> (A); }
+  }
+
+  theory Steps()
+}

@@ -13,7 +13,7 @@
 
 !(bind! &proof (send (quote (fn x Nat (fn y Nat (Refl x))))))
 !(bind! &ports (syntax:goals DependentProofs))
-!(bind! &checker (guest:compile-proofs (document:text &source) "Core"))
+!(bind! &checker (guest:firings (document:text &source) "Core" Proofs))
 
 (= (ask (Compiled $n $frames $image) (Ready $prepare) $request $budget)
    (case (guest:replies $image ($prepare $request) $budget)

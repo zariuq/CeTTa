@@ -81,7 +81,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 7
+     (Beside 7
        (LCons (gslt:formatted "(= (SpacesLang:freshSpace{} (\"Nil\")) (let* (($id (alloc-id)) ($handle (\"Lit\" (fresh-space-handle $id))) ($s (new-space)) ($_ (add-atom &space-reg (sp $handle $s)))) $handle))" ($suf))
        (LCons (gslt:formatted "(= (SpacesLang:added{} $name $u) (let $_ (add-atom (get-space-cell $name) (atom-row $u)) True))" ($suf))
        (LCons (gslt:formatted "(= (SpacesLang:holds{} $name) (match (get-space-cell $name) (atom-row $u) $u))" ($suf))
@@ -182,7 +182,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 4
+     (Beside 4
        (LCons (gslt:formatted "(= (SortingLang:nameLess{} $a $b) (if (and (not (== $a $b)) (== (sort-atom ($a $b)) ($a $b))) True (empty)))" ($suf))
        (LCons (gslt:formatted "(= (SortingLang:boolName{} (\"False\")) \"false\")" ($suf))
        (LCons (gslt:formatted "(= (SortingLang:boolName{} (\"True\")) \"true\")" ($suf))

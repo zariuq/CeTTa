@@ -2620,6 +2620,7 @@ MORK_CURSOR_EXPR_ATOM_STREAM_ABI_TEST_BIN = runtime/test_mork_cursor_expr_atom_s
 MORK_QUERY_ATOM_STREAM_ABI_TEST_BIN = runtime/test_mork_query_atom_stream_abi-$(BUILD_OBJ_TAG)
 MORK_QUERY_ADMISSION_FALLBACK_TEST_BIN = runtime/test_mork_query_admission_fallback-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN = runtime/test_space_term_universe_membership-$(BUILD_OBJ_TAG)
+SPACE_THEORY_REACH_TEST_BIN = runtime/test_space_theory_reach-$(BUILD_OBJ_TAG)
 TERM_UNIVERSE_COLLECTION_TEST_BIN = runtime/test_term_universe_collection-$(BUILD_OBJ_TAG)
 SPACE_DENSE_TEST_BIN = runtime/test_space_dense-$(BUILD_OBJ_TAG)
 SPACE_DENSE_LEAVES_TEST_BIN = runtime/test_space_dense_leaves-$(BUILD_OBJ_TAG)
@@ -8706,6 +8707,14 @@ $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN): tests/test_space_term_universe_membe
 
 test-space-term-universe-membership: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
 	@$(call cetta_exec,./$(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN))
+
+$(SPACE_THEORY_REACH_TEST_BIN): tests/test_space_theory_reach.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_space_theory_reach.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+
+.PHONY: test-space-theory-reach
+test-space-theory-reach: $(SPACE_THEORY_REACH_TEST_BIN)
+	@$(call cetta_exec,./$(SPACE_THEORY_REACH_TEST_BIN))
 
 .PHONY: test-space-unregistered-head
 test-space-unregistered-head: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
@@ -35547,6 +35556,52 @@ test-case-patterns: $(BIN) \
 	done; \
 	echo 'PASS: case reads the patterns of its arms as let reads its pattern'
 
+# A call may have no answer. An operand, a let and a condition then have none
+# either, and an arm Empty of a case takes it; in HE and Relay a variable arm
+# does too. It costs one step, however many calls wait for the answer.
+.PHONY: test-absent-answers test-absent-answers-growth
+SUITE_CORRECTNESS_GATES += test-absent-answers
+SUITE_ASYMPTOTIC_GATES += test-absent-answers-growth
+test-absent-answers: $(BIN) \
+		tests/petta/absent_answers.metta tests/petta/absent_answers.expected \
+		tests/he/absent_answers.metta tests/he/absent_answers.expected \
+		tests/relay/absent_answers.metta tests/relay/absent_answers.expected
+	@set -eu -o pipefail; \
+	for lang in petta he relay; do \
+		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_NATIVE=0 \
+				CETTA_PREPARED_PURE_NATIVE=eager; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/absent_answers.metta \
+				| sh tests/support/answers_agree.sh $$lang tests/$$lang/absent_answers.metta \
+					tests/$$lang/absent_answers.expected ./$(BIN) --lang $$lang; \
+		done; \
+	done; \
+	echo 'PASS: an absent answer passes through its callers to the nearest arm Empty'
+
+# A last call is a loop, also by way of another function: its values may outgrow
+# a machine word, and a run may rest at each turn. Of many arms the first that
+# fits is taken, whatever the order of their constants.
+.PHONY: test-loops-and-arms
+SUITE_CORRECTNESS_GATES += test-loops-and-arms
+test-loops-and-arms: $(BIN) \
+		tests/petta/loops_and_arms.metta tests/petta/loops_and_arms.expected \
+		tests/he/loops_and_arms.metta tests/he/loops_and_arms.expected \
+		tests/relay/loops_and_arms.metta tests/relay/loops_and_arms.expected
+	@set -eu -o pipefail; \
+	for lang in petta he relay; do \
+		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_NATIVE=0 \
+				CETTA_PREPARED_PURE_NATIVE=eager \
+				"CETTA_PREPARED_PURE_NATIVE=eager CETTA_PREPARED_PURE_SLICE=1"; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/loops_and_arms.metta \
+				| sh tests/support/answers_agree.sh $$lang tests/$$lang/loops_and_arms.metta \
+					tests/$$lang/loops_and_arms.expected ./$(BIN) --lang $$lang; \
+		done; \
+	done; \
+	echo 'PASS: loops and arms answer the same in native code, register code and the evaluator'
+
+test-absent-answers-growth: $(BIN) tests/support/check_absent_answers_growth.py \
+		tests/support/instruction_count.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_absent_answers_growth.py ./$(BIN)
+
 .PHONY: test-petta-match-conjunction-order
 # A conjunctive match whose answers are one bag in any order of its legs
 # runs next the leg with the fewest candidates under the bindings so far;
@@ -36342,8 +36397,10 @@ TISA_REFERENCE_TEST_DEPS = \
 		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
 		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c
 runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c
+runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG): tests/test_tisa_funded_loop.c
 runtime/test_relay_index-$(BUILD_OBJ_TAG): tests/relay/check_index_tisa.c
-runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG) \
+runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
 		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
 		$(filter tests/%.c,$^) \
@@ -36352,6 +36409,19 @@ runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUIL
 test-tisa-checked-arith: runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG)
 	@./$<
 SUITE_CORRECTNESS_GATES += test-tisa-checked-arith
+
+.PHONY: test-tisa-funded-loop test-tisa-text
+# A constant as the second operand of arithmetic, and loops that only the
+# allowance bounds: evaluator and native image against each other and against
+# results computed in the test, for constants at the edges of every width in
+# every register, for pauses at every entry and what is resumed from them, for
+# loops in loops, for random programs, and for programs printed and loaded.
+test-tisa-funded-loop: runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG)
+	@./$<
+# The library in MeTTa writes the same text for the same program.
+test-tisa-text: runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG) $(BIN)
+	@$(CETTA_BIN_INVOKE) --lang petta tests/petta/tisa_funded_loop.metta | ./$< text
+SUITE_CORRECTNESS_GATES += test-tisa-funded-loop test-tisa-text
 
 .PHONY: test-relay-index-lowering
 test-relay-index-lowering: runtime/test_relay_index-$(BUILD_OBJ_TAG) $(BIN)
@@ -57137,15 +57207,54 @@ test-relay-library-spelling: $(BIN) \
 		| diff -u tests/relay/relay_prefer_language_spelling.expected -; \
 	echo "PASS: Relay reads its own spelling of a library, and names the module a path belongs to"
 
+# A pattern shares its variables with the whole expression, a let has its own.
+.PHONY: test-relay-scopes
+SUITE_CORRECTNESS_GATES += test-relay-scopes
+test-relay-scopes: $(BIN) \
+		tests/relay/one_name_in_two_scopes.metta tests/relay/one_name_in_two_scopes.expected \
+		tests/relay/let_names.metta tests/relay/let_names.expected
+	@set -eu -o pipefail; \
+	for name in one_name_in_two_scopes let_names; do \
+		for route in "" CETTA_RELAY_PURE=0 CETTA_PREPARED_PURE_REFERENCE=1; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang relay tests/relay/$$name.metta \
+				| sh tests/support/answers_agree.sh relay tests/relay/$$name.metta \
+					tests/relay/$$name.expected ./$(BIN) --lang relay; \
+		done; \
+	done; \
+	echo 'PASS: a let of Relay has a variable of its own, and patterns share theirs'
+
+# The answers of a match, collected directly, by the compiled region or by the
+# general machine.
+.PHONY: test-relay-collected-matches test-collected-matches-growth test-unknowns-and-choices-growth
+SUITE_CORRECTNESS_GATES += test-relay-collected-matches
+SUITE_ASYMPTOTIC_GATES += test-collected-matches-growth test-unknowns-and-choices-growth
+test-relay-collected-matches: $(BIN) \
+		tests/relay/collected_matches.metta \
+		tests/relay/collected_matches.expected
+	@set -eu -o pipefail; \
+	for route in "" CETTA_RELAY_PURE=0 CETTA_PREPARED_PURE_REFERENCE=1; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang relay tests/relay/collected_matches.metta \
+			| sh tests/support/answers_agree.sh relay tests/relay/collected_matches.metta \
+				tests/relay/collected_matches.expected ./$(BIN) --lang relay; \
+	done; \
+	echo 'PASS: collected answers of a match have the names that others ask for, and only these'
+
+test-collected-matches-growth: $(BIN) tests/support/check_collected_matches_growth.py \
+		tests/support/instruction_count.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_collected_matches_growth.py ./$(BIN)
+
+test-unknowns-and-choices-growth: $(BIN) tests/support/check_unknowns_and_choices_growth.py \
+		tests/support/instruction_count.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_unknowns_and_choices_growth.py ./$(BIN)
+
 relay-theories: all
 	@python3 -B tools/relay_guest_compiler.py
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
 
-test-relay-theories: all
+test-relay-theories: all test-relay-transform-replay test-relay-guest-readers test-relay-transform-checkers
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
 	@python3 -B tools/relay_guest_compiler.py --check
 	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
-	@python3 -B tests/relay/check_transform_proofs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_core_proofs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_contextual_checkers.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_typed_agreement.py --binary ./$(BIN)
@@ -57202,7 +57311,6 @@ test-relay-theories: all
 	@python3 -B tests/relay/check_displayed.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_demand_paths.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_guest.py --binary ./$(BIN)
-	@python3 -B tests/relay/check_guest_readers.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
@@ -58961,5 +59069,6 @@ include mk/checked_routes.mk
 include mk/proof_documents.mk
 include mk/proof_checkers.mk
 include mk/gslt-petta.mk
+include mk/relay-transform-checkers.mk
 test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk

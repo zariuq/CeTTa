@@ -171,6 +171,18 @@ bool answer_bank_add(AnswerBank *bank, Atom *result, const Bindings *bindings,
     return ok;
 }
 
+bool answer_bank_add_kept(AnswerBank *bank, Atom *value) {
+    if (!bank || !value || bank->len >= CETTA_ANSWER_BANK_MAX_RECORDS ||
+        !answer_bank_reserve(bank, bank->len + 1)) return false;
+    answer_record_init(&bank->items[bank->len]);
+    bank->items[bank->len++].result = value;
+    return true;
+}
+
+void answer_bank_truncate(AnswerBank *bank, CettaCount len) {
+    while (bank && bank->len > len) answer_record_free(&bank->items[--bank->len]);
+}
+
 bool answer_bank_append_order(AnswerBank *bank, const AnswerBank *source,
     const CettaIndex *order) {
     if (!bank || !source || bank == source) return false;
@@ -183,7 +195,7 @@ bool answer_bank_append_order(AnswerBank *bank, const AnswerBank *source,
         ok = record && answer_bank_add_copied(bank, record->result, &record->bindings,
             &record->variant, NULL, copy);
     }
-    if (!ok) while (bank->len > before) answer_record_free(&bank->items[--bank->len]);
+    if (!ok) answer_bank_truncate(bank, before);
     atom_deep_copy_session_free(copy);
     return ok;
 }

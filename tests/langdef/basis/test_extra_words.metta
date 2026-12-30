@@ -109,7 +109,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 14
+     (Beside 14
        (LCons (gslt:formatted "(= (ExtraLang:nameLess{} $a $b) (name-lt $a $b))" ($suf))
        (LCons (gslt:formatted "(= (ExtraLang:boolName{} (\"False\")) \"false\")" ($suf))
        (LCons (gslt:formatted "(= (ExtraLang:boolName{} (\"True\")) \"true\")" ($suf))
@@ -127,7 +127,7 @@
               LNil)))))))))))))))))
 
 !(gslt:define &self
-   (MeTTa 4
+   (Beside 4
      (LCons "(= (ExchangedSort:nameLess $a $b) (name-lt $a $b))"
      (LCons "(= (ExchangedSort:boolName (\"False\")) \"false\")"
      (LCons "(= (ExchangedSort:boolName (\"True\")) \"true\")"

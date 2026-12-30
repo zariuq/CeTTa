@@ -1,0 +1,44 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/TypedSpaces.module" as MTypedSpaces
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+Module TypedSpacesPrograms {
+  Theory TypedSpacesLang() {
+    MTypedSpaces.TypedSpaces()
+  }
+
+  -- Exchanged control: `space-len` returns `0` instead of calling `spaceLen`.
+  Theory ExchangedSpaceLen() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+      VCore.TruthValues(t)
+      \/ MTypedSpaces.TypedNewSpaceOf(sp)
+      \/ MTypedSpaces.SpaceSetOpsOf(sp)
+      \/ MTypedSpaces.SpaceSeqOpsOf(sp, nc)
+      \/ {
+        { sp \/ nc }
+        Terms { SpaceLen . |- "space-len" : Val; }
+        Inferences {
+          IsSpaceLen . |- arity((Lit (SpaceLen)), (Operand (NoMore)));
+          CallSpaceLenZero . space:Term |-
+            call((Lit (SpaceLen)), (Cons (Quote space) (Nil)), (Lit (Int (zZero))));
+        }
+      }
+    ))))))))
+  }
+
+  theory TypedSpacesLang()
+}

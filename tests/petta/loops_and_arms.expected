@@ -1,0 +1,46 @@
+45150
+9223372036854820150
+45157
+false
+true
+(at 3 1 2)
+3713820117856140824697372672
+15511210043330985984000000
+21
+21
+(all 8 9 10 11 12 4 5 6 7 8)
+(found 150)
+none
+(Cons 5 (Cons 4 (Cons 3 (Cons 2 (Cons 1 (Cons end Nil))))))
+80200
+25150
+338350
+a
+b
+c
+e
+(p 1 2)
+h
+(q 2)
+(r 3)
+(other (Q 3 3))
+j
+k
+(s y (P 1 2))
+(other 8)
+(other (S 1 2))
+(other false)
+1
+5
+seven
+minus
+no
+23
+in
+nine
+two
+six
+(many 41)
+200
+changed
+400

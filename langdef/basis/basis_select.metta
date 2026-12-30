@@ -216,13 +216,24 @@
        ordered
        bag))
 
-; On PeTTa, native `once` and `superpose` preserve lazy finite prefixes
-; (`PrefixExact`). On HE, host `once`/`superpose` evaluate alternatives eagerly,
-; so they honestly claim only `CompletingBagOnly` (never PeTTa prefix equivalence).
-(= (sel:admission-strength $dialect $op)
-   (if (and (== $dialect he) (or (== $op first-success) (== $op ordered-choice)))
+; On PeTTa, native `once`, `superpose`, `branch`, and single-pass `case`
+; preserve lazy finite prefixes (`PrefixExact`). On HE host (whether guest
+; dialect is `he` or the compiled base uses HE `-raw`/`-normal-raw` wrappers),
+; host `once`, `superpose`, and `case` (used by both `match-branches` and
+; `branch`) evaluate alternatives eagerly, so they claim only
+; `CompletingBagOnly`: a conditional guarantee on total/completing producers,
+; strictly weaker than bag preservation under non-terminating sub-producers
+; (e.g. `once(good | loop)`).
+(= (sel:admission-strength-host $he-host? $op)
+   (if (and $he-host?
+            (or (== $op first-success)
+                (or (== $op ordered-choice)
+                    (or (== $op match-branches) (== $op branch)))))
        CompletingBagOnly
        PrefixExact))
+
+(= (sel:admission-strength $dialect $op)
+   (sel:admission-strength-host (== $dialect he) $op))
 
 (= (sel:load-entries $entries)
    (case $entries
@@ -231,17 +242,20 @@
         (LCons (LoadedBasis $op $var (gslt:read-theory-in $path $th LNil) $b-judg $b-ctor)
                (sel:load-entries $rest))))))
 
-(= (sel:try-loaded $dialect $loaded $cand-doc $cand-judg $cand-ctor)
+(= (sel:try-loaded-host $he-host? $loaded $cand-doc $cand-judg $cand-ctor)
    (case $loaded
      ((LNil (BasisFallbackV1 $cand-judg $cand-ctor NoMatchingBasis))
       ((LCons (LoadedBasis $op $var $b-doc $b-judg $b-ctor) $rest)
         (let $mode (sel:order-mode-for $op)
           (case (basis:match-slice-auto $mode $b-doc $b-judg $b-ctor $cand-doc $cand-judg $cand-ctor)
             (((BasisMatchV1 $sm $cm $jm)
-              (BasisSelectV1 $op $var $cand-judg $cand-ctor (sel:admission-strength $dialect $op) $sm $cm $jm))
-             ($_ (sel:try-loaded $dialect $rest $cand-doc $cand-judg $cand-ctor)))))))))
+              (BasisSelectV1 $op $var $cand-judg $cand-ctor (sel:admission-strength-host $he-host? $op) $sm $cm $jm))
+             ($_ (sel:try-loaded-host $he-host? $rest $cand-doc $cand-judg $cand-ctor)))))))))
 
-(= (sel:try-entries $dialect $entries $cand-doc $cand-judg $cand-ctor)
+(= (sel:try-loaded $dialect $loaded $cand-doc $cand-judg $cand-ctor)
+   (sel:try-loaded-host (== $dialect he) $loaded $cand-doc $cand-judg $cand-ctor))
+
+(= (sel:try-entries-host $he-host? $entries $cand-doc $cand-judg $cand-ctor)
    (case $entries
      ((LNil (BasisFallbackV1 $cand-judg $cand-ctor NoMatchingBasis))
       ((LCons (BasisEntry $op $var $path $th $b-judg $b-ctor) $rest)
@@ -249,8 +263,11 @@
                ($mode (sel:order-mode-for $op)))
           (case (basis:match-slice-auto $mode $b-doc $b-judg $b-ctor $cand-doc $cand-judg $cand-ctor)
             (((BasisMatchV1 $sm $cm $jm)
-              (BasisSelectV1 $op $var $cand-judg $cand-ctor (sel:admission-strength $dialect $op) $sm $cm $jm))
-             ($_ (sel:try-entries $dialect $rest $cand-doc $cand-judg $cand-ctor)))))))))
+              (BasisSelectV1 $op $var $cand-judg $cand-ctor (sel:admission-strength-host $he-host? $op) $sm $cm $jm))
+             ($_ (sel:try-entries-host $he-host? $rest $cand-doc $cand-judg $cand-ctor)))))))))
+
+(= (sel:try-entries $dialect $entries $cand-doc $cand-judg $cand-ctor)
+   (sel:try-entries-host (== $dialect he) $entries $cand-doc $cand-judg $cand-ctor))
 
 (= (basis:select-ctor $cand-doc $cand-judg $cand-ctor $dialect)
    (if (not (basis:valid-doc? $cand-doc))
@@ -293,21 +310,21 @@
               (case (basis:map-fwd "True" $cm)
                 (((Some $c-true)
                   (Some (gslt:formatted
-                          "(= ({}:{} (\"{}\" $c $a $b)) (let $u ({}:{} $c) (if (binding:same $u (\"{}\")) ({}:{} $a) ({}:{} $b))))"
+                          "(= ({}:{} (\"{}\" $c $a $b)) (case ({}:{} $c) (((\"{}\") ({}:{} $a)) ($_gslt_u ({}:{} $b)))))"
                           ($prefix $dj $cand-ctor $prefix $cj $c-true $prefix $cj $prefix $cj))))
                  (None None)))
               (if (== $var "he")
                   (case ((basis:map-fwd "True" $cm) (basis:map-fwd "False" $cm))
                     ((((Some $c-true) (Some $c-false))
                       (Some (gslt:formatted
-                              "(= ({}:{} (\"{}\" $c $a $b)) (let $u ({}:{} $c) (if (binding:same $u (\"{}\")) ({}:{} $a) (if (binding:same $u (\"{}\")) ({}:{} $b) (\"{}\" $u $a $b)))))"
+                              "(= ({}:{} (\"{}\" $c $a $b)) (case ({}:{} $c) (((\"{}\") ({}:{} $a)) ((\"{}\") ({}:{} $b)) ($_gslt_u (\"{}\" $_gslt_u $a $b)))))"
                               ($prefix $dj $cand-ctor $prefix $cj $c-true $prefix $cj $c-false $prefix $cj $cand-ctor))))
                      ($_ None)))
                   (if (== $var "petta-2")
                       (case (basis:map-fwd "True" $cm)
                         (((Some $c-true)
                           (Some (gslt:formatted
-                                  "(= ({}:{} (\"{}\" $c $a)) (let $u ({}:{} $c) (if (binding:same $u (\"{}\")) ({}:{} $a) (empty))))"
+                                  "(= ({}:{} (\"{}\" $c $a)) (case ({}:{} $c) (((\"{}\") ({}:{} $a)) ($_gslt_u (empty)))))"
                                   ($prefix $dj $cand-ctor $prefix $cj $c-true $prefix $cj))))
                          (None None)))
                       None))))
@@ -418,11 +435,11 @@
             ((((Some $j-sa) (Some $j-se))
               (if (sel:he-host? $dialect $def-suf)
                   (Some (gslt:formatted
-                          "(= ({}:{} (\"{}\" $scrut $arms)) (if (== (collapse ({}:{} $scrut)) ()) ({}:{} $arms) (let $u ({}:{} $scrut) ({}:{} $u $arms))))"
-                          ($prefix $dj $cand-ctor $prefix $cj $prefix (sel:suffix-judg $j-se $call-suf) $prefix $cj $prefix (sel:suffix-judg $j-sa $call-suf))))
+                          "(= ({}:{} (\"{}\" $scrut $arms)) (case (let $_gslt_u ({}:{} $scrut) (quote (\"__gslt_val\" $_gslt_u))) ((Empty ({}:{} $arms)) ((quote (\"__gslt_val\" $_gslt_v)) ({}:{} $_gslt_v $arms)))))"
+                          ($prefix $dj $cand-ctor $prefix $cj $prefix (sel:suffix-judg $j-se $call-suf) $prefix (sel:suffix-judg $j-sa $call-suf))))
                   (Some (gslt:formatted
-                          "(= ({}:{} (\"{}\" $scrut $arms)) (if (== (collapse (once ({}:{} $scrut))) ()) ({}:{} $arms) (let $u ({}:{} $scrut) ({}:{} $u $arms))))"
-                          ($prefix $dj $cand-ctor $prefix $cj $prefix (sel:suffix-judg $j-se $call-suf) $prefix $cj $prefix (sel:suffix-judg $j-sa $call-suf))))))
+                          "(= ({}:{} (\"{}\" $scrut $arms)) (case (let $_gslt_u ({}:{} $scrut) (cons-atom \"__gslt_val\" (cons-atom $_gslt_u ()))) ((Empty ({}:{} $arms)) ((\"__gslt_val\" $_gslt_v) ({}:{} $_gslt_v $arms)))))"
+                          ($prefix $dj $cand-ctor $prefix $cj $prefix (sel:suffix-judg $j-se $call-suf) $prefix (sel:suffix-judg $j-sa $call-suf))))))
              ($_ None))))
         (handle
           (if (== $var "primary")
@@ -448,16 +465,19 @@
    (sel:emit-native-eqn-sufs $dialect $op $var $prefix $cand-judg $cand-ctor $cm $jm "" ""))
 
 (= (sel:plan-ctor-sufs $prefix $cand-doc $cand-judg $cand-ctor $dialect $def-suf $call-suf)
-   (case (basis:select-ctor $cand-doc $cand-judg $cand-ctor $dialect)
-     (((BasisSelectV1 $op $var $j $c $strength $sm $cm $jm)
-       (case (sel:emit-native-eqn-sufs $dialect $op $var $prefix $cand-judg $cand-ctor $cm $jm $def-suf $call-suf)
-         (((Some $eqn)
-           (if (== (get-type $eqn) String)
-               (BasisPlanV1 NativeOpcode $op $var $cand-ctor $strength $eqn $cm)
-               (BasisPlanV1 EquationFallback InvalidEmittedEquation $cand-ctor)))
-          (None (BasisPlanV1 AdmittedNoEmitter $op $var $cand-ctor $strength $cm)))))
-      ((BasisFallbackV1 $j $c $reason)
-       (BasisPlanV1 EquationFallback $reason $cand-ctor)))))
+   (let $he-host? (sel:he-host? $dialect $def-suf)
+     (case (if (not (basis:valid-doc? $cand-doc))
+               (BasisFallbackV1 $cand-judg $cand-ctor InvalidDocument)
+               (sel:try-entries-host $he-host? (basis:table-entries $dialect) $cand-doc $cand-judg $cand-ctor))
+       (((BasisSelectV1 $op $var $j $c $strength $sm $cm $jm)
+         (case (sel:emit-native-eqn-sufs $dialect $op $var $prefix $cand-judg $cand-ctor $cm $jm $def-suf $call-suf)
+           (((Some $eqn)
+             (if (== (get-type $eqn) String)
+                 (BasisPlanV1 NativeOpcode $op $var $cand-ctor $strength $eqn $cm)
+                 (BasisPlanV1 EquationFallback InvalidEmittedEquation $cand-ctor)))
+            (None (BasisPlanV1 AdmittedNoEmitter $op $var $cand-ctor $strength $cm)))))
+        ((BasisFallbackV1 $j $c $reason)
+         (BasisPlanV1 EquationFallback $reason $cand-ctor))))))
 
 (= (basis:plan-ctor $prefix $cand-doc $cand-judg $cand-ctor $dialect)
    (sel:plan-ctor-sufs $prefix $cand-doc $cand-judg $cand-ctor $dialect "" ""))
@@ -477,18 +497,19 @@
 ; Plan every constructor in `$ctors` against the authoritative op-code table
 ; (returns an `LList` of `BasisPlanV1` entries).
 (= (sel:plan-ctor-loaded $prefix $cand-doc $cand-judg $cand-ctor $dialect $loaded $def-suf $call-suf)
-   (case (if (not (basis:valid-doc? $cand-doc))
-             (BasisFallbackV1 $cand-judg $cand-ctor InvalidDocument)
-             (sel:try-loaded $dialect $loaded $cand-doc $cand-judg $cand-ctor))
-     (((BasisSelectV1 $op $var $j $c $strength $sm $cm $jm)
-       (case (sel:emit-native-eqn-sufs $dialect $op $var $prefix $cand-judg $cand-ctor $cm $jm $def-suf $call-suf)
-         (((Some $eqn)
-           (if (== (get-type $eqn) String)
-               (BasisPlanV1 NativeOpcode $op $var $cand-ctor $strength $eqn $cm)
-               (BasisPlanV1 EquationFallback InvalidEmittedEquation $cand-ctor)))
-          (None (BasisPlanV1 AdmittedNoEmitter $op $var $cand-ctor $strength $cm)))))
-      ((BasisFallbackV1 $j $c $reason)
-       (BasisPlanV1 EquationFallback $reason $cand-ctor)))))
+   (let $he-host? (sel:he-host? $dialect $def-suf)
+     (case (if (not (basis:valid-doc? $cand-doc))
+               (BasisFallbackV1 $cand-judg $cand-ctor InvalidDocument)
+               (sel:try-loaded-host $he-host? $loaded $cand-doc $cand-judg $cand-ctor))
+       (((BasisSelectV1 $op $var $j $c $strength $sm $cm $jm)
+         (case (sel:emit-native-eqn-sufs $dialect $op $var $prefix $cand-judg $cand-ctor $cm $jm $def-suf $call-suf)
+           (((Some $eqn)
+             (if (== (get-type $eqn) String)
+                 (BasisPlanV1 NativeOpcode $op $var $cand-ctor $strength $eqn $cm)
+                 (BasisPlanV1 EquationFallback InvalidEmittedEquation $cand-ctor)))
+            (None (BasisPlanV1 AdmittedNoEmitter $op $var $cand-ctor $strength $cm)))))
+        ((BasisFallbackV1 $j $c $reason)
+         (BasisPlanV1 EquationFallback $reason $cand-ctor))))))
 
 (= (sel:plan-ctors-loaded $prefix $cand-doc $cand-judg $ctors $dialect $loaded $def-suf $call-suf)
    (case $ctors

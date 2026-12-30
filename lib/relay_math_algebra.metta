@@ -70,70 +70,50 @@
        (((TypeDecl $name $carrier) $name)
         ($other (BadType $other))))))
 
-; A projection to simple equational algebra is partial. Keep the
-; original application at every boundary if a field, scope or premise
-; cannot be represented. Never issue an ordinary Theory with missing
-; hypotheses or a suspended expression in a sort slot.
-(= (algebra:pending-field $value)
-   (case $value
-     (((algebra:extract-param-sort $_) True)
-      ((algebra:extract-term $_) True)
-      ((algebra:extract-binding $_) True)
-      ($other False))))
-(= (algebra:pending-fields $values)
-   (foldl-atom $values False $waiting $v
-      (if $waiting True (algebra:pending-field $v))))
-
 (= (algebra:extract-param-sort $p)
    (case $p
      (((TermSimple $name (TBase $sort)) $sort)
-      ($other (quote (algebra:extract-param-sort $p))))))
-
-(= (algebra:operation $label $cat $params)
-   (let $args (map-atom (algebra:lcons->tuple $params) $p (algebra:extract-param-sort $p))
-     (if (algebra:pending-fields $args) None (Op $label $args $cat))))
+      ($other (UnsupportedParam $other)))))
 
 (= (algebra:extract-ops $terms)
-   (let $ops (map-atom (algebra:lcons->tuple $terms) $gr
-           (case $gr
-             (((GrammarRule $label $cat $params $syntax $eval)
-               (algebra:operation $label $cat $params))
-              ((GrammarRuleV2 $label $cat $params $syntax $eval $alg)
-               (algebra:operation $label $cat $params))
-              ($other (BadRule $other)))))
-     (if (algebra:mem? None $ops) (quote (algebra:extract-ops $terms)) $ops)))
+   (map-atom (algebra:lcons->tuple $terms) $gr
+     (case $gr
+       (((GrammarRule $label $cat $params $syntax $eval)
+         (Op $label (map-atom (algebra:lcons->tuple $params) $p (algebra:extract-param-sort $p)) $cat))
+        ((GrammarRuleV2 $label $cat $params $syntax $eval $alg)
+         (Op $label (map-atom (algebra:lcons->tuple $params) $p (algebra:extract-param-sort $p)) $cat))
+        ($other (BadRule $other))))))
 
 (= (algebra:extract-term $pat)
    (case $pat
      (((FVar $v) (Var $v))
       ((PApp $op $args)
-       (let $fields (map-atom (algebra:lcons->tuple $args) $a (algebra:extract-term $a))
-         (if (algebra:pending-fields $fields)
-             (quote (algebra:extract-term $pat)) (App $op $fields))))
-      ($other (quote (algebra:extract-term $pat))))))
+       (App $op (map-atom (algebra:lcons->tuple $args) $a (algebra:extract-term $a))))
+      ($other (UnsupportedPattern $other)))))
 
 (= (algebra:extract-binding $b)
    (case $b
      (((TypeBinding $v (TBase $s)) ($v $s))
-      ($other (quote (algebra:extract-binding $b))))))
-
-(= (algebra:law $name $ctx $lhs $rhs)
-   (let* (($fields (map-atom (algebra:lcons->tuple $ctx) $b (algebra:extract-binding $b)))
-          ($left (algebra:extract-term $lhs)) ($right (algebra:extract-term $rhs)))
-     (if (or (algebra:pending-fields $fields)
-             (or (algebra:pending-field $left) (algebra:pending-field $right)))
-         None (Eq $name $fields $left $right))))
+      ($other (UnsupportedBinding $other)))))
 
 (= (algebra:extract-eqs $eqs)
-   (let $laws (map-atom (algebra:lcons->tuple $eqs) $eq
-           (case $eq
-             (((Equation $name $ctx LNil $lhs $rhs) (algebra:law $name $ctx $lhs $rhs))
-              ((ScopedEquationV1 $name $ctx LNil $lhs $rhs RuleBindingNone)
-               (algebra:law $name $ctx $lhs $rhs))
-              ((Equation $_ $_1 $_2 $_3 $_4) None)
-              ((ScopedEquationV1 $_ $_1 $_2 $_3 $_4 $_5) None)
-              ($other (BadEquation $other)))))
-     (if (algebra:mem? None $laws) (quote (algebra:extract-eqs $eqs)) $laws)))
+   (map-atom (algebra:lcons->tuple $eqs) $eq
+     (case $eq
+       (((Equation $name $ctx $prems $lhs $rhs)
+         (if (== $prems LNil)
+           (Eq $name
+               (map-atom (algebra:lcons->tuple $ctx) $b (algebra:extract-binding $b))
+               (algebra:extract-term $lhs)
+               (algebra:extract-term $rhs))
+           (UnsupportedConditionalEquation $name)))
+        ((ScopedEquationV1 $name $ctx $prems $lhs $rhs $binding)
+         (if (and (== $prems LNil) (== $binding RuleBindingNone))
+           (Eq $name
+               (map-atom (algebra:lcons->tuple $ctx) $b (algebra:extract-binding $b))
+               (algebra:extract-term $lhs)
+               (algebra:extract-term $rhs))
+           (UnsupportedScopedEquation $name)))
+        ($other (BadEquation $other))))))
 
 (= (algebra:first-bad $items $ok-head)
    (foldl-atom $items None $bad $it
@@ -141,67 +121,41 @@
        (if (and (algebra:expr? $it) (== (car-atom $it) $ok-head)) None (Found $it))
        $bad)))
 
-(= (algebra:projection $result $call)
-   (case $result
-     (((Theory $_ $_1 $_2 $_3) $result)
-      ((TheoryRefused $_ $_1) $result)
-      ($held $call))))
-
 (= (algebra:extract-core $theory-name $core)
-   (let $result (case $core
-           (((GSLTLanguageDefWireV1 $name $types $terms $eqs $rews)
-             (algebra:finish-theory $name $types $terms $eqs))
-            ((LanguageDefV2 $name $types $terms $eqs $rews)
-             (algebra:finish-theory $name $types $terms $eqs))
-            ($err (TheoryRefused $theory-name $err))))
-     (algebra:projection $result (quote (algebra:extract-core $theory-name $core)))))
+   (case $core
+     (((GSLTLanguageDefWireV1 $name $types $terms $eqs $rews)
+       (algebra:finish-theory $name $types $terms $eqs))
+      ((LanguageDefV2 $name $types $terms $eqs $rews)
+       (algebra:finish-theory $name $types $terms $eqs))
+      ($err (TheoryRefused $theory-name $err)))))
 
 (= (algebra:finish-theory $name $types $terms $eqs)
    (let* (($sorts (algebra:extract-sorts $types))
           ($ops (algebra:extract-ops $terms))
           ($equations (algebra:extract-eqs $eqs)))
-     (case (filter-atom $sorts $sort (case $sort (((BadType $_) True) ($valid False))))
-       ((()
-         (case ($ops $equations)
-           ((((algebra:extract-ops $_) $_1) (quote (algebra:finish-theory $name $types $terms $eqs)))
-            (($_ (algebra:extract-eqs $_1)) (quote (algebra:finish-theory $name $types $terms $eqs)))
-            ($projected
-             (case (algebra:first-bad $ops Op)
-               (((Found $b) (TheoryRefused $name $b))
-                (None
-                 (case (algebra:first-bad $equations Eq)
-                   (((Found $b2) (TheoryRefused $name $b2))
-                    (None (Theory $name $sorts $ops $equations)))))))))))
-        ($bad (TheoryRefused $name (car-atom $bad)))))))
+     (case (algebra:first-bad $ops Op)
+       (((Found $b) (TheoryRefused $name $b))
+        (None
+          (case (algebra:first-bad $equations Eq)
+            (((Found $b2) (TheoryRefused $name $b2))
+             (None (Theory $name $sorts $ops $equations)))))))))
 
 (= (algebra:theory $parsed $theory-name)
-   (algebra:projection (algebra:assemble $parsed $theory-name $theory-name)
-                       (quote (algebra:theory $parsed $theory-name))))
+   (algebra:assemble $parsed $theory-name $theory-name))
 
 ; Scope equation names by the invocation that introduced them. A let
-; reuses those names. Two distinct calls receive distinct names.
+; reuses those names; two distinct calls receive distinct names.
 (= (algebra:instance-theory $parsed $theory-name)
-   (algebra:projection (algebra:assemble $parsed $theory-name (EquationScopeV1 $theory-name))
-                       (quote (algebra:instance-theory $parsed $theory-name))))
+   (algebra:assemble $parsed $theory-name (EquationScopeV1 $theory-name)))
 
 (= (algebra:assemble $parsed $theory-name $instance)
    (case $parsed
      (((ModuleParsed $id $mod)
        (let $assembled (module:assemble $mod $theory-name LNil LNil OriginViewV1 $instance)
          (if (and (algebra:expr? $assembled) (== (car-atom $assembled) ModulePresentationV1))
-           (algebra:projection (algebra:extract-core $theory-name (module:core $assembled $theory-name))
-                               (quote (algebra:assemble $parsed $theory-name $instance)))
+           (algebra:extract-core $theory-name (module:core $assembled $theory-name))
            (TheoryRefused $theory-name $assembled))))
       ($other (TheoryRefused $theory-name $other)))))
-
-(= (algebra:pending-theory $value)
-   (case $value
-     (((algebra:theory $_ $_1) True)
-      ((algebra:instance-theory $_ $_1) True)
-      ((algebra:assemble $_ $_1 $_2) True)
-      ((algebra:extract-core $_ $_1) True)
-      ((algebra:finish-theory $_ $_1 $_2 $_3) True)
-      ($other False))))
 
 (= (algebra:theory-name (Theory $name $sorts $ops $eqs)) $name)
 (= (algebra:theory-sorts (Theory $name $sorts $ops $eqs)) $sorts)
@@ -236,7 +190,6 @@
          $st))))
 
 (= (algebra:term-sort $T $ctx $term)
- (if (algebra:pending-theory $T) (quote (algebra:term-sort $T $ctx $term))
    (case $term
      (((Var $v)
        (case (algebra:lookup $v $ctx)
@@ -257,7 +210,7 @@
                         ($err $err))))
                    $st))
                (if (== $arg-check Ok) (Sort $res-sort) $arg-check)))))))
-      ($bad (TermError (MalformedTerm $bad)))))))
+      ($bad (TermError (MalformedTerm $bad))))))
 
 (= (algebra:subst-term $subst $term)
    (case $term
@@ -270,7 +223,6 @@
       ($other $other))))
 
 (= (algebra:check-subst $T $dst-ctx $src-vars $subst)
- (if (algebra:pending-theory $T) (quote (algebra:check-subst $T $dst-ctx $src-vars $subst))
    (if (not (algebra:distinct? (map-atom $subst $p (car-atom $p))))
      (ProofError DuplicateSubstVar)
      (foldl-atom $src-vars Ok $st $vs
@@ -283,7 +235,7 @@
                  (((Sort $got)
                    (if (== $got $want) Ok (ProofError (SubstSortMismatch $v $want $got))))
                   ($err (ProofError $err))))))))
-         $st)))))
+         $st))))
 
 ; ============================================================================
 ; 4. Equational proof checker
@@ -305,7 +257,6 @@
       ($bad 0))))
 
 (= (algebra:infer-proof $T $ctx $proof)
- (if (algebra:pending-theory $T) (quote (algebra:infer-proof $T $ctx $proof))
    (case $proof
      (((Refl $t)
        (case (algebra:term-sort $T $ctx $t)
@@ -366,10 +317,9 @@
                (case $step
                  (((CongAcc $ls $rs $cnt) (Proved $res-sort (App $op $ls) (App $op $rs) $cnt))
                   ($err $err)))))))))
-      ($bad (ProofError (MalformedProof $bad)))))))
+      ($bad (ProofError (MalformedProof $bad))))))
 
 (= (algebra:check-proof $T $ctx $lhs $rhs $proof)
- (if (algebra:pending-theory $T) (quote (algebra:check-proof $T $ctx $lhs $rhs $proof))
    (case (algebra:check-ctx $T $ctx)
      ((Ok
        (case (algebra:term-sort $T $ctx $lhs)
@@ -386,13 +336,12 @@
                     ($err $err)))))
               ($err (ProofError $err)))))
           ($err (ProofError $err)))))
-      ($err (ProofError $err))))))
+      ($err (ProofError $err)))))
 
 (= (algebra:prove $T $thm-name $ctx $lhs $rhs $proof)
- (if (algebra:pending-theory $T) (quote (algebra:prove $T $thm-name $ctx $lhs $rhs $proof))
    (case (algebra:check-proof $T $ctx $lhs $rhs $proof)
      (((CheckedProof $t $c $l $r $p $nodes) (Theorem $thm-name $t $c $l $r $p $nodes))
-      ($err $err)))))
+      ($err $err))))
 
 (= (algebra:theorem-name (Theorem $n $t $c $l $r $p $k)) $n)
 (= (algebra:theorem-name (TransportedTheorem $n $m $t $c $l $r $p $cost)) $n)
@@ -515,7 +464,6 @@
         ($err $err)))))
 
 (= (algebra:check-map $src-T $dst-T $spec)
- (if (or (algebra:pending-theory $src-T) (algebra:pending-theory $dst-T)) (quote (algebra:check-map $src-T $dst-T $spec))
    (case $spec
      (((MapSpec $name $sort-map $op-map $obls)
        (let* (((Theory $sn $ss $so $se) $src-T)
@@ -531,7 +479,7 @@
                     ($err $err))))
                 ($err $err))))
             ($err $err)))))
-      ($bad (MapError (MalformedMapSpec $bad)))))))
+      ($bad (MapError (MalformedMapSpec $bad))))))
 
 (= (algebra:map-stats (CheckedMap $n $s $d $sm $om $obls $stats)) $stats)
 
@@ -664,12 +612,11 @@
 (= (algebra:mk4 $a $b $c $d) (cons-atom $a (cons-atom $b (cons-atom $c (cons-atom $d ())))))
 
 ; A constant is a value. Positive arities call the named operation
-; with data arguments. A single-valued call must have exactly one
-; answer, even when two branches would compute the same value.
-; Signature checking separately requires each declared operation.
+; with data arguments. Read back the entire answer bag: a successful
+; branch beside a second answer is not a function, even at equal values.
 (= (algebra:apply (Carrier $cname $sp $op-fns) $op $vals)
    (case (algebra:lookup $op $op-fns)
-     ((None (quote (algebra:apply (Carrier $cname $sp $op-fns) $op $vals)))
+     ((None (EvalError (UnimplementedOp $op)))
       ((Found $fn)
        (if (== $vals ()) $fn
          (let* (($quoted (map-atom $vals $v (algebra:mk2 quote $v)))
@@ -856,15 +803,13 @@
                                 (index-atom $domain (index-atom $r $i)))))))
 
 (= (algebra:finite-input $T $domain $name $operations)
- (if (algebra:pending-theory $T) (quote (algebra:finite-input $T $domain $name $operations))
    (case (scope:generalize (quote ($T $domain $name $operations)))
      (((Contextual 0 $closed)
        (if (== (get-metatype $domain) Expression)
          (algebra:check-signature $T $operations) (ModelError InvalidDomain)))
-      ($other (ModelError ExpectedClosedData))))))
+      ($other (ModelError ExpectedClosedData)))))
 
 (= (algebra:check-finite-model $T $carrier $domain)
- (if (algebra:pending-theory $T) (quote (algebra:check-finite-model $T $carrier $domain))
    (let* (((Theory $tname $sorts $ops $eqs) $T)
           ((Carrier $cname $sp $op-fns) $carrier))
      (case (algebra:finite-input $T $domain $cname $op-fns)
@@ -891,11 +836,10 @@
                  (((ModelAcc $ec $ev) (CheckedFiniteModel $T $table (ModelStats $ec $ev)))
                   ($fail $fail)))))
             ($cerr $cerr))))
-        ($err $err))))))
+        ($err $err)))))
 
 ; Counterexample search on concrete samples (for both finite and infinite carriers).
 (= (algebra:refute-model $T $carrier $samples)
- (if (algebra:pending-theory $T) (quote (algebra:refute-model $T $carrier $samples))
    (let* (((Theory $tname $sorts $ops $eqs) $T)
           ((Carrier $cname $sp $op-fns) $carrier))
      (case (algebra:check-signature $T $op-fns)
@@ -907,7 +851,7 @@
                 ((EqEvalError $en $env $lv $rv) (ModelEvalError $tname $cname $en $env $lv $rv))
                 ((EqFail $en $env $lv $rv) (Refuted $tname $cname $en $env $lv $rv))))
              $st)))
-        ($err $err))))))
+        ($err $err)))))
 
 ; One operation list supplies both readings. In this interpretation a
 ; constant is a constructor; an operation of positive arity is a Ref.
@@ -978,7 +922,6 @@
 ; witnesses in this space at check time. It does not certify an arbitrary
 ; executable equation of the same name or any later revision.
 (= (algebra:check-laws $T $carrier $type-params $carrier-type $witnesses)
- (if (algebra:pending-theory $T) (quote (algebra:check-laws $T $carrier $type-params $carrier-type $witnesses))
    (let* (((Theory $tname $sorts $ops $eqs) $T)
           ((Carrier $cname $sp $op-fns) $carrier)
           ($params (map-atom $type-params $p (car-atom $p)))
@@ -1008,7 +951,7 @@
                               ($why (ModelProofOpen $tname $cname $eq-name $proof $why)))))
                           ($err (ModelGoalError $tname $cname $eq-name $err)))))))))
                 ($fail $fail)))))
-          ($err $err)))))))
+          ($err $err))))))
 
 ; Re-check a theorem's proof against its theory, then execute both sides on
 ; concrete samples of the carrier.

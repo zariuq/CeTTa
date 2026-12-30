@@ -33,6 +33,12 @@ fn below(factor: &PathMap<()>, path: &[u8]) -> Option<Below> {
     Some(Below { values: from_focus.values - own, ends: from_focus.ends })
 }
 
+/// The number of values in `ends` copies of a suffix. Without a copy its size does not matter,
+/// also if it does not fit in 64 bits (`None`).
+fn copies(ends: u64, suffix: Option<u64>) -> Option<u64> {
+    if ends == 0 { Some(0) } else { suffix?.checked_mul(ends) }
+}
+
 /// The number of values at or below the focus of a product.
 ///
 /// `focus` is a product of `factors`, in this order. Below the focus it holds the values of the
@@ -53,15 +59,14 @@ where
     if !here.path_exists() {
         return Some(0);
     }
-    let mut copy = 0u64;
+    let mut copy = Some(0u64);
     for factor in factors[index + 1..].iter().rev() {
-        let below = below(factor, &[])?;
-        copy = below.ends.checked_mul(copy)?.checked_add(below.values)?;
+        copy = below(factor, &[])
+            .and_then(|below| copies(below.ends, copy)?.checked_add(below.values));
     }
     let below = below(&factors[index], path)?;
     let is_end = here.child_count() == 0 && !path.is_empty();
-    (below.ends + u64::from(is_end))
-        .checked_mul(copy)?
+    copies(below.ends + u64::from(is_end), copy)?
         .checked_add(below.values)?
         .checked_add(u64::from(here.is_val()))
 }

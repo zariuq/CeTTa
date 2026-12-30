@@ -43,7 +43,7 @@ int main(int argc,char **argv) {
         !memcmp(baseline.nodes,expected,sizeof expected) && !memcmp(baseline.edges,out_edges,sizeof out_edges));
     for (unsigned mode=0;mode<3;++mode) {
         Storage actual;reset(&actual);NmEmitWork w=work(&actual);NmEmitResult r;
-        assert(nm_emit_call(mode%2 ? file : program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
+        assert(nm_emit_call(mode ? file : program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
         assert(same(r,br) && !memcmp(&baseline,&actual,sizeof actual));guards(&actual);++calls;
         for (unsigned capacity=0;capacity<4;++capacity) {
             reset(&actual);w=work(&actual);
@@ -51,21 +51,21 @@ int main(int argc,char **argv) {
             if (capacity==1) w.children_count=1;
             if (capacity==2) w.stack_count=1;
             if (capacity==3) w.memo_words=1;
-            assert(nm_emit_call(program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
+            assert(nm_emit_call(file,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
             const uint64_t reason[]={4,5,7,6};assert(r.outcome==NM_EMIT_UNSUPPORTED && r.reason==reason[capacity]);
             guards(&actual);++calls;
         }
         reset(&actual);w=work(&actual);
-        assert(nm_emit_call(program,(NmExecution)mode,&input,&w,0,0,&r,error,sizeof error)==NM_CALL_OK);
+        assert(nm_emit_call(file,(NmExecution)mode,&input,&w,0,0,&r,error,sizeof error)==NM_CALL_OK);
         assert(r.outcome==NM_EMIT_EXHAUSTED && !r.fuel_used && r.nodes_written==1);guards(&actual);++calls;
         w.state_words=39;Storage saved=actual;
-        assert(nm_emit_call(program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
+        assert(nm_emit_call(file,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
         assert(r.outcome==NM_EMIT_INVALID && !memcmp(&actual,&saved,sizeof actual));++calls;
         reset(&actual);w=work(&actual);w.nodes=(NmEmitNode *)(uintptr_t)nodes;w.nodes_count=2;
-        assert(nm_emit_call(program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
+        assert(nm_emit_call(file,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
         assert(r.outcome==NM_EMIT_INVALID && bindings[0]==3 && !bindings[1]);++calls;
         reset(&actual);w=work(&actual);bindings[0]=2;bindings[1]=1;
-        assert(nm_emit_call(program,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
+        assert(nm_emit_call(file,(NmExecution)mode,&input,&w,10000,0,&r,error,sizeof error)==NM_CALL_OK);
         assert(r.outcome==NM_EMIT_UNSUPPORTED && r.reason==8 && bindings[0]==2 && bindings[1]==1);++calls;
         bindings[0]=3;bindings[1]=0;
     }

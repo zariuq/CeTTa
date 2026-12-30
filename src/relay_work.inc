@@ -331,6 +331,7 @@ static void relay_enter_page(RelayPull *pull, TmMachine *parent, RelayWork *w,
     child->episode.count_steps = true;
     w->running = true;
     child->tree_visit = parent->tree_visit || pull->tree;
+    child->rationed = parent->rationed || pull->dispatches != UINT64_MAX;
     child->pin_pull = !pull->tree && (!child->tree_visit || pull->dispatches != UINT64_MAX);
     child->watches = parent->watches;
     if (w->watch_grant) {
@@ -440,9 +441,28 @@ static void relay_tick(RelayPull *pull) {
         --pull->dispatches;
 }
 
+/* A page runs on the native stack of the one who asks for it, so work that
+ * asks for work goes only as deep as that stack. The outermost page looks how
+ * much there is. */
+static _Thread_local struct {
+    CettaEvalCStackBoundary stack;
+    uint64_t depth;
+} relay_pages;
+
+static bool relay_page_fits(void) {
+    if (!relay_pages.depth) eval_c_stack_boundary_capture(&relay_pages.stack);
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0), anchor = relay_pages.stack.anchor;
+    return (here > anchor ? here - anchor : anchor - here) < relay_pages.stack.budget_bytes;
+}
+
 static Atom *relay_page(TmMachine *parent, RelayWork *w, RelayPull *pull) {
     const char *why = relay_page_current(parent, w);
     if (why) return atom_symbol(&parent->arena, why);
+    if (!relay_page_fits()) {
+        cetta_eval_completion_record(&parent->episode.completion, CETTA_EVAL_INCOMPLETE_STACK);
+        return NULL;
+    }
+    ++relay_pages.depth;
     relay_enter_page(pull, parent, w, NULL);
     TmMachine *child = &w->machine;
     RelayVisit *v = &pull->visit;
@@ -455,8 +475,12 @@ static Atom *relay_page(TmMachine *parent, RelayWork *w, RelayPull *pull) {
             v->halt = relay_watch_check(child->watches);
         }
     }
+    --relay_pages.depth;
     CettaEvalCompletion end = relay_leave_page(pull);
-    if (child->episode.completion != CETTA_EVAL_COMPLETE) return NULL;
+    if (child->episode.completion != CETTA_EVAL_COMPLETE) {
+        cetta_eval_completion_record(&parent->episode.completion, child->episode.completion);
+        return NULL;
+    }
     return relay_deliver_page(pull, end);
 }
 
@@ -475,6 +499,7 @@ static void relay_finish_turn(TmMachine *m, Atom *answer) {
         b->next = NULL;
         m->pending_tail->next = b;
         m->pending_tail = b;
+        m->mixed = true;
     }
 }
 
@@ -730,6 +755,7 @@ static Atom *relay_order(TmMachine *parent, RelayWork *w, Atom *order) {
             m->pending_tail = m->pending_tail->next;
         }
         m->pending_tail->next = NULL;
+        m->mixed = true;
     }
     ++w->revision;
     return answer;
@@ -817,6 +843,7 @@ static Atom *relay_choose(TmMachine *parent, RelayWork *w, Atom *ticket, Atom *b
         if (m->pending_tail == chosen) m->pending_tail = before;
         chosen->next = m->pending;
         m->pending = chosen;
+        m->mixed = true;
     }
     ++w->revision;
     return answer;

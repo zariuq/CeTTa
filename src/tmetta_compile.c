@@ -699,9 +699,191 @@ static void discard_code(TmText *text, TmCode *checkpoint) {
         --text->code_count;
         bindings_frame_schema_release(code->schema);
         free(code->bound_names);
+        free(code->own_names);
         free(code->children);
         free(code);
     }
+}
+
+/* How often names are written in a term. Terms share their parts, so the
+ * count of a part is kept: the time is that of the shared term, whatever the
+ * length of its text. */
+typedef struct {
+    const Atom *term;
+    CettaExprIndex next;
+    uint64_t times;
+} TmWritten;
+
+typedef struct {
+    CettaU64Index known;      /* a part, to its place in TIMES */
+    uint64_t *times;
+    uint32_t len, cap;
+    TmWritten *stack;
+    size_t stack_cap;
+} TmNameCount;
+
+static uint64_t written_sum(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
+
+static bool times_written(TmNameCount *count, const Atom *source, VarId name, uint64_t *times) {
+    size_t len = 0;
+    uint64_t last = 0;
+    bool done = false;
+    if (!source || !atom_has_vars(source)) return true;
+    for (const Atom *enter = source; !done;) {
+        if (enter) {
+            uint32_t at;
+            if (enter->kind == ATOM_VAR) last = var_id_eq(enter->var_id, name);
+            else if (enter->kind != ATOM_EXPR || !atom_has_vars(enter)) last = 0;
+            else if (cetta_u64_index_find(&count->known, (uintptr_t)enter, &at)) last = count->times[at];
+            else {
+                if (len == count->stack_cap) {
+                    size_t cap = len ? len * 2u : 64u;
+                    TmWritten *grown = realloc(count->stack, cap * sizeof *grown);
+                    if (!grown) return false;
+                    count->stack = grown;
+                    count->stack_cap = cap;
+                }
+                count->stack[len++] = (TmWritten){.term = enter};
+                enter = enter->expr.len ? enter->expr.elems[0] : NULL;
+                last = 0;
+                if (enter) continue;
+            }
+        }
+        /* LAST is the count of a part that is complete. */
+        for (enter = NULL; !enter && !done;) {
+            if (!len) { done = true; break; }
+            TmWritten *top = &count->stack[len - 1u];
+            top->times = written_sum(top->times, last);
+            if (++top->next < top->term->expr.len) enter = top->term->expr.elems[top->next];
+            else {
+                if (count->len == count->cap) {
+                    uint32_t cap = count->cap ? count->cap * 2u : 64u;
+                    uint64_t *grown = cap > count->cap ? realloc(count->times, cap * sizeof *grown) : NULL;
+                    if (!grown) return false;
+                    count->times = grown;
+                    count->cap = cap;
+                }
+                count->times[count->len] = last = top->times;
+                if (cetta_u64_index_insert(&count->known, (uintptr_t)top->term, count->len) !=
+                    CETTA_GSLT_U32_INDEX_INSERTED_V1) return false;
+                ++count->len;
+                --len;
+            }
+        }
+    }
+    *times = written_sum(*times, last);
+    return true;
+}
+
+static void forget_counts(TmNameCount *count) {
+    cetta_u64_index_free(&count->known);
+    count->len = 0;
+}
+
+/* Find the names in PATTERN that LEFT and SOURCE have in the collection WHOLE
+ * and nowhere else. */
+typedef struct {
+    TmNameCount count;
+    const Atom *whole, *left, *source;
+    VarId *names;
+    uint32_t len, cap;
+} TmOwnNames;
+
+static bool own_names_in(TmOwnNames *own, const Atom *pattern) {
+    if (pattern->kind == ATOM_VAR) {
+        VarId name = pattern->var_id;
+        uint64_t all = 0, here = 0;
+        if (!cetta_frame_identity_is_none(name.epoch)) return true;
+        for (uint32_t i = 0; i < own->len; ++i) if (var_id_eq(own->names[i], name)) return true;
+        bool counted = times_written(&own->count, own->left, name, &all) &&
+            times_written(&own->count, own->source, name, &all) &&
+            times_written(&own->count, own->whole, name, &here);
+        forget_counts(&own->count);
+        if (!counted) return false;
+        /* The largest count stands for all that are larger. */
+        if (all != here || all == UINT64_MAX) return true;
+        if (own->len == own->cap) {
+            uint32_t cap = own->cap ? own->cap * 2u : 8u;
+            VarId *grown = realloc(own->names, (size_t)cap * sizeof *grown);
+            if (!grown) return false;
+            own->names = grown;
+            own->cap = cap;
+        }
+        own->names[own->len++] = name;
+        return true;
+    }
+    if (pattern->kind != ATOM_EXPR || atom_is_list_form(pattern) || !atom_has_vars(pattern)) return true;
+    for (CettaExprIndex i = 0; i < pattern->expr.len; ++i)
+        if (!own_names_in(own, pattern->expr.elems[i])) return false;
+    return true;
+}
+
+/* MATCH keeps the names that are its own in every place it stands in. */
+static void keep_own_names(TmCode *match, TmOwnNames *own) {
+    if (!match->names_read) {
+        match->names_read = true;
+        match->own_names = own->names;
+        match->own_count = own->len;
+        own->names = NULL;
+        own->cap = 0;
+    } else {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < match->own_count; ++i)
+            for (uint32_t k = 0; k < own->len; ++k)
+                if (var_id_eq(match->own_names[i], own->names[k])) {
+                    match->own_names[kept++] = match->own_names[i];
+                    break;
+                }
+        match->own_count = kept;
+    }
+    own->len = 0;
+}
+
+static bool collects_a_match(const TmCode *code, const TmCode *part) {
+    return code->op == TM_COLLECT && part->arity == 3 && part->head &&
+        tm_named(part->head->source, "match") && part->children[0]->source->kind != ATOM_EXPR &&
+        part->children[1]->source->kind == ATOM_EXPR;
+}
+
+/* Say of each match in a compiled text, LEFT and SOURCE being all of it,
+ * which names nobody can ask its answers for. Equations share the code of a
+ * term they share, so each place where a match stands has a say. */
+bool tm_mark_collections(TmText *text, TmCode *root, const Atom *left, const Atom *source) {
+    uint32_t visit = ++text->marking;
+    TmCode **stack = NULL;
+    size_t len = 0, cap = 0;
+    bool ok = true;
+    TmOwnNames own = {.left = left, .source = source};
+    for (TmCode *code = root; ok && code; code = len ? stack[--len] : NULL) {
+        if (code->marked == visit) continue;
+        code->marked = visit;
+        size_t next = (size_t)code->arity + code->clause_count + 1u;
+        if (next > cap - len) {
+            size_t more = (cap + next) * 2u;
+            TmCode **grown = realloc(stack, more * sizeof *grown);
+            if (!grown) { ok = false; break; }
+            stack = grown;
+            cap = more;
+        }
+        for (size_t i = 0; i < next; ++i) {
+            TmCode *part = i < code->arity ? code->children[i] :
+                i + 1u < next ? code->clauses[i - code->arity] : code->head;
+            if (!part) continue;
+            if (part->op == TM_MATCH) {
+                own.whole = code->source;
+                if (!collects_a_match(code, part)) part->names_asked = true;
+                else if (own_names_in(&own, part->children[1]->source)) keep_own_names(part, &own);
+                else ok = false;
+            }
+            stack[len++] = part;
+        }
+    }
+    if (root && root->op == TM_MATCH) root->names_asked = true;
+    free(own.count.times);
+    free(own.count.stack);
+    free(own.names);
+    free(stack);
+    return ok;
 }
 
 TmCode *tm_compile(TmText *text, Atom *source) {
@@ -968,6 +1150,7 @@ static bool read_equation(TmText *text, Atom *source) {
     TmCode *body = tm_compile(text, source->expr.elems[2]);
     BindingsFrameSchema *schema = body ? equation_schema(source, body, text->relay) : NULL;
     if (!schema) return false;
+    if (text->relay && !tm_mark_collections(text, body, left, source->expr.elems[2])) return false;
     TmEquation *rule = &text->equations[text->len++];
     *rule = (TmEquation){.head = tm_equation_head(left), .left = left, .body = body,
                          .schema = schema, .home = text->home,
@@ -1321,6 +1504,17 @@ static void link_equations(TmProgram *program, const TmText *text) {
     if (!program->error) program->error = text->error;
 }
 
+/* Whether a value of the function or given to it is held against this type.
+ * A type with variables of its own or with Pi never waits for a declaration. */
+static bool checks_values(const TmDeclaration *read) {
+    const Atom *type = read->type;
+    if (read->dependent || read->schema || type->kind != ATOM_EXPR || !type->expr.len ||
+        !tm_named(type->expr.elems[0], "->")) return false;
+    for (CettaExprIndex i = 1; i < type->expr.len; ++i)
+        if (!tm_named(type->expr.elems[i], "Atom") && !tm_named(type->expr.elems[i], "%Undefined%")) return true;
+    return false;
+}
+
 /* Of two equal declarations of a name the later says nothing. */
 static bool link_declaration(TmProgram *program, const TmDeclaration *read) {
     uint32_t it, last = UINT32_MAX;
@@ -1331,6 +1525,7 @@ static bool link_declaration(TmProgram *program, const TmDeclaration *read) {
         }
     uint32_t index = program->declaration_count++;
     program->declarations[index] = *read;
+    if (checks_values(read)) program->checks_values = true;
     if (last == UINT32_MAX)
         return cetta_u64_index_insert(&program->declaration_index, read->head, index) ==
             CETTA_GSLT_U32_INDEX_INSERTED_V1;

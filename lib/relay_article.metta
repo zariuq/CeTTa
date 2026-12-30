@@ -1,62 +1,75 @@
-; Interpret a replayed proof in premise order, including repeated uses
-; of a shared premise and assumptions under native binders.
+; Interpret a replayed derivation in premise order. Resolve the rule
+; labels in the selected image, including shared declarations. Step
+; positions start at 1; inference ordinals start at 0.
 !(import! &self relay (reverse))
 !(import! &self theory)
 !(import-as! &self evidence ev)
 
-; The declaration order is installed with the checking page. It is
-; also the order of the operations in its source theory.
 (= (article:rules $name)
-   (case (theory:proof-family $name)
-     (((For $source $labels) $labels)
-      ($other
-       (case (theory:proof-layout $name)
-         (((ProofLayout $target $layout)
-           (let (For $owner $labels) (theory:proof-family $target) $labels))
-          ($bad (Outside theory))))))))
+   (reverse (foldl-atom (theory:forms $name) () $seq $r
+     (if (== (car-atom $r) infer) (cons-atom (index-atom $r 1) $seq) $seq))))
 
-; For a proof-input page, fold the very proof that was supplied. The
-; generated layout separates data fields from children. Merely naming a
-; rule in an object term does not make it part of the proof.
-(= (article:input-fold $page $term $step)
-   (if (== (get-metatype $term) Symbol)
-       ($step (Assumption $term) ())
-       (let ($op $args) (decons-atom $term)
-         (if (== (get-metatype $op) Symbol)
-            (article:input-fold $page (car-atom $args) $step)
-            (let* (((Site $label $skip $count) (theory:proof-site $page $op))
-                   ($children (map-atom (range-atom $skip (+ $skip $count)) $i
-                     (article:input-fold $page (index-atom $args $i) $step))))
-              ($step $label $children))))))
+; Term and context tables precede the numbered steps. Only read their
+; references after the receiving checker has replayed the article.
+(= (article:body $proof)
+   (let $rs (cdr-atom $proof)
+      (if (== (car-atom (car-atom $rs)) terms) (cdr-atom $rs) $rs)))
+(= (article:rows $proof)
+   (let $rs (article:body $proof)
+      (if (== (car-atom (car-atom $rs)) contexts) (cdr-atom $rs) $rs)))
 
-(= (article:input-rules $label $children)
-   (let $more (foldl-atom $children () $acc $child
-                 (foldl-atom (reverse $child) $acc $seen $name (ev:insert $seen $name)))
-      (case $label (((Assumption $local) $more) ($rule (ev:insert $more $rule))))))
+(= (article:context $table $ref)
+   (if (== (get-metatype $ref) Expression) $ref
+     (if (== $ref 0) (quote (context))
+       (let ($outer $more) (decons-atom (cdr-atom (index-atom $table $ref)))
+         (union-atom (article:context $table $outer) $more)))))
+
+; Preserve premise order and multiplicity, even if a node has
+; several incoming edges. An assumption is a leaf, not a rule id.
+(= (article:walk $proof $step $config)
+   (car-atom (foldl-atom (article:rows $proof) () $rev $row
+     (let* (($parents (if (== (car-atom $row) assumption) () (cdr-atom (index-atom $row 4))))
+            ($n (size-atom $rev))
+            ($args (map-atom $parents $p (index-atom $rev (- $n $p))))
+            ($value ($step $config $row $args)))
+        (cons-atom $value $rev)))))
+
+(= (article:labelled (Using $rules $step) $row $args)
+   (let $label (if (== (car-atom $row) assumption)
+                  (Assumption (index-atom $row 1) (index-atom $row 2))
+                  (index-atom $rules (index-atom $row 2)))
+     ($step $label $args)))
+
+(= (article:fold $rules $proof $step)
+   (article:walk $proof article:labelled (Using $rules $step)))
 
 (= (article:read $name $claim $proof $budget $step)
    (case (theory:replay $name $claim $proof $budget)
-     (((Checked $ok)
-       (case (theory:open-proof $proof)
-         (((ByProof $page ($head $term) $values) (article:input-fold $page $term $step))
-          ($bad (Rejected article)))))
+     (((Checked $ok) (article:fold (article:rules $name) $proof $step))
       ($other $other))))
 
-(= (article:used $label $children)
-   (Rules (article:input-rules $label (map-atom $children (Rules $rules) $rules))))
+; A profile may import more than one article uses. Inspect the checked
+; replay rows, not their displayed conclusions. Local assumptions do not
+; name global rules. These labels do not identify a theory revision,
+; the constants in a question or its transitive axiom dependencies.
+(= (article:use-step $rules $state $row)
+   (case $state
+     (((Rules $seen)
+        (case (car-atom $row)
+          ((assumption $state)
+           (inference
+             (let $name (index-atom $rules (index-atom $row 2))
+                (Rules (ev:insert $seen $name))))
+           ($other (Outside article-format)))))
+      ($other $state))))
 
 (= (article:usage $name $claim $proof $budget)
-   (article:read $name $claim $proof $budget article:used))
-
-; Size counts occurrences, including each use of a local hypothesis.
-(= (article:count $label $children)
-   (foldl-atom $children 1 $n $k (+ $n $k)))
-
-(= (article:size $receipt)
-   (case (theory:open-proof $receipt)
-     (((ByProof $page ($head $term) $values)
-       (article:input-fold $page $term article:count))
-      ($bad (Rejected article)))))
+   (case (theory:replay $name $claim $proof $budget)
+     (((Checked $source)
+        (let $rules (article:rules $source)
+           (foldl-atom (article:rows $proof) (Rules ()) $seen $row
+             (article:use-step $rules $seen $row))))
+      ($other $other))))
 
 ; A misspelled exclusion is not an empty policy. A blocked article
 ; does not decide whether some different proof could meet the policy.
@@ -71,19 +84,109 @@
         ($other $other)))
      (Outside rule-list)))
 
-(= (article:publish-input $target $claim $head $witness $budget)
-   (let* (($modes (theory:records (theory:modes $target)))
-          ($row (theory:question-mode $modes (quote ($head $witness)) True))
-          ($sort (index-atom (index-atom $row 4) 1)))
-     (case (theory:field-at $target () $sort $witness)
-       ((Invalid (Rejected proof-term))
-        ($raw (article:verify $target $claim (theory:read-result $raw) $budget))))))
+; A proof operation records only the assignments the premises cannot
+; supply. The two compiled pages fix the layout. Assignment numbers
+; refer to article rows, including the intervening assumption leaves.
+(= (article:columns $proof $instances)
+   (let (Columns $rev $rest)
+     (foldl-atom (article:rows $proof) (Columns (()) (cdr-atom $instances)) $state $row
+       (let (Columns $rows $pending) $state
+         (if (== (car-atom $row) assumption)
+           (Columns (cons-atom () $rows) $pending)
+           (let ((instance $i $rule $values) $tail) (decons-atom $pending)
+             (Columns (cons-atom $values $rows) $tail)))))
+     (reverse $rev)))
 
-(= (article:published $name)
-   (case (theory:proof-layout $name)
-     (((ProofLayout $target $layout)
-       (if (theory:member $target (theory:checkers)) (ProofLayout $target $layout) None))
-      ($other None))))
+; Proof binders and object binders occupy different namespaces in an
+; article. Interleave them in the order of the constructor telescope.
+; A hypothesis can have a different position in an extended context.
+; Resolve its local position to the fact before looking up its binder.
+(= (article:locals $outer $scope $row $names $contexts)
+   (if (== $scope ()) $outer
+     (let* (($ctx (cdr-atom (article:context $contexts (theory:last (index-atom $row 1)))))
+            ($vars (reverse (filter-atom $ctx $x (== (car-atom $x) binding))))
+            ($hyps (reverse (filter-atom $ctx $x (== (car-atom $x) hypothesis))))
+            ((Locals $rev $left $unused)
+             (foldl-atom (reverse $scope) (Locals () $vars $hyps) $acc $kind
+               (let (Locals $xs $vs $hs) $acc
+                 (if (== $kind Hyp)
+                   (let ($h $tail) (decons-atom $hs)
+                     (Locals (cons-atom $h $xs) $vs $tail))
+                   (let ((binding $name $sort) $tail) (decons-atom $vs)
+                     (let $key (if (== $names ()) $name (index-atom $names $name))
+                       (Locals (cons-atom $key $xs) $tail $hs))))))))
+       (union-atom (reverse $rev) $outer))))
+
+; Existing local indices belong to the written assignment. Resolve
+; fresh names outside them, then use the ordinary scoped term reader.
+(= (article:index $keys $x $depth)
+   (foldl-atom (range-atom 0 (size-atom $keys)) $x $v $i
+     (if (== (index-atom $keys $i) $x)
+         (str:string->symbol (format-args "^{}" ((+ $depth $i)))) $v)))
+(= (article:field $keys $raw $depth)
+   (if (== $keys ()) $raw
+     (if (== (get-metatype $raw) Expression)
+        (let* ((($op $args) (decons-atom $raw))
+               ($d (if (== $op lam) (+ $depth 1) $depth)))
+          (cons-atom $op (map-atom $args $x (article:field $keys $x $d))))
+        (article:index $keys $raw $depth))))
+
+; A compact article and its replayed assignments have distinct
+; dictionaries. Local names have the same meaning in each.
+(= (article:names $table)
+   (map-atom $table $t
+     (case $t
+       (((name $i) (str:string->symbol (format-args "@{}" ($i))))
+        ($other $other)))))
+
+(= (article:record $layout $proof $instances $budget)
+   (let* (($rows (article:rows $proof))
+          ($first (car-atom (article:body $proof)))
+          ($contexts (if (== (car-atom $first) contexts) $first ()))
+          (($terms $names $data) (case $instances
+             (((Shared $dictionary $root $table)
+               ((article:names $dictionary) (article:names (index-atom $proof 1)) $table))
+              ($plain (() () $plain)))))
+          ($book (Book $layout (cons-atom derivation $rows)
+                       (article:columns $proof $data) $terms $names $contexts)))
+     (article:write-at $book (size-atom $rows) () $budget)))
+
+; Charge each occurrence as we unfold a DAG, even if several premise
+; slots cite the same row. Only a replayed article enters this walk.
+(= (article:write-at $book $id $keys $budget)
+   (if (<= $budget 0) (Pending output)
+     (let* (((Book $layout $proof $columns $terms $names $contexts) $book)
+            ($row (index-atom $proof $id))
+            ($left (- $budget 1)))
+       (if (== (car-atom $row) assumption)
+         (let $ctx (article:context $contexts (theory:last (index-atom $row 1)))
+           (Read (article:index $keys (index-atom $ctx (index-atom $row 2)) 0) $left))
+         (let* ((($op $slots $scopes) (index-atom $layout (index-atom $row 2)))
+                ($values (index-atom $columns $id))
+                ($fields (map-atom $slots $i (index-atom (index-atom $values $i) 1)))
+                ($parents (cdr-atom (index-atom $row 4))))
+           (case (if (== $terms ()) (Read $fields $left)
+                     (theory:cells $terms (size-atom $terms) $fields $left))
+             (((Read $raw $fuel)
+               (let $args (map-atom $raw $x (article:field $keys $x 0))
+                 (article:premises $book $keys $parents $scopes (cons-atom $op $args) $fuel)))
+              ($bad $bad))))))))
+
+(= (article:premises $book $keys $parents $scopes $head $budget)
+   (if (not (== (size-atom $parents) (size-atom $scopes))) (Outside premises)
+     (let (Book $layout $proof $columns $terms $names $contexts) $book
+       (foldl-atom (range-atom 0 (size-atom $parents)) (Read $head $budget) $state $i
+         (case $state
+           (((Read $args $fuel)
+             (let* (($k (index-atom $parents $i))
+                    ($scope (index-atom $scopes $i))
+                    ($env (article:locals $keys $scope (index-atom $proof $k) $names $contexts)))
+               (case (article:write-at $book $k $env $fuel)
+                 (((Read $p $n)
+                   (let $body (foldl-atom $scope $p $b $arg (quote (lam $b)))
+                     (Read (union-atom $args (cons-atom $body ())) $n)))
+                  ($bad $bad)))))
+            ($bad $bad)))))))
 
 ; A single elaboration may still name helpers in a definition's body.
 ; Keep the first reading and its type. Expand transparent references in
@@ -136,29 +239,20 @@
 
 ; A proposed term has no authority until the generated checker accepts
 ; it at the original conclusion, including all of the caller's inputs.
-(= (article:publish $name $claim Explain $budget)
-   (case (article:published $name)
+(= (article:publish $name $claim $action $budget)
+   (case (theory:proof-layout $name)
      (((ProofLayout $target $layout)
-       (case (theory:derive $name $claim $budget)
-         (((Derived $source $q (ByProof $page ($head $witness) $values))
-           (article:publish-input $target $claim $head $witness $budget))
+       (case (theory:request $name $claim $budget $action)
+         (((Evidence $n $goal $proof $instances)
+           (case (article:record $layout $proof $instances $budget)
+             (((Read $raw $left)
+               (let* (($term (theory:read-result $raw))
+                      (($op $args) (decons-atom $claim))
+                      ($full (cons-atom $op (cons-atom $term $args))))
+                 (case (theory:check $target $full $budget)
+                   (((Checked $ok) (quote (Certified $target $full)))
+                    ((NotDerived $no) (Rejected proof-term))
+                    ($bad $bad)))))
+              ($bad $bad))))
           ($bad $bad))))
       ($other (Outside proof-layout)))))
-
-; Export the witness that passed replay at the submitted endpoint.
-(= (article:publish $name $claim (Instances $proof) $budget)
-   (case (article:published $name)
-     (((ProofLayout $target $layout)
-       (case (theory:evidence $name $claim $proof $budget)
-         (((Evidence $n $goal $article (ProofFields ($head $witness) $values))
-           (article:publish-input $target $claim $head $witness $budget))
-          ($bad $bad))))
-      ($other (Outside proof-layout)))))
-
-(= (article:verify $target $claim $term $budget)
-   (let* ((($op $args) (decons-atom $claim))
-          ($full (cons-atom $op (cons-atom $term $args))))
-     (case (theory:check $target $full $budget)
-       (((Checked $ok) (quote (Certified $target $full)))
-        ((NotDerived $no) (Rejected proof-term))
-        ($bad $bad)))))

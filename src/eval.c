@@ -1784,6 +1784,7 @@ typedef struct {
     SymbolId weight_read;
     SymbolId weight_algebra;
     SymbolId weight_exact_rational;
+    uint64_t owned_handler_bloom;
 } PrimeNeedSymbolIds;
 
 static bool eval_equations_may_match_known_head(Space *space, SymbolId head);
@@ -2125,6 +2126,23 @@ prime_need_symbols_intern(void) {
         ids.weight_read = symbol_intern_cstr(g_symbols, "weight:read");
         ids.weight_algebra = symbol_intern_cstr(g_symbols, "algebra");
         ids.weight_exact_rational = symbol_intern_cstr(g_symbols, "weight:exact-rational?");
+        {
+            const SymbolId bloom_syms[] = {
+                g_builtin_syms.unify, g_builtin_syms.match,
+                ids.weight_where, ids.weight_read, ids.weight_exact_rational,
+                ids.cost_storage, ids.cost_inspect, ids.cost_trace,
+                ids.cost_run, ids.cost_analyze,
+                ids.interaction_choices, ids.interaction_perform,
+                ids.interaction_dispose,
+                ids.history_capture, ids.history_record, ids.history_replay,
+                ids.history_checkpoint, ids.history_dispose,
+                ids.history_forget,
+            };
+            uint64_t mask = 0u;
+            for (size_t i = 0u; i < sizeof(bloom_syms) / sizeof(bloom_syms[0]); i++)
+                mask |= UINT64_C(1) << (bloom_syms[i] & 63u);
+            ids.owned_handler_bloom = mask;
+        }
     }
     g_prime_need_symbol_ids = ids;
     return &g_prime_need_symbol_ids;
@@ -10660,6 +10678,7 @@ unsigned eval_admitted_rule_forms(void) {
 static bool eval_space_has_equations_raw(Space *space, SymbolId head) {
     return space_equations_may_match_known_head(space, head) ||
         (space_has_graded_equations(space) && native_control_profile_active() &&
+         space_theory_head_has_graded_equation(space, head) &&
          space_equations_may_match_known_head_view(space, head)) ||
         ((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
          space_directional_rules_may_match_known_head(space, head));
@@ -13180,6 +13199,7 @@ static bool eval_equations_may_match_known_head(Space *space, SymbolId head) {
         prime_standard_head_native_only(space, head)) return false;
     if (space_equations_may_match_known_head(space, head)) return true;
     return space_has_graded_equations(space) && native_control_profile_active() &&
+           space_theory_head_has_graded_equation(space, head) &&
            space_equations_may_match_known_head_view(space, head);
 }
 
@@ -22516,83 +22536,53 @@ static bool hyperpose_atom_parent_portable(Atom *atom) {
 }
 
 /* ── Which branches may run on threads ───────────────────────────────────
- * Decided before any branch starts, from all the branches can reach: their
- * own terms, and the equations of every function they name, each function
- * once.  A name counts wherever it stands: a function passed as a value is
- * called later.
- *
- * In PeTTa a branch works on the program's own spaces and names, and an
- * operation that needs the calling thread's order waits for it, so only a
- * value which belongs to one thread keeps the branches together.  In the
- * other languages a branch works on its own copy, so it may name no shared
- * space and reach no effect. */
+ * Decided before any branch starts via the unified reachability walk in
+ * space_theory.{h,c}. In PeTTa a branch works on the program's own spaces
+ * and names, so only thread-local/thread-affine values keep branches on the
+ * calling thread. In the other languages a branch works on its own copy, so
+ * it may name no shared space, barrier head, or uncontrolled dynamic call. */
 typedef struct {
-    SymbolId *functions;
-    uint32_t *slots;
-    uint32_t length, capacity;
-    bool petta, thread_affine;
-} HyperposeReach;
+    Arena *scratch;
+    bool petta;
+    bool thread_affine;
+    bool unknown_allowed;
+} HyperposeReachTargetCtx;
 
-static bool hyperpose_reach_grow(HyperposeReach *reach) {
-    if (reach->capacity > UINT32_MAX / 4u)
-        return false;
-    uint32_t capacity = reach->capacity ? reach->capacity * 2u : 64u;
-    uint32_t *slots = calloc(capacity, sizeof(*slots));
-    SymbolId *functions = slots
-        ? realloc(reach->functions, capacity / 2u * sizeof(*functions)) : NULL;
-    if (!functions) {
-        free(slots);
-        return false;
-    }
-    free(reach->slots);
-    reach->functions = functions;
-    reach->slots = slots;
-    reach->capacity = capacity;
-    for (uint32_t i = 0u; i < reach->length; i++) {
-        uint32_t at = functions[i] & (capacity - 1u);
-        while (slots[at])
-            at = (at + 1u) & (capacity - 1u);
-        slots[at] = i + 1u;
-    }
-    return true;
+static bool hyperpose_reach_match_symbol(Space *space, SymbolId sym,
+                                         void *vctx) {
+    (void)space;
+    HyperposeReachTargetCtx *ctx = vctx;
+    Atom *sym_atom = atom_symbol_id(ctx->scratch, sym);
+    if (!sym_atom || hyperpose_atom_is_thread_local_resource(sym_atom))
+        return true;
+    return !ctx->petta && hyperpose_thread_barrier_head(sym, sym_atom);
 }
 
-static bool hyperpose_reach_add(HyperposeReach *reach, SymbolId name) {
-    if (name == SYMBOL_ID_NONE)
-        return true;
-    if (reach->length >= reach->capacity / 2u && !hyperpose_reach_grow(reach))
-        return false;
-    uint32_t at = name & (reach->capacity - 1u);
-    for (; reach->slots[at]; at = (at + 1u) & (reach->capacity - 1u))
-        if (reach->functions[reach->slots[at] - 1u] == name)
-            return true;
-    reach->functions[reach->length++] = name;
-    reach->slots[at] = reach->length;
-    return true;
+static bool hyperpose_reach_match_atom(Space *space, const Atom *atom,
+                                       void *vctx) {
+    (void)space;
+    HyperposeReachTargetCtx *ctx = vctx;
+    return hyperpose_atom_is_thread_local_resource((Atom *)atom) ||
+           (!ctx->petta && atom_has_registry_refs((Atom *)atom));
 }
 
-static bool hyperpose_atom_needs_calling_thread(const Atom *atom, void *context) {
-    HyperposeReach *reach = context;
-    if (hyperpose_atom_is_thread_local_resource((Atom *)atom))
+static bool hyperpose_reach_match_expr(Space *space, const Atom *atom,
+                                       bool eval_pos, void *vctx) {
+    (void)space;
+    HyperposeReachTargetCtx *ctx = vctx;
+    if (hyperpose_atom_is_thread_local_resource((Atom *)atom) ||
+        (!ctx->petta && atom_has_registry_refs((Atom *)atom)))
         return true;
-    if (atom->kind == ATOM_SYMBOL) {
-        SymbolId name = atom_symbol_current_id(atom);
-        return (!reach->petta &&
-                hyperpose_thread_barrier_head(name, (Atom *)atom)) ||
-               !hyperpose_reach_add(reach, name);
-    }
-    if (atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+    if (!eval_pos || atom->expr.len == 0u)
         return false;
-    /* What a computed callee or evaluated code calls is not known here. */
-    bool unknown_allowed = reach->petta && !reach->thread_affine;
     Atom *head = atom->expr.elems[0];
-    if (reach->thread_affine &&
+    if (ctx->thread_affine &&
         (head->kind == ATOM_VAR ||
          (head->kind == ATOM_EXPR &&
           !petta_semantics_lambda_body(head, NULL) &&
           !petta_semantics_nullary_lambda_body(head, NULL))))
         return true;
-    if (!unknown_allowed && atom_is_symbol_id(head, g_builtin_syms.eval)) {
+    if (!ctx->unknown_allowed && atom_is_symbol_id(head, g_builtin_syms.eval)) {
         Atom *quoted = atom->expr.len == 2u ? atom->expr.elems[1] : NULL;
         return !quoted || quoted->kind != ATOM_EXPR || quoted->expr.len != 2u ||
                !atom_is_symbol_id(quoted->expr.elems[0], g_builtin_syms.quote) ||
@@ -22601,44 +22591,39 @@ static bool hyperpose_atom_needs_calling_thread(const Atom *atom, void *context)
     return false;
 }
 
-static bool hyperpose_term_thread_eligible(Atom *term, HyperposeReach *reach) {
-    bool complete = false;
-    return (reach->petta || !atom_has_registry_refs(term)) &&
-           !atom_graph_any_checked(term, hyperpose_atom_needs_calling_thread,
-                                   NULL, reach, SIZE_MAX, &complete) &&
-           complete;
-}
-
 static bool hyperpose_all_branches_thread_eligible(Space *s, Atom *branches) {
     if (!branches || branches->kind != ATOM_EXPR)
         return false;
-    HyperposeReach reach = {
-        .petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA,
-        .thread_affine = cetta_foreign_provider_has_thread_affine(),
-    };
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
     /* Worker copies hold the space's own atoms. A module space's branches
      * need its imports, so they stay on the cooperative route. */
-    if (!reach.petta && space_has_dependencies(s))
+    if (!petta && space_has_dependencies(s))
         return false;
+    bool thread_affine = cetta_foreign_provider_has_thread_affine();
+    Arena scratch;
+    arena_init_detached(&scratch);
+    arena_set_hashcons(&scratch, NULL);
+    HyperposeReachTargetCtx ctx = {
+        .scratch = &scratch,
+        .petta = petta,
+        .thread_affine = thread_affine,
+        .unknown_allowed = petta && !thread_affine,
+    };
+    SpaceTheoryReachTarget target = {
+        .match_symbol = hyperpose_reach_match_symbol,
+        .match_atom = hyperpose_reach_match_atom,
+        .match_expr = hyperpose_reach_match_expr,
+        .ctx = &ctx,
+        .admitted_rule_forms = eval_admitted_rule_forms(),
+        .allow_dynamic_calls = ctx.unknown_allowed,
+    };
     SpaceTheoryToken program = space_theory_token(s);
-    unsigned admitted_forms = eval_admitted_rule_forms();
     bool eligible = true;
-    for (CettaExprIndex i = 0u; eligible && i < branches->expr.len; i++)
-        eligible = hyperpose_term_thread_eligible(branches->expr.elems[i], &reach);
-    for (uint32_t i = 0u; eligible && i < reach.length; i++) {
-        Atom **rules = NULL;
-        size_t count = 0u;
-        eligible = space_collect_head_rules(s, reach.functions[i],
-                                            admitted_forms, &rules, &count, NULL);
-        for (size_t j = 0u; eligible && j < count; j++) {
-            CettaRuleDescriptor rule;
-            eligible = cetta_rule_view(rules[j], admitted_forms, &rule) &&
-                hyperpose_term_thread_eligible(rule.body, &reach);
-        }
-        free(rules);
+    for (CettaExprIndex i = 0u; eligible && i < branches->expr.len; i++) {
+        eligible = space_theory_term_reaches(s, branches->expr.elems[i], &target) ==
+                   SPACE_THEORY_REACH_NO;
     }
-    free(reach.functions);
-    free(reach.slots);
+    arena_free(&scratch);
     return eligible && space_theory_token_is_current(program);
 }
 
@@ -26714,6 +26699,7 @@ static CettaPreparedPureSourceView prepared_pure_source_view_for_language(
     view.native_context = g_library_context;
     view.native_call = eval_prepared_pure_native_call;
     view.native_keeps_incomplete_values = language_id == CETTA_LANGUAGE_PRIME;
+    view.scoped_lets = language_id == CETTA_LANGUAGE_RELAY;
     if (language_id != CETTA_LANGUAGE_PETTA ||
         !g_library_context || !g_library_context->petta_program)
         return view;
@@ -53702,8 +53688,7 @@ static bool match_scan_open(Space *space, Arena *a, Atom *pattern,
 
 /* How a match that could not finish its scan is incomplete. */
 static CettaEvalCompletion match_scan_incompletion(SpaceMatchScanStep step) {
-    return step == SPACE_MATCH_SCAN_FAILED
-        ? CETTA_EVAL_INCOMPLETE_CAPACITY : CETTA_EVAL_INCOMPLETE_INVALIDATED;
+    return space_match_scan_incompletion(step);
 }
 
 /* Every atom of SPACE that PATTERN meets under SEED, in the scan's order,
@@ -60057,7 +60042,10 @@ static bool prime_need_try_equation_call_core(
 
     if (
         !prime_native_owner_active() &&
-        !space_has_graded_equations(s) && prime_need_try_prepared_equation_tail(
+        (!space_has_graded_equations(s) ||
+         space_theory_term_reaches_graded(
+             s, atom, eval_admitted_rule_forms()) == SPACE_THEORY_REACH_NO) &&
+        prime_need_try_prepared_equation_tail(
             s, a, atom, declared_type, fuel, equation_env,
             preserve_bindings, &result_contracts,
             tail_next, tail_type, tail_env)) {
@@ -60076,7 +60064,10 @@ static bool prime_need_try_equation_call_core(
          strcmp(match_setting, "off") == 0);
     if (match_setting && strcmp(match_setting, "linear") == 0)
         match_mode = CETTA_MATCH_DECISION_LINEAR;
-    EquationMatchDecisionCacheSlot *match_slot = (match_disabled || space_has_graded_equations(s))
+    EquationMatchDecisionCacheSlot *match_slot =
+        (match_disabled ||
+         (space_has_graded_equations(s) &&
+          space_theory_head_has_graded_equation(s, atom_symbol_current_id(head))))
         ? NULL
         : equation_match_decision_lookup(
               s, atom_symbol_current_id(head), match_mode, match_semantics, a);
@@ -72415,7 +72406,12 @@ static bool prime_eval_stack_schedule_collapse(
     }
     frame->env_initialized = true;
     prime_eval_stack_push(frame);
-    if (prime_eval_stack_schedule_bind(
+    if (eval_current_language_id() != CETTA_LANGUAGE_PRIME &&
+        prime_native_agenda_active()) {
+        if (native_control_schedule_normalize(
+                s, a, stream, fuel, env, g_prime_need_evaluator_id, &frame->child))
+            return true;
+    } else if (prime_eval_stack_schedule_bind(
             s, a, stream, fuel, env, g_prime_need_evaluator_id, &frame->child))
         return true;
     assert(driver->top == frame);
@@ -72430,20 +72426,45 @@ static void prime_eval_stack_resume_collapse(PrimeEvalStackFrame *frame) {
     __attribute__((cleanup(prime_need_active_leave)))
     PrimeNeedActiveGuard active;
     prime_need_active_enter(&active, &frame->env);
-    prime_need_observe_tuple_returns(
-        frame->space, frame->arena, &frame->child, frame->fuel, &frame->env, NULL);
+    CettaLanguageId language_id = eval_current_language_id();
+    bool prime_lang = language_id == CETTA_LANGUAGE_PRIME;
+    if (prime_lang)
+        prime_need_observe_tuple_returns(
+            frame->space, frame->arena, &frame->child, frame->fuel, &frame->env, NULL);
+    if (g_petta_pending_raise) {
+        OutcomeSet *published = frame->target;
+        prime_eval_stack_pop();
+        prime_eval_stack_stream_note(published);
+        return;
+    }
     StreamCollectCtx collect = {
-        .reify_need = true,
+        .reify_need = prime_lang,
+        .fresh = language_id == CETTA_LANGUAGE_PETTA,
+        .he_source = (language_id == CETTA_LANGUAGE_HE &&
+                      !active_profile_uses_rust_he_compat_semantics())
+            ? frame->atom : NULL,
     };
     (void)outcome_set_visit_ordered(
         frame->arena, &frame->child, CETTA_SEARCH_POLICY_ORDER_NATIVE,
         stream_visit_collect, &collect);
+    bool has_success = false;
+    if (!prime_lang) {
+        for (CettaCount i = 0u; i < collect.buffer.len; i++) {
+            if (!atom_is_failure(collect.buffer.items[i])) {
+                has_success = true;
+                break;
+            }
+        }
+    }
     Atom **items = arena_alloc(
         frame->arena, sizeof(*items) *
             (collect.buffer.len > 0u ? collect.buffer.len : 1u));
     CettaExprLen len = 0u;
-    for (CettaCount i = 0u; i < collect.buffer.len; i++)
+    for (CettaCount i = 0u; i < collect.buffer.len; i++) {
+        if (!prime_lang && has_success && atom_is_failure(collect.buffer.items[i]))
+            continue;
         items[len++] = collect.buffer.items[i];
+    }
     Bindings none;
     bindings_init(&none);
     prime_eval_stack_add_prefixed(frame, atom_expr(frame->arena, items, len), &none);
@@ -84945,6 +84966,7 @@ bool eval_petta_head_is_function(Space *space, SymbolId head) {
 
 static bool eval_relay_eager_builtin(SymbolId head) {
     return head == g_builtin_syms.let ||
+        head == g_builtin_syms.chain ||
         head == g_builtin_syms.let_star ||
         head == g_builtin_syms.add_atom ||
         head == g_builtin_syms.remove_atom ||
@@ -97488,11 +97510,17 @@ static bool prime_relational_head_holds_arguments(
  * Constructor-normalization control is a broader predicate: rejecting every
  * type query here would change the previously admitted episode semantics. */
 static bool prime_relation_needs_owned_handler(const Atom *atom) {
+    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+        !atom->expr.elems[0] || atom->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
     const PrimeNeedSymbolIds *syms = prime_need_symbols();
+    SymbolId head = atom_symbol_current_id(atom->expr.elems[0]);
+    if (!((syms->owned_handler_bloom >> (head & 63u)) & UINT64_C(1)))
+        return false;
     /* The relational compiler does not yet transport caller refinements
      * through a standard delegate around the binding-producing unifier.
      * Keep that source component with Prime's native continuation owner. */
-    if (atom && atom_head_symbol_id(atom) == g_builtin_syms.unify &&
+    if (head == g_builtin_syms.unify &&
         prime_standard_public_native(g_builtin_syms.unify)) return true;
     return space_match_where_grade(atom) != NULL ||
            prime_need_form_is(atom, syms->weight_where, 2u) ||
@@ -97508,9 +97536,8 @@ static bool prime_relation_needs_owned_handler(const Atom *atom) {
            prime_need_form_is(atom, syms->cost_analyze, 2u) ||
            prime_need_form_is(atom, syms->cost_analyze, 3u) ||
            prime_need_form_is(atom, syms->cost_analyze, 4u) ||
-           (atom && atom->kind==ATOM_EXPR && atom->expr.len>0u &&
-            eval_current_language_id()==CETTA_LANGUAGE_PRIME &&
-            prime_need_interaction_arity(atom_head_symbol_id(atom),atom->expr.len-1u)) ||
+           (eval_current_language_id()==CETTA_LANGUAGE_PRIME &&
+            prime_need_interaction_arity(head, atom->expr.len-1u)) ||
            prime_need_form_is(atom, syms->history_capture, 2u) ||
            prime_need_form_is(atom, syms->history_record, 2u) ||
            prime_need_form_is(atom, syms->history_replay, 2u) ||
@@ -97519,10 +97546,42 @@ static bool prime_relation_needs_owned_handler(const Atom *atom) {
            prime_need_form_is(atom, syms->history_forget, 2u);
 }
 
+static bool prime_native_reach_match_symbol(Space *space, SymbolId sym,
+                                            void *vctx) {
+    Arena *scratch = vctx;
+    Atom *sym_atom = atom_symbol_id(scratch, sym);
+    return !sym_atom || prime_symbol_is_defined(space, sym_atom);
+}
+
+static bool prime_native_reach_match_expr(Space *space, const Atom *expr,
+                                          bool eval_pos, void *vctx) {
+    (void)space;
+    (void)eval_pos;
+    (void)vctx;
+    return prime_relation_needs_owned_handler(expr);
+}
+
+static bool prime_native_reach_skip_expr(Space *space, const Atom *expr,
+                                         void *vctx) {
+    (void)vctx;
+    return prime_prepared_value_barrier(space, expr);
+}
+
+static bool prime_native_reach_inspect_rule(Space *space, SymbolId head,
+                                            const Atom *rule, void *vctx) {
+    (void)space;
+    (void)head;
+    (void)vctx;
+    Atom *grade = NULL;
+    return rule && space_equation_view((Atom *)rule, true, NULL, NULL, &grade) &&
+           grade == NULL;
+}
+
 static bool prime_relation_requires_native_handlers(Space *space, Atom *root) {
     if (!prime_standard_library_unchanged(space)) return true;
     typedef struct {
         SpaceTheoryToken source;
+        SpaceReadToken data;
         SymbolId head;
         uint64_t symbols;
         uint64_t admission;
@@ -97530,85 +97589,59 @@ static bool prime_relation_requires_native_handlers(Space *space, Atom *root) {
     } Entry;
     static _Thread_local Entry cache[16];
     static _Thread_local size_t next;
-    if (prime_relation_needs_owned_handler(root))
+    if (!root || prime_relation_needs_owned_handler(root))
         return true;
-    SpaceTheoryToken source = space_theory_token(space);
+
+    bool simple_operands = root->kind == ATOM_EXPR && root->expr.len > 0u;
+    for (CettaExprIndex i = 1u; simple_operands && i < root->expr.len; i++) {
+        const Atom *op = root->expr.elems[i];
+        if (!op || (op->kind != ATOM_GROUNDED && op->kind != ATOM_VAR))
+            simple_operands = false;
+    }
+
     SymbolId root_head = atom_head_symbol_id(root);
+    SpaceTheoryToken source = space_theory_token(space);
+    SpaceReadToken data = space_read_token(space);
     uint64_t symbols = symbol_table_instance_id(g_symbols);
     uint64_t admission = prime_scoped_judgment_admission_epoch();
-    for (size_t i = 0u; i < 16u; i++)
-        if (cache[i].head == root_head && cache[i].symbols == symbols &&
-            cache[i].admission == admission &&
-            space_theory_token_eq(cache[i].source, source))
-            return cache[i].requires;
-    PrimeEvalStackSupportBuffer scan;
-    prime_eval_stack_support_buffer_init(&scan);
-    OutcomePreviewSeen seen;
-    outcome_preview_seen_init(&seen);
-    SymbolId *heads = NULL;
-    size_t head_count = 0u;
-    Atom head_only = *root;
-    head_only.expr.len = 1u;
-    bool requires = !prime_eval_stack_support_buffer_push(&scan, &head_only);
-    for (size_t i = 0u; !requires && i < scan.len; i++) {
-        Atom *atom = scan.items[i];
-        /* Symbol cells share production in the native Need world. Refuse
-         * the accelerator before payment instead of treating them as data. */
-        if (prime_symbol_is_defined(space, atom)) {
-            requires = true;
-            break;
+    if (simple_operands && root_head != SYMBOL_ID_NONE) {
+        for (size_t i = 0u; i < 16u; i++) {
+            if (cache[i].head == root_head && cache[i].symbols == symbols &&
+                cache[i].admission == admission &&
+                space_theory_token_eq(cache[i].source, source) &&
+                space_read_token_unmoved(cache[i].data, space))
+                return cache[i].requires;
         }
-        if (!atom || atom->kind != ATOM_EXPR || !atom->expr.len)
-            continue;
-        if (outcome_preview_seen_contains(&seen, atom))
-            continue;
-        if (!outcome_preview_seen_add(&seen, atom) ||
-            prime_relation_needs_owned_handler(atom)) {
-            requires = true;
-            break;
-        }
-        SymbolId head = atom_head_symbol_id(atom);
-        if (prime_prepared_value_barrier(space, atom))
-            continue;
-        bool known_head = false;
-        for (size_t j = 0u; j < head_count; j++)
-            known_head = known_head || heads[j] == head;
-        if (head != SYMBOL_ID_NONE && !known_head &&
-            eval_equations_may_match_known_head(space, head)) {
-            heads = cetta_realloc(heads, (head_count + 1u) * sizeof(*heads));
-            heads[head_count++] = head;
-            SpaceEquationCursor cursor;
-            if (!space_equation_cursor_init_view(space, head, true, &cursor)) {
-                requires = true;
-                break;
-            }
-            for (;;) {
-                SpaceEquationOccurrenceId id;
-                SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
-                if (step == SPACE_EQUATION_CURSOR_END)
-                    break;
-                SpaceEquationOccurrence row;
-                Atom *grade = NULL;
-                if (step != SPACE_EQUATION_CURSOR_ITEM ||
-                    !space_equation_occurrence_resolve_view(id, true, &row) ||
-                    !space_equation_view(row.equation, true, NULL, NULL, &grade) ||
-                    grade ||
-                    !prime_eval_stack_support_buffer_push(&scan, row.rhs)) {
-                    requires = true;
-                    break;
-                }
-            }
-        }
-        for (CettaExprIndex j = 0u; !requires && j < atom->expr.len; j++)
-            if (!prime_eval_stack_support_buffer_push(&scan, atom->expr.elems[j]))
-                requires = true;
     }
-    free(heads);
-    prime_eval_stack_support_buffer_free(&scan);
-    outcome_preview_seen_free(&seen);
-    /* The cache concerns the source component only, so invocation arguments
-     * are checked separately by the existing episode-value admission. */
-    cache[next++ % 16u] = (Entry){source, root_head, symbols, admission, requires};
+
+    bool is_prime = eval_current_language_id() == CETTA_LANGUAGE_PRIME;
+    Arena scratch;
+    if (is_prime) {
+        arena_init_detached(&scratch);
+        arena_set_hashcons(&scratch, NULL);
+    }
+    SpaceTheoryReachTarget target = {
+        .match_symbol = is_prime ? prime_native_reach_match_symbol : NULL,
+        .match_expr = prime_native_reach_match_expr,
+        .skip_expr = is_prime ? prime_native_reach_skip_expr : NULL,
+        .inspect_rule = prime_native_reach_inspect_rule,
+        .ctx = is_prime ? &scratch : NULL,
+        .admitted_rule_forms =
+            CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+        .include_graded = true,
+    };
+    SpaceTheoryReachResult r = (simple_operands && root_head != SYMBOL_ID_NONE)
+        ? space_theory_head_reaches(space, root_head, &target)
+        : space_theory_term_reaches(space, root, &target);
+    if (is_prime)
+        arena_free(&scratch);
+    bool requires = r != SPACE_THEORY_REACH_NO;
+    if (simple_operands && root_head != SYMBOL_ID_NONE &&
+        space_theory_token_is_current(source) &&
+        space_read_token_unmoved(data, space)) {
+        cache[next++ % 16u] = (Entry){
+            source, data, root_head, symbols, admission, requires};
+    }
     return requires;
 }
 
@@ -101830,13 +101863,21 @@ static bool prepared_pure_requires_native_handler(Space *space, const Atom *expr
     if (eval_failure_values())
         return true;
     if (native_weight_form(expression) || native_cost_read_form(expression) ||
-        native_interaction_form(expression)) return true;
+        native_interaction_form(expression) ||
+        prime_relation_needs_owned_handler(expression)) return true;
     if (!native_control_profile_active()) return false;
     if (space_match_where_grade(expression)) return true;
     bool source_may_grade = expression && expression->kind == ATOM_EXPR && expression->expr.len &&
         atom_head_symbol_id(expression) != SYMBOL_ID_NONE &&
         space_has_graded_equations(space);
-    return source_may_grade && prime_relation_requires_native_handlers(space, (Atom *)expression);
+    if (!source_may_grade) return false;
+    if (eval_current_language_id() != CETTA_LANGUAGE_PRIME) {
+        return space_theory_head_reaches_graded(
+                   space, atom_head_symbol_id(expression),
+                   eval_admitted_rule_forms()) !=
+               SPACE_THEORY_REACH_NO;
+    }
+    return prime_relation_requires_native_handlers(space, (Atom *)expression);
 }
 
 /* Whether no variable of a term `eval` runs is in operator position. */
@@ -101850,19 +101891,6 @@ static bool petta_eval_term_variables_are_operands(const Atom *term) {
             return false;
     }
     return true;
-}
-
-/* Whether a case's arms include one whose pattern is written Empty. */
-static bool petta_case_arms_write_empty(const Atom *arms) {
-    if (!arms || arms->kind != ATOM_EXPR)
-        return false;
-    for (CettaExprIndex index = 0u; index < arms->expr.len; index++) {
-        const Atom *arm = arms->expr.elems[index];
-        if (arm && arm->kind == ATOM_EXPR && arm->expr.len == 2u &&
-            atom_is_symbol_id(arm->expr.elems[0], g_builtin_syms.empty))
-            return true;
-    }
-    return false;
 }
 
 static CettaPreparedPureExpressionViewState
@@ -101931,12 +101959,10 @@ petta_prepared_pure_expression_view(
         view->projection_mode = CETTA_PREPARED_PURE_PROJECT_SOURCE;
         return CETTA_PREPARED_PURE_EXPRESSION_PROJECT;
     }
-    if (control.operation == CETTA_CONTROL_MATCH_BRANCHES) {
-        if (!cetta_control_operation_match_branches_layout(control, arity) ||
-            petta_case_arms_write_empty(expression->expr.elems[(CettaExprIndex)control.first + 1u]))
-            return CETTA_PREPARED_PURE_EXPRESSION_DECLINE;
-        return CETTA_PREPARED_PURE_EXPRESSION_SELECT;
-    }
+    if (control.operation == CETTA_CONTROL_MATCH_BRANCHES)
+        return cetta_control_operation_match_branches_layout(control, arity)
+            ? CETTA_PREPARED_PURE_EXPRESSION_SELECT
+            : CETTA_PREPARED_PURE_EXPRESSION_DECLINE;
     /* The word owns the stage, including after operand normalization.
      * Other controls require the canonical continuation machine. */
     if (cetta_control_operation_is_control_form(control) && !force && !dispatch) {
@@ -102066,6 +102092,15 @@ he_prepared_pure_expression_view(
     if (expression && expression->kind == ATOM_EXPR &&
         atom_head_symbol_id(expression) == g_builtin_syms.function)
         return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
+    /* A case evaluates its key and asks its arms in turn, whose patterns are
+     * data.  An equation of the program for the word answers beside it, and
+     * under dependent types its arms have the type of the key: both are the
+     * canonical evaluator's. */
+    if (expression && expression->kind == ATOM_EXPR && expression->expr.len == 3u &&
+        atom_head_symbol_id(expression) == g_builtin_syms.case_text &&
+        !eval_he_dtt_active() &&
+        !space_equations_may_match_known_head(space, g_builtin_syms.case_text))
+        return CETTA_PREPARED_PURE_EXPRESSION_SELECT;
     return (expression && expression->kind == ATOM_SYMBOL &&
             atom_symbol_current_id(expression) == g_builtin_syms.empty) ||
            atom_is_computation_zero_form(expression)
@@ -111374,6 +111409,14 @@ static bool prepared_pure_closed_invocation_try(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
     }
+    if (program_is_cached && cetta_prepared_pure_program_rests(program)) {
+        cetta_prepared_pure_program_clear_closed_entry_call(program);
+        if (module_shared_entry)
+            module_shared_entry->in_use = false;
+        cetta_runtime_stats_inc(
+            CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
+        return false;
+    }
     if (cetta_prepared_pure_program_has_native_calls(program)) {
         /* This consumer has no entered-return continuation. Cache its
          * worker refusal before execution, separately from answer demand. */
@@ -111547,6 +111590,8 @@ static bool prepared_pure_closed_invocation_try(
             program_cache->execution_scratch_ready = false;
         }
     }
+    if (!handled && !interrupted)
+        cetta_prepared_pure_program_given_back(program);
     /* Reuse the immutable compiled program after an argument-dependent
      * refusal as well as after a completed value or logical failure. The
      * execution state and borrowed entry operands have already been reset;
@@ -113205,7 +113250,8 @@ static CettaOpenEquationProgram *petta_eval_open_program_acquire_entry(
     bool *cached_out) {
     if (__builtin_expect(space_may_have_equational_aliases(space), 0) &&
         (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-        space_has_active_equations_slow(space)) {
+        space_theory_head_reaches_equational(
+            space, head, eval_admitted_rule_forms()) != SPACE_THEORY_REACH_NO) {
         if (cached_out)
             *cached_out = false;
         return NULL;
@@ -113248,6 +113294,7 @@ static bool petta_eval_open_program_current(
     PettaOpenProgramCache *cache =
         eval_context->library_context->petta_open_programs;
     bool current = false;
+    SymbolId found_head = SYMBOL_ID_NONE;
     for (size_t index = 0u; cache && index < cache->len; index++) {
         PettaOpenProgramCacheEntry *entry = &cache->entries[index];
         if (entry->program == program) {
@@ -113255,10 +113302,20 @@ static bool petta_eval_open_program_current(
                 petta_eval_open_program_lookup_locked(eval_context, space,
                     entry->head, entry->arity, entry->entry_kind, false);
             current = validated && validated->program == program;
+            found_head = entry->head;
             break;
         }
     }
     pthread_mutex_unlock(&g_petta_open_programs_lock);
+    if (current &&
+        __builtin_expect(space_may_have_equational_aliases(space), 0) &&
+        (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+        found_head != SYMBOL_ID_NONE &&
+        space_theory_head_reaches_equational(
+            space, found_head, eval_admitted_rule_forms()) !=
+            SPACE_THEORY_REACH_NO) {
+        return false;
+    }
     return current;
 }
 
@@ -113310,7 +113367,9 @@ static bool petta_eval_open_callable_admitted(
         !gslt_match_chain_trace_active() &&
         !(__builtin_expect(space_may_have_equational_aliases(space), 0) &&
           (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-          space_has_active_equations_slow(space)) &&
+          space_theory_term_reaches_equational(
+              space, callable, eval_admitted_rule_forms()) !=
+              SPACE_THEORY_REACH_NO) &&
         !hyperpose_atom_has_thread_local_resource(callable);
 }
 
@@ -113568,14 +113627,16 @@ static bool petta_eval_open_execute_pure_relation(
         .supplied = {.atoms = arguments, .count = arity}};
     CettaCallOutcome returned;
     EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
+    /* An answer of none is the relation's: in PeTTa a call that no equation
+     * takes has none, and in Relay it is the call as a value. */
     if (!prepared_pure_closed_invocation_try(space, arena, &invocation, NULL, -1,
-            true, true, petta_eval_machine_prepared_pure_cache(context), PREPARED_PURE_PROGRAM_SINGLE_VALUE, &returned)) {
+            true, true, petta_eval_machine_prepared_pure_cache(context),
+            PREPARED_PURE_PROGRAM_OPTIONAL_VALUE, &returned)) {
         arena_reset(arena, mark);
         return false;
     }
-    /* In Relay a missing case leaves the application intact. Let the
-     * equation machine distinguish it from a selected empty body. */
     if (relay && returned.kind != CETTA_CALL_INTERRUPTED &&
+        returned.kind != CETTA_CALL_FAILURE &&
         (returned.kind != CETTA_CALL_VALUE || !returned.term || atom_is_error(returned.term))) {
         arena_reset(arena, mark);
         return false;
@@ -118455,6 +118516,12 @@ static __attribute__((noinline)) MettaDispatchResult metta_sequence_dispatch(
         const EvalAlternatives gathered = eval_alternatives_begin(os);
         bool prime_need_reify =
             language_id == CETTA_LANGUAGE_PRIME;
+        if (!prime_need_reify && !eval_failure_values() &&
+            g_prime_eval_stack_driver && prime_native_agenda_active() &&
+            prime_eval_stack_schedule_collapse(
+                s, a, reified_body, fuel, preserve_bindings,
+                CURRENT_ENV, os))
+            return METTA_DISPATCH_HANDLED;
         if (!prime_need_reify && !preserve_bindings &&
             try_effect_batch_append_collapse(s, a, reified_body,
                                              fuel, CURRENT_ENV, os)) {
@@ -122535,6 +122602,8 @@ tail_call: ;
         atom->expr.len && !symbol_id_is_builtin_for(atom_head_symbol_id(atom), eval_current_language_id()) &&
         !is_grounded_op(atom_head_symbol_id(atom)) && space_has_graded_equations(s) &&
         space_equations_may_match_known_head_view(s, atom_head_symbol_id(atom)) &&
+        space_theory_term_reaches_graded(
+            s, atom, eval_admitted_rule_forms()) != SPACE_THEORY_REACH_NO &&
         !(language_id == CETTA_LANGUAGE_HE && atom_is_symbol_id(etype,g_builtin_syms.atom)) &&
         native_weight_run_root(s,a,atom,etype,fuel,CURRENT_ENV,preserve_bindings,os)) return;
     if (native_weight_form(atom) &&
@@ -124750,6 +124819,12 @@ petta_lowered_to_shared_form:
         const EvalAlternatives gathered = eval_alternatives_begin(os);
         bool prime_need_reify =
             language_id == CETTA_LANGUAGE_PRIME;
+        if (!prime_need_reify && !eval_failure_values() &&
+            g_prime_eval_stack_driver && prime_native_agenda_active() &&
+            prime_eval_stack_schedule_collapse(
+                s, a, reified_body, fuel, preserve_bindings,
+                CURRENT_ENV, os))
+            return;
         if (!prime_need_reify && !preserve_bindings &&
             try_effect_batch_append_collapse(s, a, reified_body,
                                              fuel, CURRENT_ENV, os)) {
@@ -127145,7 +127220,7 @@ static bool eval_eager_region_in(Space *space, Arena *arena, Atom *query,
     if (head == SYMBOL_ID_NONE ||
         (head != g_builtin_syms.add_atom && head != g_builtin_syms.remove_atom &&
          head != g_builtin_syms.match && head != g_builtin_syms.let &&
-         head != g_builtin_syms.let_star &&
+         head != g_builtin_syms.chain && head != g_builtin_syms.let_star &&
          (!space_equation_revision(space) || !eval_ordinary_source_name(&source_context, head, 0u))))
         return false;
 
@@ -127156,7 +127231,8 @@ static bool eval_eager_region_in(Space *space, Arena *arena, Atom *query,
         .ordinary = eval_ordinary_source_name,
         .equations_only = closed != NULL,
     };
-    if (!petta_program_synchronize_space(program, space)) return false;
+    if (!petta_program_synchronize_space(program, space) ||
+        !(query = cetta_scope_let_names(arena, query))) return false;
     CettaEagerAdmission admission = petta_program_eager_region(program, space, query, &source);
     if (admission == CETTA_EAGER_DECLINED ||
         !cetta_relay_space_plain_facts(g_library_context, space)) return false;
@@ -127234,9 +127310,11 @@ static bool eval_module_catalog(CettaLibraryContext *context, Space *space,
     EvalEagerSourceContext local = {.binders = binders};
     if (head == SYMBOL_ID_NONE || !eval_ordinary_source_name(&local, head, 0u))
         return false;
-    if (!*catalog)
+    if (!*catalog) {
         *catalog = petta_program_new_with_rules_and_host_intrinsics(
             eval_admitted_rule_forms(), CETTA_EQUATIONS_NEWEST_FIRST, NULL);
+        petta_program_scope_lets(*catalog);
+    }
     return *catalog != NULL;
 }
 

@@ -5,6 +5,7 @@ import "ReturnValue.module" as MRetVal
 import "Numbers.module" as MNumbers
 import "ArithmeticExt.module" as MArithExt
 import "Sorting.module" as MSorting
+import "UnknownsExt.module" as MUnknownsExt
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- Exact IEEE 754 binary64 (`F64`) arithmetic and mixed integer/float PeTTa
@@ -1049,7 +1050,8 @@ Module Floats {
       NotEqual . |- "!=" : Val;
     }
     Judgments {
-      isNumOrExpr(Term);
+      isEqVar(Term);
+      termNumEqDiff(Term, Term);
       termNumEq(Term, Term);
       termListNumEq(TermList, TermList);
       numEq(Term, Term) -> (Term);
@@ -1058,22 +1060,24 @@ Module Floats {
       IsEqual    . |- arity((Lit (Equal)),    (Operand (Operand (NoMore))));
       IsNotEqual . |- arity((Lit (NotEqual)), (Operand (Operand (NoMore))));
 
-      IsNOEInt   . m:Z |- isNumOrExpr((Lit (Int m)));
-      IsNOEFloat . f:F64 |- isNumOrExpr((Lit (Float f)));
-      IsNOEExpr  . ts:TermList |- isNumOrExpr((Expr ts));
+      -- Structural identity (`==` without unification) handles identical values
+      -- (including `nan == nan` and `$x == $x`) in one step; non-identical terms
+      -- check cross-type numeric equality (`1 == 1.0`, `0.0 == -0.0`) and deep
+      -- expression equality only when neither operand is an unbound variable.
+      NumEqSame       . a:Term, b:Term | [Term] a == b |- termNumEq(a, b);
+      NumEqDiff       . a:Term, b:Term |
+        [Term] a /= b, not isEqVar(a), not isEqVar(b), termNumEqDiff(a, b)
+        |- termNumEq(a, b);
 
-      NumEqIntInt     . m:Z |- termNumEq((Lit (Int m)), (Lit (Int m)));
-      NumEqFloatSame  . f:F64 |- termNumEq((Lit (Float f)), (Lit (Float f)));
-      NumEqFloatZNZ   . |- termNumEq((Lit (Float (fZero))), (Lit (Float (fNegZero))));
-      NumEqFloatNZZ   . |- termNumEq((Lit (Float (fNegZero))), (Lit (Float (fZero))));
-      NumEqIntFloat   . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- termNumEq((Lit (Int m)), (Lit (Float f)));
-      NumEqFloatInt   . f:F64, m:Z | zCmpF64(m, f, (fcEq)) |- termNumEq((Lit (Float f)), (Lit (Int m)));
-      NumEqExpr       . xs:TermList, ys:TermList | termListNumEq(xs, ys) |- termNumEq((Expr xs), (Expr ys));
+      NumEqFloatZNZ   . |- termNumEqDiff((Lit (Float (fZero))), (Lit (Float (fNegZero))));
+      NumEqFloatNZZ   . |- termNumEqDiff((Lit (Float (fNegZero))), (Lit (Float (fZero))));
+      NumEqIntFloat   . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- termNumEqDiff((Lit (Int m)), (Lit (Float f)));
+      NumEqFloatInt   . f:F64, m:Z | zCmpF64(m, f, (fcEq)) |- termNumEqDiff((Lit (Float f)), (Lit (Int m)));
+      NumEqExpr       . xs:TermList, ys:TermList | termListNumEq(xs, ys) |- termNumEqDiff((Expr xs), (Expr ys));
       NumEqListNil    . |- termListNumEq((Nil), (Nil));
       NumEqListCons   . x:Term, xs:TermList, y:Term, ys:TermList |
         termNumEq(x, y), termListNumEq(xs, ys)
         |- termListNumEq((Cons x xs), (Cons y ys));
-      NumEqOther      . a:Term | not isNumOrExpr(a) |- termNumEq(a, a);
 
       NumEqTrue  . a:Term, b:Term | termNumEq(a, b) |- numEq(a, b, (True));
       NumEqFalse . a:Term, b:Term | not termNumEq(a, b) |- numEq(a, b, (False));
@@ -1087,6 +1091,15 @@ Module Floats {
       CallNotEqualFalse . a:Term, b:Term |
         termNumEq(a, b)
         |- call((Lit (NotEqual)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  -- Unknown-variable extension for `NumEqualOf`: ensures `(== $x 2)` and
+  -- `(== $x $y)` answer `False` without unifying `$x` or `$y`.
+  Theory NumEqualVarOf(ne: NumEqualOf, iv: MUnknownsExt.IsVarOf) {
+    { ne \/ iv }
+    Inferences {
+      IsEqVarRule . x:Term | isUnknown(x) |- isEqVar(x);
     }
   }
 

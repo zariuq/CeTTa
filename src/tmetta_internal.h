@@ -57,6 +57,14 @@ struct TmCode {
     const Space *home;
     bool shared;
     bool names_module;  /* a lambda whose text calls such a word */
+    /* The names in the pattern of a match, all of a collection, that are
+     * written in that collection only: nobody can ask an answer for them.
+     * Where the same match stands in another place too, it has none. */
+    VarId *own_names;
+    uint32_t own_count;
+    bool names_read;   /* own_names is that of at least one place */
+    bool names_asked;
+    uint32_t marked;
 };
 
 typedef struct {
@@ -147,6 +155,7 @@ typedef struct TmText {
     TmCode *allocated;
     TmCode **code_by_source;
     size_t code_count, code_capacity;
+    uint32_t marking;  /* the last walk of tm_mark_collections */
     struct RelayDeclaration *math_declarations;
     /* What they were last admitted as, after the texts before this one. */
     struct RelayAdmission *admission;
@@ -185,6 +194,9 @@ typedef struct TmProgram {
     CettaU64Index declaration_index;
     TmDeclaration *declarations;
     uint32_t declaration_count;
+    /* Some function has an operand or a result that is held against its type.
+     * Only such a one can wait for the declaration of another. */
+    bool checks_values;
     TmStrategy *strategies;
     _Atomic size_t refs;
 } TmProgram;
@@ -238,7 +250,8 @@ typedef struct TmAnswers {
     bool ordered;
 } TmAnswers;
 
-static inline bool tm_named(const Atom *atom, const char *name) {
+/* Inlined, so that the length of the literal is a constant. */
+static inline __attribute__((always_inline)) bool tm_named(const Atom *atom, const char *name) {
     return atom && atom->kind == ATOM_SYMBOL &&
         symbol_eq_cstr(g_symbols, atom_symbol_current_id(atom), name);
 }
@@ -256,6 +269,7 @@ static inline uint64_t tm_call_key(SymbolId head, uint32_t arity) {
 }
 bool tm_local_pattern(const Atom *pattern);
 TmCode *tm_compile_in(TmText *text, const Space *home, Atom *source);
+bool tm_mark_collections(TmText *text, TmCode *root, const Atom *left, const Atom *source);
 /* Whether TEXT calls a word that is no module's name and no operation. */
 bool tm_calls_shared_word(const Atom *text);
 TmCode *tm_compile(TmText *text, Atom *source);

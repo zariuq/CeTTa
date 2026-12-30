@@ -773,4 +773,85 @@ static inline bool space_region_guard_valid(
            space_read_token_prefix_intact(guard->data);
 }
 
+/* ── Unified Name-Reachability Walk ─────────────────────────────────────── */
+
+/* Conservative reachability classification for a term or callable head in a
+ * Space: `NO` holds only when no name or leaf in the target can be reached at
+ * the current revision; `UNKNOWN` covers open-head equations, computed heads
+ * with dynamic/external/data sources, nonlinear patterns (when requested), and
+ * traversal budgets. */
+typedef enum SpaceTheoryReachResult {
+    SPACE_THEORY_REACH_NO = 0,
+    SPACE_THEORY_REACH_YES = 1,
+    SPACE_THEORY_REACH_UNKNOWN = 2,
+} SpaceTheoryReachResult;
+
+typedef struct SpaceTheoryReachTarget {
+    /* Optional explicit target symbol set. */
+    const SymbolId *symbols;
+    size_t symbol_count;
+    /* Optional predicate checked on every reachable symbol (head or data). */
+    bool (*match_symbol)(Space *space, SymbolId sym, void *ctx);
+    /* Optional predicate checked on every reachable non-symbol leaf/atom. */
+    bool (*match_atom)(Space *space, const Atom *atom, void *ctx);
+    /* Optional predicate checked on every reachable non-empty expression
+     * (`eval_pos` is true when evaluated, false in data/pattern/quoted pos). */
+    bool (*match_expr)(Space *space, const Atom *expr, bool eval_pos,
+                       void *ctx);
+    /* Optional value-barrier predicate skipping descent into an expression. */
+    bool (*skip_expr)(Space *space, const Atom *expr, void *ctx);
+    /* Optional per-rule validator called for each expanded rule of `head`;
+     * returning false stops the walk with `SPACE_THEORY_REACH_YES`. */
+    bool (*inspect_rule)(Space *space, SymbolId head, const Atom *rule,
+                         void *ctx);
+    /* Optional callback invoked when a reachable defined head is expanded;
+     * returning false stops the walk with `SPACE_THEORY_REACH_YES`. */
+    bool (*on_defined_head)(Space *space, SymbolId head, void *ctx);
+    void *ctx;
+    /* Admitted rule syntax bitmask (`rule_binding.h`); 0 defaults to
+     * `CETTA_RULE_SYNTAX_ORDINARY`. */
+    unsigned admitted_rule_forms;
+    /* Traverse graded (`=w`) equations too; hitting one yields `YES`. */
+    bool include_graded;
+    /* Also scan equation LHS patterns against the target (needed for `=e`). */
+    bool walk_lhs;
+    /* For head-only queries, flag nonlinear LHS variables as `UNKNOWN`. */
+    bool nonlinear_lhs_unknown;
+    /* Scan space data atoms whenever `match &self` is reachable, even without
+     * a computed head (needed for `=e` lookups and template evaluation). */
+    bool check_data_on_match;
+    /* Permit dynamic calls (`($f ...)`, `eval`, higher-order forms) and
+     * external primitives without forcing `UNKNOWN` unless callbacks match. */
+    bool allow_dynamic_calls;
+} SpaceTheoryReachTarget;
+
+/* General reachability walk starting from a concrete term `term` in `space`. */
+SpaceTheoryReachResult space_theory_term_reaches(
+    Space *space, const Atom *term, const SpaceTheoryReachTarget *target);
+
+/* General reachability walk starting from any call to `head` (unknown runtime
+ * operands unless every equation of `head` has arity 0). */
+SpaceTheoryReachResult space_theory_head_reaches(
+    Space *space, SymbolId head, const SpaceTheoryReachTarget *target);
+
+/* Revision-cached check whether `head` directly has a graded (`=w`) equation
+ * in `space` (or `space` has an unnamed graded equation). */
+bool space_theory_head_has_graded_equation(Space *space, SymbolId head);
+
+/* Revision-cached reachability of graded (`=w` / `:where` / `weight:*`)
+ * equations from a callable `head` or a concrete `term`. Fast-paths to `NO`
+ * when no graded equations exist. */
+SpaceTheoryReachResult space_theory_head_reaches_graded(
+    Space *space, SymbolId head, unsigned admitted_rule_forms);
+SpaceTheoryReachResult space_theory_term_reaches_graded(
+    Space *space, const Atom *term, unsigned admitted_rule_forms);
+
+/* Revision-cached reachability of active equational aliases (`=e`, `=e>`,
+ * `=e<`) from a callable `head` or a concrete `term`. Fast-paths to `NO` when
+ * no active equational aliases exist. */
+SpaceTheoryReachResult space_theory_head_reaches_equational(
+    Space *space, SymbolId head, unsigned admitted_rule_forms);
+SpaceTheoryReachResult space_theory_term_reaches_equational(
+    Space *space, const Atom *term, unsigned admitted_rule_forms);
+
 #endif /* CETTA_SPACE_THEORY_H */

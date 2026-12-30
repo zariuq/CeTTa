@@ -26,3 +26,14 @@
 
 ;; An open argument: the call answers for every value of the head.
 !(collapse (let $f (superpose (succ (⊙ 1))) (app $f 1)))
+
+; A function given as a value answers for each of several operands, also where
+; its answer is the answer of the function that applies it.
+(= (one-more $x) (+ $x 1))
+(= (first-of ($x $y)) $x)
+(= (to-each $f $l) ($f (superpose $l)))
+!(collapse (to-each one-more (6 7 8)))
+!(collapse (to-each first-of ((a b) (c d) (e f))))
+!(collapse (let $y (to-each one-more (6 7 8)) (p $y)))
+(= (all-of $f $l) (collapse ($f (superpose $l))))
+!(all-of one-more (6 7 8))

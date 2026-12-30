@@ -5,6 +5,7 @@ import "ReturnValue.module" as MRetVal
 import "Numbers.module" as MNumbers
 import "Wrong.module" as MWrong
 import "Ends.module" as MEnds
+import "Unknowns.module" as MUnknowns
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- Errors in PeTTa. A wrong call, see Wrong.module, stops the run, and `catch` has
@@ -82,10 +83,11 @@ Module Errors {
 
   Theory Errors() {
     let v = VCore.Value() in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
-      StopsOf(MWrong.WrongBaseOf(MNumbers.NumbersCoreOf(e, MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText())))
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+      StopsOf(MWrong.WrongBaseOf(MNumbers.NumbersCoreOf(e, MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText()), MUnknowns.UnknownsOf(ql)))
       \/ CatchOf(e)
-    ))
+    )))
   }
   theory Errors()
 }

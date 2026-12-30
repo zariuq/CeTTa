@@ -1,7 +1,5 @@
 """Projection of named, scoped application proofs. No discovery on Project."""
 import argparse
-from base64 import b64decode
-from struct import unpack_from
 from pathlib import Path
 
 from check_course_groups import MIXED
@@ -15,75 +13,49 @@ PROGRAM = ROOT / "examples/relay/without_the_middle.metta"
 
 
 def reachable(proof):
-    """Check all stack edges and bank lifetimes independently of receipt replay."""
-    tag, encoded = proof
-    check(tag == S("QDag"), tag)
-    wire = b64decode(encoded.text, validate=True)
-    check(wire.startswith(b"QDAG0001TCTERM01") and unpack_from("<4I", wire, 40) == (2, 0, 0, 2), wire[:56])
-    maxima = unpack_from("<4I", wire, 56)
-    pos, frames = 80, []
-    while True:
-        size, = unpack_from("<I", wire, pos)
-        pos += 4
-        if not size:
-            break
-        stored, = unpack_from("<I", wire, pos)
-        check(size == stored, (size, stored))
-        frames.append(wire[pos+4:pos+4+size])
-        pos += size + 12
-    count, = unpack_from("<Q", wire, pos)
-    check(len(wire) == pos + 16, (len(wire), pos))
-    body, at = b"".join(frames), 0
+    """Independently follow all citations, including inline operands and contexts."""
+    tag, terms, *steps = proof
+    check(tag == S("derivation") and terms[0] == S("terms"), proof[:1])
+    visited, cells = set(), set()
 
-    def number():
-        nonlocal at
-        n = shift = 0
-        while True:
-            byte = body[at]
-            at += 1
-            n |= (byte & 127) << shift
-            if byte < 128:
-                return n
-            shift += 7
-
-    # Each pop contributes to a new parent and every saved node must
-    # be released by a final use. One root per nonempty sort therefore
-    # leaves no stray term, proof node or occurrence spelling.
-    heights, banks, peaks = [0, 0], [set(), set()], [0]*4
-    for _ in range(count):
-        raw = body[at]
-        at += 1
-        op, save = raw & 127, bool(raw & 128)
-        i = int(op >= 16)
-        bank = banks[i]
-        arity = 0
-        if op in (1, 2, 5, 16):
-            size = number()
-            at += size
-            if op == 16:
-                arity = number()
-        elif op in (3, 4, 8):
-            number()
-        elif op in (6, 9):
-            arity = number()
-        elif op in (7, 10, 11):
-            arity = 1
-        elif op in (12, 18):
-            ref = number()
-            check(not save and ref // 2 in bank, (op, ref))
-            if ref % 2:
-                bank.remove(ref // 2)
+    def term(t, end):
+        if isinstance(t, int):
+            check(0 < t < end, (t, end))
+            if t in cells:
+                return
+            cells.add(t)
+            entry = terms[t]
+            if isinstance(entry, tuple):
+                term(entry, t)
+        elif t[0] == S("app"):
+            for i in t[2:]:
+                term(i, end)
+        elif t[0] == S("lam"):
+            term(t[1], end)
         else:
-            check(op == 17, op)
-        if save:
-            slot = next(s for s in range(len(bank)+1) if s not in bank)
-            bank.add(slot)
-        check(heights[i] >= arity, (at, heights, op, arity))
-        heights[i] += 1 - arity
-        peaks[i] = max(peaks[i], heights[i])
-        peaks[2+i] = max(peaks[2+i], len(bank))
-    check(at == len(body) and tuple(peaks) == maxima, (at, len(body), peaks, maxima))
-    check(heights == [1, int(maxima[1] > 0)] and not any(banks), (heights, banks))
+            check(t[0] in (S("bound"), S("name")), t)
+
+    pending = [len(steps)]
+    while pending:
+        i = pending.pop()
+        if i in visited:
+            continue
+        visited.add(i)
+        step = steps[i - 1]
+        _, _, x, y, ctx = step[1]
+        term(x, len(terms))
+        term(y, len(terms))
+        for fact in ctx[1:]:
+            for t in fact[-2:]:
+                term(t, len(terms))
+        if step[0] == S("inference"):
+            for p in step[4][1:]:
+                check(0 < p < i, (p, i))
+                pending.append(p)
+        else:
+            check(step[0] == S("assumption"), step)
+    check(visited == set(range(1, len(steps) + 1)), ("unused inference", visited))
+    check(cells == set(range(1, len(terms))), ("unused term", cells))
 
 
 def selections(binary):
@@ -118,7 +90,7 @@ def selections(binary):
 
 def controls(binary):
     exact(binary, PROGRAM,
-          "(RemovedMiddle (Original (Proof 119 (WireBytes 2392))) (ProjectedBlocks 1 (Proof 88 (WireBytes 2044))) "
+          "(RemovedMiddle (Original (Proof 80 (Terms 195))) (ProjectedBlocks 1 (Proof 64 (Terms 138))) "
           "(Numbers ((succ (succ zero)) zero zero)) (Replayed True))")
     exact(binary, DESKS + """
 !(bind! &visible (quote (
@@ -183,4 +155,4 @@ if __name__ == "__main__":
     controls(target)
     if options.bench:
         benchmark(target)
-    print("PASS: all 15 projections, ordered repeats, premise and operand closures, scoped replay and mutations")
+    print("PASS: all 15 projections, ordered repeats, premise and operand closures, scoped replay and refusals")

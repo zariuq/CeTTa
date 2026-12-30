@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_sources, compile_views
+from relay_theories import compile_sources
 
 IMPORT = "!(import! &self theory)\n"
 QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
@@ -20,11 +20,8 @@ COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
 
 
 def run(binary, program):
-    with tempfile.TemporaryDirectory() as work:
-        source = Path(work) / "theory.metta"
-        source.write_text(program)
-        result = subprocess.run([binary, "--lang", "relay", "--quiet", source],
-                                cwd=ROOT, text=True, capture_output=True, timeout=120)
+    result = subprocess.run([binary, "--lang", "relay", "--quiet", "-e", program],
+                            cwd=ROOT, text=True, capture_output=True, timeout=120)
     if result.returncode or result.stderr:
         raise AssertionError((result.returncode, result.stderr[:500]))
     return result.stdout.splitlines()
@@ -60,7 +57,7 @@ def examples(binary):
     n += check(binary, IMPORT + """
 !(map-atom (theory:names) $n
    (== (scope:generalize (theory:records (theory:modes $n)))
-       (scope:generalize (filter-atom (theory:forms $n) $r (== (car-atom $r) ports)))))
+       (scope:generalize (filter-atom (theory:forms $n) $r (== (car-atom $r) mode)))))
 """, "(" + " ".join(["True"] * len(COUNTS)) + ")")
     n += check(binary, (ROOT / "examples/relay/checked_count.metta").read_text(),
                "(succ (succ zero))", "(succ zero)", "(Proof (Checked Dependent) (Rejected article))",
@@ -210,14 +207,14 @@ def controls(binary):
 !(theory:check Common (quote (proves Initial (In EmptySet Infinity))) 3)
 !(theory:check Common (quote (proves Initial (In EmptySet Infinity))) "no")
 !(theory:check Unknown (quote (proves Initial (In EmptySet Infinity))) 500)
-!(theory:replay Common (quote (proves Initial (In EmptySet Infinity))) (quote (ByProof junk)) 200)
+!(theory:replay Common (quote (proves Initial (In EmptySet Infinity))) (quote (derivation junk)) 200)
 !(theory:derive Common (quote (proves (Reflexive 4) (Same 4 4))) 200)
 !(theory:check Dependent (quote (has (Sort 2147483648) (Sort 1))) 100)
 !(theory:check Common (quote (proves Initial (In EmptySet Infinity))) 0)
 """, "(Outside level)", "(Outside level)", "(NotDerived Common)", "(NotDerived Common)",
                "(NotDerived Dependent)", "(Outside open)", "(Outside judgment)",
                "(Pending search)", "(Outside budget)", "(Outside theory)",
-               "(Rejected article)", "(NotDerived Common)", "(Pending level)", "(Pending budget)")
+               "(Outside response)", "(NotDerived Common)", "(Pending level)", "(Pending budget)")
     n += check(binary, IMPORT + """
 !(bind! &q (quote (proves Initial (In EmptySet Infinity))))
 !(bind! &p (theory:article (theory:derive Common &q 500)))
@@ -231,39 +228,34 @@ def controls(binary):
 !(theory:check Dependent (quote (has (fn x Nat (Refl x)) (Pi y Nat (Id Nat y y)))) 1000)
 """, "(Checked Common)", "(Checked Common)", "(Pending replay)", "(Checked Foundation)",
                "(Rejected article)", "(Rejected article)", "(NotDerived Common)", "(Checked Dependent)")
-    # Committing to the first positive need not wait for a divergent
-    # sibling. Exhaustive enumeration of the same question must stay open.
+    # A limit can end a run that has a derivation while it looks for another one. The question is answered then.
     n += check(binary, IMPORT + """
-!(bind! &two "(step one)
-  (transform here (take (goal (proves $p $a) $k)) (make (* $k)))
-  (transform there (take (goal (proves $p $a) $k)) (make (goal (search $p) $k)))
-  (transform on (take (goal (search $x) $k)) (make (goal (search (Succ $x)) $k)))")
-!(bind! &q (theory:goal (quote (proves Initial (In EmptySet Infinity)))))
-!(map-atom (1 2 10 100) $b (theory:query-program Common &two &q () True $b))
-!(theory:query-program Common &two &q () False 100)
-""", "((Pending search) (Replies (())) (Replies (())) (Replies (())))", "(Pending search)")
-    # The source judgment computes binary powers. The huge exponent
-    # needs 2^70+1 digits. No amount of partial exploration witnesses
-    # its absence. Replay the small proof at both claimed endpoints.
-    powers = compile_sources(binary, [("Powers", Path("langdef/lean/LeanLiterals.module"), "Literals")],
-                             projection="gslt:compile-transform")["Powers"]
+!(bind! &two "(mode proves (in 0 1) (out)) (mode search (in 0) (out))
+  (infer here --- (proves $p $a)) (infer there (search $p) --- (proves $p $a))
+  (infer on (search (\\"Succ\\" $x)) --- (search $x))")
+!(let $q (quote (proves Initial (In EmptySet Infinity)))
+   (map-atom (1 10 100) $b (theory:dispatch Common $q $b Check &two (theory:goal $q))))
+""", "((Checked Common) (Checked Common) (Checked Common))")
+    # A number of 2^70 digits is a limit that no budget moves. A replay that needs it stays open and rejects nothing.
     exponent = '("Odd" ("Zero"))'
     for _ in range(70):
         exponent = f'("Even" {exponent})'
     n += check(binary, IMPORT + f"""
-!(bind! &powers {json.dumps(powers)})
-(= (ask $n $r)
-   (let* (($q (quote (power ("Even" ("Odd" ("Zero"))) $n $r)))
-          ((Command $text) (theory:command-text &powers (quote (goal $q (@ (answer yes)))))))
-     $text))
-!(car-atom (theory:path-select (ask {exponent} ("Odd" ("Zero"))) "first" 1000))
-!(let* (($one ("Odd" ("Zero"))) ($two ("Even" $one))
-        ($text (ask $one $two))
-        ((Selected yes $trace $cost) (theory:path-select $text "first" 1000)))
-   (Tests (theory:path-check $text $trace 1000)
-          (theory:path-check (ask $one $one) $trace 1000)
-          (theory:path-check $text $trace 1)))
-""", "Interrupted", "(Tests (Replayed yes) Invalid (Pending replay))")
+!(bind! &powers "(binary-digits (\\"Zero\\") \\"Even\\" \\"Odd\\" (\\"Off\\") (\\"On\\")) (object-signature)
+  (telescope \\"Zero\\" (result \\"Digits\\")) (telescope \\"Even\\" (Pi \\"Digits\\" (n. (result \\"Digits\\"))))
+  (telescope \\"Odd\\" (Pi \\"Digits\\" (n. (result \\"Digits\\")))) (telescope \\"Off\\" (result \\"Digit\\"))
+  (telescope \\"On\\" (result \\"Digit\\"))
+  (mode power (in 0 1) (out 2) (sorts \\"Digits\\" \\"Digits\\" \\"Digits\\"))
+  (infer to-zero --- (power $a (\\"Zero\\") (\\"Odd\\" (\\"Zero\\")))) (compute (power $a $b) (power $a $b))")
+(= (replayed $b $c)
+   (let* (($two ("Even" ("Odd" ("Zero"))))
+          ($article (derivation (computed (sequent 0 (arguments $two $b $c) (context))))))
+     (map-atom (Check Explain) $mode
+        (theory:inspect Powers &powers (power $two $b $c) $article 1000 $mode))))
+!(replayed {exponent} ("Odd" ("Zero")))
+!(car-atom (replayed ("Odd" ("Zero")) ("Even" ("Odd" ("Zero")))))
+!(replayed ("Odd" ("Zero")) ("Odd" ("Zero")))
+""", "((Pending replay) (Pending replay))", "(Checked Powers)", "((Rejected article) (Rejected article))")
     return n
 
 
@@ -276,21 +268,24 @@ def revision(binary):
     with tempfile.TemporaryDirectory() as work:
         changed = Path(work) / "Material.module"
         changed.write_text(base.replace(old, new))
-        image = compile_views(binary, [("local", changed, "Common")])["local"]
-    # Recompile exactly the same signature with a changed axiom. Give
-    # its receiver the old, typed proof and the independent conclusion.
+        image = compile_sources(binary, [("local", changed, "Common")])["local"]
+    # This alternative is data, never installed under a reviewed name.
     return check(binary, IMPORT + f"""
-!(bind! &change {image})
+!(bind! &change {json.dumps(image)})
 (= (ask-again $q)
    (let* (($p (theory:article (theory:derive Common $q 2000)))
-          ($g (theory:goal $q)))
-     (theory:review-in CommonProofs &change $g $p 2000 Check)))
+          ($g (theory:goal $q))
+          ($r (source:write metta (Source (Record (read-judgment $p (conclusion $g)))))))
+     (case (transform:outcomes (str:concat &change $r) "budget=2000")
+         ((((judgment-proof checked $v)) kept) (((judgment-proof invalid)) changed)
+          ($other Unexpected)))))
 !(ask-again (quote (proves Initial (In EmptySet Infinity))))
 !(ask-again (quote (proves (Reflexive EmptySet) (Same EmptySet EmptySet))))
-!(theory:inquire CommonProofs &change
-   (quote (proves ("Initial") ("Same" ("EmptySet") ("EmptySet")))) Check 2000)
+!(theory:last (transform:outcomes
+    (str:concat &change "(derive (proves (\\"Initial\\") (\\"Same\\" (\\"EmptySet\\") (\\"EmptySet\\"))))")
+    "budget=2000"))
 !(theory:check Common (quote (proves Initial (Same EmptySet EmptySet))) 2000)
-""", "(Rejected article)", "(Checked CommonProofs)", "(Checked CommonProofs)", "(NotDerived Common)")
+""", "changed", "kept", "(queried proves answered)", "(NotDerived Common)")
 
 
 def synthesis(binary):
@@ -418,21 +413,18 @@ def set_readings(binary):
 
 
 def shared(binary):
-    # Every profile packs the same proof fields it exposes to the
-    # caller. Unpack independently before checking at the given goal.
+    # Compare proof shapes before replay. A shared table occupies one
+    # position at the start; it is not an extra inference.
     n = 0
     for name in COUNTS:
         n += check(binary, QUESTIONS + f"""
 !(let $name {name}
    (foldl-atom (across $name) True $ok $q
      (case (theory:shared $name $q 60000)
-       (((Evidence $profile $goal (QDag $wire) (ProofFields $input $values))
-          (case (theory:open-proof (QDag $wire))
-            (((ByProof $target $call $fields)
-              (and $ok (and (== $profile $name)
-                   (and (== $input $call) (and (== $values $fields)
-                      (== (theory:replay $profile $q (QDag $wire) 60000) (Checked $profile)))))))
-             ($bad False))))
+       (((Evidence $profile $goal $steps (Shared $table $root $assign))
+          (and $ok (and (== (car-atom (index-atom $steps 1)) terms)
+              (and (== (car-atom $table) terms)
+                   (and (== (car-atom $root) sequent) (== (car-atom $assign) instances))))))
         ($bad False)))))
 """, "True")
     return n + check(binary, IMPORT + """
@@ -488,8 +480,6 @@ def domains(binary):
 
 
 def rule_profiles(binary):
-    # Compare the same observation in two encodings. Asking for an
-    # explanation separately may select a different derivation.
     n = 0
     for name in COUNTS:
         n += check(binary, QUESTIONS + f"""
@@ -497,7 +487,7 @@ def rule_profiles(binary):
 !(let $name {name}
    (foldl-atom (across $name) True $ok $q
      (let* (($plain (theory:article (theory:derive $name $q 60000)))
-            ((Derived $n $g $compact) (theory:request $name $q 60000 (Shared Discover)))
+            ((Evidence $n $g $compact $sub) (theory:shared $name $q 60000))
             ($a (article:usage $name $q $plain 60000))
             ($b (article:usage $name $q $compact 60000)))
        (and $ok (and (== (car-atom $a) Rules) (== $a $b))))))

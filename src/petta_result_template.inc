@@ -115,48 +115,43 @@ static bool petta_result_observer_head(SymbolId h, CettaExprLen n) {
         h == g_builtin_syms.colon || h == g_builtin_syms.arrow;
 }
 
-static bool petta_result_order_free(const Atom *a, unsigned depth, unsigned *room) {
-    if (!a || !depth || !*room) return false;
-    --*room;
-    if (a->kind == ATOM_SYMBOL) {
-        SymbolId name = atom_symbol_current_id(a);
-        return name != g_builtin_syms.petta_msort && name != g_builtin_syms.sort_atom &&
-               name != g_builtin_syms.petta_sort && !grounded_op_is_term_order(name) &&
-               name != g_builtin_syms.readln_bang && petta_semantics_form(name) != PETTA_FORM_SREAD;
-    }
-    if (a->kind == ATOM_EXPR) {
-        SymbolId h = atom_head_symbol_id(a);
-        /* A reader, evaluator or extension can manufacture an operation
-         * absent from the source vocabulary. Require a known surrounding
-         * operation even though it is outside the saved call itself. */
-        if (h != SYMBOL_ID_NONE && !petta_result_observer_head(h, a->expr.len - 1u) &&
-            (petta_program_head_is_intrinsic(h) ||
-             (petta_semantics_registered_builtin(h) && petta_program_language_has_word(h))))
-            return false;
-        for (CettaExprIndex i = 0u; i < a->expr.len; ++i)
-            if (!petta_result_order_free(a->expr.elems[i], depth - 1u, room))
-                return false;
-    }
-    return true;
+static bool petta_result_observer_match_symbol(Space *space, SymbolId name,
+                                               void *ctx) {
+    (void)space;
+    (void)ctx;
+    return name == g_builtin_syms.petta_msort ||
+           name == g_builtin_syms.sort_atom ||
+           name == g_builtin_syms.petta_sort ||
+           grounded_op_is_term_order(name) ||
+           name == g_builtin_syms.readln_bang ||
+           petta_semantics_form(name) == PETTA_FORM_SREAD;
+}
+
+static bool petta_result_observer_match_expr(Space *space, const Atom *a,
+                                             bool eval_pos, void *ctx) {
+    (void)space;
+    (void)eval_pos;
+    (void)ctx;
+    SymbolId h = atom_head_symbol_id(a);
+    /* A reader, evaluator or extension can manufacture an operation
+     * absent from the source vocabulary. Require a known surrounding
+     * operation even though it is outside the saved call itself. */
+    return h != SYMBOL_ID_NONE &&
+           !petta_result_observer_head(h, a->expr.len - 1u) &&
+           (petta_program_head_is_intrinsic(h) ||
+            (petta_semantics_registered_builtin(h) &&
+             petta_program_language_has_word(h)));
 }
 
 static bool petta_result_observer_program(PettaMachineImpl *m) {
-    unsigned room = 32768u;
-    if (!petta_result_order_free(m->query, PETTA_TEMPLATE_DEPTH, &room)) return false;
-    CETTA_SCOPED_SPACE_DEFINITIONS(program, m->space);
-    if (space_length64(m->space) > room) return false;
-    SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(m->space, SYMBOL_ID_NONE,
-            CETTA_RULE_SYNTAX_ORDINARY | m->host.admitted_rule_forms, &cursor))
-        return false;
-    for (;;) {
-        SpaceEquationOccurrence row;
-        SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &row);
-        if (step == SPACE_EQUATION_CURSOR_END) return true;
-        if (step != SPACE_EQUATION_CURSOR_ITEM ||
-            !petta_result_order_free(row.rhs, PETTA_TEMPLATE_DEPTH, &room))
-            return false;
-    }
+    SpaceTheoryReachTarget target = {
+        .match_symbol = petta_result_observer_match_symbol,
+        .match_expr = petta_result_observer_match_expr,
+        .admitted_rule_forms =
+            CETTA_RULE_SYNTAX_ORDINARY | m->host.admitted_rule_forms,
+    };
+    return space_theory_term_reaches(m->space, m->query, &target) ==
+           SPACE_THEORY_REACH_NO;
 }
 
 /* A receiver can supply an operator as data, outside the query's

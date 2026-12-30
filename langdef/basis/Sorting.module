@@ -3,6 +3,7 @@ import "Invoke.module" as MInvoke
 import "Expressions.module" as MExpr
 import "ReturnValue.module" as MRetVal
 import "Numbers.module" as MNumbers
+import "Repr.module" as MRepr
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- `msort` and `sort-atom`: stable ascending sort of an expression list `(Expr ts)`
@@ -33,8 +34,10 @@ Module Sorting {
       boolName(Term) -> (Name);
       valName(Val) -> (Name);
 
-      -- Extensible numeric-value classifier (`Int` here; `Float` in `Floats`).
+      -- Extensible numeric and string classifiers (`Int` here; `Float` in
+      -- `Floats`; `Str` in `SortingStrOf`).
       isNumVal(Val);
+      isStrVal(Val);
       isSymVal(Val);
       isSortList(Term);
       atomName(Term) -> (Name);
@@ -55,16 +58,16 @@ Module Sorting {
       IsSymValSym  . s:Name |- isSymVal((Symbol s));
       IsSortListEx . ts:TermList |- isSortList((Expr ts));
 
-      -- Every non-numeric `Lit v` (including `Symbol` and all operator words),
-      -- plus `True` and `False`, belongs to atomic Rank 2.
-      IsAtomLit   . v:Val | not isNumVal(v) |- isAtom((Lit v));
+      -- Every non-numeric, non-string `Lit v` (including `Symbol` and all
+      -- operator words), plus `True` and `False`, belongs to atomic Rank 3.
+      IsAtomLit   . v:Val | not isNumVal(v), not isStrVal(v) |- isAtom((Lit v));
       IsAtomTrue  . |- isAtom((True));
       IsAtomFalse . |- isAtom((False));
 
-      -- Map every Rank-2 atom to its `Name` with mutually exclusive rules.
+      -- Map every atomic-rank value to its `Name` with mutually exclusive rules.
       AtomNameSym   . s:Name |- atomName((Lit (Symbol s)), s);
       AtomNameOther . v:Val, s:Name |
-        not isNumVal(v), not isSymVal(v), valName(v, s)
+        not isNumVal(v), not isStrVal(v), not isSymVal(v), valName(v, s)
         |- atomName((Lit v), s);
       AtomNameFalse . s:Name | boolName((False), s) |- atomName((False), s);
       AtomNameTrue  . s:Name | boolName((True), s)  |- atomName((True), s);
@@ -184,6 +187,33 @@ Module Sorting {
       CallSort . xs:TermList, out:TermList |
         sortList(xs, out)
         |- call((Lit (SortOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+    }
+  }
+
+  -- String standard-term-order extension at Rank 1:
+  --   Numbers (`isNumVal`) < Strings (`Str`) < `()` < Atoms (`isAtom`) < Cons.
+  -- Reuses open `valName` and `nameLess` without editing `Floats.module`.
+  Theory SortingStrOf(so: SortingOf, repr: MRepr.ReprOf) {
+    { so \/ repr }
+    Inferences {
+      IsStrValStr . s:StrText |- isStrVal((Str s));
+
+      TermCmpStrEq . s:StrText |- termCmp((Lit (Str s)), (Lit (Str s)), (cEq));
+      TermCmpStrLt . a:StrText, b:StrText, na:Name, nb:Name |
+        valName((Str a), na), valName((Str b), nb), nameLess(na, nb)
+        |- termCmp((Lit (Str a)), (Lit (Str b)), (cLt));
+      TermCmpStrGt . a:StrText, b:StrText, na:Name, nb:Name |
+        valName((Str a), na), valName((Str b), nb), nameLess(nb, na)
+        |- termCmp((Lit (Str a)), (Lit (Str b)), (cGt));
+
+      TermCmpNumStr  . n:Val, s:StrText | isNumVal(n) |- termCmp((Lit n), (Lit (Str s)), (cLt));
+      TermCmpStrNum  . n:Val, s:StrText | isNumVal(n) |- termCmp((Lit (Str s)), (Lit n), (cGt));
+      TermCmpStrNil  . s:StrText |- termCmp((Lit (Str s)), (Expr (Nil)), (cLt));
+      TermCmpNilStr  . s:StrText |- termCmp((Expr (Nil)), (Lit (Str s)), (cGt));
+      TermCmpStrAtom . s:StrText, a:Term | isAtom(a) |- termCmp((Lit (Str s)), a, (cLt));
+      TermCmpAtomStr . s:StrText, a:Term | isAtom(a) |- termCmp(a, (Lit (Str s)), (cGt));
+      TermCmpStrCons . s:StrText, x:Term, xs:TermList |- termCmp((Lit (Str s)), (Expr (Cons x xs)), (cLt));
+      TermCmpConsStr . s:StrText, x:Term, xs:TermList |- termCmp((Expr (Cons x xs)), (Lit (Str s)), (cGt));
     }
   }
 

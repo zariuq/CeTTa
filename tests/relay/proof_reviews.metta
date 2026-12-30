@@ -24,9 +24,13 @@
       (Review (Infer (has (proof:AtHome (proof:Initial Here))) 1) Outcomes)))
    $q (ask $q))
 
-; Exhausting the total allowance leaves the original request undecided.
-!(let (Reviewing Infer $q) (ask (Review (Infer &proof 40) Outcomes))
-   (let $limited ($q (Visit 5000)) (Total $limited ($q View))))
+; Exhausting the total allowance leaves the original request undecided,
+; whether it ends in the check of the scope or in the inference.
+(= (decided $allowance)
+   (case (ask (Review (Infer &proof $allowance) Outcomes))
+     (((Pending $_) False)
+      ((Reviewing Infer $q) (case ($q (Visit 5000)) (((Pending $_1 $_2 $_3) False) ($_4 True)))))))
+!(Total (decided 1) (decided 20) (decided 5000))
 !(let (Reviewing Infer $q) (ask (Review (Infer &proof 5000) Probes))
    (let (Reviewing Replay $v) ($q (Visit 50000))
       (Second ($q (Visit 1)) ($v (Visit 0)) ($v (Visit 1)) ($v (Visit 50000)) ($v (Visit 1)))))

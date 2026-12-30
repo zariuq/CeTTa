@@ -1,4 +1,5 @@
 #include "term_canon.h"
+#include "generated/cetta_execution_contracts.generated.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -485,4 +486,184 @@ Atom *cetta_atom_rewrite_vars(Arena *dst, Atom *src,
         return NULL;
     RewriteMap map = {rewrite_var, ctx, share_immutable};
     return atom_deep_copy_mapped(dst, src, rewrite_map_leaf, &map);
+}
+
+/* What a name stands for at this point of the walk. */
+typedef struct {
+    VarId id;
+    size_t let;      /* the let that binds it here, zero: none does */
+    Atom *variable;  /* that let's variable */
+} LetName;
+
+typedef struct {
+    size_t name;
+    LetName outer;
+} LetNameChange;
+
+/* The value of a let belongs to the scope around it, so it is walked before
+ * the names are bound, and the body after. */
+typedef enum {
+    LET_NAMES_CODE,
+    LET_NAMES_PATTERN,
+    LET_NAMES_BUILD,
+    LET_NAMES_LEAVE,
+} LetNamesStep;
+
+typedef struct {
+    LetNamesStep step;
+    Atom *term;
+    size_t let;   /* PATTERN: whose. LEAVE: how many changes stay */
+    Atom **out;
+    Atom **parts; /* BUILD */
+} LetNamesTask;
+
+typedef struct {
+    Arena *dst;
+    CettaVarIndex index;
+    LetName *names;
+    LetNameChange *changes;
+    LetNamesTask *tasks;
+    size_t name_len, name_cap, change_len, change_cap, task_len, task_cap, lets;
+    bool failed;
+} LetNames;
+
+static bool let_names_reserve(LetNames *s, void **items, size_t *cap, size_t needed,
+                              size_t width) {
+    if (needed <= *cap) return true;
+    size_t next = *cap ? *cap : 16u;
+    while (next < needed) next = next > SIZE_MAX / 2u ? needed : next * 2u;
+    void *grown = next > SIZE_MAX / width ? NULL
+        : *items ? cetta_realloc(*items, next * width) : cetta_malloc(next * width);
+    if (!grown) {
+        s->failed = true;
+        return false;
+    }
+    *items = grown;
+    *cap = next;
+    return true;
+}
+
+static void let_names_push(LetNames *s, LetNamesTask task) {
+    if (let_names_reserve(s, (void **)&s->tasks, &s->task_cap, s->task_len + 1u,
+                          sizeof(*s->tasks)))
+        s->tasks[s->task_len++] = task;
+}
+
+static Atom *let_names_variable(LetNames *s, Atom *variable, size_t let) {
+    size_t at = cetta_var_index_find_records(&s->index, s->names, sizeof(*s->names),
+                                             s->name_len, variable->var_id);
+    bool known = at != SIZE_MAX;
+    if (!let) return known && s->names[at].let ? s->names[at].variable : variable;
+    if (!known) {
+        if (!let_names_reserve(s, (void **)&s->names, &s->name_cap, s->name_len + 1u,
+                               sizeof(*s->names))) return variable;
+        at = s->name_len++;
+        s->names[at] = (LetName){.id = variable->var_id};
+        if (!cetta_var_index_note_records(&s->index, s->names, sizeof(*s->names), s->name_len))
+            s->failed = true;
+    }
+    if (s->names[at].let == let) return s->names[at].variable;
+    Atom *own = atom_var_like(s->dst, variable, fresh_var_id());
+    if (!own || !let_names_reserve(s, (void **)&s->changes, &s->change_cap, s->change_len + 1u,
+                                   sizeof(*s->changes))) {
+        s->failed = true;
+        return variable;
+    }
+    s->changes[s->change_len++] = (LetNameChange){at, s->names[at]};
+    s->names[at].let = let;
+    s->names[at].variable = own;
+    return own;
+}
+
+/* Walk the parts of TERM, then put it together at OUT. The caller pushes the
+ * tasks for the parts, the last one to be done first. */
+static Atom **let_names_open(LetNames *s, Atom *term, Atom **out) {
+    Atom **parts = arena_alloc(s->dst, sizeof(*parts) * term->expr.len);
+    if (parts) memcpy(parts, term->expr.elems, sizeof(*parts) * term->expr.len);
+    else s->failed = true;
+    let_names_push(s, (LetNamesTask){LET_NAMES_BUILD, term, 0u, out, parts});
+    return s->failed ? NULL : parts;
+}
+
+static void let_names_part(LetNames *s, LetNamesStep step, Atom **parts, CettaExprIndex i,
+                           size_t let) {
+    let_names_push(s, (LetNamesTask){step, parts[i], let, &parts[i], NULL});
+}
+
+static void let_names_expression(LetNames *s, LetNamesTask task) {
+    Atom *term = task.term, **parts = let_names_open(s, term, task.out);
+    if (!parts) return;
+    CettaControlOperationPlan plan = {0};
+    if (task.step == LET_NAMES_CODE)
+        cetta_control_operation_decode(atom_head_symbol_id(term), term->expr.len - 1u,
+                                       &plan, &g_builtin_syms);
+    bool one = plan.operation == CETTA_CONTROL_SEQUENCE;
+    Atom **many = plan.operation == CETTA_CONTROL_SEQUENCE_MANY &&
+        parts[plan.source + 1u]->kind == ATOM_EXPR ? &parts[plan.source + 1u] : NULL;
+    if (!one && !many) {
+        for (CettaExprIndex i = term->expr.len; i-- > 0u;)
+            let_names_part(s, task.step, parts, i, task.let);
+        return;
+    }
+    let_names_push(s, (LetNamesTask){LET_NAMES_LEAVE, NULL, s->change_len, NULL, NULL});
+    let_names_part(s, LET_NAMES_CODE, parts, plan.last + 1u, 0u);
+    if (one) {
+        let_names_part(s, LET_NAMES_PATTERN, parts, plan.first + 1u, ++s->lets);
+        let_names_part(s, LET_NAMES_CODE, parts, plan.source + 1u, 0u);
+        return;
+    }
+    CettaExprIndex count = (*many)->expr.len;
+    Atom **pairs = let_names_open(s, *many, many);
+    for (CettaExprIndex i = count; pairs && i-- > 0u;) {
+        if (pairs[i]->kind != ATOM_EXPR || pairs[i]->expr.len != 2u) {
+            let_names_part(s, LET_NAMES_CODE, pairs, i, 0u);
+            continue;
+        }
+        Atom **pair = let_names_open(s, pairs[i], &pairs[i]);
+        if (!pair) return;
+        let_names_part(s, LET_NAMES_PATTERN, pair, 0u, ++s->lets);
+        let_names_part(s, LET_NAMES_CODE, pair, 1u, 0u);
+    }
+}
+
+static bool let_names_bound(const Atom *term, void *context) {
+    (void)context;
+    CettaControlOperationPlan plan = {0};
+    return term->kind == ATOM_EXPR && term->expr.len &&
+        cetta_control_operation_decode(atom_head_symbol_id(term), term->expr.len - 1u,
+                                       &plan, &g_builtin_syms) &&
+        (plan.operation == CETTA_CONTROL_SEQUENCE ||
+         plan.operation == CETTA_CONTROL_SEQUENCE_MANY);
+}
+
+Atom *cetta_scope_let_names(Arena *dst, Atom *code) {
+    if (!dst || !code) return NULL;
+    if (!atom_graph_any_pruned(code, let_names_bound, atom_is_closed, NULL)) return code;
+    LetNames s = {.dst = dst};
+    cetta_var_index_init(&s.index);
+    Atom *scoped = code;
+    let_names_push(&s, (LetNamesTask){LET_NAMES_CODE, code, 0u, &scoped, NULL});
+    while (s.task_len && !s.failed) {
+        LetNamesTask task = s.tasks[--s.task_len];
+        Atom *term = task.term;
+        if (task.step == LET_NAMES_LEAVE) {
+            while (s.change_len > task.let) {
+                LetNameChange change = s.changes[--s.change_len];
+                s.names[change.name] = change.outer;
+            }
+        } else if (task.step == LET_NAMES_BUILD) {
+            if (memcmp(task.parts, term->expr.elems, sizeof(*task.parts) * term->expr.len))
+                *task.out = atom_expr(dst, task.parts, term->expr.len);
+            s.failed |= !*task.out;
+        } else if (term->kind == ATOM_VAR) {
+            *task.out = let_names_variable(&s, term, task.let);
+        } else if (term->kind == ATOM_EXPR && atom_has_vars(term)) {
+            let_names_expression(&s, task);
+        }
+    }
+    cetta_var_index_free(&s.index);
+    free(s.names);
+    free(s.changes);
+    free(s.tasks);
+    return s.failed ? NULL : scoped;
 }

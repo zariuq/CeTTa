@@ -1389,6 +1389,15 @@ bool space_alias_term_touches_carrier_slow(Space *s, const Atom *term) {
     return term_touches_carrier_locked(s, t, term);
 }
 
+bool space_alias_has_non_symbol_carrier(Space *s) {
+    if (!space_may_have_equational_aliases(s))
+        return false;
+    CETTA_SCOPED_SPACE_DEFINITIONS(alias_obs, s);
+    SPACE_MAINTAIN(maint, s);
+    SpaceAliasTable *t = space_alias_ensure_locked(s);
+    return t && t->active_edge_count > 0u && t->has_non_symbol_leaf_alias;
+}
+
 Atom *space_alias_normalize_atom(Space *s, Arena *arena, Atom *term) {
     if (!space_may_have_equational_aliases(s) || !arena || !term)
         return term;
@@ -1665,17 +1674,118 @@ bool space_alias_head_has_rules(Space *s, SymbolId head,
 
 /* ── Structural Pattern Match Modulo =e ─────────────────────────────────── */
 
+typedef struct {
+    Atom *left;
+    Atom *right;
+    uint16_t expand_depth;
+} AliasMatchPair;
+
+#define ALIAS_MATCH_MAX_EXPAND_DEPTH 64u
+
+static bool alias_match_ensure_cap(AliasMatchPair **stack,
+                                   AliasMatchPair *local,
+                                   size_t used, size_t *capacity,
+                                   size_t need) {
+    if (need <= *capacity - used)
+        return true;
+    if (need > SIZE_MAX / sizeof(AliasMatchPair) / 2u - used)
+        cetta_oom(SIZE_MAX);
+    size_t next = 2u * (used + need);
+    AliasMatchPair *more = cetta_malloc(sizeof(*more) * next);
+    memcpy(more, *stack, used * sizeof(*more));
+    if (*stack != local)
+        free(*stack);
+    *stack = more;
+    *capacity = next;
+    return true;
+}
+
+/* Collect compound representatives of length TARGET_LEN in GROUND_TERM's
+ * non-trivial congruence class. When GROUND_TERM already has that shape, put
+ * it first so raw subterm bindings take precedence before class expansion.
+ * Returns false when no compound class applies and direct structural matching
+ * should run instead. */
+static bool alias_class_expr_candidates(Space *s, Arena *arena,
+                                        Atom *ground_term,
+                                        CettaExprLen target_len,
+                                        Atom **inline_buf, size_t inline_cap,
+                                        Atom ***out_cands, size_t *out_count) {
+    *out_cands = inline_buf;
+    *out_count = 0u;
+    if (!space_may_have_equational_aliases(s) || !arena || !ground_term)
+        return false;
+    bool has_class = false;
+    Atom **cands = inline_buf;
+    size_t count = 0u;
+    size_t cap = inline_cap;
+    {
+        CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+        SPACE_MAINTAIN(maint, s);
+        SpaceAliasTable *t = space_alias_ensure_locked(s);
+        if (!t || t->active_edge_count == 0u || t->atomic_only ||
+            !term_touches_carrier_locked(s, t, ground_term))
+            return false;
+        Atom *norm = alias_map(s, t, arena, ground_term, ALIAS_NORMALIZE, 0u);
+        AtomId id = term_universe_lookup_atom_id(s->native.universe, norm);
+        const ClassSlot *slot = class_find(t, id);
+        if (!slot || slot->count < 2u)
+            return false;
+        has_class = true;
+        bool ground_matches_shape =
+            ground_term->kind == ATOM_EXPR &&
+            ground_term->expr.len == target_len;
+        if (ground_matches_shape)
+            cands[count++] = ground_term;
+        for (uint32_t i = 0u; i < slot->count; i++) {
+            Atom *m = term_universe_get_atom(
+                s->native.universe, t->class_members[slot->offset + i]);
+            if (!m || m->kind != ATOM_EXPR || m->expr.len != target_len)
+                continue;
+            if (ground_matches_shape && atom_eq(m, ground_term))
+                continue;
+            if (count == cap) {
+                size_t next = cap * 2u;
+                Atom **more = cetta_malloc(sizeof(*more) * next);
+                memcpy(more, cands, sizeof(*more) * count);
+                if (cands != inline_buf)
+                    free(cands);
+                cands = more;
+                cap = next;
+            }
+            cands[count++] = m;
+        }
+    }
+    for (size_t i = 0u; i < count; i++) {
+        if (cands[i] != ground_term) {
+            Atom *copy = atom_deep_copy(arena, cands[i]);
+            if (copy)
+                cands[i] = copy;
+        }
+    }
+    *out_cands = cands;
+    *out_count = count;
+    return has_class;
+}
+
 /* Pending siblings share one binding environment. Preserve the raw term
- * at first binding, then compare repeated occurrences modulo the theory. */
-static bool alias_match_pairs(Space *s, Arena *arena, Atom *pattern, Atom *target,
-                              Bindings *env, bool bidirectional) {
-    typedef struct { Atom *left, *right; } Pair;
-    Pair local[32], *stack = local;
-    size_t used = 1u, capacity = sizeof(local) / sizeof(*local);
-    local[0] = (Pair){pattern, target};
+ * at first binding, then compare repeated occurrences modulo the theory.
+ * When an open compound meets a ground term in a non-trivial class, search
+ * compound representatives of the same length in deterministic class order. */
+static bool alias_match_pairs_work(Space *s, Arena *arena,
+                                   const AliasMatchPair *initial,
+                                   size_t initial_used,
+                                   Bindings *env, bool bidirectional) {
+    AliasMatchPair local[32], *stack = local;
+    size_t capacity = sizeof(local) / sizeof(*local);
+    if (initial_used > capacity) {
+        capacity = initial_used;
+        stack = cetta_malloc(sizeof(*stack) * capacity);
+    }
+    memcpy(stack, initial, initial_used * sizeof(*stack));
+    size_t used = initial_used;
     bool ok = true;
     while (ok && used) {
-        Pair p = stack[--used];
+        AliasMatchPair p = stack[--used];
         if (!p.left || !p.right) { ok = false; break; }
         if (p.left->kind == ATOM_VAR || (bidirectional && p.right->kind == ATOM_VAR)) {
             bool left = p.left->kind == ATOM_VAR;
@@ -1685,26 +1795,115 @@ static bool alias_match_pairs(Space *s, Arena *arena, Atom *pattern, Atom *targe
             if (existing.skeleton) {
                 Atom *resolved = bindings_apply_value(env, arena, existing);
                 Atom *other = bindings_apply_if_vars(env, arena, term);
-                stack[used++] = left ? (Pair){resolved, other} : (Pair){other, resolved};
+                stack[used++] = left
+                    ? (AliasMatchPair){resolved, other, p.expand_depth}
+                    : (AliasMatchPair){other, resolved, p.expand_depth};
             } else {
                 ok = bindings_add_var(env, var, term);
             }
-        } else if (!atom_has_vars(p.left) && !atom_has_vars(p.right)) {
+            continue;
+        }
+        bool left_open = atom_has_vars(p.left);
+        bool right_open = atom_has_vars(p.right);
+        if (!left_open && !right_open) {
             ok = space_alias_same(s, arena, p.left, p.right);
-        } else if (p.left->kind == ATOM_EXPR && p.right->kind == ATOM_EXPR &&
-                   p.left->expr.len == p.right->expr.len) {
-            size_t n = p.left->expr.len;
-            if (n > capacity - used) {
-                if (n > SIZE_MAX / sizeof(Pair) / 2u - used) cetta_oom(SIZE_MAX);
-                capacity = 2u * (used + n);
-                Pair *more = cetta_malloc(sizeof(*more) * capacity);
-                memcpy(more, stack, used * sizeof(*more));
-                if (stack != local) free(stack);
-                stack = more;
+            continue;
+        }
+        if ((left_open && !right_open) ||
+            (bidirectional && !left_open && right_open)) {
+            Atom *open_term = left_open ? p.left : p.right;
+            Atom *ground_term = left_open ? p.right : p.left;
+            if (open_term->kind != ATOM_EXPR || open_term->expr.len == 0u) {
+                ok = false;
+                break;
             }
+            CettaExprLen n = open_term->expr.len;
+            Atom *inline_cands[8];
+            Atom **cands = inline_cands;
+            size_t cand_count = 0u;
+            bool has_class = alias_class_expr_candidates(
+                s, arena, ground_term, n, inline_cands,
+                sizeof(inline_cands) / sizeof(*inline_cands),
+                &cands, &cand_count);
+            if (has_class) {
+                if (cand_count == 0u) {
+                    if (cands != inline_cands)
+                        free(cands);
+                    ok = false;
+                    break;
+                }
+                if (cand_count == 1u) {
+                    Atom *cand = cands[0];
+                    if (cands != inline_cands)
+                        free(cands);
+                    bool expanded = cand != ground_term;
+                    if (expanded &&
+                        p.expand_depth >= ALIAS_MATCH_MAX_EXPAND_DEPTH) {
+                        ok = false;
+                        break;
+                    }
+                    uint16_t child_depth = expanded
+                        ? (uint16_t)(p.expand_depth + 1u) : p.expand_depth;
+                    alias_match_ensure_cap(&stack, local, used, &capacity, n);
+                    for (size_t k = n; k > 0u;) {
+                        --k;
+                        stack[used++] = left_open
+                            ? (AliasMatchPair){open_term->expr.elems[k],
+                                               cand->expr.elems[k], child_depth}
+                            : (AliasMatchPair){cand->expr.elems[k],
+                                               open_term->expr.elems[k],
+                                               child_depth};
+                    }
+                    continue;
+                }
+                alias_match_ensure_cap(&stack, local, used, &capacity, n);
+                bool matched = false;
+                for (size_t c = 0u; c < cand_count; c++) {
+                    Atom *cand = cands[c];
+                    bool expanded = cand != ground_term;
+                    if (expanded &&
+                        p.expand_depth >= ALIAS_MATCH_MAX_EXPAND_DEPTH)
+                        continue;
+                    uint16_t child_depth = expanded
+                        ? (uint16_t)(p.expand_depth + 1u) : p.expand_depth;
+                    for (size_t k = 0u; k < n; k++) {
+                        size_t idx = n - 1u - k;
+                        stack[used + k] = left_open
+                            ? (AliasMatchPair){open_term->expr.elems[idx],
+                                               cand->expr.elems[idx],
+                                               child_depth}
+                            : (AliasMatchPair){cand->expr.elems[idx],
+                                               open_term->expr.elems[idx],
+                                               child_depth};
+                    }
+                    Bindings trial;
+                    if (!bindings_clone(&trial, env))
+                        break;
+                    if (alias_match_pairs_work(s, arena, stack, used + n,
+                                               &trial, bidirectional)) {
+                        bindings_free(env);
+                        *env = trial;
+                        matched = true;
+                        break;
+                    }
+                    bindings_free(&trial);
+                }
+                if (cands != inline_cands)
+                    free(cands);
+                if (stack != local)
+                    free(stack);
+                return matched;
+            }
+        }
+        if (p.left->kind == ATOM_EXPR && p.right->kind == ATOM_EXPR &&
+            p.left->expr.len == p.right->expr.len) {
+            size_t n = p.left->expr.len;
+            alias_match_ensure_cap(&stack, local, used, &capacity, n);
             while (n) {
                 --n;
-                stack[used++] = (Pair){p.left->expr.elems[n], p.right->expr.elems[n]};
+                stack[used++] = (AliasMatchPair){
+                    p.left->expr.elems[n], p.right->expr.elems[n],
+                    p.expand_depth};
             }
         } else {
             ok = false;
@@ -1712,6 +1911,12 @@ static bool alias_match_pairs(Space *s, Arena *arena, Atom *pattern, Atom *targe
     }
     if (stack != local) free(stack);
     return ok;
+}
+
+static bool alias_match_pairs(Space *s, Arena *arena, Atom *pattern, Atom *target,
+                              Bindings *env, bool bidirectional) {
+    AliasMatchPair initial = {pattern, target, 0u};
+    return alias_match_pairs_work(s, arena, &initial, 1u, env, bidirectional);
 }
 
 bool space_alias_match_pattern(Space *s, Arena *arena, Atom *pattern,

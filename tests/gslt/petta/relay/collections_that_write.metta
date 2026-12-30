@@ -1,0 +1,11 @@
+; What a collection does stays done, also through a function that is handed on.
+(= (put $x) (let $_ (add-atom &seen (seen $x)) $x))
+!(collapse (put (superpose (1 2 3))))
+!(collapse (match &seen (seen $x) $x))
+!(forall (superpose (4 5)) (|-> ($x) (add-atom &seen (seen $x))))
+!(collapse (match &seen (seen $x) $x))
+(= (each $f $l) (collapse ($f (superpose $l))))
+!(each put (6 7))
+!(collapse (match &seen (seen $x) $x))
+!(println! (collapse (println! (superpose (a b)))))
+!(collapse (parse (superpose ("(a b)" "1" "$x"))))

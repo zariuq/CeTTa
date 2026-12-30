@@ -48,7 +48,7 @@ def controls(binary):
         ($alias (quote ((Ask (App $h (succ (succ zero))) $tail) (Ask $h $b))))
         ((Readings $r $status) (interface:courses &m $q 4000000))
         ((Reviewed $id $call (Using $names $rows $proof)) $r)
-        ($wrong (quote (Reviewed $id $call (Using $names $rows (ByProof bogus)))))
+        ($wrong (quote (Reviewed $id $call (Using $names $rows (derivation bogus)))))
         ($later (module:install (math:document
                    (quote ((Record (: extra (Definition Nat zero)))))))))
     (Controls (interface:replay-courses &m $swap $r 4000000)
@@ -61,7 +61,7 @@ def controls(binary):
        (interface:courses &m () 4000000)
        (interface:courses &m (quote (wrong)) 4000000)
        (interface:courses &m (quote ((Ask $h ($free)))) 4000000)))
-""", "(Controls (Rejected question) (Rejected question) (Rejected article) ChangedSignature "
+""", "(Controls (Rejected question) (Rejected question) (Outside response) ChangedSignature "
           "Readings (Pending selection) (Pending budget) (Outside requests) (Outside request) (Outside open))")
 
 

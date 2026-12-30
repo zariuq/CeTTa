@@ -1,0 +1,113 @@
+import "../../../langdef/basis/Cursor.module" as MCursor
+import "../../../langdef/basis/Zipper.module" as MZipper
+
+-- Composed test theories and exchanged-inference controls for `Cursor.module`
+-- and `Zipper.module` so live tests verify both semantics and `basis:same-theory`.
+Module CursorZipperPrograms {
+  Theory CursorLang() {
+    MCursor.Cursor()
+  }
+
+  Theory ZipperTuplesLang() {
+    MZipper.Zipper()
+  }
+
+  Theory ZipperPrefixesLang() {
+    MZipper.ProductPrefixesOf(MZipper.ProductPolicyBaseOf())
+  }
+
+  -- Exchanged control 1: treats a provider `Failed` reply as `ExhaustedStop`,
+  -- violating `CursorObservations.no_false_absence`! Must flip live absence
+  -- checks and be rejected by `basis:same-theory`.
+  Theory ExchangedPolling() {
+    Types {
+      State; Item; ItemList; Nat; Failure; Reply; Demand; Stop;
+    }
+    Terms {
+      PZero  . |- "pzero" : Nat;
+      PSucc  . n:Nat |- "psucc" n : Nat;
+      INil   . |- "inil" : ItemList;
+      ICons  . x:Item, xs:ItemList |- "icons" x xs : ItemList;
+
+      Invalidated . |- "invalidated" : Failure;
+      Incomplete  . |- "incomplete"  : Failure;
+      Capacity    . |- "capacity"    : Failure;
+
+      Progress  . |- "progress" : Reply;
+      ItemReply . x:Item |- "item" x : Reply;
+      Exhausted . |- "exhausted" : Reply;
+      Failed    . e:Failure |- "failed" e : Reply;
+
+      First . |- "first" : Demand;
+      All   . |- "all"   : Demand;
+
+      ExhaustedStop . |- "exhausted-stop" : Stop;
+      CutStop       . |- "cut-stop"       : Stop;
+      FailedStop    . e:Failure |- "failed-stop" e : Stop;
+    }
+    Judgments {
+      pull(State) -> (Reply, State);
+      reads(Demand, State) -> (Nat, ItemList, Stop, State);
+      readsAfter(Demand, Reply, State) -> (Nat, ItemList, Stop, State);
+      completeBag(State) -> (ItemList);
+      firstAnswer(State) -> (Item, State);
+      certifiedEmpty(State);
+    }
+    Inferences {
+      ReadsStep . d:Demand, s:State, rep:Reply, t:State, n:Nat, xs:ItemList, r:Stop, u:State |
+        pull(s, rep, t),
+        readsAfter(d, rep, t, n, xs, r, u)
+        |- reads(d, s, n, xs, r, u);
+
+      ReadsAfterEmpty . d:Demand, t:State |-
+        readsAfter(d, (Exhausted), t, (PSucc (PZero)), (INil), (ExhaustedStop), t);
+
+      -- BUGGY EXCHANGE: masks `Failed e` as `ExhaustedStop`!
+      ReadsAfterFaultMasked . d:Demand, t:State, e:Failure |-
+        readsAfter(d, (Failed e), t, (PSucc (PZero)), (INil), (ExhaustedStop), t);
+
+      ReadsAfterFirst . t:State, a:Item |-
+        readsAfter((First), (ItemReply a), t, (PSucc (PZero)), (ICons a (INil)), (CutStop), t);
+
+      ReadsAfterProgress . d:Demand, t:State, u:State, n:Nat, xs:ItemList, r:Stop |
+        reads(d, t, n, xs, r, u)
+        |- readsAfter(d, (Progress), t, (PSucc n), xs, r, u);
+
+      ReadsAfterItemAll . t:State, u:State, n:Nat, xs:ItemList, a:Item, r:Stop |
+        reads((All), t, n, xs, r, u)
+        |- readsAfter((All), (ItemReply a), t, (PSucc n), (ICons a xs), r, u);
+
+      CompleteBagRule . s:State, t:State, n:Nat, xs:ItemList |
+        reads((All), s, n, xs, (ExhaustedStop), t)
+        |- completeBag(s, xs);
+
+      FirstAnswerRule . s:State, t:State, n:Nat, a:Item |
+        reads((First), s, n, (ICons a (INil)), (CutStop), t)
+        |- firstAnswer(s, a, t);
+
+      CertifiedEmptyRule . s:State, t:State, n:Nat |
+        reads((First), s, n, (INil), (ExhaustedStop), t)
+        |- certifiedEmpty(s);
+    }
+  }
+
+  -- Exchanged control 2: falsely lets `BagLaws` carry `LogLaws`!
+  Theory ExchangedSpaceLaws() {
+    Types { Laws; }
+    Terms {
+      BagLaws . |- "bag-laws" : Laws;
+      LogLaws . |- "log-laws" : Laws;
+    }
+    Judgments {
+      lawsCarry(Laws, Laws);
+    }
+    Inferences {
+      CarryBagBag . |- lawsCarry((BagLaws), (BagLaws));
+      CarryLogLog . |- lawsCarry((LogLaws), (LogLaws));
+      CarryLogBag . |- lawsCarry((LogLaws), (BagLaws));
+      CarryBagLogBad . |- lawsCarry((BagLaws), (LogLaws));
+    }
+  }
+
+  theory CursorLang()
+}

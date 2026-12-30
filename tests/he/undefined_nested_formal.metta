@@ -1,5 +1,5 @@
-; In HE, (List %Undefined%) rejects (List String). In he-dtt, the
-; nested unknown matches, so g reports the narrower type mismatch.
+; Nested `%Undefined%` matches any type at every depth across HE profiles,
+; so `f` accepts `(List String)` and `g` reports the narrower type mismatch.
 (: List (-> Type Type))
 (: Nil (List $a))
 (: Cons (-> $a (List $a) (List $a)))

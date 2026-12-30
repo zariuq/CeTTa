@@ -1,0 +1,642 @@
+-- Bottom-up backend cursor & space-plan theories grounded in:
+--   * `Mettapedia/Machines/Cursor/Polling.lean`
+--   * `Mettapedia/GSLT/Compilation/BottomUp/CursorObservations.lean`
+--   * `Mettapedia/Machines/Cursor/PollingOccurrences.lean`
+--   * `Mettapedia/Machines/Cursor/PollingProduct.lean`
+--   * `Mettapedia/Languages/MeTTa/SpaceKindEngine.lean`
+--   * `Mettapedia/Languages/MeTTa/TypedSpacePlan{,Map}.lean`
+--
+-- Four-way separation preserved strictly:
+--   1. Polling enumeration (`PollingOf`) is separate from trie navigation (`Zipper.module`).
+--   2. Multiplicity / bags (`PollingOccurrencesOf`) carry explicit local `(key, ordinal)`
+--      counts on the same frozen snapshot, never collapsed onto idempotent trie sets.
+--   3. First-answer demand (`First`) cuts with the exact residual state without demanding
+--      termination of the tail; absence and completed bags require `ExhaustedStop` (never
+--      a `Progress` pause or `FailedStop` fault).
+--   4. Lazy Cartesian pair cursors (`PollingProductOf`) are kept strictly distinct from
+--      MORK prefix-inclusive stitched product zippers (`Zipper.ProductPolicyOf`).
+Module Cursor {
+  -- Core pull-based polling protocol with finite poll counts, demand modes
+  -- (`First` vs `All`), fault retention, and residual states.
+  Theory PollingOf() {
+    Types {
+      State; Item; ItemList; Nat; Failure; Reply; Demand; Stop;
+    }
+    Terms {
+      -- Unary poll counts & item lists
+      PZero  . |- "pzero" : Nat;
+      PSucc  . n:Nat |- "psucc" n : Nat;
+      INil   . |- "inil" : ItemList;
+      ICons  . x:Item, xs:ItemList |- "icons" x xs : ItemList;
+
+      -- Failure causes (distinct from exhaustion)
+      Invalidated . |- "invalidated" : Failure;
+      Incomplete  . |- "incomplete"  : Failure;
+      Capacity    . |- "capacity"    : Failure;
+
+      -- Single-poll replies
+      Progress  . |- "progress" : Reply;
+      ItemReply . x:Item |- "item" x : Reply;
+      Exhausted . |- "exhausted" : Reply;
+      Failed    . e:Failure |- "failed" e : Reply;
+
+      -- Consumer demand
+      First . |- "first" : Demand;
+      All   . |- "all"   : Demand;
+
+      -- Terminal stop reasons
+      ExhaustedStop . |- "exhausted-stop" : Stop;
+      CutStop       . |- "cut-stop"       : Stop;
+      FailedStop    . e:Failure |- "failed-stop" e : Stop;
+    }
+    Judgments {
+      -- Open single-step provider pull: one poll returns one reply and next state.
+      -- Assumes a deterministic single-reply provider (`Pull : S -> Reply A × S`);
+      -- ambiguous multi-reply providers are outside `Polling.lean`'s functional `Pull`.
+      pull(State) -> (Reply, State);
+
+      -- Inductive finite observation (`Polling.Reads`):
+      -- `reads(demand, startState, pollCount, items, stopReason, residualState)`.
+      -- Dispatches via `readsAfter` so `pull(s)` is invoked ONCE per step and
+      -- bound before inspecting `(demand, reply)`.
+      reads(Demand, State) -> (Nat, ItemList, Stop, State);
+      readsAfter(Demand, Reply, State) -> (Nat, ItemList, Stop, State);
+
+      -- Derived sound observations (`CursorObservations.lean`):
+      -- - `completeBag`: requires `All` ending in `ExhaustedStop` (never `FailedStop`).
+      -- - `firstAnswer`: requires `First` cutting on the first `Item` with exact residual.
+      -- - `certifiedEmpty`: requires `ExhaustedStop` with empty items (no false absence on fault!).
+      completeBag(State) -> (ItemList);
+      firstAnswer(State) -> (Item, State);
+      certifiedEmpty(State);
+    }
+    Inferences {
+      ReadsStep . d:Demand, s:State, rep:Reply, t:State, n:Nat, xs:ItemList, r:Stop, u:State |
+        pull(s, rep, t),
+        readsAfter(d, rep, t, n, xs, r, u)
+        |- reads(d, s, n, xs, r, u);
+
+      ReadsAfterEmpty . d:Demand, t:State |-
+        readsAfter(d, (Exhausted), t, (PSucc (PZero)), (INil), (ExhaustedStop), t);
+
+      ReadsAfterFault . d:Demand, t:State, e:Failure |-
+        readsAfter(d, (Failed e), t, (PSucc (PZero)), (INil), (FailedStop e), t);
+
+      ReadsAfterFirst . t:State, a:Item |-
+        readsAfter((First), (ItemReply a), t, (PSucc (PZero)), (ICons a (INil)), (CutStop), t);
+
+      ReadsAfterProgress . d:Demand, t:State, u:State, n:Nat, xs:ItemList, r:Stop |
+        reads(d, t, n, xs, r, u)
+        |- readsAfter(d, (Progress), t, (PSucc n), xs, r, u);
+
+      ReadsAfterItemAll . t:State, u:State, n:Nat, xs:ItemList, a:Item, r:Stop |
+        reads((All), t, n, xs, r, u)
+        |- readsAfter((All), (ItemReply a), t, (PSucc n), (ICons a xs), r, u);
+
+      -- Sound observation projections: a fault proves neither absence nor a completed bag.
+      CompleteBagRule . s:State, t:State, n:Nat, xs:ItemList |
+        reads((All), s, n, xs, (ExhaustedStop), t)
+        |- completeBag(s, xs);
+
+      FirstAnswerRule . s:State, t:State, n:Nat, a:Item |
+        reads((First), s, n, (ICons a (INil)), (CutStop), t)
+        |- firstAnswer(s, a, t);
+
+      CertifiedEmptyRule . s:State, t:State, n:Nat |
+        reads((First), s, n, (INil), (ExhaustedStop), t)
+        |- certifiedEmpty(s);
+    }
+  }
+
+  -- Occurrence expansion from a cursor of counted keys (`PollingOccurrences.lean`):
+  -- Two states (`Seek(s)` and `Send(s, key, remaining)`). Opening a bucket emits
+  -- `Progress` and installs a decreasing local ordinal (`n .. 0`); a zero count
+  -- consumes no answer slot and supplies no evidence of end; invalidation remains
+  -- invalidation. Extra poll charge = exactly 1 poll per emitted occurrence.
+  -- Precondition (`PollingOccurrences.distinct`): the inner key cursor emits
+  -- distinct primary keys so local `(key, ordinal)` pairs are globally unique.
+  Theory PollingOccurrencesOf(pl: PollingOf) {
+    pl
+    Types {
+      OccState; Occ; OccList; OccReply;
+    }
+    Terms {
+      Seek     . s:State |- "seek" s : OccState;
+      Send     . s:State, k:Item, rem:Nat |- "send" s k rem : OccState;
+      OccPair  . k:Item, ord:Nat |- "occ" k ord : Occ;
+      ONil     . |- "onil" : OccList;
+      OCons    . o:Occ, os:OccList |- "ocons" o os : OccList;
+      OProg    . |- "oprog" : OccReply;
+      OItem    . o:Occ |- "oitem" o : OccReply;
+      OEnd     . |- "oend" : OccReply;
+      OFail    . e:Failure |- "ofail" e : OccReply;
+    }
+    Judgments {
+      -- Open snapshot count for each key (same captured snapshot as `pull`).
+      keyCount(Item) -> (Nat);
+      enterBucket(State, Item, Nat) -> (OccState);
+      occPullSeekAfter(Reply, State) -> (OccReply, OccState);
+      occPull(OccState) -> (OccReply, OccState);
+      occReads(Demand, OccState) -> (Nat, OccList, Stop, OccState);
+      occReadsAfter(Demand, OccReply, OccState) -> (Nat, OccList, Stop, OccState);
+    }
+    Inferences {
+      EnterZero . s:State, k:Item |- enterBucket(s, k, (PZero), (Seek s));
+      EnterSucc . s:State, k:Item, n:Nat |- enterBucket(s, k, (PSucc n), (Send s k n));
+
+      OccPullSend . s:State, k:Item, n:Nat, next:OccState |
+        enterBucket(s, k, n, next)
+        |- occPull((Send s k n), (OItem (OccPair k n)), next);
+
+      -- Single inner `pull(s)` bound once before dispatching on `rep`.
+      OccPullSeekStep . s:State, rep:Reply, t:State, orep:OccReply, next:OccState |
+        pull(s, rep, t),
+        occPullSeekAfter(rep, t, orep, next)
+        |- occPull((Seek s), orep, next);
+
+      OccPullSeekProg . t:State |-
+        occPullSeekAfter((Progress), t, (OProg), (Seek t));
+
+      OccPullSeekEnd . t:State |-
+        occPullSeekAfter((Exhausted), t, (OEnd), (Seek t));
+
+      OccPullSeekFail . t:State, e:Failure |-
+        occPullSeekAfter((Failed e), t, (OFail e), (Seek t));
+
+      OccPullSeekItem . t:State, k:Item, c:Nat, next:OccState |
+        keyCount(k, c),
+        enterBucket(t, k, c, next)
+        |- occPullSeekAfter((ItemReply k), t, (OProg), next);
+
+      -- Occurrence-level reads: single `occPull(s)` per step.
+      OccReadsStep . d:Demand, s:OccState, rep:OccReply, t:OccState, n:Nat, os:OccList, r:Stop, u:OccState |
+        occPull(s, rep, t),
+        occReadsAfter(d, rep, t, n, os, r, u)
+        |- occReads(d, s, n, os, r, u);
+
+      OccReadsAfterEmpty . d:Demand, t:OccState |-
+        occReadsAfter(d, (OEnd), t, (PSucc (PZero)), (ONil), (ExhaustedStop), t);
+
+      OccReadsAfterFault . d:Demand, t:OccState, e:Failure |-
+        occReadsAfter(d, (OFail e), t, (PSucc (PZero)), (ONil), (FailedStop e), t);
+
+      OccReadsAfterFirst . t:OccState, o:Occ |-
+        occReadsAfter((First), (OItem o), t, (PSucc (PZero)), (OCons o (ONil)), (CutStop), t);
+
+      OccReadsAfterProg . d:Demand, t:OccState, u:OccState, n:Nat, os:OccList, r:Stop |
+        occReads(d, t, n, os, r, u)
+        |- occReadsAfter(d, (OProg), t, (PSucc n), os, r, u);
+
+      OccReadsAfterItemAll . t:OccState, u:OccState, n:Nat, os:OccList, o:Occ, r:Stop |
+        occReads((All), t, n, os, r, u)
+        |- occReadsAfter((All), (OItem o), t, (PSucc n), (OCons o os), r, u);
+    }
+  }
+
+  -- Lazy Cartesian pair cursor over two independent frozen roots
+  -- (`PollingProduct.lean`):
+  -- - One poll touches at most one source.
+  -- - Right exhaustion finishes one row and returns to `Outer(left)`.
+  -- - Neither factor is drained before returning the first pair (`First`).
+  -- - A right fault stops immediately without trying a second outer hit.
+  -- - An empty right factor does NOT turn a left fault into exhaustion!
+  Theory PollingProductOf(pl: PollingOf) {
+    pl
+    Types {
+      RState; RItem; RReply; ProdState; PairItem; PairList; ProdReply;
+    }
+    Terms {
+      RProgress  . |- "rprogress" : RReply;
+      RItemReply . y:RItem |- "ritem" y : RReply;
+      RExhausted . |- "rexhausted" : RReply;
+      RFailed    . e:Failure |- "rfailed" e : RReply;
+
+      Outer     . left:State |- "outer" left : ProdState;
+      Inner     . left:State, x:Item, right:RState |- "inner" left x right : ProdState;
+      PairOf    . x:Item, y:RItem |- "pair-of" x y : PairItem;
+      PNil      . |- "pnil" : PairList;
+      PCons     . p:PairItem, ps:PairList |- "pcons" p ps : PairList;
+      PProg     . |- "pprog" : ProdReply;
+      PItem     . p:PairItem |- "pitem" p : ProdReply;
+      PEnd      . |- "pend" : ProdReply;
+      PFail     . e:Failure |- "pfail" e : ProdReply;
+    }
+    Judgments {
+      -- Open right-source poll (left uses `pull` from `PollingOf`).
+      pullRight(RState) -> (RReply, RState);
+      prodOuterAfter(RState, Reply, State) -> (ProdReply, ProdState);
+      prodInnerAfter(State, Item, RReply, RState) -> (ProdReply, ProdState);
+      prodPull(RState, ProdState) -> (ProdReply, ProdState);
+      prodReads(RState, Demand, ProdState) -> (Nat, PairList, Stop, ProdState);
+      prodReadsAfter(RState, Demand, ProdReply, ProdState) -> (Nat, PairList, Stop, ProdState);
+    }
+    Inferences {
+      -- Single `pull(s)` bound once per outer step.
+      ProdOuterStep . root:RState, s:State, rep:Reply, t:State, prep:ProdReply, next:ProdState |
+        pull(s, rep, t),
+        prodOuterAfter(root, rep, t, prep, next)
+        |- prodPull(root, (Outer s), prep, next);
+
+      ProdOuterProg . root:RState, t:State |-
+        prodOuterAfter(root, (Progress), t, (PProg), (Outer t));
+
+      ProdOuterItem . root:RState, t:State, x:Item |-
+        prodOuterAfter(root, (ItemReply x), t, (PProg), (Inner t x root));
+
+      ProdOuterFail . root:RState, t:State, e:Failure |-
+        prodOuterAfter(root, (Failed e), t, (PFail e), (Outer t));
+
+      ProdOuterEnd . root:RState, t:State |-
+        prodOuterAfter(root, (Exhausted), t, (PEnd), (Outer t));
+
+      -- Single `pullRight(u)` bound once per inner step.
+      ProdInnerStep . root:RState, s:State, x:Item, u:RState, rep:RReply, t:RState, prep:ProdReply, next:ProdState |
+        pullRight(u, rep, t),
+        prodInnerAfter(s, x, rep, t, prep, next)
+        |- prodPull(root, (Inner s x u), prep, next);
+
+      ProdInnerProg . s:State, x:Item, t:RState |-
+        prodInnerAfter(s, x, (RProgress), t, (PProg), (Inner s x t));
+
+      ProdInnerItem . s:State, x:Item, t:RState, y:RItem |-
+        prodInnerAfter(s, x, (RItemReply y), t, (PItem (PairOf x y)), (Inner s x t));
+
+      ProdInnerFail . s:State, x:Item, t:RState, e:Failure |-
+        prodInnerAfter(s, x, (RFailed e), t, (PFail e), (Inner s x t));
+
+      ProdInnerEnd . s:State, x:Item, t:RState |-
+        prodInnerAfter(s, x, (RExhausted), t, (PProg), (Outer s));
+
+      -- Product-level reads: single `prodPull(root, s)` per step.
+      ProdReadsStep . root:RState, d:Demand, s:ProdState, rep:ProdReply, t:ProdState, n:Nat, ps:PairList, r:Stop, u:ProdState |
+        prodPull(root, s, rep, t),
+        prodReadsAfter(root, d, rep, t, n, ps, r, u)
+        |- prodReads(root, d, s, n, ps, r, u);
+
+      ProdReadsAfterEmpty . root:RState, d:Demand, t:ProdState |-
+        prodReadsAfter(root, d, (PEnd), t, (PSucc (PZero)), (PNil), (ExhaustedStop), t);
+
+      ProdReadsAfterFault . root:RState, d:Demand, t:ProdState, e:Failure |-
+        prodReadsAfter(root, d, (PFail e), t, (PSucc (PZero)), (PNil), (FailedStop e), t);
+
+      ProdReadsAfterFirst . root:RState, t:ProdState, p:PairItem |-
+        prodReadsAfter(root, (First), (PItem p), t, (PSucc (PZero)), (PCons p (PNil)), (CutStop), t);
+
+      ProdReadsAfterProg . root:RState, d:Demand, t:ProdState, u:ProdState, n:Nat, ps:PairList, r:Stop |
+        prodReads(root, d, t, n, ps, r, u)
+        |- prodReadsAfter(root, d, (PProg), t, (PSucc n), ps, r, u);
+
+      ProdReadsAfterItemAll . root:RState, t:ProdState, u:ProdState, n:Nat, ps:PairList, p:PairItem, r:Stop |
+        prodReads(root, (All), t, n, ps, r, u)
+        |- prodReadsAfter(root, (All), (PItem p), t, (PSucc n), (PCons p ps), r, u);
+    }
+  }
+
+  -- Fused occurrence cursor (`PollingFused.lean`):
+  -- Returns copy `0` on the same poll that opens a positive bucket and counts
+  -- upward (`0 .. count-1`), saving 1 poll per positive bucket relative to
+  -- `PollingOccurrencesOf` while preserving identical `All`-mode key bags.
+  Theory PollingFusedOf(po: PollingOccurrencesOf) {
+    po
+    Types { FusedState; }
+    Terms {
+      FSeek . inner:State |- "fseek" inner : FusedState;
+      FSend . inner:State, key:Item, off:Nat, rem:Nat |- "fsend" inner key off rem : FusedState;
+    }
+    Judgments {
+      fusedEnter(State, Item, Nat, Nat) -> (FusedState);
+      fusedOpen(State, Item, Nat) -> (OccReply, FusedState);
+      fusedPull(FusedState) -> (OccReply, FusedState);
+      fusedPullSeekAfter(Reply, State) -> (OccReply, FusedState);
+      fusedReads(Demand, FusedState) -> (Nat, OccList, Stop, FusedState);
+      fusedReadsAfter(Demand, OccReply, FusedState) -> (Nat, OccList, Stop, FusedState);
+    }
+    Inferences {
+      FusedEnterZero . s:State, k:Item, off:Nat |- fusedEnter(s, k, off, (PZero), (FSeek s));
+      FusedEnterSucc . s:State, k:Item, off:Nat, rem:Nat |- fusedEnter(s, k, off, (PSucc rem), (FSend s k off rem));
+
+      FusedOpenZero . t:State, k:Item |- fusedOpen(t, k, (PZero), (OProg), (FSeek t));
+      FusedOpenSucc . t:State, k:Item, rem:Nat, next:FusedState |
+        fusedEnter(t, k, (PSucc (PZero)), rem, next)
+        |- fusedOpen(t, k, (PSucc rem), (OItem (OccPair k (PZero))), next);
+
+      FusedPullSend . s:State, k:Item, off:Nat, rem:Nat, next:FusedState |
+        fusedEnter(s, k, (PSucc off), rem, next)
+        |- fusedPull((FSend s k off rem), (OItem (OccPair k off)), next);
+
+      FusedPullSeekStep . s:State, rep:Reply, t:State, orep:OccReply, next:FusedState |
+        pull(s, rep, t),
+        fusedPullSeekAfter(rep, t, orep, next)
+        |- fusedPull((FSeek s), orep, next);
+
+      FusedPullSeekProg . t:State |- fusedPullSeekAfter((Progress), t, (OProg), (FSeek t));
+      FusedPullSeekEnd  . t:State |- fusedPullSeekAfter((Exhausted), t, (OEnd), (FSeek t));
+      FusedPullSeekFail . t:State, e:Failure |- fusedPullSeekAfter((Failed e), t, (OFail e), (FSeek t));
+      FusedPullSeekItem . t:State, k:Item, c:Nat, orep:OccReply, next:FusedState |
+        keyCount(k, c), fusedOpen(t, k, c, orep, next)
+        |- fusedPullSeekAfter((ItemReply k), t, orep, next);
+
+      FusedReadsStep . d:Demand, s:FusedState, rep:OccReply, t:FusedState, n:Nat, os:OccList, r:Stop, u:FusedState |
+        fusedPull(s, rep, t),
+        fusedReadsAfter(d, rep, t, n, os, r, u)
+        |- fusedReads(d, s, n, os, r, u);
+
+      FusedReadsAfterEmpty . d:Demand, t:FusedState |-
+        fusedReadsAfter(d, (OEnd), t, (PSucc (PZero)), (ONil), (ExhaustedStop), t);
+      FusedReadsAfterFault . d:Demand, t:FusedState, e:Failure |-
+        fusedReadsAfter(d, (OFail e), t, (PSucc (PZero)), (ONil), (FailedStop e), t);
+      FusedReadsAfterFirst . t:FusedState, o:Occ |-
+        fusedReadsAfter((First), (OItem o), t, (PSucc (PZero)), (OCons o (ONil)), (CutStop), t);
+      FusedReadsAfterProg . d:Demand, t:FusedState, u:FusedState, n:Nat, os:OccList, r:Stop |
+        fusedReads(d, t, n, os, r, u)
+        |- fusedReadsAfter(d, (OProg), t, (PSucc n), os, r, u);
+      FusedReadsAfterItemAll . t:FusedState, u:FusedState, n:Nat, os:OccList, o:Occ, r:Stop |
+        fusedReads((All), t, n, os, r, u)
+        |- fusedReadsAfter((All), (OItem o), t, (PSucc n), (OCons o os), r, u);
+    }
+  }
+
+  -- Selection before the first-success cut (`PollingFusedSelection.lean`):
+  -- Converts rejected candidates to `PProg` so `First` demand continues at the
+  -- exact residual (never cutting on a rejected raw pair, never draining the
+  -- whole bag, and faithfully surfacing any fault that arrives after misses).
+  Theory PollingProductSelectOf(pp: PollingProductOf) {
+    pp
+    Types { KeepBool; }
+    Terms {
+      KeepTrue  . |- "keep-true"  : KeepBool;
+      KeepFalse . |- "keep-false" : KeepBool;
+    }
+    Judgments {
+      -- Open total screening predicate (`keep : PairItem -> Bool`).
+      keepPair(PairItem) -> (KeepBool);
+      prodSelectPick(PairItem, KeepBool) -> (ProdReply);
+      prodSelectAfter(ProdReply, ProdState) -> (ProdReply, ProdState);
+      prodSelectPull(RState, ProdState) -> (ProdReply, ProdState);
+      prodSelectReads(RState, Demand, ProdState) -> (Nat, PairList, Stop, ProdState);
+      prodSelectReadsAfter(RState, Demand, ProdReply, ProdState) -> (Nat, PairList, Stop, ProdState);
+    }
+    Inferences {
+      ProdSelectKeep . p:PairItem |- prodSelectPick(p, (KeepTrue),  (PItem p));
+      ProdSelectDrop . p:PairItem |- prodSelectPick(p, (KeepFalse), (PProg));
+
+      ProdSelectStep . root:RState, s:ProdState, rep:ProdReply, t:ProdState, srep:ProdReply, next:ProdState |
+        prodPull(root, s, rep, t),
+        prodSelectAfter(rep, t, srep, next)
+        |- prodSelectPull(root, s, srep, next);
+
+      ProdSelectProg . t:ProdState |- prodSelectAfter((PProg), t, (PProg), t);
+      ProdSelectEnd  . t:ProdState |- prodSelectAfter((PEnd), t, (PEnd), t);
+      ProdSelectFail . t:ProdState, e:Failure |- prodSelectAfter((PFail e), t, (PFail e), t);
+      ProdSelectItem . t:ProdState, p:PairItem, b:KeepBool, srep:ProdReply |
+        keepPair(p, b), prodSelectPick(p, b, srep)
+        |- prodSelectAfter((PItem p), t, srep, t);
+
+      ProdSelectReadsStep . root:RState, d:Demand, s:ProdState, rep:ProdReply, t:ProdState, n:Nat, ps:PairList, r:Stop, u:ProdState |
+        prodSelectPull(root, s, rep, t),
+        prodSelectReadsAfter(root, d, rep, t, n, ps, r, u)
+        |- prodSelectReads(root, d, s, n, ps, r, u);
+
+      ProdSelectReadsEmpty . root:RState, d:Demand, t:ProdState |-
+        prodSelectReadsAfter(root, d, (PEnd), t, (PSucc (PZero)), (PNil), (ExhaustedStop), t);
+      ProdSelectReadsFault . root:RState, d:Demand, t:ProdState, e:Failure |-
+        prodSelectReadsAfter(root, d, (PFail e), t, (PSucc (PZero)), (PNil), (FailedStop e), t);
+      ProdSelectReadsFirst . root:RState, t:ProdState, p:PairItem |-
+        prodSelectReadsAfter(root, (First), (PItem p), t, (PSucc (PZero)), (PCons p (PNil)), (CutStop), t);
+      ProdSelectReadsProg . root:RState, d:Demand, t:ProdState, u:ProdState, n:Nat, ps:PairList, r:Stop |
+        prodSelectReads(root, d, t, n, ps, r, u)
+        |- prodSelectReadsAfter(root, d, (PProg), t, (PSucc n), ps, r, u);
+      ProdSelectReadsItemAll . root:RState, t:ProdState, u:ProdState, n:Nat, ps:PairList, p:PairItem, r:Stop |
+        prodSelectReads(root, (All), t, n, ps, r, u)
+        |- prodSelectReadsAfter(root, (All), (PItem p), t, (PSucc n), (PCons p ps), r, u);
+    }
+  }
+
+  -- Space engine laws and kind plans (`SpaceKindEngine.lean` +
+  -- `TypedSpacePlan{,Map}.lean`):
+  -- - `BagLaws` vs `LogLaws`: an ordered engine (`LogLaws`) carries any plan
+  --   needing `BagLaws` or `LogLaws`; an unordered engine (`BagLaws`, such as
+  --   swap-removing storage or a counted trie) carries `BagLaws` plans only.
+  -- - `OrderedMapPlan` uses in-place `mapDeltas` (erasing and re-appending the
+  --   tail after a replaced key to preserve first-insertion order under `LogLaws`),
+  --   whereas `UnorderedMapPlan` uses `[Erase old, Append new]` (admitted under
+  --   `BagLaws`, NOT `LogLaws`!).
+  Theory SpacePlanOf() {
+    Types {
+      Row; RowKey; RowList; Laws; MapPolicy; PlanKind; Delta; DeltaList; Command;
+    }
+    Terms {
+      RNil  . |- "rnil" : RowList;
+      RCons . r:Row, rs:RowList |- "rcons" r rs : RowList;
+
+      BagLaws . |- "bag-laws" : Laws;
+      LogLaws . |- "log-laws" : Laws;
+
+      MapRefuse  . |- "map-refuse"  : MapPolicy;
+      MapReplace . |- "map-replace" : MapPolicy;
+
+      BagPlan          . |- "bag-plan" : PlanKind;
+      SetPlan          . |- "set-plan" : PlanKind;
+      ObliviousSetPlan . |- "oblivious-set-plan" : PlanKind;
+      OrderedMapPlan   . pol:MapPolicy |- "ordered-map-plan" pol : PlanKind;
+      UnorderedMapPlan . pol:MapPolicy |- "unordered-map-plan" pol : PlanKind;
+
+      DAppend . r:Row |- "d-append" r : Delta;
+      DErase  . r:Row |- "d-erase" r : Delta;
+      DNil    . |- "dnil" : DeltaList;
+      DCons   . d:Delta, ds:DeltaList |- "dcons" d ds : DeltaList;
+
+      CmdAdd    . r:Row |- "cmd-add" r : Command;
+      CmdRemove . r:Row |- "cmd-remove" r : Command;
+    }
+    Judgments {
+      -- Open total key extractor for map spaces (`key(row, k)`): every admitted
+      -- row must have a single deterministic `rowKey` so `hasKey` / `not hasKey`
+      -- is exact.
+      rowKey(Row) -> (RowKey);
+
+      -- Engine law admission (`LogLaws` implies `BagLaws`, never conversely).
+      needsLaws(PlanKind) -> (Laws);
+      lawsCarry(Laws, Laws);
+      engineCarries(Laws, PlanKind);
+
+      -- Row-list helpers & engine semantics (`listEngine` vs `swapEngine`).
+      rowMem(Row, RowList);
+      rowSnoc(RowList, Row) -> (RowList);
+      rowEraseFirst(Row, RowList) -> (RowList);
+      rowPopLast(RowList) -> (Row, RowList);
+      rowSwapErase(Row, RowList) -> (RowList);
+      findKeySplit(RowKey, RowList) -> (Row, RowList);
+      hasKey(RowKey, RowList);
+      mapAppendDeltas(RowList) -> (DeltaList);
+      mapEraseDeltas(RowList) -> (DeltaList);
+      deltaAppend(DeltaList, DeltaList) -> (DeltaList);
+
+      -- Plan delta compilation (`deltas(plan, rows, cmd) -> DeltaList`).
+      planDeltas(PlanKind, RowList, Command) -> (DeltaList);
+
+      -- Applying delta lists on an ordered log engine (`onList`) vs swap engine (`onSwap`).
+      onList(RowList, Delta) -> (RowList);
+      performList(RowList, DeltaList) -> (RowList);
+      onSwap(RowList, Delta) -> (RowList);
+      performSwap(RowList, DeltaList) -> (RowList);
+      stepLog(PlanKind, RowList, Command) -> (RowList);
+      stepSwap(PlanKind, RowList, Command) -> (RowList);
+    }
+    Inferences {
+      -- Law hierarchy
+      NeedsBag   . |- needsLaws((BagPlan), (BagLaws));
+      NeedsSet   . |- needsLaws((SetPlan), (BagLaws));
+      NeedsObSet . |- needsLaws((ObliviousSetPlan), (BagLaws));
+      NeedsUMap  . pol:MapPolicy |- needsLaws((UnorderedMapPlan pol), (BagLaws));
+      NeedsOMap  . pol:MapPolicy |- needsLaws((OrderedMapPlan pol), (LogLaws));
+
+      CarryBagBag . |- lawsCarry((BagLaws), (BagLaws));
+      CarryLogLog . |- lawsCarry((LogLaws), (LogLaws));
+      CarryLogBag . |- lawsCarry((LogLaws), (BagLaws));
+
+      EngineCarriesRule . eng:Laws, plan:PlanKind, req:Laws |
+        needsLaws(plan, req), lawsCarry(eng, req)
+        |- engineCarries(eng, plan);
+
+      -- Row list helpers
+      RowMemHere . x:Row, xs:RowList |- rowMem(x, (RCons x xs));
+      RowMemTail . x:Row, y:Row, xs:RowList |
+        [Row] x /= y, rowMem(x, xs)
+        |- rowMem(x, (RCons y xs));
+
+      RowSnocNil  . x:Row |- rowSnoc((RNil), x, (RCons x (RNil)));
+      RowSnocCons . h:Row, t:RowList, x:Row, out:RowList |
+        rowSnoc(t, x, out)
+        |- rowSnoc((RCons h t), x, (RCons h out));
+
+      RowEraseNil  . x:Row |- rowEraseFirst(x, (RNil), (RNil));
+      RowEraseHit  . x:Row, xs:RowList |- rowEraseFirst(x, (RCons x xs), xs);
+      RowEraseMiss . x:Row, y:Row, xs:RowList, out:RowList |
+        [Row] x /= y, rowEraseFirst(x, xs, out)
+        |- rowEraseFirst(x, (RCons y xs), (RCons y out));
+
+      PopLastOne  . x:Row |- rowPopLast((RCons x (RNil)), x, (RNil));
+      PopLastMore . x:Row, y:Row, ys:RowList, last:Row, init:RowList |
+        rowPopLast((RCons y ys), last, init)
+        |- rowPopLast((RCons x (RCons y ys)), last, (RCons x init));
+
+      SwapEraseNil     . x:Row |- rowSwapErase(x, (RNil), (RNil));
+      SwapEraseHitLast . x:Row |- rowSwapErase(x, (RCons x (RNil)), (RNil));
+      SwapEraseHitMore . x:Row, y:Row, ys:RowList, last:Row, init:RowList |
+        rowPopLast((RCons y ys), last, init)
+        |- rowSwapErase(x, (RCons x (RCons y ys)), (RCons last init));
+      SwapEraseMiss    . x:Row, y:Row, xs:RowList, out:RowList |
+        [Row] x /= y, rowSwapErase(x, xs, out)
+        |- rowSwapErase(x, (RCons y xs), (RCons y out));
+
+      FindKeyHit . k:RowKey, y:Row, ys:RowList |
+        rowKey(y, k)
+        |- findKeySplit(k, (RCons y ys), y, ys);
+      FindKeyMiss . k:RowKey, ky:RowKey, y:Row, ys:RowList, found:Row, after:RowList |
+        rowKey(y, ky), [RowKey] ky /= k, findKeySplit(k, ys, found, after)
+        |- findKeySplit(k, (RCons y ys), found, after);
+
+      HasKeyRule . k:RowKey, rows:RowList, found:Row, after:RowList |
+        findKeySplit(k, rows, found, after)
+        |- hasKey(k, rows);
+
+      MapAppNil  . |- mapAppendDeltas((RNil), (DNil));
+      MapAppCons . r:Row, rs:RowList, ds:DeltaList |
+        mapAppendDeltas(rs, ds)
+        |- mapAppendDeltas((RCons r rs), (DCons (DAppend r) ds));
+
+      MapErNil  . |- mapEraseDeltas((RNil), (DNil));
+      MapErCons . r:Row, rs:RowList, ds:DeltaList |
+        mapEraseDeltas(rs, ds)
+        |- mapEraseDeltas((RCons r rs), (DCons (DErase r) ds));
+
+      DeltaAppNil  . ys:DeltaList |- deltaAppend((DNil), ys, ys);
+      DeltaAppCons . d:Delta, xs:DeltaList, ys:DeltaList, zs:DeltaList |
+        deltaAppend(xs, ys, zs)
+        |- deltaAppend((DCons d xs), ys, (DCons d zs));
+
+      -- Plan delta compilation (`SpaceKindEngine.lean` §Plans)
+      DeltasBagAdd    . rs:RowList, x:Row |- planDeltas((BagPlan), rs, (CmdAdd x), (DCons (DAppend x) (DNil)));
+      DeltasBagRem    . rs:RowList, x:Row |- planDeltas((BagPlan), rs, (CmdRemove x), (DCons (DErase x) (DNil)));
+
+      DeltasSetAddHit  . rs:RowList, x:Row | rowMem(x, rs) |- planDeltas((SetPlan), rs, (CmdAdd x), (DNil));
+      DeltasSetAddMiss . rs:RowList, x:Row | not rowMem(x, rs) |- planDeltas((SetPlan), rs, (CmdAdd x), (DCons (DAppend x) (DNil)));
+      DeltasSetRem     . rs:RowList, x:Row |- planDeltas((SetPlan), rs, (CmdRemove x), (DCons (DErase x) (DNil)));
+
+      DeltasObSetAdd . rs:RowList, x:Row |- planDeltas((ObliviousSetPlan), rs, (CmdAdd x), (DCons (DErase x) (DCons (DAppend x) (DNil))));
+      DeltasObSetRem . rs:RowList, x:Row |- planDeltas((ObliviousSetPlan), rs, (CmdRemove x), (DCons (DErase x) (DNil)));
+
+      -- Ordered map (`mapDeltas`): in-place replacement preserves first-insertion order!
+      DeltasOMapFree . pol:MapPolicy, rs:RowList, x:Row, k:RowKey |
+        rowKey(x, k), not hasKey(k, rs)
+        |- planDeltas((OrderedMapPlan pol), rs, (CmdAdd x), (DCons (DAppend x) (DNil)));
+      DeltasOMapRefuse . rs:RowList, x:Row, k:RowKey |
+        rowKey(x, k), hasKey(k, rs)
+        |- planDeltas((OrderedMapPlan (MapRefuse)), rs, (CmdAdd x), (DNil));
+      DeltasOMapReplaceSame . rs:RowList, x:Row, k:RowKey, after:RowList |
+        rowKey(x, k), findKeySplit(k, rs, x, after)
+        |- planDeltas((OrderedMapPlan (MapReplace)), rs, (CmdAdd x), (DNil));
+      DeltasOMapReplaceDiff . rs:RowList, x:Row, k:RowKey, y:Row, after:RowList, erAfter:DeltaList, appAfter:DeltaList, out:DeltaList |
+        rowKey(x, k), findKeySplit(k, rs, y, after), [Row] y /= x,
+        mapEraseDeltas(after, erAfter), mapAppendDeltas(after, appAfter),
+        deltaAppend((DCons (DErase y) erAfter), (DCons (DAppend x) appAfter), out)
+        |- planDeltas((OrderedMapPlan (MapReplace)), rs, (CmdAdd x), out);
+      DeltasOMapRem . pol:MapPolicy, rs:RowList, x:Row |-
+        planDeltas((OrderedMapPlan pol), rs, (CmdRemove x), (DCons (DErase x) (DNil)));
+
+      -- Unordered map (`resolveDeltas`): erase-then-append (valid under BagLaws, NOT LogLaws!).
+      DeltasUMapFree . pol:MapPolicy, rs:RowList, x:Row, k:RowKey |
+        rowKey(x, k), not hasKey(k, rs)
+        |- planDeltas((UnorderedMapPlan pol), rs, (CmdAdd x), (DCons (DAppend x) (DNil)));
+      DeltasUMapRefuse . rs:RowList, x:Row, k:RowKey |
+        rowKey(x, k), hasKey(k, rs)
+        |- planDeltas((UnorderedMapPlan (MapRefuse)), rs, (CmdAdd x), (DNil));
+      DeltasUMapReplaceSame . rs:RowList, x:Row, k:RowKey, after:RowList |
+        rowKey(x, k), findKeySplit(k, rs, x, after)
+        |- planDeltas((UnorderedMapPlan (MapReplace)), rs, (CmdAdd x), (DNil));
+      DeltasUMapReplaceDiff . rs:RowList, x:Row, k:RowKey, y:Row, after:RowList |
+        rowKey(x, k), findKeySplit(k, rs, y, after), [Row] y /= x
+        |- planDeltas((UnorderedMapPlan (MapReplace)), rs, (CmdAdd x), (DCons (DErase y) (DCons (DAppend x) (DNil))));
+      DeltasUMapRem . pol:MapPolicy, rs:RowList, x:Row |-
+        planDeltas((UnorderedMapPlan pol), rs, (CmdRemove x), (DCons (DErase x) (DNil)));
+
+      -- Delta execution on ordered log vs unordered swap engine
+      OnListAppend . rs:RowList, x:Row, out:RowList | rowSnoc(rs, x, out) |- onList(rs, (DAppend x), out);
+      OnListErase  . rs:RowList, x:Row, out:RowList | rowEraseFirst(x, rs, out) |- onList(rs, (DErase x), out);
+
+      PerformListNil  . rs:RowList |- performList(rs, (DNil), rs);
+      PerformListCons . rs:RowList, d:Delta, ds:DeltaList, mid:RowList, out:RowList |
+        onList(rs, d, mid), performList(mid, ds, out)
+        |- performList(rs, (DCons d ds), out);
+
+      OnSwapAppend . rs:RowList, x:Row, out:RowList | rowSnoc(rs, x, out) |- onSwap(rs, (DAppend x), out);
+      OnSwapErase  . rs:RowList, x:Row, out:RowList | rowSwapErase(x, rs, out) |- onSwap(rs, (DErase x), out);
+
+      PerformSwapNil  . rs:RowList |- performSwap(rs, (DNil), rs);
+      PerformSwapCons . rs:RowList, d:Delta, ds:DeltaList, mid:RowList, out:RowList |
+        onSwap(rs, d, mid), performSwap(mid, ds, out)
+        |- performSwap(rs, (DCons d ds), out);
+
+      StepLogRule . plan:PlanKind, rs:RowList, cmd:Command, ds:DeltaList, out:RowList |
+        planDeltas(plan, rs, cmd, ds), performList(rs, ds, out)
+        |- stepLog(plan, rs, cmd, out);
+
+      StepSwapRule . plan:PlanKind, rs:RowList, cmd:Command, ds:DeltaList, out:RowList |
+        engineCarries((BagLaws), plan), planDeltas(plan, rs, cmd, ds), performSwap(rs, ds, out)
+        |- stepSwap(plan, rs, cmd, out);
+    }
+  }
+
+  Theory Cursor() {
+    let pl = PollingOf() in (
+    let po = PollingOccurrencesOf(pl) in (
+    let pp = PollingProductOf(pl) in (
+      PollingFusedOf(po)
+      \/ PollingProductSelectOf(pp)
+      \/ SpacePlanOf()
+    )))
+  }
+
+  theory Cursor()
+}

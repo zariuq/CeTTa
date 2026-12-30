@@ -324,7 +324,11 @@ static void oem_prove_measure(CettaOpenEquationProgram *program, PettaProgram *p
     if (!p.pair || !host || host->evaluates_instances ||
         om_declared(program, atom_head_symbol_id(lhs)) ||
         om_declared(program, g_builtin_syms.op_plus) || om_declared(program, g_builtin_syms.let) ||
-        space_may_have_equational_aliases(program->space) ||
+        (space_may_have_equational_aliases(program->space) &&
+         space_theory_head_reaches_equational(
+             program->space, atom_head_symbol_id(lhs),
+             CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL |
+                 CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) != SPACE_THEORY_REACH_NO) ||
         !host->builtin_allowed || !host->builtin_allowed(host->context, g_builtin_syms.op_plus) ||
         space_equations_may_match_known_head(program->space, g_builtin_syms.op_plus) ||
         space_equations_may_match_known_head(program->space, g_builtin_syms.let) ||

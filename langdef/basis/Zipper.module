@@ -1,0 +1,633 @@
+-- Bottom-up backend zipper, trie gap-footprint, MORK product-policy/measure,
+-- and Huet atom-zipper theories grounded in:
+--   * `Mettapedia/OSLF/PathMap/Trie/HuetZipper.lean`
+--   * `Mettapedia/OSLF/PathMap/Trie/ZipperPolling.lean`
+--   * `Mettapedia/OSLF/PathMap/Trie/ZipperPollingHuet.lean`
+--   * `Mettapedia/Machines/Cursor/GapObservation.lean`
+--   * `Mettapedia/Languages/ProcessCalculi/MORK/BridgeProductLanguage.lean`
+--   * `Mettapedia/Languages/ProcessCalculi/MORK/BridgeProductMeasure.lean`
+--   * `Mettapedia/Languages/ProcessCalculi/MORK/AtomZipper.lean`
+--
+-- Strictly separates:
+--   * Navigational Huet zippers (`TrieZipperOf`, `AtomZipperOf`) from
+--     depth-first polling iteration (`TriePollingOf`),
+--   * Positive trie reads from negative gap footprints (`TrieGapOf`),
+--   * MORK prefix-inclusive product policies & affine counts (`ProductPolicyOf`,
+--     `ProductMeasureOf`) from lazy Cartesian pair cursors (`Cursor.PollingProductOf`).
+Module Zipper {
+  -- Finite byte-indexed trie and Huet zipper navigation (`HuetZipper.lean`):
+  -- satisfies `ascend_descend_roundtrip`, `rebuild_descend`, `currentPath_descend`,
+  -- and `focus_lookup_general`.
+  Theory TrieZipperOf() {
+    Types {
+      Byte; Val; OptVal; Path; FTrie; Children; TrieCrumb; CrumbList; TrieZip;
+    }
+    Terms {
+      NoVal   . |- "no-val" : OptVal;
+      SomeVal . v:Val |- "some-val" v : OptVal;
+
+      PathNil  . |- "path-nil" : Path;
+      PathCons . b:Byte, rest:Path |- "path-cons" b rest : Path;
+
+      TEmpty . |- "t-empty" : FTrie;
+      TNode  . v:OptVal, cs:Children |- "t-node" v cs : FTrie;
+
+      CNil  . |- "cnil" : Children;
+      CCons . b:Byte, child:FTrie, rest:Children |- "ccons" b child rest : Children;
+
+      TCrumb . pval:OptVal, left:Children, b:Byte, right:Children |- "tcrumb" pval left b right : TrieCrumb;
+      CrNil  . |- "crnil" : CrumbList;
+      CrCons . c:TrieCrumb, cs:CrumbList |- "crcons" c cs : CrumbList;
+
+      TZip   . focus:FTrie, crumbs:CrumbList |- "tzip" focus crumbs : TrieZip;
+    }
+    Judgments {
+      -- Path and child-list helpers
+      pathAppend(Path, Path) -> (Path);
+      childrenAppend(Children, Children) -> (Children);
+      splitAtByte(Byte, Children) -> (Children, FTrie, Children);
+      rejoinChildren(Children, Byte, FTrie, Children) -> (Children);
+
+      -- Trie lookup & Huet navigation
+      lookupChild(Byte, Path, Children) -> (Val);
+      trieLookup(FTrie, Path) -> (Val);
+      fromRoot(FTrie) -> (TrieZip);
+      descendByte(TrieZip, Byte) -> (TrieZip);
+      ascendStep(TrieZip) -> (TrieZip);
+      rebuildGo(FTrie, CrumbList) -> (FTrie);
+      rebuild(TrieZip) -> (FTrie);
+      crumbsPath(CrumbList) -> (Path);
+      currentPath(TrieZip) -> (Path);
+    }
+    Inferences {
+      PathAppNil  . ys:Path |- pathAppend((PathNil), ys, ys);
+      PathAppCons . b:Byte, xs:Path, ys:Path, zs:Path |
+        pathAppend(xs, ys, zs)
+        |- pathAppend((PathCons b xs), ys, (PathCons b zs));
+
+      ChildAppNil  . ys:Children |- childrenAppend((CNil), ys, ys);
+      ChildAppCons . b:Byte, t:FTrie, xs:Children, ys:Children, zs:Children |
+        childrenAppend(xs, ys, zs)
+        |- childrenAppend((CCons b t xs), ys, (CCons b t zs));
+
+      SplitHit . b:Byte, t:FTrie, rest:Children |-
+        splitAtByte(b, (CCons b t rest), (CNil), t, rest);
+      SplitMiss . b:Byte, k:Byte, t:FTrie, rest:Children, left:Children, found:FTrie, right:Children |
+        [Byte] k /= b, splitAtByte(b, rest, left, found, right)
+        |- splitAtByte(b, (CCons k t rest), (CCons k t left), found, right);
+
+      RejoinRule . left:Children, b:Byte, child:FTrie, right:Children, out:Children |
+        childrenAppend(left, (CCons b child right), out)
+        |- rejoinChildren(left, b, child, right, out);
+
+      LookupChildHit . b:Byte, rest:Path, child:FTrie, more:Children, v:Val |
+        trieLookup(child, rest, v)
+        |- lookupChild(b, rest, (CCons b child more), v);
+      LookupChildMiss . b:Byte, k:Byte, rest:Path, child:FTrie, more:Children, v:Val |
+        [Byte] k /= b, lookupChild(b, rest, more, v)
+        |- lookupChild(b, rest, (CCons k child more), v);
+
+      TrieLookupHere . v:Val, cs:Children |-
+        trieLookup((TNode (SomeVal v) cs), (PathNil), v);
+      TrieLookupStep . ov:OptVal, cs:Children, b:Byte, rest:Path, v:Val |
+        lookupChild(b, rest, cs, v)
+        |- trieLookup((TNode ov cs), (PathCons b rest), v);
+
+      FromRootRule . t:FTrie |- fromRoot(t, (TZip t (CrNil)));
+
+      DescendRule . ov:OptVal, cs:Children, crumbs:CrumbList, b:Byte,
+                    left:Children, child:FTrie, right:Children |
+        splitAtByte(b, cs, left, child, right)
+        |- descendByte((TZip (TNode ov cs) crumbs), b,
+             (TZip child (CrCons (TCrumb ov left b right) crumbs)));
+
+      AscendRule . focus:FTrie, ov:OptVal, left:Children, b:Byte, right:Children,
+                   rest:CrumbList, cs:Children |
+        rejoinChildren(left, b, focus, right, cs)
+        |- ascendStep((TZip focus (CrCons (TCrumb ov left b right) rest)),
+             (TZip (TNode ov cs) rest));
+
+      RebuildNil  . focus:FTrie |- rebuildGo(focus, (CrNil), focus);
+      RebuildCons . focus:FTrie, ov:OptVal, left:Children, b:Byte, right:Children,
+                    rest:CrumbList, cs:Children, out:FTrie |
+        rejoinChildren(left, b, focus, right, cs),
+        rebuildGo((TNode ov cs), rest, out)
+        |- rebuildGo(focus, (CrCons (TCrumb ov left b right) rest), out);
+
+      RebuildRule . focus:FTrie, crumbs:CrumbList, out:FTrie |
+        rebuildGo(focus, crumbs, out)
+        |- rebuild((TZip focus crumbs), out);
+
+      CrumbsPathNil  . |- crumbsPath((CrNil), (PathNil));
+      CrumbsPathCons . ov:OptVal, left:Children, b:Byte, right:Children,
+                       rest:CrumbList, pre:Path, out:Path |
+        crumbsPath(rest, pre),
+        pathAppend(pre, (PathCons b (PathNil)), out)
+        |- crumbsPath((CrCons (TCrumb ov left b right) rest), out);
+
+      CurrentPathRule . focus:FTrie, crumbs:CrumbList, p:Path |
+        crumbsPath(crumbs, p)
+        |- currentPath((TZip focus crumbs), p);
+    }
+  }
+
+  -- Depth-first trie polling & the two legitimate Huet openings
+  -- (`ZipperPolling.lean` + `ZipperPollingHuet.lean`):
+  -- - `focusAt(z)`: rooted subspace at `z.focus` with relative paths.
+  -- - `continueAt(z)`: absolute paths at `z.focus`, then ancestor right siblings
+  --   via `trim(z.crumbs)` (discarding already-passed left siblings and parent values).
+  -- - Exact poll count for draining `t` = `2 * nodes(t)`.
+  Theory TriePollingOf(tz: TrieZipperOf) {
+    tz
+    Types {
+      Trail; ZState; ZEntry; ZEntryList; ZReply; ZNat;
+    }
+    Terms {
+      TrNil   . |- "trnil" : Trail;
+      TrCons  . b:Byte, siblings:Children, rest:Trail |- "trcons" b siblings rest : Trail;
+
+      ZEnter  . focus:FTrie, trail:Trail |- "zenter" focus trail : ZState;
+      ZLeave  . trail:Trail |- "zleave" trail : ZState;
+
+      ZEnt    . p:Path, v:Val |- "zent" p v : ZEntry;
+      ZENil   . |- "zenil" : ZEntryList;
+      ZECons  . e:ZEntry, es:ZEntryList |- "zecons" e es : ZEntryList;
+
+      ZProg   . |- "zprog" : ZReply;
+      ZItem   . e:ZEntry |- "zitem" e : ZReply;
+      ZEnd    . |- "zend" : ZReply;
+
+      ZZ      . |- "zz" : ZNat;
+      ZS      . n:ZNat |- "zs" n : ZNat;
+    }
+    Judgments {
+      trimCrumbs(CrumbList) -> (Trail);
+      trailPath(Trail) -> (Path);
+      below(Trail, Children) -> (ZState);
+      zStart(FTrie) -> (ZState);
+      focusAt(TrieZip) -> (ZState);
+      continueAt(TrieZip) -> (ZState);
+      zPull(ZState) -> (ZReply, ZState);
+      zDrain(ZState) -> (ZNat, ZEntryList, ZState);
+      zDrainAfter(ZReply, ZState) -> (ZNat, ZEntryList, ZState);
+    }
+    Inferences {
+      TrimNil  . |- trimCrumbs((CrNil), (TrNil));
+      TrimCons . ov:OptVal, left:Children, b:Byte, right:Children, rest:CrumbList, tr:Trail |
+        trimCrumbs(rest, tr)
+        |- trimCrumbs((CrCons (TCrumb ov left b right) rest), (TrCons b right tr));
+
+      TrailPathNil  . |- trailPath((TrNil), (PathNil));
+      TrailPathCons . b:Byte, sibs:Children, rest:Trail, pre:Path, out:Path |
+        trailPath(rest, pre),
+        pathAppend(pre, (PathCons b (PathNil)), out)
+        |- trailPath((TrCons b sibs rest), out);
+
+      BelowNil  . tr:Trail |- below(tr, (CNil), (ZLeave tr));
+      BelowCons . tr:Trail, b:Byte, t:FTrie, sibs:Children |-
+        below(tr, (CCons b t sibs), (ZEnter t (TrCons b sibs tr)));
+
+      ZStartRule     . t:FTrie |- zStart(t, (ZEnter t (TrNil)));
+      FocusAtRule    . focus:FTrie, crumbs:CrumbList |- focusAt((TZip focus crumbs), (ZEnter focus (TrNil)));
+      ContinueAtRule . focus:FTrie, crumbs:CrumbList, tr:Trail |
+        trimCrumbs(crumbs, tr)
+        |- continueAt((TZip focus crumbs), (ZEnter focus tr));
+
+      ZPullEnterEmpty . tr:Trail |- zPull((ZEnter (TEmpty) tr), (ZProg), (ZLeave tr));
+      ZPullEnterNone  . cs:Children, tr:Trail, next:ZState |
+        below(tr, cs, next)
+        |- zPull((ZEnter (TNode (NoVal) cs) tr), (ZProg), next);
+      ZPullEnterSome  . v:Val, cs:Children, tr:Trail, p:Path, next:ZState |
+        trailPath(tr, p), below(tr, cs, next)
+        |- zPull((ZEnter (TNode (SomeVal v) cs) tr), (ZItem (ZEnt p v)), next);
+      ZPullLeaveDone  . |- zPull((ZLeave (TrNil)), (ZEnd), (ZLeave (TrNil)));
+      ZPullLeaveMore  . b:Byte, sibs:Children, tr:Trail, next:ZState |
+        below(tr, sibs, next)
+        |- zPull((ZLeave (TrCons b sibs tr)), (ZProg), next);
+
+      -- Single `zPull(s)` bound once per step.
+      ZDrainStep . s:ZState, rep:ZReply, t:ZState, n:ZNat, es:ZEntryList, u:ZState |
+        zPull(s, rep, t), zDrainAfter(rep, t, n, es, u)
+        |- zDrain(s, n, es, u);
+      ZDrainAfterEnd  . t:ZState |- zDrainAfter((ZEnd), t, (ZS (ZZ)), (ZENil), t);
+      ZDrainAfterProg . t:ZState, u:ZState, n:ZNat, es:ZEntryList |
+        zDrain(t, n, es, u)
+        |- zDrainAfter((ZProg), t, (ZS n), es, u);
+      ZDrainAfterItem . t:ZState, u:ZState, n:ZNat, e:ZEntry, es:ZEntryList |
+        zDrain(t, n, es, u)
+        |- zDrainAfter((ZItem e), t, (ZS n), (ZECons e es), u);
+    }
+  }
+
+  -- Negative gap observations & adaptive footprint validation (`GapObservation.lean`):
+  -- `seekChild(trie, q, lo) -> hi` returns the least child byte `>= lo` (or `TopBound`)
+  -- and certifies `nodeGap(trie, q, lo, hi)`: no child byte lies in `[lo, hi)`.
+  -- Validating a recorded seek footprint catches phantom insertions inside `[lo, hi)`
+  -- even when every positively read key is unchanged!
+  Theory TrieGapOf(tz: TrieZipperOf) {
+    tz
+    Types {
+      Bound; SeekObs; Footprint;
+    }
+    Terms {
+      AtByte   . b:Byte |- "at-byte" b : Bound;
+      TopBound . |- "top-bound" : Bound;
+
+      Obs      . q:Path, lo:Byte, hi:Bound |- "obs" q lo hi : SeekObs;
+      FpNil    . |- "fpnil" : Footprint;
+      FpCons   . o:SeekObs, os:Footprint |- "fpcons" o os : Footprint;
+    }
+    Judgments {
+      -- Open strict total linear order on `Byte` (`byteLt(a, b)` iff `a < b`;
+      -- callers must supply a strict total order).
+      byteLt(Byte, Byte);
+      byteLe(Byte, Byte);
+      boundLt(Byte, Bound);
+      minBound(Bound, Bound) -> (Bound);
+
+      -- Productive-subtrie check (`∃ key, val` stored anywhere in the subtrie)
+      -- and unique-edge-label well-formedness (`childrenUnique` / `trieUnique`).
+      hasStoredValRaw(FTrie);
+      hasStoredVal(FTrie);
+      childrenHaveVal(Children);
+      hasEdgeLabel(Byte, Children);
+      childrenUnique(Children);
+      trieUnique(FTrie);
+
+      subtreeAt(FTrie, Path) -> (FTrie);
+      subtreeChild(Byte, Path, Children) -> (FTrie);
+      childByteIn(Children) -> (Byte);
+      childByteOf(FTrie, Path) -> (Byte);
+      hasChildByteRaw(FTrie, Path, Byte);
+      hasChildByte(FTrie, Path, Byte);
+      seekInChildren(Byte, Children) -> (Bound);
+      seekChild(FTrie, Path, Byte) -> (Bound);
+
+      -- Negative gap & positive child validation (`GapObservation.ObservationValid`)
+      hasGapWitness(FTrie, Path, Byte, Bound);
+      nodeGap(FTrie, Path, Byte, Bound);
+      obsValid(FTrie, SeekObs);
+      footprintValid(FTrie, Footprint);
+    }
+    Inferences {
+      ByteLeEq . b:Byte |- byteLe(b, b);
+      ByteLeLt . a:Byte, b:Byte | byteLt(a, b) |- byteLe(a, b);
+
+      BoundLtTop  . c:Byte |- boundLt(c, (TopBound));
+      BoundLtByte . c:Byte, b:Byte | byteLt(c, b) |- boundLt(c, (AtByte b));
+
+      MinBoundTopL . b:Bound |- minBound((TopBound), b, b);
+      MinBoundTopR . a:Byte |- minBound((AtByte a), (TopBound), (AtByte a));
+      MinBoundLe   . a:Byte, b:Byte | byteLe(a, b) |- minBound((AtByte a), (AtByte b), (AtByte a));
+      MinBoundGt   . a:Byte, b:Byte | byteLt(b, a) |- minBound((AtByte a), (AtByte b), (AtByte b));
+
+      -- Productive subtries: a node with `SomeVal` or any productive child.
+      -- Dead empty shells like `TNode NoVal CNil` are NOT productive!
+      StoredHere  . v:Val, cs:Children |- hasStoredValRaw((TNode (SomeVal v) cs));
+      StoredBelow . ov:OptVal, cs:Children | childrenHaveVal(cs) |- hasStoredValRaw((TNode ov cs));
+      ChildrenValHead . b:Byte, child:FTrie, more:Children |
+        hasStoredValRaw(child)
+        |- childrenHaveVal((CCons b child more));
+      ChildrenValTail . b:Byte, child:FTrie, more:Children |
+        childrenHaveVal(more)
+        |- childrenHaveVal((CCons b child more));
+      HasStoredValOnce . t:FTrie | once hasStoredValRaw(t) |- hasStoredVal(t);
+
+      -- Unique edge labels (matches `FTrie.Sorted` uniqueness requirement).
+      EdgeLabelHere . b:Byte, t:FTrie, more:Children |- hasEdgeLabel(b, (CCons b t more));
+      EdgeLabelTail . b:Byte, k:Byte, t:FTrie, more:Children |
+        [Byte] k /= b, hasEdgeLabel(b, more)
+        |- hasEdgeLabel(b, (CCons k t more));
+      ChildrenUniqueNil  . |- childrenUnique((CNil));
+      ChildrenUniqueCons . b:Byte, t:FTrie, more:Children |
+        not hasEdgeLabel(b, more), trieUnique(t), childrenUnique(more)
+        |- childrenUnique((CCons b t more));
+      TrieUniqueEmpty . |- trieUnique((TEmpty));
+      TrieUniqueNode  . ov:OptVal, cs:Children |
+        childrenUnique(cs)
+        |- trieUnique((TNode ov cs));
+
+      SubtreeNil   . t:FTrie |- subtreeAt(t, (PathNil), t);
+      SubtreeEmpty . b:Byte, rest:Path |- subtreeAt((TEmpty), (PathCons b rest), (TEmpty));
+      SubtreeStep  . ov:OptVal, cs:Children, b:Byte, rest:Path, out:FTrie |
+        subtreeChild(b, rest, cs, out)
+        |- subtreeAt((TNode ov cs), (PathCons b rest), out);
+
+      SubChildNil  . b:Byte, rest:Path |- subtreeChild(b, rest, (CNil), (TEmpty));
+      SubChildHit  . b:Byte, rest:Path, child:FTrie, more:Children, out:FTrie |
+        subtreeAt(child, rest, out)
+        |- subtreeChild(b, rest, (CCons b child more), out);
+      SubChildMiss . b:Byte, k:Byte, rest:Path, child:FTrie, more:Children, out:FTrie |
+        [Byte] k /= b, subtreeChild(b, rest, more, out)
+        |- subtreeChild(b, rest, (CCons k child more), out);
+
+      -- Productive child bytes at node `q` (`GapObservation.childBytes`):
+      -- only edges whose subtrie actually stores at least one key (`hasStoredVal`)!
+      ChildByteHead . c:Byte, child:FTrie, more:Children |
+        hasStoredVal(child)
+        |- childByteIn((CCons c child more), c);
+      ChildByteTail . k:Byte, child:FTrie, more:Children, c:Byte |
+        childByteIn(more, c)
+        |- childByteIn((CCons k child more), c);
+      ChildByteAt . t:FTrie, q:Path, ov:OptVal, cs:Children, c:Byte |
+        subtreeAt(t, q, (TNode ov cs)), childByteIn(cs, c)
+        |- childByteOf(t, q, c);
+
+      -- Exact presence of a productive edge `c` at `q` (agrees with `childByteOf`
+      -- and `seekChild` even if an earlier duplicate edge was empty!).
+      HasChildRawRule . t:FTrie, q:Path, c:Byte |
+        childByteOf(t, q, c)
+        |- hasChildByteRaw(t, q, c);
+      HasChildOnce . t:FTrie, q:Path, c:Byte |
+        once hasChildByteRaw(t, q, c)
+        |- hasChildByte(t, q, c);
+
+      SeekChildrenNil . lo:Byte |- seekInChildren(lo, (CNil), (TopBound));
+      SeekChildrenDead . lo:Byte, k:Byte, child:FTrie, more:Children, hi:Bound |
+        not hasStoredVal(child), seekInChildren(lo, more, hi)
+        |- seekInChildren(lo, (CCons k child more), hi);
+      SeekChildrenBelow . lo:Byte, k:Byte, child:FTrie, more:Children, hi:Bound |
+        hasStoredVal(child), byteLt(k, lo), seekInChildren(lo, more, hi)
+        |- seekInChildren(lo, (CCons k child more), hi);
+      SeekChildrenKeep . lo:Byte, k:Byte, child:FTrie, more:Children, restHi:Bound, best:Bound |
+        hasStoredVal(child), byteLe(lo, k), seekInChildren(lo, more, restHi), minBound((AtByte k), restHi, best)
+        |- seekInChildren(lo, (CCons k child more), best);
+
+      SeekAtEmpty . t:FTrie, q:Path, lo:Byte |
+        trieUnique(t), subtreeAt(t, q, (TEmpty))
+        |- seekChild(t, q, lo, (TopBound));
+      SeekAtNode  . t:FTrie, q:Path, lo:Byte, ov:OptVal, cs:Children, hi:Bound |
+        trieUnique(t), subtreeAt(t, q, (TNode ov cs)), seekInChildren(lo, cs, hi)
+        |- seekChild(t, q, lo, hi);
+
+      -- A productive witness byte `c` in `[lo, hi)` breaks `nodeGap(t, q, lo, hi)`!
+      GapWitnessRule . t:FTrie, q:Path, lo:Byte, hi:Bound, c:Byte |
+        childByteOf(t, q, c), byteLe(lo, c), boundLt(c, hi)
+        |- hasGapWitness(t, q, lo, hi);
+
+      -- `trieUnique(t)` is enforced at entry of `seekChild`, `nodeGap`, `obsValid`,
+      -- and `footprintValid` so duplicate-edge tries can never hide a live branch
+      -- behind an earlier `TEmpty` or nonminimal sibling.
+      NodeGapRule . t:FTrie, q:Path, lo:Byte, hi:Bound |
+        trieUnique(t), not hasGapWitness(t, q, lo, hi)
+        |- nodeGap(t, q, lo, hi);
+
+      ObsValidTop  . t:FTrie, q:Path, lo:Byte |
+        nodeGap(t, q, lo, (TopBound))
+        |- obsValid(t, (Obs q lo (TopBound)));
+      ObsValidByte . t:FTrie, q:Path, lo:Byte, hi:Byte |
+        nodeGap(t, q, lo, (AtByte hi)), hasChildByte(t, q, hi), byteLe(lo, hi)
+        |- obsValid(t, (Obs q lo (AtByte hi)));
+
+      FpValidNil  . t:FTrie | trieUnique(t) |- footprintValid(t, (FpNil));
+      FpValidCons . t:FTrie, o:SeekObs, os:Footprint |
+        trieUnique(t), obsValid(t, o), footprintValid(t, os)
+        |- footprintValid(t, (FpCons o os));
+    }
+  }
+
+  -- MORK stitched product-zipper policy (`ProductRead.module` &
+  -- `BridgeProductLanguage.lean`):
+  -- Strictly distinct from `Cursor.PollingProductOf`! In a stitched MORK
+  -- product zipper, intermediate factor boundaries carry values too; `Tuples`
+  -- admits only the target position `n`, while `Prefixes` admits earlier
+  -- positions `m /= n`.
+  Theory ProductPolicyBaseOf() {
+    Types { Position; PReply; Decision; PFault; }
+    Terms {
+      PosZero . |- "pos-zero" : Position;
+      PosNext . p:Position |- "pos-next" p : Position;
+
+      PRValue    . p:Position |- "pr-value" p : PReply;
+      PREnd      . |- "pr-end" : PReply;
+      PRProgress . |- "pr-progress" : PReply;
+      PRFailed   . e:PFault |- "pr-failed" e : PReply;
+
+      PFInvalidated . |- "pf-invalidated" : PFault;
+      PFCapacity    . |- "pf-capacity"    : PFault;
+      PFIncomplete  . |- "pf-incomplete"  : PFault;
+
+      DecEmit     . |- "dec-emit"     : Decision;
+      DecContinue . |- "dec-continue" : Decision;
+      DecFinish   . |- "dec-finish"   : Decision;
+      DecStop     . e:PFault |- "dec-stop" e : Decision;
+    }
+    Judgments {
+      posLt(Position, Position);
+      observeProduct(Position, PReply) -> (Decision);
+    }
+    Inferences {
+      PosLtZero . p:Position |- posLt((PosZero), (PosNext p));
+      PosLtSucc . a:Position, b:Position | posLt(a, b) |- posLt((PosNext a), (PosNext b));
+
+      ProdObsProg . n:Position |- observeProduct(n, (PRProgress), (DecContinue));
+      ProdObsEnd  . n:Position |- observeProduct(n, (PREnd), (DecFinish));
+      ProdObsFail . n:Position, e:PFault |- observeProduct(n, (PRFailed e), (DecStop e));
+    }
+  }
+
+  Theory ProductTuplesOf(pb: ProductPolicyBaseOf) {
+    pb
+    Inferences {
+      TuplesAccept  . n:Position |- observeProduct(n, (PRValue n), (DecEmit));
+      -- Only strictly earlier factor positions (`m < n`) continue; out-of-range
+      -- later positions (`m > n`) have no valid observation decision.
+      TuplesEarlier . n:Position, m:Position | posLt(m, n)
+        |- observeProduct(n, (PRValue m), (DecContinue));
+    }
+  }
+
+  Theory ProductPrefixesOf(pb: ProductPolicyBaseOf) {
+    pb
+    Inferences {
+      PrefixesSkip    . n:Position |- observeProduct(n, (PRValue n), (DecContinue));
+      -- Only strictly earlier factor positions (`m < n`) emit as prefixes;
+      -- later positions (`m > n`) are never misclassified as prefixes!
+      PrefixesEarlier . n:Position, m:Position | posLt(m, n)
+        |- observeProduct(n, (PRValue m), (DecEmit));
+    }
+  }
+
+  -- Affine stitched-product count monoid (`BridgeProductMeasure.lean`):
+  -- `Summary(values, ends, work)` with:
+  --   * `apply(s, k) = values + ends * k`
+  --   * `beside(a, b)` for sibling tries (adds values, ends, work)
+  --   * `thenDo(a, b)` for consecutive factors (`values' = a.values + a.ends * b.values`,
+  --     `ends' = a.ends * b.ends`, `work' = a.work + b.work`) — associative!
+  --   * Capacity-checked `checkedApplyCap(cap, s, count)`: detects real overflow
+  --     above `cap` AND discards unreachable suffix overflow when `ends = 0` and
+  --     `vals <= cap`!
+  Theory ProductMeasureOf() {
+    Types { MNat; Summary; CheckedCount; }
+    Terms {
+      MZ . |- "mz" : MNat;
+      MS . n:MNat |- "ms" n : MNat;
+      SumRec . vals:MNat, ends:MNat, work:MNat |- "summary" vals ends work : Summary;
+      CountOk       . n:MNat |- "count-ok" n : CheckedCount;
+      CountOverflow . |- "count-overflow" : CheckedCount;
+    }
+    Judgments {
+      mLe(MNat, MNat);
+      mAdd(MNat, MNat) -> (MNat);
+      mMul(MNat, MNat) -> (MNat);
+      sumApply(Summary, MNat) -> (MNat);
+      sumBeside(Summary, Summary) -> (Summary);
+      sumThenDo(Summary, Summary) -> (Summary);
+      checkedApply(Summary, CheckedCount) -> (CheckedCount);
+      checkedApplyCap(MNat, Summary, CheckedCount) -> (CheckedCount);
+    }
+    Inferences {
+      MLeZero . b:MNat |- mLe((MZ), b);
+      MLeSucc . a:MNat, b:MNat | mLe(a, b) |- mLe((MS a), (MS b));
+
+      MAddZ . b:MNat |- mAdd((MZ), b, b);
+      MAddS . a:MNat, b:MNat, out:MNat | mAdd(a, b, out) |- mAdd((MS a), b, (MS out));
+
+      MMulZ . b:MNat |- mMul((MZ), b, (MZ));
+      MMulS . a:MNat, b:MNat, p:MNat, out:MNat |
+        mMul(a, b, p), mAdd(b, p, out)
+        |- mMul((MS a), b, out);
+
+      SumApplyRule . v:MNat, e:MNat, w:MNat, k:MNat, ek:MNat, out:MNat |
+        mMul(e, k, ek), mAdd(v, ek, out)
+        |- sumApply((SumRec v e w), k, out);
+
+      SumBesideRule . v1:MNat, e1:MNat, w1:MNat, v2:MNat, e2:MNat, w2:MNat,
+                      v:MNat, e:MNat, w:MNat |
+        mAdd(v1, v2, v), mAdd(e1, e2, e), mAdd(w1, w2, w)
+        |- sumBeside((SumRec v1 e1 w1), (SumRec v2 e2 w2), (SumRec v e w));
+
+      SumThenDoRule . v1:MNat, e1:MNat, w1:MNat, v2:MNat, e2:MNat, w2:MNat,
+                      v:MNat, e:MNat, w:MNat |
+        sumApply((SumRec v1 e1 w1), v2, v),
+        mMul(e1, e2, e),
+        mAdd(w1, w2, w)
+        |- sumThenDo((SumRec v1 e1 w1), (SumRec v2 e2 w2), (SumRec v e w));
+
+      -- Unbounded propagation of supplied suffix overflow (`ends = 0` discards).
+      CheckedApplyZero . v:MNat, w:MNat, c:CheckedCount |-
+        checkedApply((SumRec v (MZ) w), c, (CountOk v));
+      CheckedApplyOk   . v:MNat, e:MNat, w:MNat, k:MNat, out:MNat |
+        sumApply((SumRec v (MS e) w), k, out)
+        |- checkedApply((SumRec v (MS e) w), (CountOk k), (CountOk out));
+      CheckedApplyOvf  . v:MNat, e:MNat, w:MNat |-
+        checkedApply((SumRec v (MS e) w), (CountOverflow), (CountOverflow));
+
+      -- Capacity-checked application against `cap`: detects `v + e * k > cap`
+      -- while still discarding unreachable suffix overflow when `ends = 0`!
+      CheckedCapZeroOk  . cap:MNat, v:MNat, w:MNat, c:CheckedCount |
+        mLe(v, cap)
+        |- checkedApplyCap(cap, (SumRec v (MZ) w), c, (CountOk v));
+      CheckedCapZeroOvf . cap:MNat, v:MNat, w:MNat, c:CheckedCount |
+        not mLe(v, cap)
+        |- checkedApplyCap(cap, (SumRec v (MZ) w), c, (CountOverflow));
+      CheckedCapPosOk   . cap:MNat, v:MNat, e:MNat, w:MNat, k:MNat, out:MNat |
+        sumApply((SumRec v (MS e) w), k, out), mLe(out, cap)
+        |- checkedApplyCap(cap, (SumRec v (MS e) w), (CountOk k), (CountOk out));
+      CheckedCapPosOvf  . cap:MNat, v:MNat, e:MNat, w:MNat, k:MNat, out:MNat |
+        sumApply((SumRec v (MS e) w), k, out), not mLe(out, cap)
+        |- checkedApplyCap(cap, (SumRec v (MS e) w), (CountOk k), (CountOverflow));
+      CheckedCapPropOvf . cap:MNat, v:MNat, e:MNat, w:MNat |-
+        checkedApplyCap(cap, (SumRec v (MS e) w), (CountOverflow), (CountOverflow));
+    }
+  }
+
+  -- Huet one-hole atom zipper (`AtomZipper.lean`):
+  -- `AtomCrumb(leftRev, right)` with O(1) cons, `descendChild`, `ascendAtom`,
+  -- `replaceFocus`, `rebuildAtom`, `focusAtPath`, and `replaceAtPath`.
+  -- Satisfies rebuild invariance and lens laws (get-put, put-get, put-put).
+  Theory AtomZipperOf() {
+    Types {
+      ASym; Atom; AtomList; ACrumb; ACtx; AZip; AIdx; APath;
+    }
+    Terms {
+      ALeaf  . s:ASym |- "aleaf" s : Atom;
+      AExpr  . xs:AtomList |- "aexpr" xs : Atom;
+      ANil   . |- "anil" : AtomList;
+      ACons  . a:Atom, as:AtomList |- "acons" a as : AtomList;
+      Crumb  . leftRev:AtomList, right:AtomList |- "crumb" leftRev right : ACrumb;
+      CtxNil . |- "ctx-nil" : ACtx;
+      CtxCons . c:ACrumb, cs:ACtx |- "ctx-cons" c cs : ACtx;
+      AZipper . focus:Atom, ctx:ACtx |- "azip" focus ctx : AZip;
+      IZero  . |- "izero" : AIdx;
+      ISucc  . i:AIdx |- "isucc" i : AIdx;
+      APNil  . |- "apnil" : APath;
+      APCons . i:AIdx, rest:APath |- "apcons" i rest : APath;
+    }
+    Judgments {
+      atomRevAppend(AtomList, AtomList) -> (AtomList);
+      splitNth(AIdx, AtomList, AtomList) -> (AtomList, Atom, AtomList);
+      plugCrumb(Atom, ACrumb) -> (Atom);
+      rebuildAtom(AZip) -> (Atom);
+      rebuildAtomGo(Atom, ACtx) -> (Atom);
+      replaceFocus(AZip, Atom) -> (AZip);
+      descendChild(AZip, AIdx) -> (AZip);
+      ascendAtom(AZip) -> (AZip);
+      focusAtPathGo(AZip, APath) -> (AZip);
+      focusAtPath(Atom, APath) -> (AZip);
+      replaceAtPath(Atom, APath, Atom) -> (Atom);
+    }
+    Inferences {
+      RevAppNil  . ys:AtomList |- atomRevAppend((ANil), ys, ys);
+      RevAppCons . x:Atom, xs:AtomList, ys:AtomList, out:AtomList |
+        atomRevAppend(xs, (ACons x ys), out)
+        |- atomRevAppend((ACons x xs), ys, out);
+
+      SplitNthZero . acc:AtomList, x:Atom, xs:AtomList |-
+        splitNth((IZero), (ACons x xs), acc, acc, x, xs);
+      SplitNthSucc . i:AIdx, acc:AtomList, x:Atom, xs:AtomList, lrev:AtomList, hit:Atom, right:AtomList |
+        splitNth(i, xs, (ACons x acc), lrev, hit, right)
+        |- splitNth((ISucc i), (ACons x xs), acc, lrev, hit, right);
+
+      PlugCrumbRule . a:Atom, lrev:AtomList, right:AtomList, out:AtomList |
+        atomRevAppend(lrev, (ACons a right), out)
+        |- plugCrumb(a, (Crumb lrev right), (AExpr out));
+
+      RebuildAtomNil  . a:Atom |- rebuildAtomGo(a, (CtxNil), a);
+      RebuildAtomCons . a:Atom, c:ACrumb, cs:ACtx, parent:Atom, out:Atom |
+        plugCrumb(a, c, parent), rebuildAtomGo(parent, cs, out)
+        |- rebuildAtomGo(a, (CtxCons c cs), out);
+
+      RebuildAtomRule . a:Atom, ctx:ACtx, out:Atom |
+        rebuildAtomGo(a, ctx, out)
+        |- rebuildAtom((AZipper a ctx), out);
+
+      ReplaceFocusRule . old:Atom, ctx:ACtx, fresh:Atom |-
+        replaceFocus((AZipper old ctx), fresh, (AZipper fresh ctx));
+
+      DescendChildRule . cs:AtomList, ctx:ACtx, i:AIdx, lrev:AtomList, hit:Atom, right:AtomList |
+        splitNth(i, cs, (ANil), lrev, hit, right)
+        |- descendChild((AZipper (AExpr cs) ctx), i, (AZipper hit (CtxCons (Crumb lrev right) ctx)));
+
+      AscendAtomRule . a:Atom, c:ACrumb, rest:ACtx, parent:Atom |
+        plugCrumb(a, c, parent)
+        |- ascendAtom((AZipper a (CtxCons c rest)), (AZipper parent rest));
+
+      FocusGoNil  . z:AZip |- focusAtPathGo(z, (APNil), z);
+      FocusGoCons . z:AZip, i:AIdx, rest:APath, z1:AZip, z2:AZip |
+        descendChild(z, i, z1), focusAtPathGo(z1, rest, z2)
+        |- focusAtPathGo(z, (APCons i rest), z2);
+
+      FocusAtPathRule . a:Atom, p:APath, z:AZip |
+        focusAtPathGo((AZipper a (CtxNil)), p, z)
+        |- focusAtPath(a, p, z);
+
+      ReplaceAtPathRule . a:Atom, p:APath, fresh:Atom, z:AZip, z2:AZip, out:Atom |
+        focusAtPath(a, p, z), replaceFocus(z, fresh, z2), rebuildAtom(z2, out)
+        |- replaceAtPath(a, p, fresh, out);
+    }
+  }
+
+  Theory Zipper() {
+    let tz = TrieZipperOf() in (
+    let pb = ProductPolicyBaseOf() in (
+      TriePollingOf(tz)
+      \/ TrieGapOf(tz)
+      \/ ProductTuplesOf(pb)
+      \/ ProductMeasureOf()
+      \/ AtomZipperOf()
+    ))
+  }
+
+  theory Zipper()
+}

@@ -105,11 +105,12 @@ bool he_library_names_subject(const Atom *subject);
 bool he_library_declares(const Atom *subject);
 bool he_library_declares_arity(const Atom *subject, CettaExprLen arity);
 
-/* Interpreter type matching treats root Atom and Undefined symmetrically as
- * wildcards, then performs ordinary atom matching, not recursive wildcard
- * matching. Structural inference has its own rules; do not substitute this
- * relation for its evidence checks. Matching/refinement uses the existing
- * binding store and trail, not a second unifier or a Boolean answer cache. */
+/* Interpreter type matching treats root Atom and %Undefined% symmetrically as
+ * wildcards, and treats each nested %Undefined% as an independent wildcard at
+ * every depth on both sides (while nested Atom stays concrete). Structural
+ * inference has its own rules; do not substitute this relation for its
+ * evidence checks. Matching/refinement uses the existing binding store and
+ * trail, not a second unifier or a Boolean answer cache. */
 static inline bool he_type_is_wildcard(const Atom *type) {
     return type && type->kind == ATOM_SYMBOL &&
            (atom_symbol_current_id(type) == g_builtin_syms.atom ||

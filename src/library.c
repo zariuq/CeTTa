@@ -974,6 +974,8 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     if (ctx->petta_program && native_weight_profile)
         petta_program_enable_graded_equations(ctx->petta_program);
     if (needs_occurrence_program && !ctx->petta_program) return false;
+    if (language_id == CETTA_LANGUAGE_RELAY)
+        petta_program_scope_lets(ctx->petta_program);
     /* A call's head is resolved against the program the call runs in: a plan
      * compiled before a head had equations is rebuilt when the heads it read
      * change.  HE resolves heads when calls run, and every PeTTa version uses

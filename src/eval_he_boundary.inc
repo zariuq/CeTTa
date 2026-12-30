@@ -877,7 +877,7 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
         HeRawQuery query = {a, atom, &env, &raw};
         if (!he_operation_is_open(atom)) {
             eval_observe_program_read(s);
-            query_equations_visit(s, atom, a, he_raw_query_result, &query);
+            eval_query_equations_visit(s, atom, a, he_raw_query_result, &query);
         }
         if (raw.len == 0u) {
             outcome_set_add(&raw,

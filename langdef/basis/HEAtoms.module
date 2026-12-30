@@ -1,0 +1,111 @@
+import "ValueCore.module" as VCore
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- The atoms of HE.
+--
+-- An atom is a variable, a symbol, a grounded atom or an expression, and HE computes with
+-- atoms: what a call gives is an atom again. Nothing here turns a program into something
+-- else first.
+--
+-- `(Done xs ts)` is the expression ts that has been evaluated. It is a value and is not
+-- evaluated again. That holds as long as no variable of it has got a value, xs are its
+-- variables. Everything else sees the expression in it, and what is built from its parts
+-- is a new expression: `(cdr-atom $v)` gives one that is evaluated where it is used.
+Module HEAtoms {
+  Theory HEAtomsOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      Done . xs:TermList, ts:TermList |- "done" xs ts : Term;
+      Undefined . |- "%Undefined%" : Val;
+      AtomKind . |- "Atom" : Val;
+      SymbolKind . |- "Symbol" : Val;
+      VariableKind . |- "Variable" : Val;
+      GroundedKind . |- "Grounded" : Val;
+      ExpressionKind . |- "Expression" : Val;
+      Arrow . |- "->" : Val;
+      ErrorWord . |- "Error" : Val;
+      EmptyWord . |- "Empty" : Val;
+    }
+    Judgments {
+      -- Only a run knows this: the atom is a variable that has no value yet. The same
+      -- question as in UnknownsExt.module, without PeTTa's word for it.
+      isUnknown(Term);
+
+      parts(Term) -> (TermList);
+      partsOf(Term) -> (TermList);
+      kind(Term) -> (Term);
+      kindOf(Term) -> (Term);
+      grounded(Val);
+      wordOf(Term) -> (Val);
+      isError(Term);
+      error(Term, Term) -> (Term);
+      same(Term, Term);
+      done(TermList) -> (Term);
+      stillOpen(TermList);
+      variables(TermList) -> (TermList);
+      variablesOf(Term) -> (TermList);
+      variablesIn(Term) -> (TermList);
+      bothOnce(TermList, TermList) -> (TermList);
+      oneOf(Term, TermList);
+      plain(Term) -> (Term);
+      plainOf(Term) -> (Term);
+      allPlain(TermList) -> (TermList);
+    }
+    Inferences {
+      Parts . a:Term, ts:TermList | not isUnknown(a), partsOf(a, ts) |- parts(a, ts);
+      PartsWritten . ts:TermList |- partsOf((Expr ts), ts);
+      PartsDone . xs:TermList, ts:TermList |- partsOf((Done xs ts), ts);
+      Same . t:Term |- same(t, t);
+
+      KindOpen . a:Term | isUnknown(a) |- kind(a, (Lit (VariableKind)));
+      KindClosed . a:Term, k:Term | not isUnknown(a), kindOf(a, k) |- kind(a, k);
+      KindWritten . ts:TermList |- kindOf((Expr ts), (Lit (ExpressionKind)));
+      KindDone . xs:TermList, ts:TermList |- kindOf((Done xs ts), (Lit (ExpressionKind)));
+      KindTrue . |- kindOf((True), (Lit (GroundedKind)));
+      KindFalse . |- kindOf((False), (Lit (GroundedKind)));
+      WordOf . x:Val |- wordOf((Lit x), x);
+      KindGrounded . x:Val | grounded(x) |- kindOf((Lit x), (Lit (GroundedKind)));
+      KindSymbol . x:Val | not grounded(x) |- kindOf((Lit x), (Lit (SymbolKind)));
+
+      -- `(Error a m)` is an error, and so is every expression with this head.
+      IsError . a:Term, h:Term, ts:TermList | parts(a, (Cons h ts)), [Term] h == (Lit (ErrorWord)) |- isError(a);
+      ErrorIs . a:Term, m:Term |- error(a, m, (Expr (Cons (Lit (ErrorWord)) (Cons a (Cons m (Nil))))));
+
+      DoneIs . ts:TermList, xs:TermList | variables(ts, xs) |- done(ts, (Done xs ts));
+      StillNone . |- stillOpen((Nil));
+      StillMore . x:Term, xs:TermList | isUnknown(x), stillOpen(xs) |- stillOpen((Cons x xs));
+      VariablesNone . |- variables((Nil), (Nil));
+      VariablesMore . t:Term, ts:TermList, xs:TermList, ys:TermList, zs:TermList |
+        variablesOf(t, xs), variables(ts, ys), bothOnce(xs, ys, zs) |- variables((Cons t ts), zs);
+      VariableItself . t:Term | isUnknown(t) |- variablesOf(t, (Cons t (Nil)));
+      VariablesClosed . t:Term, xs:TermList | not isUnknown(t), variablesIn(t, xs) |- variablesOf(t, xs);
+      InTrue . |- variablesIn((True), (Nil));
+      InFalse . |- variablesIn((False), (Nil));
+      InWord . x:Val |- variablesIn((Lit x), (Nil));
+      InWritten . ts:TermList, xs:TermList | variables(ts, xs) |- variablesIn((Expr ts), xs);
+      InDone . xs:TermList, ts:TermList | stillOpen(xs) |- variablesIn((Done xs ts), xs);
+      InDoneSince . xs:TermList, ts:TermList, ys:TermList |
+        not stillOpen(xs), variables(ts, ys) |- variablesIn((Done xs ts), ys);
+      OnceNone . ys:TermList |- bothOnce((Nil), ys, ys);
+      OnceThere . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        oneOf(x, ys), bothOnce(xs, ys, zs) |- bothOnce((Cons x xs), ys, zs);
+      OnceNew . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        not oneOf(x, ys), bothOnce(xs, ys, zs) |- bothOnce((Cons x xs), ys, (Cons x zs));
+      OneFirst . x:Term, y:Term, ys:TermList | [Term] x == y |- oneOf(x, (Cons y ys));
+      OneLater . x:Term, y:Term, ys:TermList | [Term] x /= y, oneOf(x, ys) |- oneOf(x, (Cons y ys));
+
+      -- The atom as a program would write it: a space holds atoms and no values.
+      PlainOpen . a:Term | isUnknown(a) |- plain(a, a);
+      PlainClosed . a:Term, b:Term | not isUnknown(a), plainOf(a, b) |- plain(a, b);
+      PlainTrue . |- plainOf((True), (True));
+      PlainFalse . |- plainOf((False), (False));
+      PlainWord . x:Val |- plainOf((Lit x), (Lit x));
+      PlainWritten . ts:TermList, us:TermList | allPlain(ts, us) |- plainOf((Expr ts), (Expr us));
+      PlainDone . xs:TermList, ts:TermList, us:TermList | allPlain(ts, us) |- plainOf((Done xs ts), (Expr us));
+      PlainNone . |- allPlain((Nil), (Nil));
+      PlainMore . t:Term, ts:TermList, u:Term, us:TermList |
+        plain(t, u), allPlain(ts, us) |- allPlain((Cons t ts), (Cons u us));
+    }
+  }
+}

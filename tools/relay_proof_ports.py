@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = {"holkernel": "hol", "mm0kernel": "mm0",
            "megalodon": "megalodon", "lib_lean": "lean"}
 VALUE = {
-    "hol": """kernel stats check-dag check-dag-at admits-at budget theorem sequent axioms standard text event
+    "hol": """kernel stats check-dag budget theorem sequent axioms standard text event
         same-payload refl trans mk-comb abs beta assume eq-mp deduct-antisym inst inst-type
         new-type new-constant new-axiom new-definition new-type-definition policy checkpoint
         restore admits term type term-data type-data conclusion aconv type-of view graph-tyvar
@@ -63,8 +63,7 @@ PRESENTATIONS = {
     "oslf": "oslf_decide oslf_decide_many oslf_refine oslf_evidence oslf_replay oslf_image oslf_program oslf_predicates",
     "lib_tptp": """tptp_reader_open_v1 tptp_reader_read_compact_text_v1
         tptp_reader_read_text_v1 tptp_reader_info_v1""",
-    "lib_lbnf": """lbnf_bootstrap_v1 lbnf_document_v1 lbnf_lower_v1""",
-    "tcalc": """tcalc_token_automaton tcalc_guest_open tcalc_guest_view tcalc_guest_node tcalc_guest_infer
+    "tcalc": """tcalc_guest_open tcalc_guest_view tcalc_guest_node tcalc_guest_infer
         tcalc_guest_declare tcalc_guest_inspect tcalc_guest_same tcalc_guest_reg_set
         tcalc_guest_reg_get tcalc_guest_reg_infer tcalc_guest_begin tcalc_guest_cite
         tcalc_guest_return tcalc_guest_cancel""",
@@ -113,18 +112,6 @@ def presentations(ports):
         yield ROOT / "lib/relay" / f"{module}.metta", "\n".join(output)+"\n"
 
 
-def guest_wire(form):
-    """Adapt only the external guest protocol symbols. Keep source literals verbatim."""
-    if isinstance(form, list):
-        return [guest_wire(item) for item in form]
-    if isinstance(form, Symbol):
-        if form == "tcalc:invalid":
-            return Symbol("tcalc:refused")
-        if form == "tcalc:interrupted":
-            return Symbol("tcalc:unavailable")
-    return form
-
-
 def dedukti():
     """Use the shared scoper and rule authoring functions with an in-memory syntax."""
     syntax = (ROOT / "langdef/dedukti/DkSyntax.module").read_text()
@@ -138,7 +125,7 @@ def dedukti():
         if not (isinstance(form, list) and len(form) == 3 and form[0] == "="):
             continue
         if form[1][0] not in ("dk:source-parser", "dk:read-file", "dk:load-file", "dk:last-part"):
-            output.append(show(guest_wire(form)))
+            output.append(show(form))
     yield ROOT / "lib/relay/dk_source.metta", "\n".join(output)+"\n"
 
 

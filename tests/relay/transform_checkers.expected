@@ -1,0 +1,5 @@
+[(Checked DependentProofs)]
+[(Checked DependentProofs)]
+[(NotDerived DependentProofs)]
+[(Inferred ExplicitPathsProofs (has (proof:AtHome (proof:Initial Here)) zero Nat))]
+[(Results True (Checked ExplicitPathsProofs) (NotDerived ExplicitPathsProofs) (Rejected (Scope fits 0 "Proof")))]

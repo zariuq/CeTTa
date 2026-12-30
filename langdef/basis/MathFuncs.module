@@ -42,8 +42,7 @@ Module MathFuncs {
       -- Open host math evaluators returning finite `FMathOk` or error outcome.
       fUnaryMath(Val, F64) -> (FMathRes);
       fLogMath(F64, F64) -> (FMathRes);
-      -- Unary transcendental operator classifier.
-      isUnaryMathOp(Val);
+      unaryMathCall(Val, Term) -> (Term);
     }
     Inferences {
       IsExp      . |- arity((Lit (ExpOp)),    (Operand (NoMore)));
@@ -55,17 +54,17 @@ Module MathFuncs {
       IsAtanMath . |- arity((Lit (AtanMath)), (Operand (NoMore)));
       IsLogMath  . |- arity((Lit (LogMath)),  (Operand (Operand (NoMore))));
 
-      UMExp  . |- isUnaryMathOp((ExpOp));
-      UMSin  . |- isUnaryMathOp((SinMath));
-      UMCos  . |- isUnaryMathOp((CosMath));
-      UMTan  . |- isUnaryMathOp((TanMath));
-      UMAsin . |- isUnaryMathOp((AsinMath));
-      UMAcos . |- isUnaryMathOp((AcosMath));
-      UMAtan . |- isUnaryMathOp((AtanMath));
+      UnaryMathCall . w:Val, a:Term, fa:F64, r:F64 |
+        mcToF64(a, fa), fUnaryMath(w, fa, (FMathOk r))
+        |- unaryMathCall(w, a, (Lit (Float r)));
 
-      CallUnaryMath . w:Val, a:Term, fa:F64, r:F64 |
-        isUnaryMathOp(w), mcToF64(a, fa), fUnaryMath(w, fa, (FMathOk r))
-        |- call((Lit w), (Cons (Quote a) (Nil)), (Lit (Float r)));
+      CallExp      . a:Term, out:Term | unaryMathCall((ExpOp),    a, out) |- call((Lit (ExpOp)),    (Cons (Quote a) (Nil)), out);
+      CallSinMath  . a:Term, out:Term | unaryMathCall((SinMath),  a, out) |- call((Lit (SinMath)),  (Cons (Quote a) (Nil)), out);
+      CallCosMath  . a:Term, out:Term | unaryMathCall((CosMath),  a, out) |- call((Lit (CosMath)),  (Cons (Quote a) (Nil)), out);
+      CallTanMath  . a:Term, out:Term | unaryMathCall((TanMath),  a, out) |- call((Lit (TanMath)),  (Cons (Quote a) (Nil)), out);
+      CallAsinMath . a:Term, out:Term | unaryMathCall((AsinMath), a, out) |- call((Lit (AsinMath)), (Cons (Quote a) (Nil)), out);
+      CallAcosMath . a:Term, out:Term | unaryMathCall((AcosMath), a, out) |- call((Lit (AcosMath)), (Cons (Quote a) (Nil)), out);
+      CallAtanMath . a:Term, out:Term | unaryMathCall((AtanMath), a, out) |- call((Lit (AtanMath)), (Cons (Quote a) (Nil)), out);
 
       CallLogMath . a:Term, b:Term, fa:F64, fb:F64, r:F64 |
         mcToF64(a, fa), mcToF64(b, fb), fLogMath(fa, fb, (FMathOk r))
@@ -74,36 +73,46 @@ Module MathFuncs {
   }
 
   -- Error classification for transcendental math functions, parameterized on
-  -- `WrongMathConstsOf` so `isNumeric` covers `Int`, `Float`, and `MathConsts`
-  -- and joining beside `WrongAllOf` has zero collisions.
-  Theory WrongMathFuncsOf(wmc: MMathConsts.WrongMathConstsOf, mf: MathFuncsOf) {
-    { wmc \/ mf }
+  -- `WrongBaseOf` and `MathFuncsOf` (pair with `WrongMathConstsOf` so
+  -- `isNumeric` covers `Int`, `Float`, and `MathConsts` without duplicating `mc`).
+  Theory WrongMathFuncsOf(wb: MWrong.WrongBaseOf, mf: MathFuncsOf) {
+    { wb \/ mf }
     Terms {
       TagFloatOvf . |- "float_overflow" : ErrTag;
     }
+    Judgments {
+      unaryMathWrong(Val, Term) -> (Term);
+    }
     Inferences {
-      -- Non-numeric operand errors (`type_error evaluable`).
-      WrongUnaryMathBadArg . w:Val, a:Term, e:Term |
-        isUnaryMathOp(w),
+      -- Non-numeric operand errors (`type_error evaluable`) and evaluation
+      -- errors (`float_overflow`, `undefined`) via shared `unaryMathWrong`.
+      UnaryMathWrongBad . w:Val, a:Term, e:Term |
         arithBad1((Lit w), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
-        |- wrong((Lit w), (Cons (Quote a) (Nil)), e);
+        |- unaryMathWrong(w, a, e);
+
+      UnaryMathWrongOvf . w:Val, a:Term, fa:F64, ee:Term, fo:Term, e:Term |
+        mcToF64(a, fa), fUnaryMath(w, fa, (FMathOverflow)),
+        errSym((TagEvalError), ee), errSym((TagFloatOvf), fo),
+        mkErrCtx((Expr (Cons ee (Cons fo (Nil)))), (Lit w), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- unaryMathWrong(w, a, e);
+
+      UnaryMathWrongUndef . w:Val, a:Term, fa:F64, ee:Term, ud:Term, e:Term |
+        mcToF64(a, fa), fUnaryMath(w, fa, (FMathUndef)),
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit w), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- unaryMathWrong(w, a, e);
+
+      WrongExp      . a:Term, e:Term | unaryMathWrong((ExpOp),    a, e) |- wrong((Lit (ExpOp)),    (Cons (Quote a) (Nil)), e);
+      WrongSinMath  . a:Term, e:Term | unaryMathWrong((SinMath),  a, e) |- wrong((Lit (SinMath)),  (Cons (Quote a) (Nil)), e);
+      WrongCosMath  . a:Term, e:Term | unaryMathWrong((CosMath),  a, e) |- wrong((Lit (CosMath)),  (Cons (Quote a) (Nil)), e);
+      WrongTanMath  . a:Term, e:Term | unaryMathWrong((TanMath),  a, e) |- wrong((Lit (TanMath)),  (Cons (Quote a) (Nil)), e);
+      WrongAsinMath . a:Term, e:Term | unaryMathWrong((AsinMath), a, e) |- wrong((Lit (AsinMath)), (Cons (Quote a) (Nil)), e);
+      WrongAcosMath . a:Term, e:Term | unaryMathWrong((AcosMath), a, e) |- wrong((Lit (AcosMath)), (Cons (Quote a) (Nil)), e);
+      WrongAtanMath . a:Term, e:Term | unaryMathWrong((AtanMath), a, e) |- wrong((Lit (AtanMath)), (Cons (Quote a) (Nil)), e);
 
       WrongLogMathBadArg . a:Term, b:Term, e:Term |
         arithBad2Right((Lit (LogMath)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
         |- wrong((Lit (LogMath)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
-
-      -- Evaluation errors on numeric operands (`float_overflow`, `zero_divisor`, `undefined`).
-      WrongUnaryMathOvf . w:Val, a:Term, fa:F64, ee:Term, fo:Term, e:Term |
-        isUnaryMathOp(w), mcToF64(a, fa), fUnaryMath(w, fa, (FMathOverflow)),
-        errSym((TagEvalError), ee), errSym((TagFloatOvf), fo),
-        mkErrCtx((Expr (Cons ee (Cons fo (Nil)))), (Lit w), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
-        |- wrong((Lit w), (Cons (Quote a) (Nil)), e);
-
-      WrongUnaryMathUndef . w:Val, a:Term, fa:F64, ee:Term, ud:Term, e:Term |
-        isUnaryMathOp(w), mcToF64(a, fa), fUnaryMath(w, fa, (FMathUndef)),
-        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
-        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit w), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
-        |- wrong((Lit w), (Cons (Quote a) (Nil)), e);
 
       WrongLogMathOvf . a:Term, b:Term, fa:F64, fb:F64, ee:Term, fo:Term, e:Term |
         mcToF64(a, fa), mcToF64(b, fb), fLogMath(fa, fb, (FMathOverflow)),

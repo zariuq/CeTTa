@@ -137,12 +137,12 @@
 (module twin relay_trace_pairs relay_trace_fibres)
 
 ; Theories and derivations in them
-(module theory relay_theories relay_theory relay_synthesis relay_proof_terms relay_proof_images)
+(module theory relay_theories relay_theory relay_synthesis)
 (module modal relay_modal
               (exports frontier targets articles for-target some every build uniform
                        closed? diamond box forward-box image check))
 (module oslf-evidence relay_oslf_evidence (exports propose check replay))
-(module syntax relay_formation relay_syntax
+(module syntax relay_syntax
                (exports identity describe scheme prove replay fold folder checker ports goals watch bodies revision))
 (module derive relay_displayed
                (exports fragment goals check prove replay prover reader))
@@ -161,8 +161,12 @@
 (module cuts relay_exclusions (exports begin via gap revise))
 (module reasons relay_reasons (exports search carry value-claim retain))
 (module article relay_article
-                (exports rules read usage excluding size expand question certify export publish derive receive))
-(module checker relay_checker (exports open image check infer receive))
+                (exports rules body rows context walk labelled fold read use-step usage excluding
+                         index columns locals field names record write-at premises expand question
+                         certify export publish derive receive))
+(module checker relay_proof_programs relay_checker (exports open image check infer receive))
+(module transform-checker relay_transform_checkers relay_checker
+                          (prefix checker) (exports open image check infer receive))
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
@@ -197,7 +201,7 @@
 (module funded relay_funded)
 (module keep relay_keep)
 (module soup relay_soup)
-(module alike relay_alike relay_places)
+(module alike relay_alike)
 (module memory memory)
 
 ; A watch over a job log
@@ -207,12 +211,11 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
-(module guest gslt_source relay_guest relay_guest_fields relay_guest_grammar relay_guest_paths (exports book compile compile-checked compile-proofs declarations open paths scoped program equation invoke project readings replies frontier visit))
+(module guest gslt_source relay_guest (exports book compile firings open scoped program equation invoke project readings replies frontier visit))
 (module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))
 (module langdef langdef)
-(module lib_lbnf lib_lbnf (prefix lbnf))
 (module lib_module lib_module (prefix module))
 (module lib_tptp lib_tptp (prefix tptp))
 (module tcalc tcalc)

@@ -1,0 +1,52 @@
+-- Sums is the language that both_ways.metta also has as the atoms of a space.
+-- Beside has what no atom of a space can say.
+Module Sums {
+  Theory Sums() {
+    Types { Atom; }
+    Terms {
+      Z . |- "zero" : Atom;
+      S . x:Atom |- "succ" x : Atom;
+      Plus . x:Atom, y:Atom |- "plus" x y : Atom;
+      Sum . x:Atom, y:Atom |- "sum" x y : Atom;
+      One . |- "one" : Atom;
+      Nat . |- "nat" : Atom;
+    }
+    Equations {
+      SumIsPlus . x:Atom, y:Atom |- "Sum"(x, y) = "Plus"(x, y);
+      OneIs . |- "One"() = "S"("Z"());
+    }
+    Judgments { type(Atom) -> (Atom); }
+    Inferences {
+      TypeZ . |- type((Z), (Nat));
+      TypeS . x:Atom | type(x, (Nat)) |- type((S x), (Nat));
+      TypePlus . x:Atom, y:Atom | type(x, (Nat)), type(y, (Nat)) |- type((Plus x y), (Nat));
+    }
+    Rewrites {
+      PlusZ . y:Atom |- (Plus (Z) y) ~> y;
+      PlusS . x:Atom, y:Atom |- (Plus (S x) y) ~> (S (Plus x y));
+    }
+  }
+  Theory Beside() {
+    Types { Atom; Number; }
+    Terms {
+      Z . |- "zero" : Atom;
+      S . x:Atom |- "succ" x : Atom;
+      Pair . x:Atom, y:Atom |- "pair" x y : Atom;
+      Double . x:Atom |- "double" x : Atom;
+      Lam . ^x.b:[Atom -> Atom] |- "lam" x "." b : Atom;
+      Even . |- "even" : Atom;
+    }
+    Equations { DoubleIs . x:Atom |- "Double"(x) = "Pair"(x, x); }
+    Judgments { type(Atom) -> (Atom); good(Atom); }
+    Inferences {
+      GoodZ . |- good((Z));
+      TypeSS . x:Atom | type(x, (Even)) |- type((S (S x)), (Even));
+      TypeZ . |- type((Z), (Even));
+    }
+    Rewrites {
+      InPair : if x ~> y then (Pair x z) ~> (Pair y z);
+      PairZ . x:Atom |- (Pair (Z) x) ~> x;
+    }
+  }
+  theory Sums()
+}

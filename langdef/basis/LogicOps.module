@@ -5,6 +5,7 @@ import "ReturnValue.module" as MRetVal
 import "Numbers.module" as MNumbers
 import "TruthOps.module" as MTruthOps
 import "Wrong.module" as MWrong
+import "Unknowns.module" as MUnknowns
 import "../definitions/ho/BinArithText.module" as MDigits
 
 -- Modular PeTTa logic and hashing operations:
@@ -113,15 +114,16 @@ Module LogicOps {
 
   Theory LogicOps() {
     let v = VCore.Value() in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let to = MTruthOps.TruthOpsOf(e, r, t) in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
       VCore.TruthValues(t)
       \/ LogicOpsAllOf(e, r, t, to, nc, wb)
-    )))))))
+    ))))))))
   }
 
   theory LogicOps()

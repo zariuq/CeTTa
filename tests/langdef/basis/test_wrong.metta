@@ -28,6 +28,13 @@
        (let $_ (println! (FAIL $name got $got expected $expected))
          (system:exit 1))))
 
+(= (check-alpha $name $got $expected)
+   (if (=alpha $got $expected)
+       (let $_ (change-state! &wpass (+ (get-state &wpass) 1))
+         (println! (PASS $name)))
+       (let $_ (println! (FAIL $name got $got expected $expected))
+         (system:exit 1))))
+
 (= (is-diff? $res)
    (case $res
      (((Difference $_r $_d) True)
@@ -107,62 +114,73 @@
 (= (f->host ("fFinite" ("fPlus") $sig $exp)) (* (d->int $sig) (pow-math 2 (z->int $exp))))
 (= (f->host ("fFinite" ("fMinus") $sig $exp)) (- 0.0 (* (d->int $sig) (pow-math 2 (z->int $exp)))))
 
-(= (term->host ("True")) true)
-(= (term->host ("False")) false)
-(= (term->host ("Lit" ("Int" $z))) (z->int $z))
-(= (term->host ("Lit" ("Float" $f))) (f->host $f))
-(= (term->host ("Lit" ("Str" $s))) $s)
-(= (term->host ("Lit" ("Symbol" $s))) (str->sym $s))
-(= (term->host ("Lit" ("Plus"))) +)
-(= (term->host ("Lit" ("Minus"))) -)
-(= (term->host ("Lit" ("Times"))) *)
-(= (term->host ("Lit" ("DivOp"))) /)
-(= (term->host ("Lit" ("Less"))) <)
-(= (term->host ("Lit" ("Greater"))) >)
-(= (term->host ("Lit" ("LessEq"))) <=)
-(= (term->host ("Lit" ("GreaterEq"))) >=)
-(= (term->host ("Lit" ("ModOp"))) %)
-(= (term->host ("Lit" ("MinOp"))) min)
-(= (term->host ("Lit" ("MaxOp"))) max)
-(= (term->host ("Lit" ("AbsMath"))) abs-math)
-(= (term->host ("Lit" ("PowMath"))) pow-math)
-(= (term->host ("Lit" ("FloorMath"))) floor-math)
-(= (term->host ("Lit" ("CeilMath"))) ceil-math)
-(= (term->host ("Lit" ("TruncMath"))) trunc-math)
-(= (term->host ("Lit" ("RoundMath"))) round-math)
-(= (term->host ("Lit" ("SqrtMath"))) sqrt-math)
-(= (term->host ("Lit" ("IsNaNMath"))) isnan-math)
-(= (term->host ("Lit" ("IsInfMath"))) isinf-math)
-(= (term->host ("Lit" ("LengthOp"))) length)
-(= (term->host ("Lit" ("MsortOp"))) msort)
-(= (term->host ("Expr" $ts)) (tlist->host $ts))
-(= (term->host ("Partial" $f $gs)) (partial (term->host $f) (qlist->host $gs)))
-(= (term->host ("Closure" $_nm $_n $_b)) (lambda _ _))
+(= (term->host $t)
+   (if (is-var $t) $t
+       (case $t
+         ((("True") true)
+          (("False") false)
+          (("Lit" ("Int" $z)) (z->int $z))
+          (("Lit" ("Float" $f)) (f->host $f))
+          (("Lit" ("Str" $s)) $s)
+          (("Lit" ("Symbol" $s)) (str->sym $s))
+          (("Lit" ("Plus")) +)
+          (("Lit" ("Minus")) -)
+          (("Lit" ("Times")) *)
+          (("Lit" ("DivOp")) /)
+          (("Lit" ("Less")) <)
+          (("Lit" ("Greater")) >)
+          (("Lit" ("LessEq")) <=)
+          (("Lit" ("GreaterEq")) >=)
+          (("Lit" ("ModOp")) %)
+          (("Lit" ("MinOp")) min)
+          (("Lit" ("MaxOp")) max)
+          (("Lit" ("AbsMath")) abs-math)
+          (("Lit" ("PowMath")) pow-math)
+          (("Lit" ("FloorMath")) floor-math)
+          (("Lit" ("CeilMath")) ceil-math)
+          (("Lit" ("TruncMath")) trunc-math)
+          (("Lit" ("RoundMath")) round-math)
+          (("Lit" ("SqrtMath")) sqrt-math)
+          (("Lit" ("IsNaNMath")) isnan-math)
+          (("Lit" ("IsInfMath")) isinf-math)
+          (("Lit" ("LengthOp")) length)
+          (("Lit" ("MsortOp")) msort)
+          (("Expr" $ts) (tlist->host $ts))
+          (("Partial" $f $gs) (partial (term->host $f) (qlist->host $gs)))
+          (("Closure" $_nm $_n $_b) (lambda _ _))
+          ($other $other)))))
 
-; Strip the trailing unbound context variable from a live PeTTa `catch` payload
-; (and normalize `(lambda $V $V)` inside `(type_error evaluable ...)` / `(type_error atom ...)`).
+; Normalize only `(lambda $V $V)` inside `(type_error evaluable ...)` /
+; `(type_error atom ...)` — preserving the full trailing context variable `$V0`!
 (= (norm-culprit $x)
-   (case $x
-     (((lambda $_a $_b) (lambda _ _))
-      ($_ $x))))
+   (if (is-var $x) $x
+       (case $x
+         (((lambda $_a $_b) (lambda _ _))
+          ($_ $x)))))
 (= (norm-formal $f)
-   (case $f
-     (((type_error $k $x) (type_error $k (norm-culprit $x)))
-      ($_ $f))))
-(= (strip-ctx $e)
+   (if (is-var $f) $f
+       (case $f
+         (((type_error $k $x) (type_error $k (norm-culprit $x)))
+          ($_ $f)))))
+(= (norm-live-err $e)
    (case (parse (repr $e))
-     (((Error $f $c)
-       (if (is-var $c)
-           (Error (norm-formal $f))
-           (case $c
-             (((context $w $_v) (Error (norm-formal $f) (context $w)))
-              ($_ (Error (norm-formal $f) $c))))))
+     (((Error $f $c) (Error (norm-formal $f) $c))
       ($p $p))))
 
-; Wire open `errSym` and `stateRead`/`stateChanged` hooks.
+(= (has-trailing-var? $e)
+   (case $e
+     (((Error $_f $c)
+       (if (is-var $c) True
+           (case $c
+             (((context $_w $v) (is-var $v))
+              ($_ False)))))
+      ($_ False))))
+
+; Wire open `unknown`, `errSym`, and `stateRead`/`stateChanged` hooks.
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 21
+     (Beside 22
+       (LCons (gslt:formatted "(= (WrongLang:unknown{} (\"Nil\")) $any)" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagError\"))      (\"Lit\" (\"Symbol\" \"Error\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagContext\"))    (\"Lit\" (\"Symbol\" \"context\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagColon\"))      (\"Lit\" (\"Symbol\" \":\")))" ($suf))
@@ -184,42 +202,44 @@
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagNumMax\"))     (\"Lit\" (\"Symbol\" \"num_max\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagNbGetval\"))   (\"Lit\" (\"Symbol\" \"nb_getval\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:errSym{} (\"TagNbSetval\"))   (\"Lit\" (\"Symbol\" \"nb_setval\")))" ($suf))
-              LNil))))))))))))))))))))))))
+              LNil)))))))))))))))))))))))))
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 2
+     (Beside 2
        (LCons (gslt:formatted "(= (WrongLang:stateRead{} $x) (match &st-box (st $x $v) $v))" ($suf))
        (LCons (gslt:formatted "(= (WrongLang:stateChanged{} $x $v) (if (== (collapse (WrongLang:isNotStateAtom{} $x)) ()) True (empty)))" ($suf $suf))
               LNil)))))
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 10
+     (Beside 12
+       (LCons (gslt:formatted "(= (WrongIntOnlyLang:unknown{} (\"Nil\")) $any)" ($suf))
        (LCons (gslt:formatted "(= (WrongIntOnlyLang:errSym{} (\"TagError\"))     (\"Lit\" (\"Symbol\" \"Error\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongIntOnlyLang:errSym{} (\"TagContext\"))   (\"Lit\" (\"Symbol\" \"context\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongIntOnlyLang:errSym{} (\"TagTypeError\")) (\"Lit\" (\"Symbol\" \"type_error\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongIntOnlyLang:errSym{} (\"TagEvaluable\")) (\"Lit\" (\"Symbol\" \"evaluable\")))" ($suf))
        (LCons (gslt:formatted "(= (WrongIntOnlyLang:errSym{} (\"TagSlash\"))     (\"Lit\" (\"Symbol\" \"/\")))" ($suf))
+       (LCons (gslt:formatted "(= (ExchangedWrong:unknown{} (\"Nil\")) $any)" ($suf))
        (LCons (gslt:formatted "(= (ExchangedWrong:errSym{} (\"TagError\"))       (\"Lit\" (\"Symbol\" \"Error\")))" ($suf))
        (LCons (gslt:formatted "(= (ExchangedWrong:errSym{} (\"TagContext\"))     (\"Lit\" (\"Symbol\" \"context\")))" ($suf))
        (LCons (gslt:formatted "(= (ExchangedWrong:errSym{} (\"TagEvalError\"))   (\"Lit\" (\"Symbol\" \"evaluation_error\")))" ($suf))
        (LCons (gslt:formatted "(= (ExchangedWrong:errSym{} (\"TagEvaluable\"))   (\"Lit\" (\"Symbol\" \"evaluable\")))" ($suf))
        (LCons (gslt:formatted "(= (ExchangedWrong:errSym{} (\"TagSlash\"))       (\"Lit\" (\"Symbol\" \"/\")))" ($suf))
-              LNil)))))))))))))
+              LNil)))))))))))))))
 
 (= (add-st! $k $v) (add-atom &st-box (st $k $v)))
 !(add-st! (sym "bound_ok") (n-term 42))
 
 ; Helper: verify `WrongLang:call` returns 0 answers AND `WrongLang:wrong`
-; returns exactly 1 answer whose decoded MeTTa term equals `strip-ctx` of the
-; live CeTTa `(catch ...)` payload.
+; returns exactly 1 answer with a fresh trailing context variable whose decoded
+; MeTTa term is `=alpha` to the live CeTTa `(catch ...)` payload (no stripping!).
 (= (check-wrong-live $name $op $args $live-err)
    (let* (($cs (collapse (WrongLang:call ("Lit" ($op)) (qargs $args))))
           ($ws (collapse (WrongLang:wrong ("Lit" ($op)) (qargs $args))))
           ($got (if (== (length $ws) 1) (term->host (car-atom $ws)) (BAD_WRONG_COUNT $ws)))
-          ($exp (strip-ctx $live-err)))
-     (if (and (== $cs ()) (binding:same $got $exp))
+          ($exp (norm-live-err $live-err)))
+     (if (and (== $cs ()) (and (has-trailing-var? $got) (=alpha $got $exp)))
          (let $_ (change-state! &wpass (+ (get-state &wpass) 1))
            (println! (PASS $name)))
          (let $_ (println! (FAIL $name call $cs wrong $ws decoded $got live $exp))
@@ -316,10 +336,10 @@
         ($_20 (check-wrong-live sqrt-negf     "SqrtMath"  ($fn15)                            (catch (eval (sqrt-math -1.5)))))
         ($_21 (check-wrong-live sqrt-a        "SqrtMath"  ((sym "a"))                        (catch (eval (sqrt-math a)))))
         ($_22 (check-wrong-live sqrt-str      "SqrtMath"  ((s-term "hi"))                    (catch (eval (sqrt-math "hi")))))
-        ($_23 (check-eq sqrt-neginf
+        ($_23 (check-alpha sqrt-neginf
                 (let $ws (collapse (WrongLang:wrong ("Lit" ("SqrtMath")) (qargs ((f-neginf)))))
                   (if (== (length $ws) 1) (term->host (car-atom $ws)) $ws))
-                (quote (Error (evaluation_error undefined) (context (/ sqrt-math 2))))))
+                (quote (Error (evaluation_error undefined) (context (/ sqrt-math 2) $u)))))
         ($_24 (check-wrong-live floor-a       "FloorMath" ((sym "a"))                        (catch (eval (floor-math a)))))
         ($_25 (check-wrong-live ceil-str      "CeilMath"  ((s-term "hi"))                    (catch (eval (ceil-math "hi")))))
         ($_26 (check-wrong-live trunc-expr    "TruncMath" ((expr ((n-term 1))))              (catch (eval (trunc-math (1))))))
@@ -460,17 +480,17 @@
         ($ex (collapse (ExchangedWrong:wrong   ("Lit" ("Plus")) (qargs ((n-term 1) (sym "a"))))))
         ($ref (gslt:read-theory-in "tests/langdef/basis/WrongPrograms.module" "WrongIntOnlyLang" LNil))
         ($bad (gslt:read-theory-in "tests/langdef/basis/WrongPrograms.module" "ExchangedWrong" LNil))
-        ($_01 (check-eq int-only-plus-wrong
+        ($_01 (check-alpha int-only-plus-wrong
                 (if (== (length $w1) 1) (term->host (car-atom $w1)) $w1)
-                (quote (Error (type_error evaluable (/ a 0)) (context (/ + 3))))))
-        ($_02 (check-eq int-only-lt-wrong
+                (quote (Error (type_error evaluable (/ a 0)) (context (/ + 3) $u1)))))
+        ($_02 (check-alpha int-only-lt-wrong
                 (if (== (length $w2) 1) (term->host (car-atom $w2)) $w2)
-                (quote (Error (type_error evaluable (/ a 0)) (context (/ < 3))))))
+                (quote (Error (type_error evaluable (/ a 0)) (context (/ < 3) $u2)))))
         ($_03 (check-eq int-only-plus-ok-call  $c1 ((n-term 7))))
         ($_04 (check-eq int-only-plus-ok-wrong $w3 ()))
-        ($_05 (check-eq exchanged-plus-differs
+        ($_05 (check-alpha exchanged-plus-differs
                 (if (== (length $ex) 1) (term->host (car-atom $ex)) $ex)
-                (quote (Error (evaluation_error evaluable (/ a 0)) (context (/ + 3))))))
+                (quote (Error (evaluation_error evaluable (/ a 0)) (context (/ + 3) $u3)))))
         ($_06 (check-eq same-wrong-self (basis:same-theory $ref $ref ("wrong")) True))
         ($_07 (check-eq same-wrong-rejects-exchanged (is-diff? (basis:same-theory $bad $ref ("wrong"))) True))
         ; Guard against silent `(empty)`: 18 + 31 + 29 + 22 + 15 + 28 + 7 = 150 checks!

@@ -182,6 +182,13 @@ variables at once. In a checker, fields that are bags are refused too.
 [The tests](../../tests/gslt/petta/) show each kind, `make test-gslt-petta`
 runs them in both dialects.
 
+Relay is a third dialect: `(gslt:to-metta "small" relay PATH THEORY LIBRARY)` gives a
+whole program for it, with what it needs of the libraries, and a question asks for all
+answers with `(definition:all (work:live (small:value T)))`. What is written in another
+way there says [relay_definitions.metta](petta/relay_definitions.metta).
+[check_definitions.py](../../tests/gslt/petta/check_definitions.py) asks the same
+questions in PeTTa and in Relay, also under binders.
+
 Reading a definition takes seconds. What comes out is kept in the cache folder of
 the user until one of the texts changes that it was made from, see
 [prepared.metta](petta/prepared.metta).
@@ -218,12 +225,13 @@ exchanged there, `lang:compile` gives
 (= (fib $n) (if (< $n 2) (+ (fib (- $n 1)) (fib (- $n 2))) $n))
 ```
 
-[HE.module](../../langdef/basis/HE.module) defines HE with the modules of PeTTa and
-one exchange, [Keeping.module](../../langdef/basis/Keeping.module): what has no
-meaning stays as it is. [HEWords.module](../../langdef/basis/HEWords.module) has the
-words that answer differently, and [HETypes.module](../../langdef/basis/HETypes.module)
-what HE does with declared types. `HEWithoutQuote()` there is for programs that take
-nothing out from under a `quote`. Such a program becomes a PeTTa program. From
+[HE.module](../../langdef/basis/HE.module) defines HE. `HE()` there says what the value
+of an atom is where a type is asked for, see
+[HEValues.module](../../langdef/basis/HEValues.module). `HEWithoutQuote()` is HE for a
+program that is to become a PeTTa program: PeTTa's own terms with one exchange,
+[Keeping.module](../../langdef/basis/Keeping.module), so what has no meaning stays as it
+is. It is for programs without declared types that take nothing out from under a
+`quote`. From
 `(= (append Nil $y) $y)` and `(= (append (Cons $h $t) $y) (Cons $h (append $t $y)))`
 comes a third equation, for `(append x y)`:
 
@@ -242,6 +250,10 @@ another way.
 | [matching.metta](petta/matching.metta) | Matches of parts put together to one pattern |
 | [variables.metta](petta/variables.metta) | Which places of a name are one variable |
 | [files.metta](petta/files.metta) | A whole file, and what a program does with its own equations |
+| [asked.metta](petta/asked.metta) | A question that stays, as a function of the program |
+| [relay.metta](petta/relay.metta) | A program for Relay |
+| [relay_definitions.metta](petta/relay_definitions.metta) | A definition as a program of Relay |
+| [live.metta](petta/live.metta) | A space as a module, and a module as a space, see [gslt_live.metta](../gslt_live.metta) |
 | [programs.metta](petta/programs.metta) | A PeTTa program as further inferences of the language |
 | [host.metta](petta/host.metta) | Values and nesting as PeTTa has them |
 
@@ -302,14 +314,91 @@ it has at that moment. In another language such a program is refused.
 An equation or a question may have a word that the definition does not know, or ask
 something that only a run can tell. Calls in the patterns of `case` are not covered
 yet. If the language is all of PeTTa, such an equation stays as it is written, and the
-rest is unfolded. In another language the program is refused, and so is any program if
-the terms of its language have laws. The result is for PeTTa,
+rest is unfolded. In another language a question that stays becomes a function, see
+below, and what the definition does not know is refused, as is any program if the terms
+of its language have laws. The result is for PeTTa,
 `(PeTTa COUNT TEXTS DATA STAY)`, and STAY says what stays and why.
 
 PeTTa does not evaluate a value if it sees before that the pattern of a `let` cannot
 meet it, and it checks an operand that is a constant before it evaluates the others.
 The definition evaluates first. The answers are the same, but not what such a value
 does beside, or whether it ends.
+
+### Words that the host lacks
+
+Where only a run can tell which inferences answer a question, the question becomes
+the call of a function, and the inferences are its equations. So a host needs no
+`append`, `is-member` or `reverse` of its own, and neither does a language whose
+`append` differs from the one of the host:
+
+```metta
+(= (append $arg1 $arg2) (listAppend $arg1 $arg2))
+(= (listAppend () $arg2) $arg2)
+(= (listAppend (cons $x $xs) $arg2) (cons $x (listAppend $xs $arg2)))
+```
+
+What the host can hold as a value is an operand of the function. The rest of the
+question belongs to its name, and there is one function for each such rest. A
+question that contains one of those that led to it is refused, so the translation
+ends (`BottomUp.Discovery.Paths.terminates` and `BottomUp.Variadic.questions` in the
+Lean project). A judgment without inferences needs an answer from the host. If the
+host runs the whole language, nothing of this happens: a form that is not covered
+stays as it is written.
+
+A judgment answers `True` or has no answer, so a decision by one is a `case` with an arm
+for no answer, not an `if`. A part of an inference that waits for an answer which no
+inference can give is left out: `metaType` never answers `Number`.
+
+### Relay as the host
+
+`(gslt:definition-for relay PATH THEORY LIBRARY)` prepares a language for programs that
+run in Relay, and `(gslt:unfolded-program DEFINITION TEXT)` writes them.
+`(gslt:unfolded-file DEFINITION PATH FOLDERS)` does so for a file with the MeTTa files
+that it imports, each once and with only what the program can use
+(`SpaceTheory.Reachable.unchanged`); FOLDERS are those in which `(library NAME)` is
+looked up. Relay runs an unfolded program as PeTTa does. These are the differences:
+
+| In PeTTa | In Relay |
+| --- | --- |
+| a call that no equation fits has no answer | it stays as it is, so there is a last equation `(= (f $x) (empty))`, or none for a language that keeps calls, as HE does |
+| `(cons $h $t)` in a pattern | `(decons-atom X)` gives the pair; the equations of a function that takes lists apart become one (`BottomUp.Columns.ordered`) |
+| a variable that has a value is compared in a pattern | there it would be another variable, so it is compared with `==`; in a `match` it stands for its value, as in PeTTa |
+| only an arm `Empty` takes a `case` without a value | a variable takes it too, so the `case` has an arm `(Empty (empty))` before it |
+| `($f $a $b)` calls a lambda with both | `fn` takes one operand after the other, a function that a word names takes all |
+| `if` takes everything but `True` for false | an `if` only where the value is a truth value, and a `case` otherwise |
+| `collapse` may write | `reify` may only read; a program that writes is collected with `work:live` |
+| a match in `collapse` keeps its variables | a function of its own does that |
+| a space is there as soon as something is added to it, and any symbol can name one | the names in the text are bound to spaces first, and other ones are looked up |
+| a call that does not fit the declared type has no answer | the check comes from the definition (`checked` in [Types.module](../../langdef/basis/Types.module)), and the declarations are facts |
+
+Few words of PeTTa are Relay's own. Some are an expression there, as `(size-atom xs)`
+for `(length xs)`; the table in [relay.metta](petta/relay.metta) has them. The others
+come with the program, from the definition. Relay has no lists of unknown length, so a
+program that hands a variable without a value to a function that takes lists apart is
+refused, and so is one that reads its own equations.
+
+A type with variables stands for its instances: with `(: same (-> $a $a Bool))` the
+first operand says what `$a` is, and the second one has to agree. A function whose name
+is syntax in Relay, as `unify`, gets another one, `own-unify`, if the program only calls
+it. A function that cannot be unfolded is left out if no question can reach it, and a
+comment says so.
+
+An atom that a variable holds is looked at before the program adds or removes it. If it
+is an equation or a type, the program prints it and stops there.
+
+A program can add and remove equations while it runs, if they stand in its text:
+`(add-atom &self (= (f $x) B))` adds the unfolded equation. In PeTTa a word is a function
+as long as it has an equation, so each one brings its own last equation with it and takes
+it away again. `(remove-atom &self E)` takes every equation that can be equal to E; which
+ones these are, the text says.
+
+After `(add-translator-rule! f)` the answer of `f` is a program. If its equation has the
+answer under `quote`, as a `for` that becomes a `let` over a `superpose`, it takes the place
+of the call before anything is unfolded.
+
+[Small programs](../../tests/gslt/petta/relay) show each of these points and what is
+refused. `make test-gslt-relay` runs them in both languages and compares each question;
+[check_relay.py](../../tests/gslt/petta/check_relay.py) does so for any folder.
 
 The claim is about answers, each as often as in the definition. Their order is
 free. What a program does beside, such as printing, happens in the order of the

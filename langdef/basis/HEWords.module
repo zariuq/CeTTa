@@ -1,1434 +1,937 @@
-import "ValueCore.module" as VCore
-import "Invoke.module" as MInvoke
-import "Expressions.module" as MExpr
-import "Keeping.module" as MKeeping
-import "ReturnValue.module" as MRetVal
-import "Quoting.module" as MQuoting
-import "Types.module" as MTypes
-import "MatchBranches.module" as MCase
-import "Numbers.module" as MNumbers
+import "HEValues.module" as MHEValues
 import "TruthOps.module" as MTruthOps
-import "Floats.module" as MFloats
-import "Repr.module" as MRepr
-import "../definitions/ho/BinArithText.module" as MDigits
+import "PlainWords.module" as MPlainWords
 
--- HE semantic differences on top of `Keeping.module` and `Expressions.CallsOf`,
--- verified against reference HE (`metta-repl-dba95a17`):
+-- The words of HE. Each has its type, `from1(w, p, r)` for one operand of the type p and a
+-- result of the type r, and what it gives, `on1(w, a, r)` for the operand a. The operands
+-- come as the type wants them, so nothing is said here about which of them are evaluated.
 --
--- - `HEErrorsBaseOf`: error tags in sort `HEErrTag` mapped by open `heErrSym`
---   (zero `Val` pollution), HE ground concrete types (`heConcreteType`),
---   left-to-right `BadArgType` checks, and `wrongArity` for grounded builtins.
--- - `HEPatternsOf` / `HEPatternArmsOf`: HE pattern matching where bound
---   variables receive values directly (`?s[v]`, not `(Quote v)`), matching
---   `SequenceHEOf` / `SequenceManyHEOf` so terms unwrapped from `quote` or
---   returned unevaluated by `index-atom`/`decons-atom` are evaluated again.
--- - `HEQuoteOf`: `quote` (1-ary `Written` returning `(quote u)` as its own
---   value), `unquote` (strict unwrap + evaluate, `mistaken` on non-quote), and
---   `if` (`Evaluated, Written, Written`: `True`/`False` branch, concrete
---   non-bool `BadArgType 1 Bool`, `%Undefined%` kept via `mistaken`).
--- - `HEArithOf`: HE `/`, `%`, mixed `<, >, <=, >=` (exact `zCmpF64`), `==`
---   (`NaN != NaN` and concrete-type mismatch `BadArgType`), `pow-math` (always
---   `Float`, IEEE `inf`/`NaN`), rounding (`Int` stays `Int`, `Float` stays
---   `Float`), `sqrt-math` (negative -> `NaN`), `min-atom`/`max-atom` (always
---   `Float` + HE errors), and exact 3-way partition (value / `BadArgType` /
---   `mistaken`) across all numeric ops.
--- - `HETruthsOf`: exact 3-way partition (value / `BadArgType Bool` / `mistaken`)
---   for `and`, `or`, `not`, `xor`.
--- - `HEStrOf`: concrete `String` type for `Repr.Str`.
--- - `HEListsOf`: HE `Written` operand kinds, HE return-type re-evaluation
---   (`car-atom`/`cdr-atom` evaluate result; `cons-atom`/`decons-atom`/
---   `index-atom`/set ops return data unevaluated), numeric-equality set ops,
---   and HE error-as-value answers.
--- - `HESpacesAndOutsideOf`: `()`-returning `add-atom`/`add-reduct`/
---   `remove-atom`/`println!`, first-class `(State h)` returning updated handle
---   from `change-state!`, and 4-arg `unify`.
--- - `HETypeOf`: HE `get-type` (`()` -> `%Undefined%`, `(quote x)` -> `Atom`,
---   `Atom` param accepts any arg, failed arrow -> empty, non-arrow expr ->
---   tuple only if all elements concrete else `declared` / `%Undefined%`) and
---   `get-metatype`.
+-- If a word says nothing about its operands, the call stays: `(+ a 1)`. `Empty` says that
+-- there is no answer.
+--
+-- A program can have equations for the words of the library, `library(w)`, as `id` and
+-- `unique` are, and then both count. All other words have their meaning from HE alone.
 Module HEWords {
-  Theory HEErrorsBaseOf(k: MKeeping.KeepingOf, nc: MNumbers.NumbersCoreOf) {
-    { k \/ nc }
-    Types { HEErrTag; }
+  Theory HEWordsOf(v: MHEValues.HEValuesOf, o: MTruthOps.TruthOpsOf, fo: MPlainWords.FormatArgsOf) {
+    { v \/ o \/ fo }
+    Types { Likeness; }
     Terms {
-      HEError          . |- "Error"                      : HEErrTag;
-      HEBadArgType     . |- "BadArgType"                 : HEErrTag;
-      HEIncorrectArity . |- "IncorrectNumberOfArguments" : HEErrTag;
-      HEDivByZero      . |- "DivisionByZero"             : HEErrTag;
-      HENumberTy       . |- "Number"                     : HEErrTag;
-      HEBoolTy         . |- "Bool"                       : HEErrTag;
-      HEStringTy       . |- "String"                     : HEErrTag;
-      HEExprTy         . |- "Expression"                 : HEErrTag;
-      HEAtomTy         . |- "Atom"                       : HEErrTag;
-      HEUndefTy        . |- "%Undefined%"                : HEErrTag;
-      HEArrowSym       . |- "->"                         : HEErrTag;
-      HEGroundedMT     . |- "Grounded"                   : HEErrTag;
-      HESymbolMT       . |- "Symbol"                     : HEErrTag;
-      HEExprMT         . |- "ExpressionMT"               : HEErrTag;
-      HEVarMT          . |- "VariableMT"                 : HEErrTag;
-      HEMsgCarNonEmpty . |- "msg-car-nonempty"           : HEErrTag;
-      HEMsgCdrNonEmpty . |- "msg-cdr-nonempty"           : HEErrTag;
-      HEMsgNotExpr     . |- "msg-not-expr"               : HEErrTag;
-      HEMsgIdxOob      . |- "msg-idx-oob"                : HEErrTag;
-      HEMsgIdxArgs     . |- "msg-idx-args"               : HEErrTag;
-      HEMsgMinEmpty    . |- "msg-min-empty"              : HEErrTag;
-      HEMsgMinOnlyNum  . |- "msg-min-only-num"           : HEErrTag;
-      HEMsgAbsNum      . |- "msg-abs-num"                : HEErrTag;
-      HEMsgPowNum      . |- "msg-pow-num"                : HEErrTag;
-      HEMsgFloorNum    . |- "msg-floor-num"              : HEErrTag;
-      HEMsgCeilNum     . |- "msg-ceil-num"               : HEErrTag;
-      HEMsgTruncNum    . |- "msg-trunc-num"              : HEErrTag;
-      HEMsgRoundNum    . |- "msg-round-num"              : HEErrTag;
-      HEMsgSqrtNum     . |- "msg-sqrt-num"               : HEErrTag;
-      HEMsgIsNaNNum    . |- "msg-isnan-num"              : HEErrTag;
-      HEMsgIsInfNum    . |- "msg-isinf-num"              : HEErrTag;
-      HEMsgConsExpect  . |- "msg-cons-expect"            : HEErrTag;
-      HEMsgDeconsExpect . |- "msg-decons-expect"         : HEErrTag;
-    }
-    Judgments {
-      -- Open host spelling map for HE error tags and messages (no inferences).
-      heErrSym(HEErrTag) -> (Term);
-      -- Open builder for error messages embedding the offending expression
-      -- (e.g. `Only numbers are allowed in expression: (a)`, `expected: ..., found: ...`).
-      heErrWithTerm(HEErrTag, Term) -> (Term);
-      -- Open runtime predicate: holds iff a term is still an unbound variable.
-      heIsVar(Term);
-      -- Grounded builtins whose wrong-arity calls produce `IncorrectNumberOfArguments`.
-      groundedBuiltin(Val);
-      -- Runtime-testable value-kind predicates (`isNumber` comes from
-      -- `NumbersCoreOf` and is extended by `HEArithOf` for `Float`; `isString`
-      -- is extended by `HEStrOf` for `Str`), so unfolded HE -> PeTTa programs
-      -- can answer them via host `get-type`/`get-metatype` instead of matching
-      -- AST literals `(Lit (Int m))` on runtime values.
-      isTruth(Term);
-      isString(Term);
-      isExpression(Term);
-      -- Concrete ground type of a value (no inference for `%Undefined%` atoms,
-      -- `()`, or unbound variables).
-      heConcreteTypeKnown(Term) -> (Term);
-      heConcreteType(Term) -> (Term);
-      heConcreteTypes(TermList) -> (TermList);
-      -- Error payload constructors.
-      mkHEErr(Term, Term) -> (Term);
-      mkHEBadArgType(Term, Z, Term, Term) -> (Term);
-      -- Homogeneous 1-ary and 2-ary concrete-type mismatch checks (left-to-right).
-      heArgWrongType(Term, Term) -> (Term);
-      heBadArg1(Val, Term, Term) -> (Term);
-      heBadArg2(Val, Term, Term, Term) -> (Term);
-    }
-    Inferences {
-      -- Grounded core numeric builtins.
-      GndPlus    . |- groundedBuiltin((Plus));
-      GndMinus   . |- groundedBuiltin((Minus));
-      GndTimes   . |- groundedBuiltin((Times));
-      GndLess    . |- groundedBuiltin((Less));
-      GndGreater . |- groundedBuiltin((Greater));
+      Self . |- "&self" : Val;
+      Comma . |- "," : Val;
+      TypeType . |- "Type" : Val;
+      ErrorType . |- "ErrorType" : Val;
 
-      -- Wrong-arity classification for grounded builtins (disjoint from `callable`).
-      WrongArityRule . w:Val, us:TermList, ia:Term, out:Term |
-        groundedBuiltin(w), not callable((Lit w), us),
-        heErrSym((HEIncorrectArity), ia),
-        mkHEErr((Expr (Cons (Lit w) us)), ia, out)
-        |- wrongArity((Lit w), us, out);
-
-      -- Value-kind predicates & concrete ground types (`isNumber` from
-      -- `NumbersCoreOf`/`HEArithOf`, `isTruth`, `isString` from `HEStrOf`,
-      -- `isExpression`). Guarded by `not heIsVar(x)` so unbound variables are
-      -- never unified with concrete values.
-      IsTruthTrue  . |- isTruth((True));
-      IsTruthFalse . |- isTruth((False));
-      IsExprRule   . ts:TermList |- isExpression((Expr ts));
-
-      ConcrKnown  . x:Term, ty:Term | not heIsVar(x), heConcreteTypeKnown(x, ty) |- heConcreteType(x, ty);
-      ConcrNumber . x:Term, nt:Term | isNumber(x), heErrSym((HENumberTy), nt) |- heConcreteTypeKnown(x, nt);
-      ConcrTruth  . x:Term, bt:Term | isTruth(x),  heErrSym((HEBoolTy),   bt) |- heConcreteTypeKnown(x, bt);
-      ConcrString . x:Term, st:Term | isString(x), heErrSym((HEStringTy), st) |- heConcreteTypeKnown(x, st);
-      ConcrExpr   . x:Term, xs:TermList, tx:Term, txs:TermList |
-        heConcreteType(x, tx), heConcreteTypes(xs, txs)
-        |- heConcreteTypeKnown((Expr (Cons x xs)), (Expr (Cons tx txs)));
-      ConcrListNil  . |- heConcreteTypes((Nil), (Nil));
-      ConcrListCons . x:Term, xs:TermList, tx:Term, txs:TermList |
-        heConcreteType(x, tx), heConcreteTypes(xs, txs)
-        |- heConcreteTypes((Cons x xs), (Cons tx txs));
-
-      -- Error term builders.
-      MkHEErrRule . callTerm:Term, reason:Term, er:Term |
-        heErrSym((HEError), er)
-        |- mkHEErr(callTerm, reason, (Expr (Cons er (Cons callTerm (Cons reason (Nil))))));
-
-      MkHEBadArgTypeRule . callTerm:Term, pos:Z, expTy:Term, gotTy:Term, ba:Term, out:Term |
-        heErrSym((HEBadArgType), ba),
-        mkHEErr(callTerm, (Expr (Cons ba (Cons (Lit (Int pos)) (Cons expTy (Cons gotTy (Nil)))))), out)
-        |- mkHEBadArgType(callTerm, pos, expTy, gotTy, out);
-
-      -- Succeeds with `got` iff `x` has a concrete type distinct from `exp`.
-      ArgWrongType . x:Term, exp:Term, got:Term |
-        heConcreteType(x, got), [Term] got /= exp
-        |- heArgWrongType(x, exp, got);
-
-      BadArg1Rule . w:Val, exp:Term, a:Term, got:Term, out:Term |
-        heArgWrongType(a, exp, got),
-        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Nil)))), (zPos (Odd (Zero))), exp, got, out)
-        |- heBadArg1(w, exp, a, out);
-
-      BadArg2First . w:Val, exp:Term, a:Term, b:Term, got:Term, out:Term |
-        heArgWrongType(a, exp, got),
-        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), (zPos (Odd (Zero))), exp, got, out)
-        |- heBadArg2(w, exp, a, b, out);
-      BadArg2Second . w:Val, exp:Term, a:Term, b:Term, got:Term, out:Term |
-        not heArgWrongType(a, exp), heArgWrongType(b, exp, got),
-        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), (zPos (Even (Odd (Zero)))), exp, got, out)
-        |- heBadArg2(w, exp, a, b, out);
-    }
-  }
-
-  -- HE pattern matching: identical to `Patterns.PatternsOf` except `TakesNewHE`
-  -- substitutes the matched term `v` directly (not `(Quote v)`), so a term
-  -- taken out from under `quote` (or returned unevaluated by `index-atom`) is
-  -- evaluated again when read in the body.
-  Theory HEPatternsOf(k: MKeeping.KeepingOf) {
-    k
-    Types { Pattern; Patterns; Scoped; }
-    Terms {
-      New . |- "new" : Pattern;
-      Is . t:Term |- "is" t : Pattern;
-      Parts . ps:Patterns |- "parts" ps : Pattern;
-      NoPatterns . |- "none" : Patterns;
-      MorePatterns . p:Pattern, ps:Patterns |- "more" p ps : Patterns;
-      Rest . p:Pattern |- "rest" p : Patterns;
-      Now . t:Term |- "now" t : Scoped;
-      With . ^x.s:[Term -> Scoped] |- "with" x s : Scoped;
-      When . a:Term, b:Term, s:Scoped |- "when" a b s : Scoped;
-      Match . p:Pattern, e:Term, s:Scoped |- "match" p e s : Term;
-    }
-    Judgments {
-      takes(Pattern, Term, Scoped) -> (Scoped);
-      takesAll(Patterns, TermList, Scoped) -> (Scoped);
-      continues(Scoped) -> (Term);
-      fits(Pattern, Term, Scoped) -> (Term);
-    }
-    Inferences {
-      TakesNewHE . v:Term, s:Term -> Scoped |-
-        takes((New), v, (With ^x.?s[x]), ?s[v]);
-      TakesSameHE . t:Term, v:Term, s:Scoped |
-        value(t, v) |- takes((Is t), v, s, s);
-      TakesPartsHE . ps:Patterns, vs:TermList, s:Scoped, then:Scoped |
-        takesAll(ps, vs, s, then) |- takes((Parts ps), (Expr vs), s, then);
-      TakesNoneHE . s:Scoped |- takesAll((NoPatterns), (Nil), s, s);
-      TakesMoreHE . p:Pattern, ps:Patterns, v:Term, vs:TermList, s:Scoped, mid:Scoped, then:Scoped |
-        takes(p, v, s, mid), takesAll(ps, vs, mid, then)
-        |- takesAll((MorePatterns p ps), (Cons v vs), s, then);
-      TakesRestHE . p:Pattern, vs:TermList, s:Scoped, then:Scoped |
-        takes(p, (Expr vs), s, then) |- takesAll((Rest p), vs, s, then);
-      ContinuesNowHE . t:Term |- continues((Now t), t);
-      ContinuesWhenHE . a:Term, b:Term, s:Scoped, v:Term, t:Term |
-        value(a, v), value(b, v), continues(s, t) |- continues((When a b s), t);
-      FitsHE . p:Pattern, v:Term, s:Scoped, then:Scoped, t:Term |
-        takes(p, v, s, then), continues(then, t) |- fits(p, v, s, t);
-      MatchFitsHE . p:Pattern, e:Term, s:Scoped, u:Term, t:Term, v:Term |
-        value(e, u), fits(p, u, s, t), value(t, v)
-        |- value((Match p e s), v);
-    }
-  }
-
-  Theory HEPatternArmsOf(p: HEPatternsOf, c: MCase.MatchBranchesCommon) {
-    { p \/ c }
-    Terms {
-      PatternArm . p:Pattern, s:Scoped, rest:Arms |- "pattern-arm" p s rest : Arms;
-    }
-    Inferences {
-      ArmTakesHE . u:Term, p:Pattern, s:Scoped, rest:Arms, t:Term, v:Term |
-        fits(p, u, s, t), value(t, v)
-        |- selectArm(u, (PatternArm p s rest), v);
-      ArmLeavesHE . u:Term, p:Pattern, s:Scoped, rest:Arms, v:Term |
-        not fits(p, u, s), selectArm(u, rest, v)
-        |- selectArm(u, (PatternArm p s rest), v);
-      EmptySkipPatternHE . p:Pattern, s:Scoped, rest:Arms, v:Term |
-        selectEmpty(rest, v)
-        |- selectEmpty((PatternArm p s rest), v);
-    }
-  }
-
-  -- HE `quote`, `unquote`, and `if`:
-  -- - `quote` is a 1-ary `Written` operation returning `(quote u)` as its own
-  --   value, so re-evaluating `$q` bound to `(quote (f 1))` stays `(quote (f 1))`,
-  --   while unwrapping `(let (quote $y) (quote (f 1)) $y)` under `HEPatternsOf`
-  --   evaluates `(f 1)` cleanly.
-  -- - `unquote` evaluates its operand; if the value is `(quote u)` it evaluates
-  --   `u`, otherwise it stays `(unquote v)` via `mistaken`.
-  -- - `if` is a 3-ary `(Evaluated, Written, Written)` operation so `(quote (if True 1 2))`
-  --   unwrapped under `let`/`unquote` evaluates to `1` without a separate parser bridge;
-  --   concrete non-bool conditions return `(Error (if c a b) (BadArgType 1 Bool <ty>))`
-  --   while `%Undefined%` conditions stay `(if c a b)` via `mistaken`.
-  Theory HEQuoteOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf) {
-    { eb \/ d }
-    Terms {
-      QuoteWord   . |- "quote"   : Val;
+      Equal . |- "==" : Val;
+      IfWord . |- "if" : Val;
+      LetWord . |- "let" : Val;
+      LetStarWord . |- "let*" : Val;
+      CaseWord . |- "case" : Val;
+      SwitchWord . |- "switch" : Val;
+      SwitchMinimalWord . |- "switch-minimal" : Val;
+      UnifyWord . |- "unify" : Val;
+      MatchWord . |- "match" : Val;
+      SuperposeWord . |- "superpose" : Val;
+      CollapseWord . |- "collapse" : Val;
+      EmptyCall . |- "empty" : Val;
+      QuoteWord . |- "quote" : Val;
       UnquoteWord . |- "unquote" : Val;
-      IfWord      . |- "if"      : Val;
+      IdWord . |- "id" : Val;
+      NoevalWord . |- "noeval" : Val;
+      NopWord . |- "nop" : Val;
+      IfEqualWord . |- "if-equal" : Val;
+      IfErrorWord . |- "if-error" : Val;
+      IfPartsWord . |- "if-decons-expr" : Val;
+      ReturnOnErrorWord . |- "return-on-error" : Val;
+      ReturnWord . |- "return" : Val;
+      MettaWord . |- "metta" : Val;
+      CaptureWord . |- "capture" : Val;
+      SealedWord . |- "sealed" : Val;
+      SubstWord . |- "atom-subst" : Val;
+
+      CarWord . |- "car-atom" : Val;
+      CdrWord . |- "cdr-atom" : Val;
+      ConsWord . |- "cons-atom" : Val;
+      DeconsWord . |- "decons-atom" : Val;
+      SizeWord . |- "size-atom" : Val;
+      IndexWord . |- "index-atom" : Val;
+      UniqueAtomWord . |- "unique-atom" : Val;
+      UnionAtomWord . |- "union-atom" : Val;
+      IntersectionAtomWord . |- "intersection-atom" : Val;
+      SubtractionAtomWord . |- "subtraction-atom" : Val;
+      SortWord . |- "sort-strings" : Val;
+      ParseWord . |- "parse" : Val;
+      ParseFailed . |- "ParseFailed" : Val;
+      UniqueWord . |- "unique" : Val;
+      UnionWord . |- "union" : Val;
+      IntersectionWord . |- "intersection" : Val;
+      SubtractionWord . |- "subtraction" : Val;
+      MapWord . |- "map-atom" : Val;
+      FilterWord . |- "filter-atom" : Val;
+      FoldWord . |- "foldl-atom" : Val;
+      ForEachWord . |- "for-each-in-atom" : Val;
+
+      GetTypeWord . |- "get-type" : Val;
+      TypeInSpaceWord . |- "get-type-space" : Val;
+      GetKindWord . |- "get-metatype" : Val;
+      IsFunctionWord . |- "is-function" : Val;
+      TypeCastWord . |- "type-cast" : Val;
+      MatchTypesWord . |- "match-types" : Val;
+      MatchTypeOrWord . |- "match-type-or" : Val;
+      FirstOfPairWord . |- "first-from-pair" : Val;
+      SameAtomWord . |- "noreduce-eq" : Val;
+
+      AddAtomWord . |- "add-atom" : Val;
+      RemoveAtomWord . |- "remove-atom" : Val;
+      GetAtomsWord . |- "get-atoms" : Val;
+      NewSpaceWord . |- "new-space" : Val;
+      AddReductWord . |- "add-reduct" : Val;
+      AddAtomsWord . |- "add-atoms" : Val;
+      AddReductsWord . |- "add-reducts" : Val;
+      SpaceAloneWord . |- "module-space-no-deps" : Val;
+      NewStateWord . |- "new-state" : Val;
+      MakeStateWord . |- "_new-state" : Val;
+      GetStateWord . |- "get-state" : Val;
+      ChangeStateWord . |- "change-state!" : Val;
+      BindWord . |- "bind!" : Val;
+      PrintlnWord . |- "println!" : Val;
+      TraceWord . |- "trace!" : Val;
+
+      AssertWord . |- "assert" : Val;
+      AssertEqualWord . |- "assertEqual" : Val;
+      AssertResultWord . |- "assertEqualToResult" : Val;
+      AssertNamedWord . |- "assertAlphaEqual" : Val;
+      AssertNamedResultWord . |- "assertAlphaEqualToResult" : Val;
+      AssertEqualMsgWord . |- "assertEqualMsg" : Val;
+      AssertResultMsgWord . |- "assertEqualToResultMsg" : Val;
+      AssertNamedMsgWord . |- "assertAlphaEqualMsg" : Val;
+      AssertNamedResultMsgWord . |- "assertAlphaEqualToResultMsg" : Val;
+      AssertIncludesWord . |- "assertIncludes" : Val;
+      -- How two answers are compared: exactly, or up to the names of variables.
+      Alike . |- "alike" : Likeness;
+      UpToNames . |- "up-to-names" : Likeness;
+
+      -- What the errors say.
+      NoExpression . |- "Atom is not an ExpressionAtom" : Val;
+      NoElement . |- "Empty expression" : Val;
+      NoSuchIndex . |- "Index is out of bounds" : Val;
+      OnlyNumbers . |- "Only numbers are allowed in expression: " : Val;
+      IndexTakes . |- "index-atom expects two arguments: expression and atom" : Val;
+      CarTakes . |- "car-atom expects a non-empty expression as an argument" : Val;
+      CdrTakes . |- "cdr-atom expects a non-empty expression as an argument" : Val;
+      LetStarTakes . |- "List of (<pattern> <atom>) pairs is expected as a second argument" : Val;
+      PairTakes . |- "incorrect pair format" : Val;
+      ConsTakes . |- "expected: (cons-atom <head> (: <tail> Expression)), found: " : Val;
+      DeconsTakes . |- "expected: (decons-atom (: <expr> Expression)), found: " : Val;
+      SuperposeTakes . |- "expected: (superpose (: <alternatives> Expression)), found: " : Val;
+      MettaTakes . |- "expected: (metta <atom> <type> <space>), found: " : Val;
+      EvalcTakes . |- "expected: (evalc <atom> <space>), found: " : Val;
+      MatchTakes . |- "match expects a space as the first argument" : Val;
+      GetTypeTakes . |- "get-type expects a space as its second argument" : Val;
+      AddAtomTakes . |- "add-atom expects a space as the first argument" : Val;
+      RemoveAtomTakes . |- "remove-atom expects a space as the first argument" : Val;
+      GetAtomsTakes . |- "get-atoms expects a space as its argument" : Val;
+      AbsTakes . |- "abs-math expects one argument: number" : Val;
+      PowTakes . |- "pow-math expects two arguments: number (base) and number (power)" : Val;
+      SqrtTakes . |- "sqrt-math expects one argument: number" : Val;
+      SinTakes . |- "sin-math expects one argument: input number" : Val;
+      CosTakes . |- "cos-math expects one argument: input number" : Val;
+      TanTakes . |- "tan-math expects one argument: input number" : Val;
+      AsinTakes . |- "asin-math expects one argument: input number" : Val;
+      AcosTakes . |- "acos-math expects one argument: input number" : Val;
+      AtanTakes . |- "atan-math expects one argument: input number" : Val;
+      LogTakes . |- "log-math expects two arguments: base (number) and input value (number)" : Val;
+      FloorTakes . |- "floor-math expects one argument: input number" : Val;
+      CeilTakes . |- "ceil-math expects one argument: input number" : Val;
+      TruncTakes . |- "trunc-math expects one argument: input number" : Val;
+      RoundTakes . |- "round-math expects one argument: input number" : Val;
+      IsNaNTakes . |- "isnan-math expects one argument: input number" : Val;
+      IsInfTakes . |- "isinf-math expects one argument: input number" : Val;
+      SortTakes . |- "sort-strings expects expression with strings as a first argument" : Val;
+      ErrorColonWord . |- "error:" : Val;
+      IncludedWord . |- "included" : Val;
+      InsideWord . |- "in" : Val;
+      ResultColonWord . |- "result:" : Val;
     }
     Judgments {
-      isQuotedExpr(Term);
-    }
-    Inferences {
-      IsQuoteWord   . |- arity((Lit (QuoteWord)),   (Operand (NoMore)));
-      IsUnquoteWord . |- arity((Lit (UnquoteWord)), (Operand (NoMore)));
-      IsIfWord      . |- arity((Lit (IfWord)),      (Operand (Operand (Operand (NoMore)))));
-
-      GndQuote   . |- groundedBuiltin((QuoteWord));
-      GndUnquote . |- groundedBuiltin((UnquoteWord));
-      GndIf      . |- groundedBuiltin((IfWord));
-
-      QuoteKinds . t:Term |-
-        kinds((Lit (QuoteWord)), (Cons t (Nil)), (Written (NoKinds)));
-      IfKinds . c:Term, a:Term, b:Term |-
-        kinds((Lit (IfWord)), (Cons c (Cons a (Cons b (Nil)))), (Evaluated (Written (Written (NoKinds)))));
-
-      DataUneval . t:Term, u:Term |
-        unevaluated(t, u)
-        |- unevaluated((Data t), (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil)))));
-
-      IsQuotedExprRule . x:Term |-
-        isQuotedExpr((Expr (Cons (Lit (QuoteWord)) (Cons x (Nil)))));
-
-      CallQuote . u:Term |-
-        call((Lit (QuoteWord)), (Cons (Quote u) (Nil)),
-             (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil)))));
-
-      CallUnquote . u:Term, v:Term |
-        value(u, v)
-        |- call((Lit (UnquoteWord)),
-                (Cons (Quote (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil))))) (Nil)),
-                v);
-      MistakenUnquote . u:Term |
-        not isQuotedExpr(u)
-        |- mistaken((Lit (UnquoteWord)), (Cons u (Nil)));
-
-      CallIfTrue . a:Term, b:Term, v:Term |
-        value(a, v)
-        |- call((Lit (IfWord)), (Cons (Quote (True)) (Cons (Quote a) (Cons (Quote b) (Nil)))), v);
-      CallIfFalse . a:Term, b:Term, v:Term |
-        value(b, v)
-        |- call((Lit (IfWord)), (Cons (Quote (False)) (Cons (Quote a) (Cons (Quote b) (Nil)))), v);
-      CallIfBadType . c:Term, a:Term, b:Term, bt:Term, got:Term, err:Term |
-        heErrSym((HEBoolTy), bt), heArgWrongType(c, bt, got),
-        mkHEBadArgType((Expr (Cons (Lit (IfWord)) (Cons c (Cons a (Cons b (Nil)))))),
-                       (zPos (Odd (Zero))), bt, got, err)
-        |- call((Lit (IfWord)), (Cons (Quote c) (Cons (Quote a) (Cons (Quote b) (Nil)))), err);
-      MistakenIf . c:Term, a:Term, b:Term, bt:Term |
-        not isTruth(c), heErrSym((HEBoolTy), bt), not heArgWrongType(c, bt)
-        |- mistaken((Lit (IfWord)), (Cons c (Cons a (Cons b (Nil)))));
-    }
-  }
-
-  -- HE arithmetic, comparisons, equality, and math differences (replaces
-  -- `Keeping.NumbersKeptOf` and PeTTa's `ArithmeticExt`/`FloatOpsOf`/`NumEqualOf`):
-  -- - `/` on `(Int, Int)`: truncated quotient toward zero; `/ 0` -> `DivisionByZero`.
-  --   Mixed/float `/` by zero yields IEEE 754 `inf`/`-inf`/`NaN`.
-  -- - `%`: truncated remainder toward zero on `(Int, Int)` (`% 0` -> `DivisionByZero`)
-  --   and IEEE 754 float remainder on floats (`(% 7.5 2) = 1.5`, `(% 7.5 0.0) = NaN`).
-  -- - Mixed `Int`/`Float` `<, >, <=, >=`: exact `zCmpF64` (not float-promoted).
-  -- - `==`: deep numeric equality with `NaN != NaN` and `BadArgType` on distinct
-  --   concrete types.
-  -- - `pow-math` and `min-atom`/`max-atom`: always `Float`; `sqrt-math` on
-  --   negative returns `NaN`; rounding preserves `Int` on `Int` and returns
-  --   `Float` on `Float` (including `inf`/`NaN`).
-  -- - Core ops (`+`, `-`, `*`, `/`, `%`, `<`, `>`, `<=`, `>=`): 3-way split
-  --   between valid answer, concrete `BadArgType`, and `%Undefined%` `mistaken`.
-  Theory HEArithOf(eb: HEErrorsBaseOf, fa: MFloats.F64Arith) {
-    { eb \/ fa }
-    Terms {
-      Float     . f:F64 |- "float" f : Val;
-      DivOp     . |- "/"          : Val;
-      ModOp     . |- "%"          : Val;
-      LessEq    . |- "<="         : Val;
-      GreaterEq . |- ">="         : Val;
-      Equal     . |- "=="         : Val;
-      AbsMath   . |- "abs-math"   : Val;
-      PowMath   . |- "pow-math"   : Val;
-      FloorMath . |- "floor-math" : Val;
-      CeilMath  . |- "ceil-math"  : Val;
-      TruncMath . |- "trunc-math" : Val;
-      RoundMath . |- "round-math" : Val;
-      SqrtMath  . |- "sqrt-math"  : Val;
-      IsNaNMath . |- "isnan-math" : Val;
-      IsInfMath . |- "isinf-math" : Val;
-      MinAtom   . |- "min-atom"   : Val;
-      MaxAtom   . |- "max-atom"   : Val;
-    }
-    Judgments {
-      heForNumBin(Val);
-      heNumToF64(Term) -> (F64);
-      heNumCmp(Term, Term) -> (FCmp);
-      heFCmpLt(FCmp) -> (Term);
-      heFCmpGt(FCmp) -> (Term);
-      heFCmpLe(FCmp) -> (Term);
-      heFCmpGe(FCmp) -> (Term);
-      heBoolTruth(Bool) -> (Term);
-      zTruncDivMod(Z, Z) -> (Z, Z);
-      fDivZeroHE(F64, F64) -> (F64);
-      fDivHE(F64, F64) -> (F64);
-      fRemStepHE(F64, F64, ZOpt) -> (F64);
-      fRemHE(F64, F64) -> (F64);
-      fPowIntHE(F64, Z) -> (F64);
-      fRoundToF64(F64, ZOpt) -> (F64);
-      heNumOrExpr(Term);
-      heTermEq(Term, Term);
-      heTermListEq(TermList, TermList);
-      heAllNumeric(TermList);
-      heFMin(F64, F64) -> (F64);
-      heFMax(F64, F64) -> (F64);
-      heMinFList(F64, TermList) -> (F64);
-      heMaxFList(F64, TermList) -> (F64);
-      heBadEqType(Term, Term);
-      heIsFracFloat(F64);
-      heWholeFloat(F64) -> (Z);
-    }
-    Inferences {
-      IsDiv       . |- arity((Lit (DivOp)),     (Operand (Operand (NoMore))));
-      IsMod       . |- arity((Lit (ModOp)),     (Operand (Operand (NoMore))));
-      IsLessEq    . |- arity((Lit (LessEq)),    (Operand (Operand (NoMore))));
-      IsGreaterEq . |- arity((Lit (GreaterEq)), (Operand (Operand (NoMore))));
-      IsEqual     . |- arity((Lit (Equal)),     (Operand (Operand (NoMore))));
-      IsAbsMath   . |- arity((Lit (AbsMath)),   (Operand (NoMore)));
-      IsPowMath   . |- arity((Lit (PowMath)),   (Operand (Operand (NoMore))));
-      IsFloorMath . |- arity((Lit (FloorMath)), (Operand (NoMore)));
-      IsCeilMath  . |- arity((Lit (CeilMath)),  (Operand (NoMore)));
-      IsTruncMath . |- arity((Lit (TruncMath)), (Operand (NoMore)));
-      IsRoundMath . |- arity((Lit (RoundMath)), (Operand (NoMore)));
-      IsSqrtMath  . |- arity((Lit (SqrtMath)),  (Operand (NoMore)));
-      IsIsNaNMath . |- arity((Lit (IsNaNMath)), (Operand (NoMore)));
-      IsIsInfMath . |- arity((Lit (IsInfMath)), (Operand (NoMore)));
-      IsMinAtom   . |- arity((Lit (MinAtom)),   (Operand (NoMore)));
-      IsMaxAtom   . |- arity((Lit (MaxAtom)),   (Operand (NoMore)));
-
-      GndDiv       . |- groundedBuiltin((DivOp));
-      GndMod       . |- groundedBuiltin((ModOp));
-      GndLessEq    . |- groundedBuiltin((LessEq));
-      GndGreaterEq . |- groundedBuiltin((GreaterEq));
-      GndEqual     . |- groundedBuiltin((Equal));
-      GndAbsMath   . |- groundedBuiltin((AbsMath));
-      GndPowMath   . |- groundedBuiltin((PowMath));
-      GndFloorMath . |- groundedBuiltin((FloorMath));
-      GndCeilMath  . |- groundedBuiltin((CeilMath));
-      GndTruncMath . |- groundedBuiltin((TruncMath));
-      GndRoundMath . |- groundedBuiltin((RoundMath));
-      GndSqrtMath  . |- groundedBuiltin((SqrtMath));
-      GndIsNaNMath . |- groundedBuiltin((IsNaNMath));
-      GndIsInfMath . |- groundedBuiltin((IsInfMath));
-      GndMinAtom   . |- groundedBuiltin((MinAtom));
-      GndMaxAtom   . |- groundedBuiltin((MaxAtom));
-
-      IsFloatHE . f:F64 |- isNumber((Lit (Float f)));
-
-      HENumToF64Int   . m:Z, f:F64 | zToF64(m, f) |- heNumToF64((Lit (Int m)), f);
-      HENumToF64Float . f:F64 |- heNumToF64((Lit (Float f)), f);
-
-      -- Core typed binary numeric ops (3-way partition: value / BadArgType / mistaken).
-      ForNumPlus      . |- heForNumBin((Plus));
-      ForNumMinus     . |- heForNumBin((Minus));
-      ForNumTimes     . |- heForNumBin((Times));
-      ForNumDiv       . |- heForNumBin((DivOp));
-      ForNumMod       . |- heForNumBin((ModOp));
-      ForNumLess      . |- heForNumBin((Less));
-      ForNumGreater   . |- heForNumBin((Greater));
-      ForNumLessEq    . |- heForNumBin((LessEq));
-      ForNumGreaterEq . |- heForNumBin((GreaterEq));
-
-      CallNumBinBadType . w:Val, a:Term, b:Term, nt:Term, err:Term |
-        heForNumBin(w), heErrSym((HENumberTy), nt), heBadArg2(w, nt, a, b, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      MistakenNumBinA . w:Val, a:Term, b:Term, nt:Term |
-        heForNumBin(w), heErrSym((HENumberTy), nt),
-        not heBadArg2(w, nt, a, b), not isNumber(a)
-        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
-      MistakenNumBinB . w:Val, a:Term, b:Term, nt:Term |
-        heForNumBin(w), heErrSym((HENumberTy), nt),
-        not heBadArg2(w, nt, a, b), isNumber(a), not isNumber(b)
-        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
-
-      -- Helpers.
-      HEBoolT . |- heBoolTruth((tt), (True));
-      HEBoolF . |- heBoolTruth((ff), (False));
-      HEFCmpLtT . |- heFCmpLt((fcLt), (True));
-      HEFCmpLtE . |- heFCmpLt((fcEq), (False));
-      HEFCmpLtG . |- heFCmpLt((fcGt), (False));
-      HEFCmpLtU . |- heFCmpLt((fcUnord), (False));
-      HEFCmpGtL . |- heFCmpGt((fcLt), (False));
-      HEFCmpGtE . |- heFCmpGt((fcEq), (False));
-      HEFCmpGtT . |- heFCmpGt((fcGt), (True));
-      HEFCmpGtU . |- heFCmpGt((fcUnord), (False));
-      HEFCmpLeL . |- heFCmpLe((fcLt), (True));
-      HEFCmpLeE . |- heFCmpLe((fcEq), (True));
-      HEFCmpLeG . |- heFCmpLe((fcGt), (False));
-      HEFCmpLeU . |- heFCmpLe((fcUnord), (False));
-      HEFCmpGeL . |- heFCmpGe((fcLt), (False));
-      HEFCmpGeE . |- heFCmpGe((fcEq), (True));
-      HEFCmpGeG . |- heFCmpGe((fcGt), (True));
-      HEFCmpGeU . |- heFCmpGe((fcUnord), (False));
-
-      HENumCmpIF . m:Z, f:F64, c:FCmp | zCmpF64(m, f, c) |- heNumCmp((Lit (Int m)), (Lit (Float f)), c);
-      HENumCmpFI . f:F64, m:Z, c:FCmp, out:FCmp | zCmpF64(m, f, c), fCmpFlip(c, out) |- heNumCmp((Lit (Float f)), (Lit (Int m)), out);
-      HENumCmpFF . a:F64, b:F64, c:FCmp | fCmp(a, b, c) |- heNumCmp((Lit (Float a)), (Lit (Float b)), c);
-
-      -- Truncated integer division & remainder toward zero (`n /= 0`).
-      ZTruncDMZeroP . b:Digits |- zTruncDivMod((zZero), (zPos b), (zZero), (zZero));
-      ZTruncDMZeroN . b:Digits |- zTruncDivMod((zZero), (zNeg b), (zZero), (zZero));
-      ZTruncDMPP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
-        divModDigits(a, b, q, r), mkPos(q, qz), mkPos(r, rz)
-        |- zTruncDivMod((zPos a), (zPos b), qz, rz);
-      ZTruncDMNP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
-        divModDigits(a, b, q, r), mkNeg(q, qz), mkNeg(r, rz)
-        |- zTruncDivMod((zNeg a), (zPos b), qz, rz);
-      ZTruncDMPN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
-        divModDigits(a, b, q, r), mkNeg(q, qz), mkPos(r, rz)
-        |- zTruncDivMod((zPos a), (zNeg b), qz, rz);
-      ZTruncDMNN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
-        divModDigits(a, b, q, r), mkPos(q, qz), mkNeg(r, rz)
-        |- zTruncDivMod((zNeg a), (zNeg b), qz, rz);
-
-      -- IEEE 754 float division (HE yields `inf`/`-inf`/`NaN` on `±0.0`).
-      FDivZNaN   . b:F64 |- fDivZeroHE((fNaN), b, (fNaN));
-      FDivZZ     . b:F64 |- fDivZeroHE((fZero), b, (fNaN));
-      FDivZNZ    . b:F64 |- fDivZeroHE((fNegZero), b, (fNaN));
-      FDivZPP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fZero),    (fPosInf));
-      FDivZPN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fNegZero), (fNegInf));
-      FDivZMP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fZero),    (fNegInf));
-      FDivZMN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fNegZero), (fPosInf));
-      FDivZPIP   . |- fDivZeroHE((fPosInf), (fZero),    (fPosInf));
-      FDivZPIN   . |- fDivZeroHE((fPosInf), (fNegZero), (fNegInf));
-      FDivZNIP   . |- fDivZeroHE((fNegInf), (fZero),    (fNegInf));
-      FDivZNIN   . |- fDivZeroHE((fNegInf), (fNegZero), (fPosInf));
-
-      FDivHEZero  . a:F64, out:F64 | fDivZeroHE(a, (fZero), out) |- fDivHE(a, (fZero), out);
-      FDivHENZero . a:F64, out:F64 | fDivZeroHE(a, (fNegZero), out) |- fDivHE(a, (fNegZero), out);
-      FDivHENonZ  . a:F64, b:F64, out:F64 |
-        [F64] b /= (fZero), [F64] b /= (fNegZero), fDiv(a, b, (fSome out))
-        |- fDivHE(a, b, out);
-
-      -- IEEE 754 truncated float remainder (`a - trunc(a / b) * b`).
-      FRemStepNone . a:F64, b:F64 |- fRemStepHE(a, b, (zNone), (fNaN));
-      FRemStepSome . a:F64, b:F64, q:Z, fq:F64, p:F64, out:F64 |
-        zToF64(q, fq), fMul(fq, b, p), fSub(a, p, out)
-        |- fRemStepHE(a, b, (zSome q), out);
-      FRemHEExec . a:F64, b:F64, qf:F64, qz:ZOpt, out:F64 |
-        fDivHE(a, b, qf), fTrunc(qf, qz), fRemStepHE(a, b, qz, out)
-        |- fRemHE(a, b, out);
-
-      -- HE integer-exponent `pow-math`: `0^(-k) -> +inf`, `(-0.0)^(-odd) -> -inf`.
-      FPowIntHEZero . base:F64, one:F64 | zToF64((zPos (Odd (Zero))), one) |- fPowIntHE(base, (zZero), one);
-      FPowIntHEPos  . base:F64, d:Digits, out:F64 | fPowDigits(base, d, out) |- fPowIntHE(base, (zPos d), out);
-      FPowIntHENeg  . base:F64, d:Digits, p:F64, one:F64, out:F64 |
-        fPowDigits(base, d, p), zToF64((zPos (Odd (Zero))), one), fDivHE(one, p, out)
-        |- fPowIntHE(base, (zNeg d), out);
-
-      FRoundF64None . f:F64 |- fRoundToF64(f, (zNone), f);
-      FRoundF64Some . f:F64, z:Z, out:F64 | zToF64(z, out) |- fRoundToF64(f, (zSome z), out);
-
-      -- Mixed/float `+`, `-`, `*`.
-      HEPlusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fAdd(fm, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-      HEPlusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fAdd(a, fn, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
-      HEPlusFF . a:F64, b:F64, r:F64 | fAdd(a, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-
-      HEMinusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fSub(fm, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-      HEMinusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fSub(a, fn, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
-      HEMinusFF . a:F64, b:F64, r:F64 | fSub(a, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-
-      HETimesIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fMul(fm, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-      HETimesFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fMul(a, fn, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
-      HETimesFF . a:F64, b:F64, r:F64 | fMul(a, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-
-      -- HE `/` (truncated Int/Int, DivisionByZero on Int/0, IEEE float otherwise).
-      HEDivIIOk . m:Z, n:Z, q:Z, r:Z |
-        zTruncDivMod(m, n, q, r)
-        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int q)));
-      HEDivIIZero . m:Z, dz:Term, err:Term |
-        heErrSym((HEDivByZero), dz),
-        mkHEErr((Expr (Cons (Lit (DivOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), dz, err)
-        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
-      HEDivIF . m:Z, b:F64, fm:F64, q:F64 |
-        zToF64(m, fm), fDivHE(fm, b, q)
-        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
-      HEDivFI . a:F64, n:Z, fn:F64, q:F64 |
-        zToF64(n, fn), fDivHE(a, fn, q)
-        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float q)));
-      HEDivFF . a:F64, b:F64, q:F64 |
-        fDivHE(a, b, q)
-        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
-
-      -- HE `%` (truncated Int%Int, DivisionByZero on Int%0, IEEE float remainder).
-      HEModIIOk . m:Z, n:Z, q:Z, r:Z |
-        zTruncDivMod(m, n, q, r)
-        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
-      HEModIIZero . m:Z, dz:Term, err:Term |
-        heErrSym((HEDivByZero), dz),
-        mkHEErr((Expr (Cons (Lit (ModOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), dz, err)
-        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
-      HEModIF . m:Z, b:F64, fm:F64, r:F64 |
-        zToF64(m, fm), fRemHE(fm, b, r)
-        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-      HEModFI . a:F64, n:Z, fn:F64, r:F64 |
-        zToF64(n, fn), fRemHE(a, fn, r)
-        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
-      HEModFF . a:F64, b:F64, r:F64 |
-        fRemHE(a, b, r)
-        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
-
-      -- HE comparisons `<, >, <=, >=` using exact `zCmpF64` on mixed Int/Float.
-      HELessIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-      HELessFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
-      HELessFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-
-      HEGreaterIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-      HEGreaterFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
-      HEGreaterFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-
-      HELessEqII1 . m:Z, n:Z | zLess(n, m, (tt)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
-      HELessEqII2 . m:Z, n:Z | zLess(n, m, (ff)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
-      HELessEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-      HELessEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
-      HELessEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-
-      HEGreaterEqII1 . m:Z, n:Z | zLess(m, n, (tt)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
-      HEGreaterEqII2 . m:Z, n:Z | zLess(m, n, (ff)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
-      HEGreaterEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-      HEGreaterEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
-      HEGreaterEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
-
-      -- HE `==`: `NaN != NaN`, numeric equality on numbers, concrete type
-      -- mismatch returns `(Error (== a b) (BadArgType 2 <ty a> <ty b>))`.
-      HENOEInt   . m:Z |- heNumOrExpr((Lit (Int m)));
-      HENOEFloat . f:F64 |- heNumOrExpr((Lit (Float f)));
-      HENOEExpr  . ts:TermList |- heNumOrExpr((Expr ts));
-
-      HETermEqII . m:Z |- heTermEq((Lit (Int m)), (Lit (Int m)));
-      HETermEqFF . f:F64 | [F64] f /= (fNaN) |- heTermEq((Lit (Float f)), (Lit (Float f)));
-      HETermEqZNZ . |- heTermEq((Lit (Float (fZero))), (Lit (Float (fNegZero))));
-      HETermEqNZZ . |- heTermEq((Lit (Float (fNegZero))), (Lit (Float (fZero))));
-      HETermEqIF  . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- heTermEq((Lit (Int m)), (Lit (Float f)));
-      HETermEqFI  . f:F64, m:Z | zCmpF64(m, f, (fcEq)) |- heTermEq((Lit (Float f)), (Lit (Int m)));
-      HETermEqEx  . xs:TermList, ys:TermList | heTermListEq(xs, ys) |- heTermEq((Expr xs), (Expr ys));
-      HETermListNil  . |- heTermListEq((Nil), (Nil));
-      HETermListCons . x:Term, xs:TermList, y:Term, ys:TermList |
-        heTermEq(x, y), heTermListEq(xs, ys)
-        |- heTermListEq((Cons x xs), (Cons y ys));
-      HETermEqOther . a:Term | not heNumOrExpr(a) |- heTermEq(a, a);
-
-      HEEqualBadType . a:Term, b:Term, ta:Term, tb:Term, err:Term |
-        heConcreteType(a, ta), heConcreteType(b, tb), [Term] ta /= tb,
-        mkHEBadArgType((Expr (Cons (Lit (Equal)) (Cons a (Cons b (Nil))))),
-                       (zPos (Even (Odd (Zero)))), ta, tb, err)
-        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      HEEqualTrue . a:Term, b:Term |
-        heTermEq(a, b)
-        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
-      HEEqualFalse . a:Term, b:Term |
-        not heTermEq(a, b), not heBadEqType(a, b)
-        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
-
-      -- Helper for `HEEqualFalse` disjointness from `HEEqualBadType`.
-      -- Declared below via `heBadEqType`.
-
-      -- Math functions (`abs-math`, `pow-math`, rounding, `sqrt-math`, `isnan-math`, `isinf-math`).
-      HEAbsIntZ . |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zZero)))) (Nil)), (Lit (Int (zZero))));
-      HEAbsIntP . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zPos d)))) (Nil)), (Lit (Int (zPos d))));
-      HEAbsIntN . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Int (zPos d))));
-      HEAbsFloat . f:F64, out:F64 | fAbs(f, out) |- call((Lit (AbsMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HEAbsBad . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgAbsNum), msg),
-        mkHEErr((Expr (Cons (Lit (AbsMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (AbsMath)), (Cons (Quote a) (Nil)), err);
-
-      HEIsFracFloat . f:F64, fl:Z, ce:Z |
-        fFloor(f, (zSome fl)), fCeil(f, (zSome ce)), [Z] fl /= ce
-        |- heIsFracFloat(f);
-      HEWholeFloat . f:F64, z:Z |
-        fFloor(f, (zSome z)), fCeil(f, (zSome z))
-        |- heWholeFloat(f, z);
-
-      HEPowIntInt . m:Z, n:Z, fm:F64, out:F64 |
-        zToF64(m, fm), fPowIntHE(fm, n, out)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
-      HEPowFloatInt . a:F64, n:Z, out:F64 |
-        fPowIntHE(a, n, out)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
-      HEPowIntWholeFloat . m:Z, b:F64, fm:F64, n:Z, out:F64 |
-        heWholeFloat(b, n), zToF64(m, fm), fPowIntHE(fm, n, out)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
-      HEPowFloatWholeFloat . a:F64, b:F64, n:Z, out:F64 |
-        heWholeFloat(b, n), fPowIntHE(a, n, out)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
-      HEPowNegIntFrac . d:Digits, b:F64 |
-        heIsFracFloat(b)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
-      HEPowNegFloatFrac . m:Digits, e:Z, b:F64 |
-        heIsFracFloat(b)
-        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float (fFinite (fMinus) m e)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
-      HEPowBad . a:Term, b:Term, msg:Term, err:Term |
-        not heAllNumeric((Cons a (Cons b (Nil)))), heErrSym((HEMsgPowNum), msg),
-        mkHEErr((Expr (Cons (Lit (PowMath)) (Cons a (Cons b (Nil))))), msg, err)
-        |- call((Lit (PowMath)), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-
-      HEFloorInt   . m:Z |- call((Lit (FloorMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
-      HEFloorFloat . f:F64, zo:ZOpt, out:F64 | fFloor(f, zo), fRoundToF64(f, zo, out) |- call((Lit (FloorMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HEFloorBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgFloorNum), msg),
-        mkHEErr((Expr (Cons (Lit (FloorMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (FloorMath)), (Cons (Quote a) (Nil)), err);
-
-      HECeilInt   . m:Z |- call((Lit (CeilMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
-      HECeilFloat . f:F64, zo:ZOpt, out:F64 | fCeil(f, zo), fRoundToF64(f, zo, out) |- call((Lit (CeilMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HECeilBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgCeilNum), msg),
-        mkHEErr((Expr (Cons (Lit (CeilMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (CeilMath)), (Cons (Quote a) (Nil)), err);
-
-      HETruncInt   . m:Z |- call((Lit (TruncMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
-      HETruncFloat . f:F64, zo:ZOpt, out:F64 | fTrunc(f, zo), fRoundToF64(f, zo, out) |- call((Lit (TruncMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HETruncBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgTruncNum), msg),
-        mkHEErr((Expr (Cons (Lit (TruncMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (TruncMath)), (Cons (Quote a) (Nil)), err);
-
-      HERoundInt   . m:Z |- call((Lit (RoundMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
-      HERoundFloat . f:F64, zo:ZOpt, out:F64 | fRoundHalfAway(f, zo), fRoundToF64(f, zo, out) |- call((Lit (RoundMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HERoundBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgRoundNum), msg),
-        mkHEErr((Expr (Cons (Lit (RoundMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (RoundMath)), (Cons (Quote a) (Nil)), err);
-
-      -- `sqrt-math`: negative returns IEEE 754 `fNaN` (not error).
-      HESqrtIntPos  . m:Z, fm:F64, out:F64 | zToF64(m, fm), fSqrt(fm, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Float out)));
-      HESqrtIntNeg  . d:Digits |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Float (fNaN))));
-      HESqrtFlSome  . f:F64, out:F64 | fSqrt(f, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
-      HESqrtFlNone  . f:F64 | fSqrt(f, (fNone)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float (fNaN))));
-      HESqrtBad     . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgSqrtNum), msg),
-        mkHEErr((Expr (Cons (Lit (SqrtMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (SqrtMath)), (Cons (Quote a) (Nil)), err);
-
-      HEIsNaNInt   . m:Z |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
-      HEIsNaNFloat . f:F64, b:Bool, out:Term | fIsNaN(f, b), heBoolTruth(b, out) |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
-      HEIsNaNBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgIsNaNNum), msg),
-        mkHEErr((Expr (Cons (Lit (IsNaNMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (IsNaNMath)), (Cons (Quote a) (Nil)), err);
-
-      HEIsInfInt   . m:Z |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
-      HEIsInfFloat . f:F64, b:Bool, out:Term | fIsInf(f, b), heBoolTruth(b, out) |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
-      HEIsInfBad   . a:Term, msg:Term, err:Term |
-        not isNumber(a), heErrSym((HEMsgIsInfNum), msg),
-        mkHEErr((Expr (Cons (Lit (IsInfMath)) (Cons a (Nil)))), msg, err)
-        |- call((Lit (IsInfMath)), (Cons (Quote a) (Nil)), err);
-
-      -- `min-atom` / `max-atom`: always returns `Float`; HE errors on non-expr / `()` / non-numeric.
-      HEAllNumNil  . |- heAllNumeric((Nil));
-      HEAllNumCons . x:Term, xs:TermList | isNumber(x), heAllNumeric(xs) |- heAllNumeric((Cons x xs));
-
-      HEFMinLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMin(a, b, a);
-      HEFMinEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMin(a, b, a);
-      HEFMinGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMin(a, b, b);
-      HEFMinUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMin(a, b, (fNaN));
-
-      HEFMaxLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMax(a, b, b);
-      HEFMaxEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMax(a, b, a);
-      HEFMaxGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMax(a, b, a);
-      HEFMaxUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMax(a, b, (fNaN));
-
-      HEMinFListNil  . cur:F64 |- heMinFList(cur, (Nil), cur);
-      HEMinFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
-        heNumToF64(x, fx), heFMin(cur, fx, cur1), heMinFList(cur1, xs, out)
-        |- heMinFList(cur, (Cons x xs), out);
-
-      HEMaxFListNil  . cur:F64 |- heMaxFList(cur, (Nil), cur);
-      HEMaxFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
-        heNumToF64(x, fx), heFMax(cur, fx, cur1), heMaxFList(cur1, xs, out)
-        |- heMaxFList(cur, (Cons x xs), out);
-
-      HEMinAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
-        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMinFList(fx, xs, out)
-        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
-      HEMinAtomEmpty . msg:Term, err:Term |
-        heErrSym((HEMsgMinEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
-        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
-      HEMinAtomNonExpr . x:Term, msg:Term, err:Term |
-        not isExpression(x), heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (MinAtom)), (Cons (Quote x) (Nil)), err);
-      HEMinAtomBadElem . x:Term, xs:TermList, msg:Term, err:Term |
-        not heAllNumeric((Cons x xs)),
-        heErrWithTerm((HEMsgMinOnlyNum), (Expr (Cons x xs)), msg),
-        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons (Expr (Cons x xs)) (Nil)))), msg, err)
-        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), err);
-
-      HEMaxAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
-        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMaxFList(fx, xs, out)
-        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
-      HEMaxAtomEmpty . msg:Term, err:Term |
-        heErrSym((HEMsgMinEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
-        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
-      HEMaxAtomNonExpr . x:Term, msg:Term, err:Term |
-        not isExpression(x), heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (MaxAtom)), (Cons (Quote x) (Nil)), err);
-      HEMaxAtomBadElem . x:Term, xs:TermList, msg:Term, err:Term |
-        not heAllNumeric((Cons x xs)),
-        heErrWithTerm((HEMsgMinOnlyNum), (Expr (Cons x xs)), msg),
-        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons (Expr (Cons x xs)) (Nil)))), msg, err)
-        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), err);
-
-      HEBadEqTypeRule . a:Term, b:Term, ta:Term, tb:Term |
-        heConcreteType(a, ta), heConcreteType(b, tb), [Term] ta /= tb
-        |- heBadEqType(a, b);
-    }
-  }
-
-  -- HE boolean operations (`and`, `or`, `not`, `xor`): replaces `TruthsKeptOf`
-  -- with the exact 3-way split (value / `BadArgType Bool` / `%Undefined%` `mistaken`).
-  Theory HETruthsOf(eb: HEErrorsBaseOf, o: MTruthOps.TruthOpsOf) {
-    { eb \/ o }
-    Judgments {
-      heForBoolBin(Val);
-    }
-    Inferences {
-      GndAnd . |- groundedBuiltin((And));
-      GndOr  . |- groundedBuiltin((Or));
-      GndNot . |- groundedBuiltin((Not));
-      GndXor . |- groundedBuiltin((Xor));
-
-      ForBoolAnd . |- heForBoolBin((And));
-      ForBoolOr  . |- heForBoolBin((Or));
-      ForBoolXor . |- heForBoolBin((Xor));
-
-      CallBoolBinBadType . w:Val, a:Term, b:Term, bt:Term, err:Term |
-        heForBoolBin(w), heErrSym((HEBoolTy), bt), heBadArg2(w, bt, a, b, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      MistakenBoolBinA . w:Val, a:Term, b:Term, bt:Term |
-        heForBoolBin(w), heErrSym((HEBoolTy), bt),
-        not heBadArg2(w, bt, a, b), not isTruth(a)
-        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
-      MistakenBoolBinB . w:Val, a:Term, b:Term, bt:Term |
-        heForBoolBin(w), heErrSym((HEBoolTy), bt),
-        not heBadArg2(w, bt, a, b), isTruth(a), not isTruth(b)
-        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
-
-      CallNotBadType . a:Term, bt:Term, err:Term |
-        heErrSym((HEBoolTy), bt), heBadArg1((Not), bt, a, err)
-        |- call((Lit (Not)), (Cons (Quote a) (Nil)), err);
-      MistakenNot . a:Term, bt:Term |
-        heErrSym((HEBoolTy), bt), not heBadArg1((Not), bt, a), not isTruth(a)
-        |- mistaken((Lit (Not)), (Cons a (Nil)));
-    }
-  }
-
-  -- String concrete type extension for HE `BadArgType`.
-  Theory HEStrOf(eb: HEErrorsBaseOf, repr: MRepr.ReprOf) {
-    { eb \/ repr }
-    Inferences {
-      IsStringHE . s:StrText |- isString((Lit (Str s)));
-    }
-  }
-
-  -- HE list / expression operations (`car-atom`, `cdr-atom`, `cons-atom`,
-  -- `decons-atom`, `size-atom`, `index-atom`, `unique-atom`, `union-atom`,
-  -- `intersection-atom`, `subtraction-atom`):
-  -- - `Expression` and `Atom` parameters are `Written` (unevaluated).
-  -- - `car-atom` and `cdr-atom` evaluate their returned expression (`%Undefined%`/
-  --   `Expression` return types); all others return data unevaluated (`Atom`).
-  -- - Set ops (`unique-atom`, `intersection-atom`, `subtraction-atom`) use
-  --   HE numeric equality (`heTermEq`, so `1 == 1.0`).
-  -- - Wrong operands return exact HE `(Error ...)` answers.
-  Theory HEListsOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf, ha: HEArithOf) {
-    { eb \/ d \/ ha }
-    Terms {
-      CarAtom          . |- "car-atom"          : Val;
-      CdrAtom          . |- "cdr-atom"          : Val;
-      ConsAtom         . |- "cons-atom"         : Val;
-      DeconsAtom       . |- "decons-atom"       : Val;
-      SizeAtom         . |- "size-atom"         : Val;
-      IndexAtom        . |- "index-atom"        : Val;
-      UniqueAtom       . |- "unique-atom"       : Val;
-      UnionAtom        . |- "union-atom"        : Val;
-      IntersectionAtom . |- "intersection-atom" : Val;
-      SubtractionAtom  . |- "subtraction-atom"  : Val;
-    }
-    Judgments {
-      heListAppend(TermList, TermList) -> (TermList);
-      heListLen(TermList) -> (Digits);
-      heListIdx(TermList, Digits) -> (Term);
-      heIdxNat(Term) -> (Digits);
-      heIdxOutOfBounds(Term, TermList);
-      heListHasEq(Term, TermList);
-      heListUnique(TermList, TermList) -> (TermList);
-      heListRemoveOne(Term, TermList) -> (TermList);
-      heListIntersect(TermList, TermList) -> (TermList);
-      heListSubtract(TermList, TermList) -> (TermList);
-      heForSetBin(Val);
-    }
-    Inferences {
-      IsCarAtom        . |- arity((Lit (CarAtom)),          (Operand (NoMore)));
-      IsCdrAtom        . |- arity((Lit (CdrAtom)),          (Operand (NoMore)));
-      IsConsAtom       . |- arity((Lit (ConsAtom)),         (Operand (Operand (NoMore))));
-      IsDeconsAtom     . |- arity((Lit (DeconsAtom)),       (Operand (NoMore)));
-      IsSizeAtom       . |- arity((Lit (SizeAtom)),         (Operand (NoMore)));
-      IsIndexAtom      . |- arity((Lit (IndexAtom)),        (Operand (Operand (NoMore))));
-      IsUniqueAtom     . |- arity((Lit (UniqueAtom)),       (Operand (NoMore)));
-      IsUnionAtom      . |- arity((Lit (UnionAtom)),        (Operand (Operand (NoMore))));
-      IsIntersection   . |- arity((Lit (IntersectionAtom)), (Operand (Operand (NoMore))));
-      IsSubtraction    . |- arity((Lit (SubtractionAtom)),  (Operand (Operand (NoMore))));
-
-      GndCarAtom       . |- groundedBuiltin((CarAtom));
-      GndCdrAtom       . |- groundedBuiltin((CdrAtom));
-      GndConsAtom      . |- groundedBuiltin((ConsAtom));
-      GndDeconsAtom    . |- groundedBuiltin((DeconsAtom));
-      GndSizeAtom      . |- groundedBuiltin((SizeAtom));
-      GndIndexAtom     . |- groundedBuiltin((IndexAtom));
-      GndUniqueAtom    . |- groundedBuiltin((UniqueAtom));
-      GndUnionAtom     . |- groundedBuiltin((UnionAtom));
-      GndIntersection  . |- groundedBuiltin((IntersectionAtom));
-      GndSubtraction   . |- groundedBuiltin((SubtractionAtom));
-
-      -- HE `Written` / `Evaluated` operand kinds matching `metta-repl-dba95a17`.
-      CarKinds         . a:Term         |- kinds((Lit (CarAtom)),          (Cons a (Nil)),          (Written (NoKinds)));
-      CdrKinds         . a:Term         |- kinds((Lit (CdrAtom)),          (Cons a (Nil)),          (Written (NoKinds)));
-      ConsKinds        . a:Term, b:Term |- kinds((Lit (ConsAtom)),         (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
-      DeconsKinds      . a:Term         |- kinds((Lit (DeconsAtom)),       (Cons a (Nil)),          (Written (NoKinds)));
-      SizeKinds        . a:Term         |- kinds((Lit (SizeAtom)),         (Cons a (Nil)),          (Written (NoKinds)));
-      IndexKinds       . a:Term, i:Term |- kinds((Lit (IndexAtom)),        (Cons a (Cons i (Nil))), (Written (Evaluated (NoKinds))));
-      UniqueKinds      . a:Term         |- kinds((Lit (UniqueAtom)),       (Cons a (Nil)),          (Written (NoKinds)));
-      UnionKinds       . a:Term, b:Term |- kinds((Lit (UnionAtom)),        (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
-      IntersectionKinds . a:Term, b:Term |- kinds((Lit (IntersectionAtom)), (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
-      SubtractionKinds . a:Term, b:Term |- kinds((Lit (SubtractionAtom)),  (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
-
-      -- Helpers.
-      HEAppendNil  . ys:TermList |- heListAppend((Nil), ys, ys);
-      HEAppendCons . x:Term, xs:TermList, ys:TermList, zs:TermList |
-        heListAppend(xs, ys, zs)
-        |- heListAppend((Cons x xs), ys, (Cons x zs));
-
-      HELenNil  . |- heListLen((Nil), (Zero));
-      HELenCons . x:Term, xs:TermList, d:Digits, d1:Digits |
-        heListLen(xs, d), following(d, d1)
-        |- heListLen((Cons x xs), d1);
-
-      HEIdxZero . x:Term, xs:TermList |- heListIdx((Cons x xs), (Zero), x);
-      HEIdxEven . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
-        previous((Even d), d1), heListIdx(xs, d1, out)
-        |- heListIdx((Cons x xs), (Even d), out);
-      HEIdxOdd  . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
-        previous((Odd d), d1), heListIdx(xs, d1, out)
-        |- heListIdx((Cons x xs), (Odd d), out);
-
-      HEIdxNatZero  . |- heIdxNat((Lit (Int (zZero))), (Zero));
-      HEIdxNatPos   . d:Digits |- heIdxNat((Lit (Int (zPos d))), d);
-      HEIdxNatFl0   . f:F64 | fTrunc(f, (zSome (zZero))) |- heIdxNat((Lit (Float f)), (Zero));
-      HEIdxNatFlPos . f:F64, d:Digits | fTrunc(f, (zSome (zPos d))) |- heIdxNat((Lit (Float f)), d);
-
-      HEIdxOobNegInt . d:Digits, xs:TermList |- heIdxOutOfBounds((Lit (Int (zNeg d))), xs);
-      HEIdxOobNegFl  . f:F64, d:Digits, xs:TermList | fTrunc(f, (zSome (zNeg d))) |- heIdxOutOfBounds((Lit (Float f)), xs);
-      HEIdxOobNonFin . f:F64, xs:TermList | fTrunc(f, (zNone)) |- heIdxOutOfBounds((Lit (Float f)), xs);
-      HEIdxOobHigh   . i:Term, xs:TermList, d:Digits |
-        heIdxNat(i, d), not heListIdx(xs, d)
-        |- heIdxOutOfBounds(i, xs);
-
-      HEListHasHere . x:Term, y:Term, xs:TermList | heTermEq(x, y) |- heListHasEq(x, (Cons y xs));
-      HEListHasTail . x:Term, y:Term, xs:TermList | not heTermEq(x, y), heListHasEq(x, xs) |- heListHasEq(x, (Cons y xs));
-
-      HEUniqueNil  . seen:TermList |- heListUnique((Nil), seen, (Nil));
-      HEUniqueSkip . x:Term, xs:TermList, seen:TermList, out:TermList |
-        heListHasEq(x, seen), heListUnique(xs, seen, out)
-        |- heListUnique((Cons x xs), seen, out);
-      HEUniqueKeep . x:Term, xs:TermList, seen:TermList, out:TermList |
-        not heListHasEq(x, seen), heListUnique(xs, (Cons x seen), out)
-        |- heListUnique((Cons x xs), seen, (Cons x out));
-
-      HERemOneHit  . x:Term, y:Term, xs:TermList | heTermEq(x, y) |- heListRemoveOne(x, (Cons y xs), xs);
-      HERemOneMiss . x:Term, y:Term, xs:TermList, out:TermList |
-        not heTermEq(x, y), heListRemoveOne(x, xs, out)
-        |- heListRemoveOne(x, (Cons y xs), (Cons y out));
-
-      HEInterNil  . ys:TermList |- heListIntersect((Nil), ys, (Nil));
-      HEInterHit  . x:Term, xs:TermList, ys:TermList, ys1:TermList, out:TermList |
-        heListRemoveOne(x, ys, ys1), heListIntersect(xs, ys1, out)
-        |- heListIntersect((Cons x xs), ys, (Cons x out));
-      HEInterMiss . x:Term, xs:TermList, ys:TermList, out:TermList |
-        not heListRemoveOne(x, ys), heListIntersect(xs, ys, out)
-        |- heListIntersect((Cons x xs), ys, out);
-
-      HESubNil  . xs:TermList |- heListSubtract(xs, (Nil), xs);
-      HESubHit  . xs:TermList, y:Term, ys:TermList, xs1:TermList, out:TermList |
-        heListRemoveOne(y, xs, xs1), heListSubtract(xs1, ys, out)
-        |- heListSubtract(xs, (Cons y ys), out);
-      HESubMiss . xs:TermList, y:Term, ys:TermList, out:TermList |
-        not heListRemoveOne(y, xs), heListSubtract(xs, ys, out)
-        |- heListSubtract(xs, (Cons y ys), out);
-
-      -- `car-atom` & `cdr-atom`: evaluate returned value; concrete non-expr ->
-      -- `BadArgType 1 Expression <ty>`, `()` or `%Undefined%` non-expr -> string error.
-      HECarOk . x:Term, xs:TermList, v:Term |
-        value(x, v)
-        |- call((Lit (CarAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), v);
-      HECarEmpty . msg:Term, err:Term |
-        heErrSym((HEMsgCarNonEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (CarAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
-        |- call((Lit (CarAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
-      HECarBadType . x:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (CarAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (CarAtom)), (Cons (Quote x) (Nil)), err);
-      HECarNonExpr . x:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgCarNonEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (CarAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (CarAtom)), (Cons (Quote x) (Nil)), err);
-
-      HECdrOk . x:Term, xs:TermList, v:Term |
-        value((Expr xs), v)
-        |- call((Lit (CdrAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), v);
-      HECdrEmpty . msg:Term, err:Term |
-        heErrSym((HEMsgCdrNonEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (CdrAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
-        |- call((Lit (CdrAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
-      HECdrBadType . x:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (CdrAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (CdrAtom)), (Cons (Quote x) (Nil)), err);
-      HECdrNonExpr . x:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgCdrNonEmpty), msg),
-        mkHEErr((Expr (Cons (Lit (CdrAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (CdrAtom)), (Cons (Quote x) (Nil)), err);
-
-      -- `cons-atom` & `decons-atom`: return data unevaluated; concrete non-expr
-      -- -> `BadArgType`, `%Undefined%` non-expr / `()` -> expected/found error.
-      HEConsOk . h:Term, ts:TermList |-
-        call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote (Expr ts)) (Nil))), (Expr (Cons h ts)));
-      HEConsBadType . h:Term, t:Term, et:Term, got:Term, err:Term |
-        not isExpression(t), heConcreteType(t, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), (zPos (Even (Odd (Zero)))), et, got, err)
-        |- call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), err);
-      HEConsBad . h:Term, t:Term, msg:Term, err:Term |
-        not isExpression(t), not heConcreteType(t),
-        heErrWithTerm((HEMsgConsExpect), (Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), msg),
-        mkHEErr((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), msg, err)
-        |- call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), err);
-
-      HEDeconsOk . h:Term, ts:TermList |-
-        call((Lit (DeconsAtom)), (Cons (Quote (Expr (Cons h ts))) (Nil)), (Expr (Cons h (Cons (Expr ts) (Nil)))));
-      HEDeconsEmpty . msg:Term, err:Term |
-        heErrWithTerm((HEMsgDeconsExpect), (Expr (Cons (Lit (DeconsAtom)) (Cons (Expr (Nil)) (Nil)))), msg),
-        mkHEErr((Expr (Cons (Lit (DeconsAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
-        |- call((Lit (DeconsAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
-      HEDeconsBadType . x:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), err);
-      HEDeconsNonExpr . x:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x),
-        heErrWithTerm((HEMsgDeconsExpect), (Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), msg),
-        mkHEErr((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), err);
-
-      -- `size-atom`.
-      HESizeOk . xs:TermList, d:Digits, k:Z |
-        heListLen(xs, d), mkPos(d, k)
-        |- call((Lit (SizeAtom)), (Cons (Quote (Expr xs)) (Nil)), (Lit (Int k)));
-      HESizeBadType . x:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (SizeAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (SizeAtom)), (Cons (Quote x) (Nil)), err);
-      HESizeBad . x:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit (SizeAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (SizeAtom)), (Cons (Quote x) (Nil)), err);
-
-      -- `index-atom`: `Written` expr + `Evaluated` index; returns element unevaluated.
-      HEIndexOk . xs:TermList, i:Term, d:Digits, out:Term |
-        heIdxNat(i, d), heListIdx(xs, d, out)
-        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), out);
-      HEIndexOob . xs:TermList, i:Term, msg:Term, err:Term |
-        heIdxOutOfBounds(i, xs), heErrSym((HEMsgIdxOob), msg),
-        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))), msg, err)
-        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
-      HEIndexBadType . xs:TermList, i:Term, nt:Term, got:Term, err:Term |
-        heErrSym((HENumberTy), nt), heArgWrongType(i, nt, got),
-        mkHEBadArgType((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))),
-                       (zPos (Even (Odd (Zero)))), nt, got, err)
-        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
-      HEIndexUndefIdx . xs:TermList, i:Term, nt:Term, msg:Term, err:Term |
-        not isNumber(i), heErrSym((HENumberTy), nt), not heArgWrongType(i, nt),
-        heErrSym((HEMsgIdxArgs), msg),
-        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))), msg, err)
-        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
-      HEIndexNonExprBadType . x:Term, i:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (IndexAtom)) (Cons x (Cons i (Nil))))), (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (IndexAtom)), (Cons (Quote x) (Cons (Quote i) (Nil))), err);
-      HEIndexNonExpr . x:Term, i:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons x (Cons i (Nil))))), msg, err)
-        |- call((Lit (IndexAtom)), (Cons (Quote x) (Cons (Quote i) (Nil))), err);
-
-      -- `unique-atom` (numeric equality; concrete non-expr -> `BadArgType 1 Expression`,
-      -- `%Undefined%` non-expr -> `Atom is not an ExpressionAtom`).
-      HEUniqueOk . xs:TermList, out:TermList |
-        heListUnique(xs, (Nil), out)
-        |- call((Lit (UniqueAtom)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
-      HEUniqueBadType . x:Term, et:Term, got:Term, err:Term |
-        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit (UniqueAtom)) (Cons x (Nil)))),
-                       (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit (UniqueAtom)), (Cons (Quote x) (Nil)), err);
-      HEUniqueUndef . x:Term, msg:Term, err:Term |
-        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit (UniqueAtom)) (Cons x (Nil)))), msg, err)
-        |- call((Lit (UniqueAtom)), (Cons (Quote x) (Nil)), err);
-
-      -- Binary set ops: `union-atom`, `intersection-atom`, `subtraction-atom`.
-      ForSetUnion . |- heForSetBin((UnionAtom));
-      ForSetInter . |- heForSetBin((IntersectionAtom));
-      ForSetSub   . |- heForSetBin((SubtractionAtom));
-
-      HEUnionOk . xs:TermList, ys:TermList, out:TermList |
-        heListAppend(xs, ys, out)
-        |- call((Lit (UnionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
-      HEInterOk . xs:TermList, ys:TermList, out:TermList |
-        heListIntersect(xs, ys, out)
-        |- call((Lit (IntersectionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
-      HESubOk . xs:TermList, ys:TermList, out:TermList |
-        heListSubtract(xs, ys, out)
-        |- call((Lit (SubtractionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
-
-      HESetBinBadType1 . w:Val, a:Term, b:Term, et:Term, got:Term, err:Term |
-        heForSetBin(w), not isExpression(a), heConcreteType(a, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))),
-                       (zPos (Odd (Zero))), et, got, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      HESetBinBadType2 . w:Val, a:Term, b:Term, et:Term, got:Term, err:Term |
-        heForSetBin(w), isExpression(a), not isExpression(b), heConcreteType(b, got), heErrSym((HEExprTy), et),
-        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))),
-                       (zPos (Even (Odd (Zero)))), et, got, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      HESetBinUndef1 . w:Val, a:Term, b:Term, msg:Term, err:Term |
-        heForSetBin(w), not isExpression(a), not heConcreteType(a),
-        heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), msg, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-      HESetBinUndef2 . w:Val, a:Term, b:Term, msg:Term, err:Term |
-        heForSetBin(w), isExpression(a), not isExpression(b), not heConcreteType(b),
-        heErrSym((HEMsgNotExpr), msg),
-        mkHEErr((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), msg, err)
-        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
-    }
-  }
-
-  -- HE spaces, first-class mutable state `(State h)`, `println!`, and 4-arg `unify`:
-  -- - `add-atom`, `add-reduct`, `remove-atom`, `println!` all return `()` (`Expr Nil`).
-  -- - `new-state` creates a first-class state handle; `change-state!` returns
-  --   the updated state handle (not `True`).
-  -- - `unify(a, b, then, else)`: unevaluated `a`/`b`; if `isSpaceHandle(a)`,
-  --   queries `holds(a, u)` matching `b`; else matches `a` with `b`.
-  Theory HESpacesAndOutsideOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf, p: HEPatternsOf) {
-    { eb \/ d \/ p }
-    Terms {
-      MatchSpace  . s:Term, pat:Pattern, body:Scoped |- "match" s pat body : Term;
-      AddAtom     . s:Term, atom:Term |- "add-atom" s atom : Term;
-      RemoveAtom  . s:Term, atom:Term |- "remove-atom" s atom : Term;
-      AddReduct   . |- "add-reduct"    : Val;
-      GetAtoms    . |- "get-atoms"     : Val;
-      NewSpace    . |- "new-space"     : Val;
-      NewState    . |- "new-state"     : Val;
-      GetState    . |- "get-state"     : Val;
-      ChangeState . |- "change-state!" : Val;
-      PrintlnOp   . |- "println!"      : Val;
-      UnifyForm   . a:Term, pat:Pattern, yes:Scoped, no:Term |- "unify" a pat yes no : Term;
-    }
-    Judgments {
-      holds(Term) -> (Term);
+      -- These ask the run. An atom of a space, with variables of its own; one that cannot
+      -- meet the pattern can be left out.
+      atomOf(Term, Term) -> (Term);
+      heldIn(Term) -> (Term);
       added(Term, Term);
-      removedHE(Term, Term);
+      taken(Term, Term);
       freshSpace(TermList) -> (Term);
-      isSpaceHandle(Term);
-      stateMade(Term) -> (Term);
-      stateRead(Term) -> (Term);
-      stateChangedHE(Term, Term) -> (Term);
+      bound(Term, Term);
+      -- A state for values of the type t, what it holds, and what it holds from now on.
+      stateMade(Term, Term) -> (Term);
+      stateChanged(Term, Term);
       printed(Term);
-      spaceMatched(Term, Pattern, Scoped);
+      traced(Term);
+      -- The word as a text, the word with the text of an atom after it as a symbol, texts in
+      -- the order of their characters, and what a test says that expects some answers, gets
+      -- others, misses some and has some too many.
+      spelled(Val) -> (StrText);
+      saying(Val, Term) -> (Term);
+      inOrder(TermList) -> (TermList);
+      report(TermList, TermList, TermList, TermList) -> (Term);
+      -- The atom that a text stands for, the same question as in Text.module. There is none if
+      -- the text is not one atom.
+      textParse(Term) -> (Term);
+
+      from0(Val) -> (Val);
+      from1(Val) -> (Val, Val);
+      from2(Val) -> (Val, Val, Val);
+      from3(Val) -> (Val, Val, Val, Val);
+      from4(Val) -> (Val, Val, Val, Val, Val);
+      from5(Val) -> (Val, Val, Val, Val, Val, Val);
+      does1(Val) -> (Val);
+      does2(Val) -> (Val, Val);
+      does3(Val) -> (Val, Val, Val);
+      on0(Val) -> (Term);
+      on1(Val, Term) -> (Term);
+      on2(Val, Term, Term) -> (Term);
+      on3(Val, Term, Term, Term) -> (Term);
+      on4(Val, Term, Term, Term, Term) -> (Term);
+      on5(Val, Term, Term, Term, Term, Term) -> (Term);
+      in1(Term, Val, Term) -> (Term);
+      in2(Term, Val, Term, Term) -> (Term);
+      in3(Term, Val, Term, Term, Term) -> (Term);
+      in4(Term, Val, Term, Term, Term, Term) -> (Term);
+      in5(Term, Val, Term, Term, Term, Term, Term) -> (Term);
+      unit(TermList) -> (Term);
+
+      takesAny(Val);
+      known(Val, TermList);
+      noneOpen(TermList);
+      asksNumbers(Val) -> (Val);
+      numbers(TermList);
+      extremum(Val);
+      noFit(Val, TermList, Val) -> (Term);
+      noFitText(Val, TermList, Val) -> (Term);
+      noFitAtom(Val, TermList, Val) -> (Term);
+
+      pair(Term) -> (Term, Term);
+      arm(Term, TermList) -> (Term);
+      foundAll(Term, Term);
+      found(Term, Term);
+      foundEach(Term, TermList);
+      conjunction(Term) -> (TermList);
+      allOf(Term, Term) -> (TermList);
+      anyOf(TermList) -> (Term);
+      asOrNone(Term, Term, Term) -> (Term);
+      valueWith(Term, Term, TermList) -> (Term);
+      withNames(TermList, TermList) -> (TermList);
+      named(TermList, TermList);
+      equal(Term, Term);
+      has(Term, TermList);
+      like(Likeness, Term, Term);
+      withoutOne(Likeness, Term, TermList) -> (TermList);
+      distinct(TermList, TermList) -> (TermList);
+      shared(TermList, TermList) -> (TermList);
+      without(Likeness, TermList, TermList) -> (TermList);
+      counted(TermList) -> (Digits);
+      index(Term) -> (Digits);
+      at(TermList, Digits) -> (Term);
+      isAt(TermList, Term);
+      nonempty(Term);
+      put(Term, Term, Term) -> (Term);
+      putIn(Term, Term, Term) -> (Term);
+      putAll(Term, Term, TermList) -> (TermList);
+      mapped(Term, Term, TermList, Term) -> (TermList);
+      keptOf(Term, Term, TermList, Term) -> (TermList);
+      keptIf(Term, Term, TermList) -> (TermList);
+      folded(Term, TermList, Term, Term, Term, Term) -> (Term);
+      each(Term, TermList, Term);
+      addedAll(Term, TermList);
+      typesOf(Term, Term) -> (TermList);
+      toldTypes(TermList) -> (TermList);
+      goodTypes(TermList) -> (TermList);
+      isState(Term);
+      noState(Val, TermList) -> (Term);
+      withMessage(Val) -> (Val);
+      said(Term, Term, Term) -> (Term);
+      compared(Likeness, Term, TermList, TermList) -> (Term);
+      agreed(Term, TermList, TermList, TermList, TermList) -> (Term);
+      notIncluded(Term, Term) -> (Term);
+      texts(TermList);
+      isText(Term);
+      allTexts(Term);
+      castable(Term, Term, Term);
+      typedAs(Term, Term, TermList);
     }
     Inferences {
-      IsAddReduct   . |- arity((Lit (AddReduct)),   (Operand (Operand (NoMore))));
-      IsGetAtoms    . |- arity((Lit (GetAtoms)),    (Operand (NoMore)));
-      IsNewSpace    . |- arity((Lit (NewSpace)),    (NoMore));
-      IsNewState    . |- arity((Lit (NewState)),    (Operand (NoMore)));
-      IsGetState    . |- arity((Lit (GetState)),    (Operand (NoMore)));
-      IsChangeState . |- arity((Lit (ChangeState)), (Operand (Operand (NoMore))));
-      IsPrintln     . |- arity((Lit (PrintlnOp)),   (Operand (NoMore)));
+      From0 . x:Val, r:Val | from0(x, r) |- from(x, (Cons (Lit r) (Nil)));
+      From1 . x:Val, p:Val, r:Val | from1(x, p, r) |- from(x, (Cons (Lit p) (Cons (Lit r) (Nil))));
+      From2 . x:Val, p:Val, q:Val, r:Val |
+        from2(x, p, q, r) |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons (Lit r) (Nil)))));
+      From3 . x:Val, p:Val, q:Val, s:Val, r:Val |
+        from3(x, p, q, s, r) |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons (Lit s) (Cons (Lit r) (Nil))))));
+      From4 . x:Val, p:Val, q:Val, s:Val, t:Val, r:Val |
+        from4(x, p, q, s, t, r)
+        |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons (Lit s) (Cons (Lit t) (Cons (Lit r) (Nil)))))));
+      From5 . x:Val, p:Val, q:Val, s:Val, t:Val, u:Val, r:Val |
+        from5(x, p, q, s, t, u, r)
+        |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons (Lit s) (Cons (Lit t) (Cons (Lit u) (Cons (Lit r) (Nil))))))));
+      Unit . |- unit((Nil), (Expr (Cons (Lit (Arrow)) (Nil))));
+      Does1 . x:Val, p:Val, r:Term | does1(x, p), unit((Nil), r) |- from(x, (Cons (Lit p) (Cons r (Nil))));
+      Does2 . x:Val, p:Val, q:Val, r:Term |
+        does2(x, p, q), unit((Nil), r) |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons r (Nil)))));
+      Does3 . x:Val, p:Val, q:Val, s:Val, r:Term |
+        does3(x, p, q, s), unit((Nil), r) |- from(x, (Cons (Lit p) (Cons (Lit q) (Cons (Lit s) (Cons r (Nil))))));
+      Acts0 . here:Term, x:Val, r:Term | on0(x, r) |- acts(here, x, (Nil), r);
+      Acts1 . here:Term, x:Val, a:Term, r:Term | on1(x, a, r) |- acts(here, x, (Cons a (Nil)), r);
+      Acts2 . here:Term, x:Val, a:Term, b:Term, r:Term | on2(x, a, b, r) |- acts(here, x, (Cons a (Cons b (Nil))), r);
+      Acts3 . here:Term, x:Val, a:Term, b:Term, c:Term, r:Term |
+        on3(x, a, b, c, r) |- acts(here, x, (Cons a (Cons b (Cons c (Nil)))), r);
+      Acts4 . here:Term, x:Val, a:Term, b:Term, c:Term, d:Term, r:Term |
+        on4(x, a, b, c, d, r) |- acts(here, x, (Cons a (Cons b (Cons c (Cons d (Nil))))), r);
+      Acts5 . here:Term, x:Val, a:Term, b:Term, c:Term, d:Term, e:Term, r:Term |
+        on5(x, a, b, c, d, e, r) |- acts(here, x, (Cons a (Cons b (Cons c (Cons d (Cons e (Nil)))))), r);
+      -- The same for a word that asks the program, `in1(here, w, a, r)`.
+      ActsIn1 . here:Term, x:Val, a:Term, r:Term | in1(here, x, a, r) |- acts(here, x, (Cons a (Nil)), r);
+      ActsIn2 . here:Term, x:Val, a:Term, b:Term, r:Term |
+        in2(here, x, a, b, r) |- acts(here, x, (Cons a (Cons b (Nil))), r);
+      ActsIn3 . here:Term, x:Val, a:Term, b:Term, c:Term, r:Term |
+        in3(here, x, a, b, c, r) |- acts(here, x, (Cons a (Cons b (Cons c (Nil)))), r);
+      ActsIn4 . here:Term, x:Val, a:Term, b:Term, c:Term, d:Term, r:Term |
+        in4(here, x, a, b, c, d, r) |- acts(here, x, (Cons a (Cons b (Cons c (Cons d (Nil))))), r);
+      ActsIn5 . here:Term, x:Val, a:Term, b:Term, c:Term, d:Term, e:Term, r:Term |
+        in5(here, x, a, b, c, d, e, r) |- acts(here, x, (Cons a (Cons b (Cons c (Cons d (Cons e (Nil)))))), r);
+      -- The functions that HE has in common with others, `call`, are about known values.
+      ActsCall . here:Term, x:Val, us:TermList, ws:TermList, qs:TermList, r:Term |
+        callable((Lit x), us), known(x, us), allPlain(us, ws), quoted(ws, qs), call((Lit x), qs, r)
+        |- acts(here, x, us, r);
+      KnownAny . x:Val, us:TermList | takesAny(x) |- known(x, us);
+      KnownAll . x:Val, us:TermList | not takesAny(x), noneOpen(us) |- known(x, us);
+      NoneOpenNone . |- noneOpen((Nil));
+      NoneOpenMore . u:Term, us:TermList | not isUnknown(u), noneOpen(us) |- noneOpen((Cons u us));
+      ReprTakesAny . |- takesAny((ReprOp));
+      AlphaTakesAny . |- takesAny((AlphaEqOp));
+      FormatTakesAny . |- takesAny((FormatArgsOp));
+      GroundedCall . x:Val, n:Arity | arity((Lit x), n), [Val] x /= (ReprOp) |- grounded(x);
 
-      GndAddReduct   . |- groundedBuiltin((AddReduct));
-      GndGetAtoms    . |- groundedBuiltin((GetAtoms));
-      GndNewSpace    . |- groundedBuiltin((NewSpace));
-      GndNewState    . |- groundedBuiltin((NewState));
-      GndGetState    . |- groundedBuiltin((GetState));
-      GndChangeState . |- groundedBuiltin((ChangeState));
-      GndPrintln     . |- groundedBuiltin((PrintlnOp));
+      -- An error that has a word, a text or the call itself in it.
+      NoFit . x:Val, us:TermList, m:Val, e:Term | error((Expr (Cons (Lit x) us)), (Lit m), e) |- noFit(x, us, m, e);
+      NoFitText . x:Val, us:TermList, m:Val, s:StrText, e:Term |
+        spelled(m, s), error((Expr (Cons (Lit x) us)), (Lit (Str s)), e) |- noFitText(x, us, m, e);
+      NoFitAtom . x:Val, us:TermList, m:Val, t:Term, e:Term |
+        saying(m, (Expr (Cons (Lit x) us)), t), error((Expr (Cons (Lit x) us)), t, e) |- noFitAtom(x, us, m, e);
 
-      MatchSpaceHE . s:Term, space:Term, pat:Pattern, body:Scoped, u:Term, next:Term, v:Term |
-        value(s, space), holds(space, u), fits(pat, u, body, next), value(next, v)
-        |- value((MatchSpace s pat body), v);
-      AddAtomHE . s:Term, space:Term, atom:Term, u:Term |
-        value(s, space), unevaluated(atom, u), added(space, u)
-        |- value((AddAtom s atom), (Expr (Nil)));
-      RemoveAtomHE . s:Term, space:Term, atom:Term, u:Term |
-        value(s, space), unevaluated(atom, u), removedHE(space, u)
-        |- value((RemoveAtom s atom), (Expr (Nil)));
+      -- Numbers and truth values.
+      PlusFrom . |- from2((Plus), (NumberType), (NumberType), (NumberType));
+      MinusFrom . |- from2((Minus), (NumberType), (NumberType), (NumberType));
+      TimesFrom . |- from2((Times), (NumberType), (NumberType), (NumberType));
+      DivFrom . |- from2((DivOp), (NumberType), (NumberType), (NumberType));
+      ModFrom . |- from2((ModOp), (NumberType), (NumberType), (NumberType));
+      PowFrom . |- from2((PowMath), (NumberType), (NumberType), (NumberType));
+      LessFrom . |- from2((Less), (NumberType), (NumberType), (BoolType));
+      GreaterFrom . |- from2((Greater), (NumberType), (NumberType), (BoolType));
+      LessEqFrom . |- from2((LessEq), (NumberType), (NumberType), (BoolType));
+      GreaterEqFrom . |- from2((GreaterEq), (NumberType), (NumberType), (BoolType));
+      SqrtFrom . |- from1((SqrtMath), (NumberType), (NumberType));
+      SinFrom . |- from1((SinMath), (NumberType), (NumberType));
+      CosFrom . |- from1((CosMath), (NumberType), (NumberType));
+      TanFrom . |- from1((TanMath), (NumberType), (NumberType));
+      AsinFrom . |- from1((AsinMath), (NumberType), (NumberType));
+      AcosFrom . |- from1((AcosMath), (NumberType), (NumberType));
+      AtanFrom . |- from1((AtanMath), (NumberType), (NumberType));
+      LogFrom . |- from2((LogMath), (NumberType), (NumberType), (NumberType));
+      AbsFrom . |- from1((AbsMath), (NumberType), (NumberType));
+      TruncFrom . |- from1((TruncMath), (NumberType), (NumberType));
+      CeilFrom . |- from1((CeilMath), (NumberType), (NumberType));
+      FloorFrom . |- from1((FloorMath), (NumberType), (NumberType));
+      RoundFrom . |- from1((RoundMath), (NumberType), (NumberType));
+      IsNaNFrom . |- from1((IsNaNMath), (NumberType), (BoolType));
+      IsInfFrom . |- from1((IsInfMath), (NumberType), (BoolType));
+      MinFrom . |- from1((MinAtom), (Undefined), (NumberType));
+      MaxFrom . |- from1((MaxAtom), (Undefined), (NumberType));
+      AndFrom . |- from2((And), (BoolType), (BoolType), (BoolType));
+      OrFrom . |- from2((Or), (BoolType), (BoolType), (BoolType));
+      XorFrom . |- from2((Xor), (BoolType), (BoolType), (BoolType));
+      NotFrom . |- from1((Not), (BoolType), (BoolType));
+      ReprFrom . |- from1((ReprOp), (AtomKind), (StringType));
+      AlphaFrom . |- from2((AlphaEqOp), (AtomKind), (AtomKind), (BoolType));
+      FormatFrom . |- from2((FormatArgsOp), (StringType), (ExpressionKind), (StringType));
+      -- `(+ a 1)` stays, but these say what is wrong.
+      AbsAsks . |- asksNumbers((AbsMath), (AbsTakes));
+      PowAsks . |- asksNumbers((PowMath), (PowTakes));
+      SqrtAsks . |- asksNumbers((SqrtMath), (SqrtTakes));
+      SinAsks . |- asksNumbers((SinMath), (SinTakes));
+      CosAsks . |- asksNumbers((CosMath), (CosTakes));
+      TanAsks . |- asksNumbers((TanMath), (TanTakes));
+      AsinAsks . |- asksNumbers((AsinMath), (AsinTakes));
+      AcosAsks . |- asksNumbers((AcosMath), (AcosTakes));
+      AtanAsks . |- asksNumbers((AtanMath), (AtanTakes));
+      LogAsks . |- asksNumbers((LogMath), (LogTakes));
+      FloorAsks . |- asksNumbers((FloorMath), (FloorTakes));
+      CeilAsks . |- asksNumbers((CeilMath), (CeilTakes));
+      TruncAsks . |- asksNumbers((TruncMath), (TruncTakes));
+      RoundAsks . |- asksNumbers((RoundMath), (RoundTakes));
+      IsNaNAsks . |- asksNumbers((IsNaNMath), (IsNaNTakes));
+      IsInfAsks . |- asksNumbers((IsInfMath), (IsInfTakes));
+      ActsAsks . here:Term, x:Val, us:TermList, m:Val, e:Term |
+        asksNumbers(x, m), not numbers(us), noFit(x, us, m, e) |- acts(here, x, us, e);
+      NumbersNone . |- numbers((Nil));
+      NumbersMore . u:Term, us:TermList | not isUnknown(u), isNumber(u), numbers(us) |- numbers((Cons u us));
+      ExtremumMin . |- extremum((MinAtom));
+      ExtremumMax . |- extremum((MaxAtom));
+      ExtremumNoParts . x:Val, a:Term, e:Term |
+        extremum(x), not parts(a), noFit(x, (Cons a (Nil)), (NoExpression), e) |- on1(x, a, e);
+      ExtremumNone . x:Val, a:Term, e:Term |
+        extremum(x), parts(a, (Nil)), noFit(x, (Cons a (Nil)), (NoElement), e) |- on1(x, a, e);
+      ExtremumOther . x:Val, a:Term, b:Term, bs:TermList, m:Term, e:Term |
+        extremum(x), parts(a, (Cons b bs)), not numbers((Cons b bs)), saying((OnlyNumbers), a, m),
+        error((Expr (Cons (Lit x) (Cons a (Nil)))), m, e) |- on1(x, a, e);
 
-      CallAddReductHE . space:Term, u:Term |
-        added(space, u)
-        |- call((Lit (AddReduct)), (Cons (Quote space) (Cons (Quote u) (Nil))), (Expr (Nil)));
-      CallGetAtomsHE . space:Term, u:Term |
-        holds(space, u)
-        |- call((Lit (GetAtoms)), (Cons (Quote space) (Nil)), u);
-      CallNewSpaceHE . space:Term |
-        freshSpace((Nil), space)
-        |- call((Lit (NewSpace)), (Nil), space);
+      EqualFrom . t:Term | unknown((Nil), t) |- from((Equal), (Cons t (Cons t (Cons (Lit (BoolType)) (Nil)))));
+      EqualGrounded . |- grounded((Equal));
+      EqualYes . a:Term, b:Term | alike(a, b) |- on2((Equal), a, b, (True));
+      EqualNo . a:Term, b:Term | not alike(a, b) |- on2((Equal), a, b, (False));
 
-      CallNewStateHE . init:Term, handle:Term |
-        stateMade(init, handle)
-        |- call((Lit (NewState)), (Cons (Quote init) (Nil)), handle);
-      CallGetStateHE . handle:Term, v:Term |
-        stateRead(handle, v)
-        |- call((Lit (GetState)), (Cons (Quote handle) (Nil)), v);
-      CallChangeStateHE . handle:Term, val:Term, updated:Term |
-        stateChangedHE(handle, val, updated)
-        |- call((Lit (ChangeState)), (Cons (Quote handle) (Cons (Quote val) (Nil))), updated);
+      -- Control. An `if` whose condition is no truth value stays.
+      IfFrom . t:Term |
+        unknown((Nil), t)
+        |- from((IfWord), (Cons (Lit (BoolType)) (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons t (Nil))))));
+      IfYes . a:Term, b:Term |- on3((IfWord), (True), a, b, a);
+      IfNo . a:Term, b:Term |- on3((IfWord), (False), a, b, b);
+      LetFrom . |- from3((LetWord), (AtomKind), (Undefined), (AtomKind), (Undefined));
+      LetMeets . p:Term, u:Term, b:Term | meets(p, u) |- on3((LetWord), p, u, b, b);
+      LetNot . p:Term, u:Term, b:Term | not meets(p, u) |- on3((LetWord), p, u, b, (Lit (EmptyWord)));
+      LetStarFrom . |- from2((LetStarWord), (ExpressionKind), (AtomKind), (Undefined));
+      LetStarNone . ps:Term, b:Term | not parts(ps) |- on2((LetStarWord), ps, b, b);
+      LetStarDone . ps:Term, b:Term | parts(ps, (Nil)) |- on2((LetStarWord), ps, b, b);
+      LetStarMore . ps:Term, x:Term, rest:TermList, p:Term, a:Term, b:Term |
+        parts(ps, (Cons x rest)), pair(x, p, a)
+        |- on2((LetStarWord), ps, b, (Expr (Cons (Lit (LetWord)) (Cons p (Cons a (Cons (Expr (Cons (Lit (LetStarWord)) (Cons (Expr rest) (Cons b (Nil))))) (Nil)))))));
+      LetStarNot . ps:Term, x:Term, rest:TermList, b:Term, e:Term |
+        parts(ps, (Cons x rest)), not pair(x), noFitText((LetStarWord), (Cons ps (Cons b (Nil))), (LetStarTakes), e)
+        |- on2((LetStarWord), ps, b, e);
+      Pair . x:Term, a:Term, b:Term | parts(x, (Cons a (Cons b (Nil)))) |- pair(x, a, b);
+      CaseFrom . |- from2((CaseWord), (AtomKind), (ExpressionKind), (Undefined));
+      SwitchFrom . |- from2((SwitchWord), (Undefined), (ExpressionKind), (Undefined));
+      SwitchMinimalFrom . |- from2((SwitchMinimalWord), (AtomKind), (ExpressionKind), (AtomKind));
+      CaseSome . here:Term, a:Term, arms:Term, u:Term, xs:TermList, r:Term |
+        as(here, a, (Lit (Undefined)), u), parts(arms, xs), arm(u, xs, r) |- in2(here, (CaseWord), a, arms, r);
+      CaseNone . here:Term, a:Term, arms:Term, xs:TermList, r:Term |
+        not as(here, a, (Lit (Undefined))), parts(arms, xs), arm((Lit (EmptyWord)), xs, r)
+        |- in2(here, (CaseWord), a, arms, r);
+      SwitchArm . u:Term, arms:Term, xs:TermList, r:Term |
+        parts(arms, xs), arm(u, xs, r) |- on2((SwitchWord), u, arms, r);
+      SwitchMinimalArm . u:Term, arms:Term, xs:TermList, r:Term |
+        parts(arms, xs), arm(u, xs, r) |- on2((SwitchMinimalWord), u, arms, r);
+      -- The result of the first arm whose pattern the value meets, but `NotReducible` is none.
+      CaseNoArms . a:Term, arms:Term | not parts(arms) |- on2((CaseWord), a, arms, (Lit (EmptyWord)));
+      SwitchNoArms . u:Term, arms:Term | not parts(arms) |- on2((SwitchWord), u, arms, (Lit (EmptyWord)));
+      ArmHere . u:Term, x:Term, rest:TermList, p:Term, r:Term |
+        pair(x, p, r), meets(p, u), [Term] r /= (Lit (NotReducible)) |- arm(u, (Cons x rest), r);
+      ArmNothing . u:Term, x:Term, rest:TermList, p:Term, r:Term |
+        pair(x, p, r), meets(p, u), [Term] r == (Lit (NotReducible)) |- arm(u, (Cons x rest), (Lit (EmptyWord)));
+      ArmNext . u:Term, x:Term, rest:TermList, p:Term, q:Term, r:Term |
+        pair(x, p, q), not meets(p, u), arm(u, rest, r) |- arm(u, (Cons x rest), r);
+      ArmNoPair . u:Term, x:Term, rest:TermList | not pair(x) |- arm(u, (Cons x rest), (Lit (EmptyWord)));
+      ArmNone . u:Term |- arm(u, (Nil), (Lit (EmptyWord)));
+      UnifyFrom . |- from4((UnifyWord), (AtomKind), (AtomKind), (AtomKind), (AtomKind), (Undefined));
+      UnifySpace . s:Term, p:Term, y:Term, n:Term | isSpace(s), foundAll(s, p) |- on4((UnifyWord), s, p, y, n, y);
+      UnifySpaceNot . s:Term, p:Term, y:Term, n:Term |
+        isSpace(s), not foundAll(s, p) |- on4((UnifyWord), s, p, y, n, n);
+      UnifyMeets . a:Term, p:Term, y:Term, n:Term | not isSpace(a), meets(a, p) |- on4((UnifyWord), a, p, y, n, y);
+      UnifyNot . a:Term, p:Term, y:Term, n:Term | not isSpace(a), not meets(a, p) |- on4((UnifyWord), a, p, y, n, n);
 
-      CallPrintlnHE . x:Term |
-        printed(x)
-        |- call((Lit (PrintlnOp)), (Cons (Quote x) (Nil)), (Expr (Nil)));
+      QuoteFrom . |- from1((QuoteWord), (AtomKind), (AtomKind));
+      UnquoteFrom . |- from1((UnquoteWord), (Undefined), (Undefined));
+      UnquoteLibrary . |- library((UnquoteWord));
+      Unquote . q:Term, k:Term, a:Term |
+        parts(q, (Cons k (Cons a (Nil)))), [Term] k == (Lit (QuoteWord)) |- on1((UnquoteWord), q, a);
+      IdFrom . t:Term | unknown((Nil), t) |- from((IdWord), (Cons t (Cons t (Nil))));
+      IdLibrary . |- library((IdWord));
+      Id . a:Term |- on1((IdWord), a, a);
+      NoevalFrom . |- from1((NoevalWord), (AtomKind), (AtomKind));
+      NoevalLibrary . |- library((NoevalWord));
+      Noeval . a:Term |- on1((NoevalWord), a, a);
+      ReturnFrom . t:Term | unknown((Nil), t) |- from((ReturnWord), (Cons t (Cons t (Nil))));
+      ErrorFrom . |- from2((ErrorWord), (AtomKind), (AtomKind), (ErrorType));
+      NopGrounded . |- grounded((NopWord));
+      Nop . here:Term, us:TermList |- acts(here, (NopWord), us, (Expr (Nil)));
+      IfEqualFrom . |- from4((IfEqualWord), (AtomKind), (AtomKind), (AtomKind), (AtomKind), (Undefined));
+      IfEqualGrounded . |- grounded((IfEqualWord));
+      IfEqual . a:Term, b:Term, y:Term, n:Term | equal(a, b) |- on4((IfEqualWord), a, b, y, n, y);
+      IfNotEqual . a:Term, b:Term, y:Term, n:Term | not equal(a, b) |- on4((IfEqualWord), a, b, y, n, n);
+      -- `$x` and `$y` are equal here, as atoms that differ only in the names of variables.
+      EqualAlike . a:Term, b:Term | alike(a, b) |- equal(a, b);
+      EqualNamed . a:Term, b:Term, a1:Term, b1:Term |
+        not alike(a, b), plain(a, a1), plain(b, b1), alphaSame(a1, b1) |- equal(a, b);
+      IfErrorFrom . |- from3((IfErrorWord), (AtomKind), (AtomKind), (AtomKind), (Undefined));
+      IfErrorLibrary . |- library((IfErrorWord));
+      IfError . a:Term, y:Term, n:Term | isError(a) |- on3((IfErrorWord), a, y, n, y);
+      IfNoError . a:Term, y:Term, n:Term | not isError(a) |- on3((IfErrorWord), a, y, n, n);
+      ReturnOnErrorFrom . |- from2((ReturnOnErrorWord), (AtomKind), (AtomKind), (Undefined));
+      ReturnOnErrorLibrary . |- library((ReturnOnErrorWord));
+      ReturnOnError . a:Term, b:Term |
+        isError(a) |- on2((ReturnOnErrorWord), a, b, (Expr (Cons (Lit (ReturnWord)) (Cons a (Nil)))));
+      ReturnOnEmpty . a:Term, b:Term |
+        [Term] a == (Lit (EmptyWord))
+        |- on2((ReturnOnErrorWord), a, b, (Expr (Cons (Lit (ReturnWord)) (Cons a (Nil)))));
+      ReturnOther . a:Term, b:Term |
+        not isError(a), [Term] a /= (Lit (EmptyWord)) |- on2((ReturnOnErrorWord), a, b, b);
+      IfPartsFrom . |-
+        from5((IfPartsWord), (ExpressionKind), (VariableKind), (VariableKind), (AtomKind), (AtomKind), (Undefined));
+      IfPartsLibrary . |- library((IfPartsWord));
+      IfParts . a:Term, x:Term, xs:TermList, h:Term, t:Term, y:Term, n:Term, y1:Term, y2:Term |
+        parts(a, (Cons x xs)), put(h, x, y, y1), put(t, (Expr xs), y1, y2) |- on5((IfPartsWord), a, h, t, y, n, y2);
+      IfNoParts . a:Term, h:Term, t:Term, y:Term, n:Term | parts(a, (Nil)) |- on5((IfPartsWord), a, h, t, y, n, n);
+      MettaFrom . |- from3((MettaWord), (AtomKind), (TypeType), (SpaceType), (AtomKind));
+      Metta . a:Term, t:Term, s:Term, v:Term | isSpace(s), asOrNone(s, a, t, v) |- on3((MettaWord), a, t, s, v);
+      MettaNot . a:Term, t:Term, s:Term, e:Term |
+        not isSpace(s), noFitAtom((MettaWord), (Cons a (Cons t (Cons s (Nil)))), (MettaTakes), e)
+        |- on3((MettaWord), a, t, s, e);
+      AsSome . here:Term, a:Term, t:Term, v:Term | as(here, a, t, v) |- asOrNone(here, a, t, v);
+      AsNone . here:Term, a:Term, t:Term | not as(here, a, t) |- asOrNone(here, a, t, (Lit (EmptyWord)));
+      CaptureFrom . |- from1((CaptureWord), (AtomKind), (AtomKind));
+      CaptureGrounded . |- grounded((CaptureWord));
+      Capture . here:Term, a:Term, v:Term | asOrNone(here, a, (Lit (Undefined)), v) |- in1(here, (CaptureWord), a, v);
+      SubstFrom . |- from3((SubstWord), (AtomKind), (VariableKind), (AtomKind), (AtomKind));
+      SubstLibrary . |- library((SubstWord));
+      Subst . a:Term, x:Term, b:Term, c:Term | put(x, a, b, c) |- on3((SubstWord), a, x, b, c);
+      SealedFrom . |- from2((SealedWord), (ExpressionKind), (AtomKind), (AtomKind));
+      SealedGrounded . |- grounded((SealedWord));
+      Sealed . xs:Term, ts:TermList, a:Term, b:Term, c:Term |
+        parts(xs, ts), plain(a, b), sealedExcept(ts, b, c) |- on2((SealedWord), xs, a, c);
 
-      -- 4-arg HE `unify`: unevaluated target `a`; if `a` is a space handle,
-      -- matches atoms in `a` (`yes` per hit, `no` if none); else matches `a`
-      -- directly (`yes` on hit, `no` on miss).
-      SpaceMatchedHit . sp:Term, pat:Pattern, yes:Scoped, u:Term, next:Term |
-        holds(sp, u), fits(pat, u, yes, next)
-        |- spaceMatched(sp, pat, yes);
+      -- Several answers.
+      SuperposeFrom . |- from1((SuperposeWord), (ExpressionKind), (Undefined));
+      SuperposeGrounded . |- grounded((SuperposeWord));
+      Superpose . a:Term, xs:TermList, x:Term | parts(a, xs), anyOf(xs, x) |- on1((SuperposeWord), a, x);
+      AnyOfNone . |- anyOf((Nil), (Lit (EmptyWord)));
+      AnyOfSome . x:Term, xs:TermList, y:Term | member((Cons x xs), y) |- anyOf((Cons x xs), y);
+      SuperposeNot . a:Term, e:Term |
+        not parts(a), noFitAtom((SuperposeWord), (Cons a (Nil)), (SuperposeTakes), e) |- on1((SuperposeWord), a, e);
+      CollapseFrom . |- from1((CollapseWord), (AtomKind), (AtomKind));
+      Collapses . here:Term, a:Term, vs:TermList | allOf(here, a, vs) |- in1(here, (CollapseWord), a, (Expr vs));
+      -- All values of an atom. A variable of it that an answer leaves open is the same one in
+      -- all of them, and what an answer finds out about a variable is known in it alone.
+      AllOf . here:Term, a:Term, xs:TermList, bag:HashBag(Term), rs:TermList, vs:TermList |
+        variablesOf(a, xs), collect(bag, r, valueWith(here, a, xs, r)), once listed(bag, rs), withNames(xs, rs, vs)
+        |- allOf(here, a, vs);
+      ValueWith . here:Term, a:Term, xs:TermList, v:Term |
+        as(here, a, (Lit (Undefined)), v) |- valueWith(here, a, xs, (Expr (Cons (Expr xs) (Cons v (Nil)))));
+      WithNamesNone . xs:TermList |- withNames(xs, (Nil), (Nil));
+      WithNamesMore . xs:TermList, ys:TermList, v:Term, rs:TermList, vs:TermList |
+        named(xs, ys), withNames(xs, rs, vs)
+        |- withNames(xs, (Cons (Expr (Cons (Expr ys) (Cons v (Nil)))) rs), (Cons v vs));
+      NamedNone . |- named((Nil), (Nil));
+      NamedOpen . x:Term, xs:TermList, y:Term, ys:TermList |
+        isUnknown(y), same(x, y), named(xs, ys) |- named((Cons x xs), (Cons y ys));
+      NamedKnown . x:Term, xs:TermList, y:Term, ys:TermList |
+        not isUnknown(y), named(xs, ys) |- named((Cons x xs), (Cons y ys));
+      EmptyLibrary . |- library((EmptyCall));
+      EmptyIs . |- on0((EmptyCall), (Lit (EmptyWord)));
+      UniqueFrom . |- from1((UniqueWord), (AtomKind), (Undefined));
+      UniqueLibrary . |- library((UniqueWord));
+      Unique . here:Term, a:Term, xs:TermList, zs:TermList, z:Term |
+        allOf(here, a, xs), distinct(xs, (Nil), zs), anyOf(zs, z) |- in1(here, (UniqueWord), a, z);
+      UnionFrom . |- from2((UnionWord), (AtomKind), (AtomKind), (Undefined));
+      UnionLibrary . |- library((UnionWord));
+      Union . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList, z:Term |
+        allOf(here, a, xs), allOf(here, b, ys), joined(xs, ys, zs), anyOf(zs, z) |- in2(here, (UnionWord), a, b, z);
+      IntersectionFrom . |- from2((IntersectionWord), (AtomKind), (AtomKind), (Undefined));
+      IntersectionLibrary . |- library((IntersectionWord));
+      Intersection . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList, z:Term |
+        allOf(here, a, xs), allOf(here, b, ys), shared(xs, ys, zs), anyOf(zs, z)
+        |- in2(here, (IntersectionWord), a, b, z);
+      SubtractionFrom . |- from2((SubtractionWord), (AtomKind), (AtomKind), (Undefined));
+      SubtractionLibrary . |- library((SubtractionWord));
+      Subtraction . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList, z:Term |
+        allOf(here, a, xs), allOf(here, b, ys), without((UpToNames), xs, ys, zs), anyOf(zs, z)
+        |- in2(here, (SubtractionWord), a, b, z);
 
-      UnifySpaceHit . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, u:Term, next:Term, v:Term |
-        unevaluated(a, sp), isSpaceHandle(sp),
-        holds(sp, u), fits(pat, u, yes, next), value(next, v)
-        |- value((UnifyForm a pat yes no), v);
-      UnifySpaceMiss . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
-        unevaluated(a, sp), isSpaceHandle(sp),
-        not spaceMatched(sp, pat, yes), value(no, v)
-        |- value((UnifyForm a pat yes no), v);
-      UnifyTermHit . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, next:Term, v:Term |
-        unevaluated(a, u), not isSpaceHandle(u),
-        fits(pat, u, yes, next), value(next, v)
-        |- value((UnifyForm a pat yes no), v);
-      UnifyTermMiss . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
-        unevaluated(a, u), not isSpaceHandle(u),
-        not fits(pat, u, yes), value(no, v)
-        |- value((UnifyForm a pat yes no), v);
+      -- Expressions as lists.
+      CarFrom . |- from1((CarWord), (ExpressionKind), (Undefined));
+      Car . a:Term, x:Term, xs:TermList | parts(a, (Cons x xs)) |- on1((CarWord), a, x);
+      CarNot . a:Term, e:Term |
+        not nonempty(a), noFitText((CarWord), (Cons a (Nil)), (CarTakes), e) |- on1((CarWord), a, e);
+      CdrFrom . |- from1((CdrWord), (ExpressionKind), (ExpressionKind));
+      Cdr . a:Term, x:Term, xs:TermList | parts(a, (Cons x xs)) |- on1((CdrWord), a, (Expr xs));
+      CdrNot . a:Term, e:Term |
+        not nonempty(a), noFitText((CdrWord), (Cons a (Nil)), (CdrTakes), e) |- on1((CdrWord), a, e);
+      NonEmpty . a:Term, x:Term, xs:TermList | parts(a, (Cons x xs)) |- nonempty(a);
+      ConsFrom . |- from2((ConsWord), (AtomKind), (ExpressionKind), (AtomKind));
+      Consed . x:Term, a:Term, xs:TermList | parts(a, xs) |- on2((ConsWord), x, a, (Expr (Cons x xs)));
+      ConsedNot . x:Term, a:Term, e:Term |
+        not parts(a), noFitAtom((ConsWord), (Cons x (Cons a (Nil))), (ConsTakes), e) |- on2((ConsWord), x, a, e);
+      DeconsFrom . |- from1((DeconsWord), (ExpressionKind), (AtomKind));
+      Deconsed . a:Term, x:Term, xs:TermList |
+        parts(a, (Cons x xs)) |- on1((DeconsWord), a, (Expr (Cons x (Cons (Expr xs) (Nil)))));
+      DeconsedNot . a:Term, e:Term |
+        not nonempty(a), noFitAtom((DeconsWord), (Cons a (Nil)), (DeconsTakes), e) |- on1((DeconsWord), a, e);
+      SizeFrom . |- from1((SizeWord), (ExpressionKind), (NumberType));
+      SizeGrounded . |- grounded((SizeWord));
+      Size . a:Term, xs:TermList, d:Digits, k:Z |
+        parts(a, xs), counted(xs, d), mkPos(d, k) |- on1((SizeWord), a, (Lit (Int k)));
+      SizeNot . a:Term, e:Term |
+        not parts(a), noFit((SizeWord), (Cons a (Nil)), (NoExpression), e) |- on1((SizeWord), a, e);
+      CountedNone . |- counted((Nil), (Zero));
+      CountedMore . x:Term, xs:TermList, d:Digits, d1:Digits |
+        counted(xs, d), following(d, d1) |- counted((Cons x xs), d1);
+      IndexFrom . |- from2((IndexWord), (ExpressionKind), (NumberType), (AtomKind));
+      IndexGrounded . |- grounded((IndexWord));
+      Index . a:Term, i:Term, xs:TermList, d:Digits, x:Term |
+        parts(a, xs), index(i, d), at(xs, d, x) |- on2((IndexWord), a, i, x);
+      IndexNoParts . a:Term, i:Term, e:Term |
+        not parts(a), noFit((IndexWord), (Cons a (Cons i (Nil))), (NoExpression), e) |- on2((IndexWord), a, i, e);
+      IndexNoNumber . a:Term, i:Term, xs:TermList, e:Term |
+        parts(a, xs), not numbers((Cons i (Nil))), noFit((IndexWord), (Cons a (Cons i (Nil))), (IndexTakes), e)
+        |- on2((IndexWord), a, i, e);
+      IndexOut . a:Term, i:Term, xs:TermList, e:Term |
+        parts(a, xs), numbers((Cons i (Nil))), not isAt(xs, i),
+        noFit((IndexWord), (Cons a (Cons i (Nil))), (NoSuchIndex), e) |- on2((IndexWord), a, i, e);
+      IsAt . xs:TermList, i:Term, d:Digits, x:Term | index(i, d), at(xs, d, x) |- isAt(xs, i);
+      IndexZero . |- index((Lit (Int (zZero))), (Zero));
+      IndexMore . d:Digits |- index((Lit (Int (zPos d))), d);
+      IndexFloatZero . f:F64 | fTrunc(f, (zSome (zZero))) |- index((Lit (Float f)), (Zero));
+      IndexFloat . f:F64, d:Digits | fTrunc(f, (zSome (zPos d))) |- index((Lit (Float f)), d);
+      AtFirst . x:Term, xs:TermList |- at((Cons x xs), (Zero), x);
+      AtEven . x:Term, xs:TermList, d:Digits, d1:Digits, y:Term |
+        previous((Even d), d1), at(xs, d1, y) |- at((Cons x xs), (Even d), y);
+      AtOdd . x:Term, xs:TermList, d:Digits, d1:Digits, y:Term |
+        previous((Odd d), d1), at(xs, d1, y) |- at((Cons x xs), (Odd d), y);
+
+      UniqueAtomFrom . |- from1((UniqueAtomWord), (ExpressionKind), (AtomKind));
+      UniqueAtomGrounded . |- grounded((UniqueAtomWord));
+      UniqueAtom . a:Term, xs:TermList, zs:TermList |
+        parts(a, xs), distinct(xs, (Nil), zs) |- on1((UniqueAtomWord), a, (Expr zs));
+      UniqueAtomNot . a:Term, e:Term |
+        not parts(a), noFit((UniqueAtomWord), (Cons a (Nil)), (NoExpression), e) |- on1((UniqueAtomWord), a, e);
+      UnionAtomFrom . |- from2((UnionAtomWord), (ExpressionKind), (ExpressionKind), (AtomKind));
+      UnionAtomGrounded . |- grounded((UnionAtomWord));
+      UnionAtom . a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList |
+        parts(a, xs), parts(b, ys), joined(xs, ys, zs) |- on2((UnionAtomWord), a, b, (Expr zs));
+      IntersectionAtomFrom . |- from2((IntersectionAtomWord), (ExpressionKind), (ExpressionKind), (AtomKind));
+      IntersectionAtomGrounded . |- grounded((IntersectionAtomWord));
+      IntersectionAtom . a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList |
+        parts(a, xs), parts(b, ys), shared(xs, ys, zs) |- on2((IntersectionAtomWord), a, b, (Expr zs));
+      SubtractionAtomFrom . |- from2((SubtractionAtomWord), (ExpressionKind), (ExpressionKind), (AtomKind));
+      SubtractionAtomGrounded . |- grounded((SubtractionAtomWord));
+      SubtractionAtom . a:Term, b:Term, xs:TermList, ys:TermList, zs:TermList |
+        parts(a, xs), parts(b, ys), without((UpToNames), xs, ys, zs) |- on2((SubtractionAtomWord), a, b, (Expr zs));
+      ParseFrom . |- from1((ParseWord), (StringType), (AtomKind));
+      Parse . a:Term, b:Term | not isUnknown(a), isText(a), textParse(a, b) |- on1((ParseWord), a, b);
+      ParseNot . a:Term, e:Term |
+        not isUnknown(a), isText(a), not textParse(a),
+        error((Expr (Cons (Lit (ParseWord)) (Cons a (Nil)))), (Lit (ParseFailed)), e) |- on1((ParseWord), a, e);
+      SortFrom . |- from1((SortWord), (ExpressionKind), (ExpressionKind));
+      SortGrounded . |- grounded((SortWord));
+      Sorted . a:Term, xs:TermList, ys:TermList |
+        parts(a, xs), texts(xs), inOrder(xs, ys) |- on1((SortWord), a, (Expr ys));
+      SortedNot . a:Term, e:Term |
+        not allTexts(a), noFit((SortWord), (Cons a (Nil)), (SortTakes), e) |- on1((SortWord), a, e);
+      AllTexts . a:Term, xs:TermList | parts(a, xs), texts(xs) |- allTexts(a);
+      IsText . s:StrText |- isText((Lit (Str s)));
+      TextsNone . |- texts((Nil));
+      TextsMore . x:Term, xs:TermList | not isUnknown(x), isText(x), texts(xs) |- texts((Cons x xs));
+      -- As bags: what is shared or taken away counts as often as it is there.
+      LikeAlike . x:Term, y:Term | alike(x, y) |- like((Alike), x, y);
+      LikeNamed . x:Term, y:Term | equal(x, y) |- like((UpToNames), x, y);
+      HasHere . x:Term, y:Term, ys:TermList | equal(x, y) |- has(x, (Cons y ys));
+      HasLater . x:Term, y:Term, ys:TermList | not equal(x, y), has(x, ys) |- has(x, (Cons y ys));
+      WithoutHere . q:Likeness, x:Term, y:Term, ys:TermList | like(q, x, y) |- withoutOne(q, x, (Cons y ys), ys);
+      WithoutLater . q:Likeness, x:Term, y:Term, ys:TermList, zs:TermList |
+        not like(q, x, y), withoutOne(q, x, ys, zs) |- withoutOne(q, x, (Cons y ys), (Cons y zs));
+      DistinctNone . seen:TermList |- distinct((Nil), seen, (Nil));
+      DistinctSeen . x:Term, xs:TermList, seen:TermList, zs:TermList |
+        has(x, seen), distinct(xs, seen, zs) |- distinct((Cons x xs), seen, zs);
+      DistinctNew . x:Term, xs:TermList, seen:TermList, zs:TermList |
+        not has(x, seen), distinct(xs, (Cons x seen), zs) |- distinct((Cons x xs), seen, (Cons x zs));
+      SharedNone . ys:TermList |- shared((Nil), ys, (Nil));
+      SharedOne . x:Term, xs:TermList, ys:TermList, rest:TermList, zs:TermList |
+        withoutOne((UpToNames), x, ys, rest), shared(xs, rest, zs) |- shared((Cons x xs), ys, (Cons x zs));
+      SharedNot . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        not withoutOne((UpToNames), x, ys), shared(xs, ys, zs) |- shared((Cons x xs), ys, zs);
+      WithoutNone . q:Likeness, xs:TermList |- without(q, xs, (Nil), xs);
+      WithoutThis . q:Likeness, xs:TermList, y:Term, ys:TermList, rest:TermList, zs:TermList |
+        withoutOne(q, y, xs, rest), without(q, rest, ys, zs) |- without(q, xs, (Cons y ys), zs);
+      WithoutOther . q:Likeness, xs:TermList, y:Term, ys:TermList, zs:TermList |
+        not withoutOne(q, y, xs), without(q, xs, ys, zs) |- without(q, xs, (Cons y ys), zs);
+
+      -- A variable of an atom replaced, for these words and for `chain`.
+      PutHere . x:Term, u:Term, b:Term | [Term] b == x |- put(x, u, b, u);
+      PutOpen . x:Term, u:Term, b:Term | [Term] b /= x, isUnknown(b) |- put(x, u, b, b);
+      PutInside . x:Term, u:Term, b:Term, c:Term |
+        [Term] b /= x, not isUnknown(b), putIn(x, u, b, c) |- put(x, u, b, c);
+      PutInTrue . x:Term, u:Term |- putIn(x, u, (True), (True));
+      PutInFalse . x:Term, u:Term |- putIn(x, u, (False), (False));
+      PutInWord . x:Term, u:Term, w:Val |- putIn(x, u, (Lit w), (Lit w));
+      PutInWritten . x:Term, u:Term, ts:TermList, us:TermList |
+        putAll(x, u, ts, us) |- putIn(x, u, (Expr ts), (Expr us));
+      PutInDone . x:Term, u:Term, xs:TermList, ts:TermList, us:TermList |
+        oneOf(x, xs), putAll(x, u, ts, us) |- putIn(x, u, (Done xs ts), (Expr us));
+      PutInValue . x:Term, u:Term, xs:TermList, ts:TermList |
+        not oneOf(x, xs) |- putIn(x, u, (Done xs ts), (Done xs ts));
+      PutAllNone . x:Term, u:Term |- putAll(x, u, (Nil), (Nil));
+      PutAllMore . x:Term, u:Term, t:Term, ts:TermList, t1:Term, us:TermList |
+        put(x, u, t, t1), putAll(x, u, ts, us) |- putAll(x, u, (Cons t ts), (Cons t1 us));
+      MapLibrary . |- library((MapWord));
+      MapFrom . |- from3((MapWord), (ExpressionKind), (VariableKind), (AtomKind), (ExpressionKind));
+      Mapped . here:Term, a:Term, xs:TermList, x:Term, t:Term, ys:TermList |
+        parts(a, xs), mapped(here, x, xs, t, ys) |- in3(here, (MapWord), a, x, t, (Expr ys));
+      MappedNone . here:Term, x:Term, t:Term |- mapped(here, x, (Nil), t, (Nil));
+      MappedMore . here:Term, x:Term, e:Term, es:TermList, t:Term, t1:Term, u:Term, ys:TermList |
+        put(x, e, t, t1), minimal(here, t1, u), mapped(here, x, es, t, ys)
+        |- mapped(here, x, (Cons e es), t, (Cons u ys));
+      FilterLibrary . |- library((FilterWord));
+      FilterFrom . |- from3((FilterWord), (ExpressionKind), (VariableKind), (AtomKind), (ExpressionKind));
+      Filtered . here:Term, a:Term, xs:TermList, x:Term, t:Term, ys:TermList |
+        parts(a, xs), keptOf(here, x, xs, t, ys) |- in3(here, (FilterWord), a, x, t, (Expr ys));
+      KeptNone . here:Term, x:Term, t:Term |- keptOf(here, x, (Nil), t, (Nil));
+      KeptMore . here:Term, x:Term, e:Term, es:TermList, t:Term, t1:Term, u:Term, ys:TermList, zs:TermList |
+        put(x, e, t, t1), as(here, t1, (Lit (BoolType)), u), keptOf(here, x, es, t, ys), keptIf(u, e, ys, zs)
+        |- keptOf(here, x, (Cons e es), t, zs);
+      KeptIfTrue . e:Term, ys:TermList |- keptIf((True), e, ys, (Cons e ys));
+      KeptIfFalse . e:Term, ys:TermList |- keptIf((False), e, ys, ys);
+      FoldFrom . |-
+        from5((FoldWord), (ExpressionKind), (AtomKind), (VariableKind), (VariableKind), (AtomKind), (Undefined));
+      FoldLibrary . |- library((FoldWord));
+      Folded . here:Term, a:Term, xs:TermList, i:Term, x:Term, y:Term, t:Term, v:Term |
+        parts(a, xs), folded(here, xs, i, x, y, t, v) |- in5(here, (FoldWord), a, i, x, y, t, v);
+      FoldedNone . here:Term, i:Term, x:Term, y:Term, t:Term |- folded(here, (Nil), i, x, y, t, i);
+      FoldedMore . here:Term, e:Term, es:TermList, i:Term, x:Term, y:Term, t:Term, t1:Term, t2:Term, u:Term, v:Term |
+        put(x, i, t, t1), put(y, e, t1, t2), as(here, t2, (Lit (Undefined)), u), folded(here, es, u, x, y, t, v)
+        |- folded(here, (Cons e es), i, x, y, t, v);
+      ForEachFrom . |- does2((ForEachWord), (ExpressionKind), (AtomKind));
+      ForEachLibrary . |- library((ForEachWord));
+      ForEach . here:Term, a:Term, xs:TermList, f:Term |
+        parts(a, xs), each(here, xs, f) |- in2(here, (ForEachWord), a, f, (Expr (Nil)));
+      EachNone . here:Term, f:Term |- each(here, (Nil), f);
+      EachMore . here:Term, x:Term, xs:TermList, f:Term, v:Term |
+        as(here, (Expr (Cons f (Cons x (Nil)))), (Lit (Undefined)), v), each(here, xs, f)
+        |- each(here, (Cons x xs), f);
+
+      -- Types.
+      GetTypeFrom . |- from1((GetTypeWord), (AtomKind), (Undefined));
+      GetTypeGrounded . |- grounded((GetTypeWord));
+      GetType . here:Term, a:Term, ts:TermList, t:Term |
+        typesOf(here, a, ts), anyOf(ts, t) |- in1(here, (GetTypeWord), a, t);
+      GetTypeIn . a:Term, s:Term, ts:TermList, t:Term |
+        isSpace(s), typesOf(s, a, ts), anyOf(ts, t) |- on2((GetTypeWord), a, s, t);
+      GetTypeNotIn . a:Term, s:Term, e:Term |
+        not isSpace(s), noFit((GetTypeWord), (Cons a (Cons s (Nil))), (GetTypeTakes), e)
+        |- on2((GetTypeWord), a, s, e);
+      TypesOf . here:Term, a:Term, ks:TermList, ts:TermList |
+        typings(here, (Tell), a, ks), toldTypes(ks, ts) |- typesOf(here, a, ts);
+      ToldNothing . |- toldTypes((Nil), (Cons (Lit (Undefined)) (Nil)));
+      ToldTypes . k:Term, ks:TermList, ts:TermList | goodTypes((Cons k ks), ts) |- toldTypes((Cons k ks), ts);
+      GoodNone . |- goodTypes((Nil), (Nil));
+      GoodMore . t:Term, ks:TermList, ts:TermList | goodTypes(ks, ts) |- goodTypes((Cons (Has t) ks), (Cons t ts));
+      GoodNot . e:Term, f:Term, ks:TermList, ts:TermList | goodTypes(ks, ts) |- goodTypes((Cons (Ill e f) ks), ts);
+      TypeInSpaceFrom . |- from2((TypeInSpaceWord), (SpaceType), (AtomKind), (AtomKind));
+      TypeInSpaceGrounded . |- grounded((TypeInSpaceWord));
+      TypeInSpace . s:Term, a:Term, ts:TermList, t:Term |
+        isSpace(s), typesOf(s, a, ts), anyOf(ts, t) |- on2((TypeInSpaceWord), s, a, t);
+      GetKindFrom . |- from1((GetKindWord), (AtomKind), (AtomKind));
+      GetKindGrounded . |- grounded((GetKindWord));
+      GetKind . a:Term, k:Term | kind(a, k) |- on1((GetKindWord), a, k);
+      IsFunctionFrom . |- from1((IsFunctionWord), (TypeType), (BoolType));
+      IsFunctionLibrary . |- library((IsFunctionWord));
+      IsFunction . t:Term, ps:TermList | arrow(t, ps) |- on1((IsFunctionWord), t, (True));
+      IsNoFunction . t:Term | not arrow(t) |- on1((IsFunctionWord), t, (False));
+      TypeCastLibrary . |- library((TypeCastWord));
+      TypeCast . a:Term, t:Term, s:Term | isSpace(s), castable(s, a, t) |- on3((TypeCastWord), a, t, s, a);
+      TypeCastNot . a:Term, t:Term, s:Term, e:Term |
+        isSpace(s), not castable(s, a, t), error(a, (Lit (BadType)), e) |- on3((TypeCastWord), a, t, s, e);
+      CastableHeld . here:Term, a:Term, t:Term | heldAs(t, a) |- castable(here, a, t);
+      CastableTyped . here:Term, a:Term, t:Term, ks:TermList |
+        not heldAs(t, a), typings(here, (Check), a, ks), typedAs(here, t, ks) |- castable(here, a, t);
+      TypedAsAny . here:Term, t:Term |- typedAs(here, t, (Nil));
+      TypedAs . here:Term, t:Term, ks:TermList | hasTypeFor(here, t, ks) |- typedAs(here, t, ks);
+      MatchTypesLibrary . |- library((MatchTypesWord));
+      MatchTypes . here:Term, p:Term, t:Term, y:Term, n:Term |
+        fits(here, p, t) |- in4(here, (MatchTypesWord), p, t, y, n, y);
+      MatchTypesNot . here:Term, p:Term, t:Term, y:Term, n:Term |
+        not fits(here, p, t) |- in4(here, (MatchTypesWord), p, t, y, n, n);
+      MatchTypeOrLibrary . |- library((MatchTypeOrWord));
+      MatchTypeOr . here:Term, b:Term, p:Term, t:Term |
+        fits(here, p, t) |- in3(here, (MatchTypeOrWord), b, p, t, (True));
+      MatchTypeOrNot . here:Term, b:Term, p:Term, t:Term |
+        not fits(here, p, t) |- in3(here, (MatchTypeOrWord), b, p, t, b);
+      FirstOfPairLibrary . |- library((FirstOfPairWord));
+      FirstOfPair . x:Term, a:Term, b:Term | pair(x, a, b) |- on1((FirstOfPairWord), x, a);
+      FirstOfPairNot . x:Term, e:Term |
+        not pair(x), noFitText((FirstOfPairWord), (Cons x (Nil)), (PairTakes), e) |- on1((FirstOfPairWord), x, e);
+      SameAtomFrom . |- from2((SameAtomWord), (AtomKind), (AtomKind), (BoolType));
+      SameAtomLibrary . |- library((SameAtomWord));
+      SameAtom . a:Term, b:Term | alike(a, b) |- on2((SameAtomWord), a, b, (True));
+      SameAtomNot . a:Term, b:Term | not alike(a, b) |- on2((SameAtomWord), a, b, (False));
+
+      -- Spaces.
+      MatchFrom . |- from3((MatchWord), (SpaceType), (AtomKind), (AtomKind), (Undefined));
+      MatchGrounded . |- grounded((MatchWord));
+      Match . s:Term, p:Term, t:Term | isSpace(s), foundAll(s, p) |- on3((MatchWord), s, p, t, t);
+      MatchNone . s:Term, p:Term, t:Term |
+        isSpace(s), not foundAll(s, p) |- on3((MatchWord), s, p, t, (Lit (EmptyWord)));
+      MatchNot . s:Term, p:Term, t:Term, e:Term |
+        not isSpace(s), noFit((MatchWord), (Cons s (Cons p (Cons t (Nil)))), (MatchTakes), e)
+        |- on3((MatchWord), s, p, t, e);
+      -- `(, p q)` asks for an atom that meets p and one that meets q.
+      FoundOne . s:Term, p:Term | not conjunction(p), found(s, p) |- foundAll(s, p);
+      FoundTogether . s:Term, p:Term, ps:TermList | conjunction(p, ps), foundEach(s, ps) |- foundAll(s, p);
+      Conjunction . p:Term, k:Term, ps:TermList |
+        parts(p, (Cons k ps)), [Term] k == (Lit (Comma)) |- conjunction(p, ps);
+      FoundNone . s:Term |- foundEach(s, (Nil));
+      FoundMore . s:Term, p:Term, ps:TermList | found(s, p), foundEach(s, ps) |- foundEach(s, (Cons p ps));
+      Found . s:Term, p:Term, a:Term | atomOf(s, p, a), meets(p, a) |- found(s, p);
+      -- The types of the library stand in the space of a module: `(match &self (: id $t) $t)`.
+      FoundInLibrary . s:Term, p:Term, k:Term, b:Term, t:Term, x:Val, ts:TermList, u:Term |
+        isModule(s), parts(p, (Cons k (Cons b (Cons t (Nil))))), meets(k, (Lit (Typing))), wordOf(b, x),
+        wordTypes(x, ts), not grounded(x), member(ts, u), meets(t, u) |- found(s, p);
+      AddAtomFrom . |- does2((AddAtomWord), (SpaceType), (AtomKind));
+      AddAtomGrounded . |- grounded((AddAtomWord));
+      AddAtom . s:Term, a:Term, b:Term |
+        isSpace(s), plain(a, b), added(s, b) |- on2((AddAtomWord), s, a, (Expr (Nil)));
+      AddAtomNot . s:Term, a:Term, e:Term |
+        not isSpace(s), noFit((AddAtomWord), (Cons s (Cons a (Nil))), (AddAtomTakes), e)
+        |- on2((AddAtomWord), s, a, e);
+      RemoveAtomFrom . |- does2((RemoveAtomWord), (SpaceType), (AtomKind));
+      RemoveAtomGrounded . |- grounded((RemoveAtomWord));
+      -- An atom with NaN in it is not even like itself, so no space has it to give away.
+      RemoveAtom . s:Term, a:Term, b:Term |
+        isSpace(s), plain(a, b), alike(b, b), taken(s, b) |- on2((RemoveAtomWord), s, a, (Expr (Nil)));
+      RemoveAtomNone . s:Term, a:Term, b:Term |
+        isSpace(s), plain(a, b), not alike(b, b) |- on2((RemoveAtomWord), s, a, (Expr (Nil)));
+      RemoveAtomNot . s:Term, a:Term, e:Term |
+        not isSpace(s), noFit((RemoveAtomWord), (Cons s (Cons a (Nil))), (RemoveAtomTakes), e)
+        |- on2((RemoveAtomWord), s, a, e);
+      GetAtomsFrom . |- from1((GetAtomsWord), (SpaceType), (AtomKind));
+      GetAtomsGrounded . |- grounded((GetAtomsWord));
+      GetAtoms . s:Term, a:Term | isSpace(s), heldIn(s, a) |- on1((GetAtomsWord), s, a);
+      GetAtomsNone . s:Term | isSpace(s), not heldIn(s) |- on1((GetAtomsWord), s, (Lit (EmptyWord)));
+      GetAtomsNot . s:Term, e:Term |
+        not isSpace(s), noFit((GetAtomsWord), (Cons s (Nil)), (GetAtomsTakes), e) |- on1((GetAtomsWord), s, e);
+      NewSpaceFrom . |- from0((NewSpaceWord), (SpaceType));
+      NewSpaceGrounded . |- grounded((NewSpaceWord));
+      NewSpace . s:Term | freshSpace((Nil), s) |- on0((NewSpaceWord), s);
+      AddReductFrom . |- does2((AddReductWord), (SpaceType), (Undefined));
+      AddReduct . s:Term, a:Term |-
+        on2((AddReductWord), s, a, (Expr (Cons (Lit (AddAtomWord)) (Cons s (Cons a (Nil))))));
+      AddAtomsFrom . |- does2((AddAtomsWord), (SpaceType), (ExpressionKind));
+      AddAtomsLibrary . |- library((AddAtomsWord));
+      AddAtoms . s:Term, a:Term, xs:TermList |
+        parts(a, xs), addedAll(s, xs) |- on2((AddAtomsWord), s, a, (Expr (Nil)));
+      AddReductsFrom . |- does2((AddReductsWord), (SpaceType), (Undefined));
+      AddReductsLibrary . |- library((AddReductsWord));
+      AddReducts . s:Term, a:Term, xs:TermList |
+        parts(a, xs), addedAll(s, xs) |- on2((AddReductsWord), s, a, (Expr (Nil)));
+      AddedNone . s:Term |- addedAll(s, (Nil));
+      AddedMore . s:Term, x:Term, xs:TermList, y:Term |
+        plain(x, y), added(s, y), addedAll(s, xs) |- addedAll(s, (Cons x xs));
+      SpaceAloneFrom . |- from1((SpaceAloneWord), (SpaceType), (SpaceType));
+      SpaceAloneGrounded . |- grounded((SpaceAloneWord));
+      SpaceAloneLibrary . |- library((SpaceAloneWord));
+      SpaceAlone . s:Term |- on1((SpaceAloneWord), s, s);
+
+      -- A state is for values of the first type that its first value has, and for all if
+      -- that has none.
+      NewStateFrom . t:Term |
+        unknown((Nil), t)
+        |- from((NewStateWord), (Cons t (Cons (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))) (Nil))));
+      NewState . here:Term, a:Term, ts:TermList |
+        typesOf(here, a, ts)
+        |- in1(here, (NewStateWord), a, (Expr (Cons (Lit (MakeStateWord)) (Cons a (Cons (Expr ts) (Nil))))));
+      MakeStateGrounded . |- grounded((MakeStateWord));
+      MakeStateFrom . t:Term |
+        unknown((Nil), t)
+        |- from((MakeStateWord), (Cons t (Cons (Lit (ExpressionKind)) (Cons (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))) (Nil)))));
+      MakeState . a:Term, b:Term, t:Term, ts:TermList, s:Term |
+        parts(b, (Cons t ts)), stateMade(a, t, s) |- on2((MakeStateWord), a, b, s);
+      MakeStateAny . a:Term, b:Term, s:Term |
+        parts(b, (Nil)), stateMade(a, (Lit (Undefined)), s) |- on2((MakeStateWord), a, b, s);
+      GetStateFrom . t:Term |
+        unknown((Nil), t)
+        |- from((GetStateWord), (Cons (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))) (Cons t (Nil))));
+      GetStateGrounded . |- grounded((GetStateWord));
+      GetState . s:Term, a:Term | isState(s), stateRead(s, a) |- on1((GetStateWord), s, a);
+      GetStateNot . s:Term, e:Term |
+        not isState(s), noState((GetStateWord), (Cons s (Nil)), e) |- on1((GetStateWord), s, e);
+      ChangeStateFrom . t:Term |
+        unknown((Nil), t)
+        |- from((ChangeStateWord), (Cons (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))) (Cons t (Cons (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))) (Nil)))));
+      ChangeStateGrounded . |- grounded((ChangeStateWord));
+      ChangeState . s:Term, a:Term | isState(s), stateChanged(s, a) |- on2((ChangeStateWord), s, a, s);
+      ChangeStateNot . s:Term, a:Term, e:Term |
+        not isState(s), noState((ChangeStateWord), (Cons s (Cons a (Nil))), e) |- on2((ChangeStateWord), s, a, e);
+      IsState . s:Term, t:Term | not isUnknown(s), stateType(s, t) |- isState(s);
+      NoState . x:Val, us:TermList, t:Term, e:Term |
+        unknown((Nil), t),
+        misplaced((Expr (Cons (Lit x) us)), (Odd (Zero)), (Expr (Cons (Lit (StateMonad)) (Cons t (Nil)))), (Lit (Undefined)), e)
+        |- noState(x, us, e);
+
+      -- What goes out of a program.
+      BindFrom . |- does2((BindWord), (SymbolKind), (Undefined));
+      BindGrounded . |- grounded((BindWord));
+      Bind . n:Term, a:Term | bound(n, a) |- on2((BindWord), n, a, (Expr (Nil)));
+      PrintlnFrom . |- does1((PrintlnWord), (Undefined));
+      PrintlnGrounded . |- grounded((PrintlnWord));
+      Println . a:Term | printed(a) |- on1((PrintlnWord), a, (Expr (Nil)));
+      TraceFrom . |- from2((TraceWord), (Undefined), (AtomKind), (Undefined));
+      TraceGrounded . |- grounded((TraceWord));
+      Trace . a:Term, b:Term | traced(a) |- on2((TraceWord), a, b, b);
+
+      -- Tests: two atoms have the same answers, each as often. The run words what is missed
+      -- and what is too much, unless a message is given.
+      AssertFrom . |- does1((AssertWord), (AtomKind));
+      Assert . here:Term, a:Term, u:Term |
+        asOrNone(here, a, (Lit (Undefined)), u), [Term] u == (True) |- in1(here, (AssertWord), a, (Expr (Nil)));
+      AssertNot . here:Term, a:Term, u:Term, e:Term |
+        asOrNone(here, a, (Lit (Undefined)), u), [Term] u /= (True),
+        error((Expr (Cons (Lit (AssertWord)) (Cons a (Nil)))), (Expr (Cons a (Cons (Lit (Not)) (Cons (True) (Nil))))), e)
+        |- in1(here, (AssertWord), a, e);
+      AssertEqualFrom . |- does2((AssertEqualWord), (AtomKind), (AtomKind));
+      AssertEqual . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, r:Term |
+        allOf(here, a, xs), allOf(here, b, ys),
+        compared((Alike), (Expr (Cons (Lit (AssertEqualWord)) (Cons a (Cons b (Nil))))), xs, ys, r)
+        |- in2(here, (AssertEqualWord), a, b, r);
+      AssertResultFrom . |- does2((AssertResultWord), (AtomKind), (AtomKind));
+      AssertResult . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, r:Term |
+        allOf(here, a, xs), parts(b, ys),
+        compared((Alike), (Expr (Cons (Lit (AssertResultWord)) (Cons a (Cons b (Nil))))), xs, ys, r)
+        |- in2(here, (AssertResultWord), a, b, r);
+      AssertNamedFrom . |- does2((AssertNamedWord), (AtomKind), (AtomKind));
+      AssertNamed . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, r:Term |
+        allOf(here, a, xs), allOf(here, b, ys),
+        compared((UpToNames), (Expr (Cons (Lit (AssertNamedWord)) (Cons a (Cons b (Nil))))), xs, ys, r)
+        |- in2(here, (AssertNamedWord), a, b, r);
+      AssertNamedResultFrom . |- does2((AssertNamedResultWord), (AtomKind), (AtomKind));
+      AssertNamedResult . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, r:Term |
+        allOf(here, a, xs), parts(b, ys),
+        compared((UpToNames), (Expr (Cons (Lit (AssertNamedResultWord)) (Cons a (Cons b (Nil))))), xs, ys, r)
+        |- in2(here, (AssertNamedResultWord), a, b, r);
+      AssertEqualMsgFrom . |- does3((AssertEqualMsgWord), (AtomKind), (AtomKind), (AtomKind));
+      AssertEqualMsgIs . |- withMessage((AssertEqualMsgWord), (AssertEqualWord));
+      AssertResultMsgFrom . |- does3((AssertResultMsgWord), (AtomKind), (AtomKind), (AtomKind));
+      AssertResultMsgIs . |- withMessage((AssertResultMsgWord), (AssertResultWord));
+      AssertNamedMsgFrom . |- does3((AssertNamedMsgWord), (AtomKind), (AtomKind), (AtomKind));
+      AssertNamedMsgIs . |- withMessage((AssertNamedMsgWord), (AssertNamedWord));
+      AssertNamedResultMsgFrom . |- does3((AssertNamedResultMsgWord), (AtomKind), (AtomKind), (AtomKind));
+      AssertNamedResultMsgIs . |- withMessage((AssertNamedResultMsgWord), (AssertNamedResultWord));
+      AssertSaying . here:Term, x:Val, y:Val, a:Term, b:Term, m:Term, u:Term, r:Term |
+        withMessage(x, y), in2(here, y, a, b, u), said(u, (Expr (Cons (Lit x) (Cons a (Cons b (Nil))))), m, r)
+        |- in3(here, x, a, b, m, r);
+      SaidNothing . u:Term, c:Term, m:Term | not isError(u) |- said(u, c, m, u);
+      SaidMessage . u:Term, c:Term, m:Term, e:Term | isError(u), error(c, m, e) |- said(u, c, m, e);
+      Compared . q:Likeness, c:Term, xs:TermList, ys:TermList, ms:TermList, es:TermList, r:Term |
+        without(q, ys, xs, ms), without(q, xs, ys, es), agreed(c, xs, ys, ms, es, r) |- compared(q, c, xs, ys, r);
+      AgreedAll . c:Term, xs:TermList, ys:TermList |- agreed(c, xs, ys, (Nil), (Nil), (Expr (Nil)));
+      AgreedNot . c:Term, xs:TermList, ys:TermList, ms:TermList, es:TermList, ds:TermList, m:Term, e:Term |
+        joined(ms, es, ds), nonempty((Expr ds)), report(ys, xs, ms, es, m), error(c, m, e)
+        |- agreed(c, xs, ys, ms, es, e);
+      AssertIncludesFrom . |- does2((AssertIncludesWord), (AtomKind), (ExpressionKind));
+      AssertIncludes . here:Term, a:Term, b:Term, xs:TermList, ys:TermList |
+        allOf(here, a, xs), parts(b, ys), without((UpToNames), ys, xs, (Nil))
+        |- in2(here, (AssertIncludesWord), a, b, (Expr (Nil)));
+      AssertIncludesNot . here:Term, a:Term, b:Term, xs:TermList, ys:TermList, ds:TermList, m:Term, e:Term |
+        allOf(here, a, xs), parts(b, ys), without((UpToNames), ys, xs, ds), nonempty((Expr ds)),
+        notIncluded((Expr ys), (Expr xs), m),
+        error((Expr (Cons (Lit (AssertIncludesWord)) (Cons a (Cons b (Nil))))), m, e)
+        |- in2(here, (AssertIncludesWord), a, b, e);
+      NotIncluded . b:Term, r:Term |-
+        notIncluded(b, r, (Expr (Cons (Lit (AssertIncludesWord)) (Cons (Lit (ErrorColonWord)) (Cons b (Cons (Lit (Not)) (Cons (Lit (IncludedWord)) (Cons (Lit (InsideWord)) (Cons (Lit (ResultColonWord)) (Cons r (Nil)))))))))));
     }
   }
-
-  -- HE `get-type` and `get-metatype` (differs from PeTTa's `TypeOf.module`):
-  -- - `()` -> `%Undefined%` (not `()`).
-  -- - `(quote x)` -> `Atom`.
-  -- - Arrow application `(h a1 ... ak)`: skips BOTH `%Undefined%` AND `Atom`
-  --   parameter types; if `h` has arrow declarations and none fits, yields NO
-  --   answer (no tuple fallback).
-  -- - Non-arrow expression `(t1 ... tk)`: returns concrete tuple type `(T1 ... Tk)`
-  --   only when ALL elements have concrete types; otherwise returns direct
-  --   `declared((Expr ts), T)` if present, else `%Undefined%`.
-  Theory HETypeOf(eb: HEErrorsBaseOf, hq: HEQuoteOf) {
-    { eb \/ hq }
-    Terms {
-      GetType     . |- "get-type"     : Val;
-      GetMetaType . |- "get-metatype" : Val;
-    }
-    Judgments {
-      declared(Term) -> (Term);
-      heTypeOfKnown(Term) -> (Term);
-      heTypeOf(Term) -> (Term);
-      heMetaTypeKnown(Term) -> (Term);
-      heMetaType(Term) -> (Term);
-      heHasDecl(Term);
-      heIsArrowHead(Term);
-      heIsSkipParam(Term);
-      heParamFits(Term, Term);
-      heArrowSplitLast(TermList, TermList) -> (Term);
-      heArrowResult(Term, TermList) -> (Term);
-      heHasArity(Term);
-    }
-    Inferences {
-      IsGetType     . |- arity((Lit (GetType)),     (Operand (NoMore)));
-      IsGetMetaType . |- arity((Lit (GetMetaType)), (Operand (NoMore)));
-      GndGetType     . |- groundedBuiltin((GetType));
-      GndGetMetaType . |- groundedBuiltin((GetMetaType));
-      GetTypeKinds     . t:Term |- kinds((Lit (GetType)),     (Cons t (Nil)), (Written (NoKinds)));
-      GetMetaTypeKinds . t:Term |- kinds((Lit (GetMetaType)), (Cons t (Nil)), (Written (NoKinds)));
-
-      HEHasDeclRule . x:Term, ty:Term | declared(x, ty) |- heHasDecl(x);
-      HEHasArityRule . f:Term, n:Arity | arity(f, n) |- heHasArity(f);
-
-      HEIsArrowHeadRule . h:Term, arr:Term, sig:TermList |
-        heErrSym((HEArrowSym), arr), declared(h, (Expr (Cons arr sig)))
-        |- heIsArrowHead(h);
-
-      -- Guarded by `not heIsVar` so polymorphic type variables `$a` stay free
-      -- and unify against actual argument types instead of slamming to `%Undefined%`.
-      HESkipUndef . u:Term | not heIsVar(u), heErrSym((HEUndefTy), u) |- heIsSkipParam(u);
-      HESkipAtom  . a:Term | not heIsVar(a), heErrSym((HEAtomTy), a)  |- heIsSkipParam(a);
-
-      HEParamFitsSkip . g:Term, p:Term | heIsSkipParam(g) |- heParamFits(g, p);
-      HEParamFitsEq   . t:Term | not heIsSkipParam(t) |- heParamFits(t, t);
-
-      HEArrowLast0 . out:Term |- heArrowSplitLast((Cons out (Nil)), (Nil), out);
-      HEArrowLastStep . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, out:Term |
-        heIsSkipParam(p), heArrowSplitLast((Cons ps1 ps2), as, out)
-        |- heArrowSplitLast((Cons p (Cons ps1 ps2)), (Cons a as), out);
-      HEArrowLastMatch . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, got:Term, out:Term |
-        not heIsSkipParam(p), heTypeOf(a, got), heParamFits(got, p), heArrowSplitLast((Cons ps1 ps2), as, out)
-        |- heArrowSplitLast((Cons p (Cons ps1 ps2)), (Cons a as), out);
-
-      -- Arrow signature `(-> p1 ... pk out)` splits into params + last result.
-      HEArrowSplit . h:Term, arr:Term, ps:TermList, out:Term, as:TermList |
-        heErrSym((HEArrowSym), arr),
-        declared(h, (Expr (Cons arr ps))),
-        heArrowSplitLast(ps, as, out)
-        |- heArrowResult(h, as, out);
-
-      -- `get-type`: unbound variables -> `%Undefined%` without unifying;
-      -- intrinsic concrete kinds (non-Expr) -> concrete type;
-      -- `(quote x)` -> `Atom`; `()` -> `%Undefined%`;
-      -- non-empty `(Expr (Cons h as))`: arrow head -> `heArrowResult` ONLY
-      -- (empty on mismatch!), else concrete tuple if all concrete, else
-      -- direct `declared` if present, else `%Undefined%`;
-      -- non-concrete atom: `declared` if present, else `%Undefined%`.
-      HETypeVar . x:Term, u:Term |
-        heIsVar(x), heErrSym((HEUndefTy), u)
-        |- heTypeOf(x, u);
-      HETypeKnown . x:Term, ty:Term |
-        not heIsVar(x), heTypeOfKnown(x, ty)
-        |- heTypeOf(x, ty);
-
-      HETypeQuote . x:Term, at:Term |
-        heErrSym((HEAtomTy), at)
-        |- heTypeOfKnown((Expr (Cons (Lit (QuoteWord)) (Cons x (Nil)))), at);
-
-      HETypeEmpty . u:Term |
-        heErrSym((HEUndefTy), u)
-        |- heTypeOfKnown((Expr (Nil)), u);
-
-      HETypeAtomConcr . x:Term, ty:Term |
-        not isExpression(x), heConcreteType(x, ty)
-        |- heTypeOfKnown(x, ty);
-
-      HETypeAtomDecl . x:Term, ty:Term |
-        not isExpression(x), not heConcreteType(x), declared(x, ty)
-        |- heTypeOfKnown(x, ty);
-
-      HETypeAtomUndef . x:Term, u:Term |
-        not isExpression(x), not heConcreteType(x), not heHasDecl(x), heErrSym((HEUndefTy), u)
-        |- heTypeOfKnown(x, u);
-
-      HETypeExprArrow . h:Term, as:TermList, out:Term |
-        not isQuotedExpr((Expr (Cons h as))),
-        heIsArrowHead(h), heArrowResult(h, as, out)
-        |- heTypeOfKnown((Expr (Cons h as)), out);
-
-      HETypeExprConcrTuple . h:Term, as:TermList, ty:Term |
-        not isQuotedExpr((Expr (Cons h as))),
-        not heIsArrowHead(h),
-        heConcreteType((Expr (Cons h as)), ty)
-        |- heTypeOfKnown((Expr (Cons h as)), ty);
-
-      HETypeExprDecl . h:Term, as:TermList, ty:Term |
-        not isQuotedExpr((Expr (Cons h as))),
-        not heIsArrowHead(h),
-        not heConcreteType((Expr (Cons h as))),
-        declared((Expr (Cons h as)), ty)
-        |- heTypeOfKnown((Expr (Cons h as)), ty);
-
-      HETypeExprUndef . h:Term, as:TermList, u:Term |
-        not isQuotedExpr((Expr (Cons h as))),
-        not heIsArrowHead(h),
-        not heConcreteType((Expr (Cons h as))),
-        not heHasDecl((Expr (Cons h as))),
-        heErrSym((HEUndefTy), u)
-        |- heTypeOfKnown((Expr (Cons h as)), u);
-
-      -- `get-metatype`: unbound variables -> Variable; expressions -> Expression;
-      -- concrete non-expr or grounded arity -> Grounded; other symbols -> Symbol.
-      HEMetaVar . x:Term, mt:Term |
-        heIsVar(x), heErrSym((HEVarMT), mt)
-        |- heMetaType(x, mt);
-      HEMetaKnown . x:Term, mt:Term |
-        not heIsVar(x), heMetaTypeKnown(x, mt)
-        |- heMetaType(x, mt);
-      HEMetaExpr . ts:TermList, mt:Term |
-        heErrSym((HEExprMT), mt)
-        |- heMetaTypeKnown((Expr ts), mt);
-      HEMetaConcr . x:Term, ty:Term, mt:Term |
-        not isExpression(x), heConcreteType(x, ty), heErrSym((HEGroundedMT), mt)
-        |- heMetaTypeKnown(x, mt);
-      HEMetaBuiltin . x:Term, mt:Term |
-        not isExpression(x), not heConcreteType(x), once heHasArity(x), heErrSym((HEGroundedMT), mt)
-        |- heMetaTypeKnown(x, mt);
-      HEMetaSymbol . x:Term, mt:Term |
-        not isExpression(x), not heConcreteType(x), not heHasArity(x), heErrSym((HESymbolMT), mt)
-        |- heMetaTypeKnown(x, mt);
-
-      CallHEGetType . x:Term, ty:Term |
-        heTypeOf(x, ty)
-        |- call((Lit (GetType)), (Cons (Quote x) (Nil)), ty);
-      CallHEGetMetaType . x:Term, mt:Term |
-        heMetaType(x, mt)
-        |- call((Lit (GetMetaType)), (Cons (Quote x) (Nil)), mt);
-    }
-  }
-
-  Theory HEWordsAllOf(
-    k: MKeeping.KeepingOf,
-    nc: MNumbers.NumbersCoreOf,
-    o: MTruthOps.TruthOpsOf,
-    d: MTypes.DeclaredOperandsOf,
-    fa: MFloats.F64Arith,
-    repr: MRepr.ReprOf,
-    hp: HEPatternsOf
-  ) {
-    let eb = HEErrorsBaseOf(k, nc) in (
-    let hq = HEQuoteOf(eb, d) in (
-    let ha = HEArithOf(eb, fa) in (
-      hq
-      \/ ha
-      \/ HETruthsOf(eb, o)
-      \/ HEStrOf(eb, repr)
-      \/ HEListsOf(eb, d, ha)
-      \/ HESpacesAndOutsideOf(eb, d, hp)
-      \/ HETypeOf(eb, hq)
-    )))
-  }
-
-  Theory HEWords() {
-    let v = VCore.Value() in (
-    let q = VCore.Quoted(v) in (
-    let ls = VCore.TermLists(v) in (
-    let r = MRetVal.ReturnValueOf(v) in (
-    let t = VCore.Truth(v) in (
-    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
-    let k = MKeeping.KeepingOf(e) in (
-    let z = MDigits.ArithText() in (
-    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
-    let o = MTruthOps.TruthOpsOf(e, r, t) in (
-    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
-    let fa = MFloats.F64Arith(z) in (
-    let repr = MRepr.ReprOf(e, r) in (
-    let hp = HEPatternsOf(k) in (
-      VCore.TruthValues(t) \/ HEWordsAllOf(k, nc, o, d, fa, repr, hp)
-    ))))))))))))))
-  }
-
-  theory HEWords()
 }

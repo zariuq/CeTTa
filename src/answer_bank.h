@@ -27,6 +27,10 @@ typedef struct {
 void answer_bank_init(AnswerBank *bank);
 void answer_bank_init_in(AnswerBank *bank, Arena *syntax_owner);
 void answer_bank_free(AnswerBank *bank);
+/* One more answer, a value that stands in the arena of BANK already. */
+bool answer_bank_add_kept(AnswerBank *bank, Atom *value);
+/* Take back the answers after the first LEN. */
+void answer_bank_truncate(AnswerBank *bank, CettaCount len);
 void answer_bank_storage_census(const AnswerBank *bank, CettaStorageCensus *census);
 bool answer_bank_add(AnswerBank *bank, Atom *result,
                      const Bindings *bindings,

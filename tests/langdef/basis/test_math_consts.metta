@@ -26,6 +26,13 @@
        (let $_ (println! (FAIL $name got $got expected $expected))
          (system:exit 1))))
 
+(= (check-alpha $name $got $expected)
+   (if (=alpha $got $expected)
+       (let $_ (change-state! &mcpass (+ (get-state &mcpass) 1))
+         (println! (PASS $name)))
+       (let $_ (println! (FAIL $name got $got expected $expected))
+         (system:exit 1))))
+
 (= (is-diff? $res)
    (case $res
      (((Difference $_r $_d) True)
@@ -68,7 +75,8 @@
 (= (mc-val $_)        (empty))
 
 !(gslt:define &self
-   (MeTTa 13
+   (Beside 14
+     (LCons "(= (MathConstsLang:unknown (\"Nil\")) $any)"
      (LCons "(= (MathConstsLang:mathConst $s) (mc-val $s))"
      (LCons "(= (ExchangedMathConsts:mathConst $s) (mc-val $s))"
      (LCons "(= (MathConstsLang:errSym (\"TagError\"))     (\"Lit\" (\"Symbol\" \"Error\")))"
@@ -82,7 +90,7 @@
      (LCons "(= (MathConstsLang:errSym (\"TagNumMin\"))    (\"Lit\" (\"Symbol\" \"num_min\")))"
      (LCons "(= (MathConstsLang:errSym (\"TagNumMax\"))    (\"Lit\" (\"Symbol\" \"num_max\")))"
      (LCons "(= (MathConstsLang:errSym (\"TagPow\"))       (\"Lit\" (\"Symbol\" \"**\")))"
-            LNil)))))))))))))))
+            LNil))))))))))))))))
 
 ; ---- Part 1: Arithmetic, comparisons, rounding, predicates ------------------
 !(let* (($_01 (check-eq pi-gt-3        (run (op2 "Less" (n-term 3) (op2 "Plus" (sym "pi") (n-term 0)))) (("True"))))
@@ -118,23 +126,23 @@
    (println! (PART_2_MIN_MAX_SYMBOL_PRESERVATION_OK)))
 
 ; ---- Part 3: `WrongMathConstsOf` error classification & mutual exclusion ----
-!(let* (($_01 (check-eq wrong-inf-div0-call  (mc-call  "DivOp" ((sym "inf") (n-term 0))) ()))
-        ($_02 (check-eq wrong-inf-div0-err   (mc-wrong "DivOp" ((sym "inf") (n-term 0)))
-                                             ((expr ((sym "Error")
-                                                     (expr ((sym "evaluation_error") (sym "zero_divisor")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 2))))))))))
-        ($_03 (check-eq wrong-nan-div0-call  (mc-call  "DivOp" ((sym "nan") (n-term 0))) ()))
-        ($_04 (check-eq wrong-nan-div0-err   (mc-wrong "DivOp" ((sym "nan") (n-term 0)))
-                                             ((expr ((sym "Error")
-                                                     (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 3))))))))))
-        ($_05 (check-eq wrong-sqrt-ninf-err  (mc-wrong "SqrtMath" ((sym "-inf")))
-                                             ((expr ((sym "Error")
-                                                     (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("SqrtMath")) (n-term 2))))))))))
-        ($_06 (check-eq no-wrong-isinf-inf   (mc-wrong "IsInfMath" ((sym "inf"))) ()))
-        ($_07 (check-eq no-wrong-plus-pi     (mc-wrong "Plus" ((sym "pi") (n-term 0))) ()))
-        ($_08 (check-eq still-wrong-sym-a    (length (mc-wrong "Plus" ((sym "a") (n-term 0)))) 1)))
+!(let* (($_01 (check-eq wrong-inf-div0-call     (mc-call  "DivOp" ((sym "inf") (n-term 0))) ()))
+        ($_02 (check-alpha wrong-inf-div0-err   (mc-wrong "DivOp" ((sym "inf") (n-term 0)))
+                                                ((expr ((sym "Error")
+                                                        (expr ((sym "evaluation_error") (sym "zero_divisor")))
+                                                        (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 2))) $u02)))))))
+        ($_03 (check-eq wrong-nan-div0-call     (mc-call  "DivOp" ((sym "nan") (n-term 0))) ()))
+        ($_04 (check-alpha wrong-nan-div0-err   (mc-wrong "DivOp" ((sym "nan") (n-term 0)))
+                                                ((expr ((sym "Error")
+                                                        (expr ((sym "evaluation_error") (sym "undefined")))
+                                                        (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 3))) $u04)))))))
+        ($_05 (check-alpha wrong-sqrt-ninf-err  (mc-wrong "SqrtMath" ((sym "-inf")))
+                                                ((expr ((sym "Error")
+                                                        (expr ((sym "evaluation_error") (sym "undefined")))
+                                                        (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("SqrtMath")) (n-term 2))) $u05)))))))
+        ($_06 (check-eq no-wrong-isinf-inf      (mc-wrong "IsInfMath" ((sym "inf"))) ()))
+        ($_07 (check-eq no-wrong-plus-pi        (mc-wrong "Plus" ((sym "pi") (n-term 0))) ()))
+        ($_08 (check-eq still-wrong-sym-a       (length (mc-wrong "Plus" ((sym "a") (n-term 0)))) 1)))
    (println! (PART_3_WRONG_MATH_CONSTS_OK)))
 
 ; ---- Part 4: Exchanged control, `basis:same-theory`, and count guard --------

@@ -1,0 +1,54 @@
+import "../../../../examples/Voting.module" as V
+
+-- Two ways to change the vote protocol, one rule each.
+-- The old HonestVoting is SingleCopies. A delivery retry and removal
+-- of the identity test are compatible separately with one decision.
+Module Delivery {
+  Theory Room() {
+    V.Syntax()
+    Rewrites {
+      CastBlue(v:Voter, rest:HashBag(Msg)):
+        { ballot v, ...rest } ~> { vote v for blue, ...rest };
+      Clash(u1:Voter, u2:Voter, rest:HashBag(Msg)):
+        { u1 accepts red, u2 accepts blue, ...rest } ~> { conflict };
+    }
+  }
+
+  Theory Single() {
+    Room()
+    Rewrites {
+      CastRed(v:Voter, rest:HashBag(Msg)):
+        { ballot v, ...rest } ~> { vote v for red, ...rest };
+    }
+  }
+  Theory Retry() {
+    Room()
+    Rewrites {
+      CastRed(v:Voter, rest:HashBag(Msg)):
+        { ballot v, ...rest } ~> { vote v for red, vote v for red, ...rest };
+    }
+  }
+
+  Theory Signers(net: Room) {
+    net
+    Rewrites {
+      Decide . u:Voter, v1:Voter, v2:Voter, b:Block, rest:HashBag(Msg) |
+        [Voter] v1 /= v2 |-
+        {"Pending"(u),"Vote"(v1,b),"Vote"(v2,b), ...rest}
+        ~> {"Accepted"(u,b),"Vote"(v1,b),"Vote"(v2,b), ...rest};
+    }
+  }
+  Theory Copies(net: Room) {
+    net
+    Rewrites {
+      Decide(u:Voter, v1:Voter, v2:Voter, b:Block, rest:HashBag(Msg)):
+        { pending u, vote v1 for b, vote v2 for b, ...rest }
+        ~> { u accepts b, vote v1 for b, vote v2 for b, ...rest };
+    }
+  }
+  Theory SingleSigners() { Signers(Single()) }
+  Theory SingleCopies()  { Copies(Single()) }
+  Theory RetrySigners()  { Signers(Retry()) }
+  Theory RetryCopies()   { Copies(Retry()) }
+  theory SingleSigners()
+}

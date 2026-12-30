@@ -23,7 +23,7 @@ def article_boundary(binary):
 !(let* (((Reviewed $id $ask $p) (judgment:course &m &two &proofs 1000000))
         ((Reviewed $j $alt $q) (judgment:course &m &two &other 1000000))
         ((Stopped $why $left (Reviewed $k $cut $prefix)) (judgment:course &m &two &wrong 1000000))
-        ($bad (quote (ByProof bogus)))
+        ($bad (quote (derivation bogus)))
         ($no (judgment:replay-course &m &two &proofs $bad 1000000))
         ($new (judgment:replay-course &m &two &unknown $prefix 1000000)))
     (Control (== $id $j) (== $ask $alt) (== $p $q)
@@ -31,7 +31,7 @@ def article_boundary(binary):
         $no (car-atom $new) (index-atom $new 1)
         (judgment:course &m &two &proofs 0)
         (judgment:course &m &two (quote ($open)) 1000000)))""",
-          "(Control True False False (Rejected article) (Rejected article) Stopped "
+          "(Control True False False (Rejected article) (Outside response) Stopped "
           "(Residual unknown-definition (Id Nat zero zero)) (Pending budget) (Outside open))")
 
 

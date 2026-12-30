@@ -1235,7 +1235,8 @@
              (((gslt:theory-document $name $value $blocks)
                (gslt:theory-document $name (gslt:with-internal $mode $value) $blocks))
               ($issue $issue)))))))
-      ($other (gslt:read-theory-file $path $theory $library)))))
+      ; A document that is read already, as live:document makes one of a space.
+      ($other (case $path (((gslt:theory-document $name1 $value1 $blocks1) $path) ($_ (gslt:read-theory-file $path $theory $library))))))))
 (= (gslt:compile-selected $path $theory $library $observations $notation)
    (case (gslt:compiler-page $path $theory $library)
      (((gslt:theory-document $name $value $blocks)

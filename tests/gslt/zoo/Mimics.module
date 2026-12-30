@@ -1,0 +1,34 @@
+import "../../../langdef/basis/SmallPeTTaExtended.module" as M
+
+Module Mimics {
+  Theory Stock() { M.SmallPeTTaValue() }
+
+  -- Count each list head a second time without changing any element.
+  Theory Echo() {
+    Stock()
+    Inferences {
+      EchoHead . x:Term, xs:TermList, v:Term |
+        value(x, v) |- value((Superpose (Cons x xs)), v);
+    }
+  }
+
+  -- Ordinary invocation always quotes an evaluated argument. The extra
+  -- call rule cannot receive its meal until the second rule provides it.
+  Theory RawDiet(s:Stock) {
+    s
+    Inferences {
+      Swallow . |- call((Blue), (Cons (Red) (Nil)), (True));
+    }
+  }
+  Theory RawFood(s:Stock) {
+    s
+    Inferences {
+      Leak . |- evalArgs((Cons (Red) (Nil)), (Cons (Red) (Nil)));
+    }
+  }
+  Theory Diet() { RawDiet(Stock()) }
+  Theory Food() { RawFood(Stock()) }
+  Theory Fed() { RawFood(RawDiet(Stock())) }
+
+  theory Stock()
+}

@@ -26,7 +26,7 @@
 ; Host adapter for the open `termRepr(Term) -> (StrText)` port.
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 1
+     (Beside 1
        (LCons (gslt:formatted "(= (ReprLang:termRepr{} $x) (repr-format-term $x))" ($suf)) LNil))))
 
 (= (check-eq $name $got $expected)

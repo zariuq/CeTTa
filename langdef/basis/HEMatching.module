@@ -1,0 +1,61 @@
+import "HEAtoms.module" as MHEAtoms
+import "HENumbers.module" as MHENumbers
+
+-- When two atoms of HE are equal, and when they can be made equal.
+--
+--    alike(a, b)      `==` is true: 1 is 1.0, NaN is not even itself, and $x is not $y
+--    meets(p, u)      values for the variables of both make them alike, and they have them
+--                     from then on. A call meets the head of an equation, a value the
+--                     pattern of a `let`, and an atom of a space the pattern of a `match`.
+Module HEMatching {
+  Theory HEMatchingOf(n: MHENumbers.HENumbersOf) {
+    n
+    Judgments {
+      -- Only a run knows what a state holds. Two states are equal if they hold the same.
+      stateRead(Term) -> (Term);
+
+      alike(Term, Term);
+      alikeClosed(Term, Term);
+      allAlike(TermList, TermList);
+      alikeWords(Val, Val);
+      sameNumber(Val, Val);
+      meets(Term, Term);
+      meetsClosed(Term, Term);
+      allMeet(TermList, TermList);
+    }
+    Inferences {
+      AlikeOpen . a:Term, b:Term | isUnknown(a), [Term] a == b |- alike(a, b);
+      AlikeClosed . a:Term, b:Term | not isUnknown(a), not isUnknown(b), alikeClosed(a, b) |- alike(a, b);
+      AlikeTrue . |- alikeClosed((True), (True));
+      AlikeFalse . |- alikeClosed((False), (False));
+      AlikeWords . x:Val, y:Val | alikeWords(x, y) |- alikeClosed((Lit x), (Lit y));
+      AlikeParts . a:Term, b:Term, xs:TermList, ys:TermList |
+        partsOf(a, xs), partsOf(b, ys), allAlike(xs, ys) |- alikeClosed(a, b);
+      AllAlikeNone . |- allAlike((Nil), (Nil));
+      AllAlikeMore . x:Term, xs:TermList, y:Term, ys:TermList |
+        alike(x, y), allAlike(xs, ys) |- allAlike((Cons x xs), (Cons y ys));
+
+      WordsNumbers . x:Val, y:Val | isNumber((Lit x)), sameNumber(x, y) |- alikeWords(x, y);
+      WordsOther . x:Val, y:Val | not isNumber((Lit x)), [Val] x == y |- alikeWords(x, y);
+      WordsStates . s:Name, z:Name, a:Term, b:Term |
+        [Name] s /= z, stateRead((Lit (Symbol s)), a), stateRead((Lit (Symbol z)), b), alike(a, b)
+        |- alikeWords((Symbol s), (Symbol z));
+      SameIntegers . m:Z |- sameNumber((Int m), (Int m));
+      SameFloats . f:F64, g:F64 | fCmp(f, g, (fcEq)) |- sameNumber((Float f), (Float g));
+      SameIntegerFloat . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- sameNumber((Int m), (Float f));
+      SameFloatInteger . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- sameNumber((Float f), (Int m));
+
+      MeetsLeft . p:Term, u:Term | isUnknown(p), same(p, u) |- meets(p, u);
+      MeetsRight . p:Term, u:Term | not isUnknown(p), isUnknown(u), same(p, u) |- meets(p, u);
+      MeetsClosed . p:Term, u:Term | not isUnknown(p), not isUnknown(u), meetsClosed(p, u) |- meets(p, u);
+      MeetsTrue . |- meetsClosed((True), (True));
+      MeetsFalse . |- meetsClosed((False), (False));
+      MeetsWords . x:Val, y:Val | alikeWords(x, y) |- meetsClosed((Lit x), (Lit y));
+      MeetsParts . p:Term, u:Term, ps:TermList, us:TermList |
+        partsOf(p, ps), partsOf(u, us), allMeet(ps, us) |- meetsClosed(p, u);
+      AllMeetNone . |- allMeet((Nil), (Nil));
+      AllMeetMore . p:Term, ps:TermList, u:Term, us:TermList |
+        meets(p, u), allMeet(ps, us) |- allMeet((Cons p ps), (Cons u us));
+    }
+  }
+}

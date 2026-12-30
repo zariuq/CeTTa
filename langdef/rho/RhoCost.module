@@ -1,0 +1,282 @@
+-- Cost-accounted reflective higher-order rho-calculus, aligned 1-to-1 with
+-- Mettapedia's `RhoCalculus/Cost/{Runtime,BudgetedCover,ActivationOccurrenceCover,FundedPersistentContacts}.lean`:
+-- - Non-empty ground signature multisets (`Sig`: `SOne` / `SConsSig`), syntactically
+--   ruling out empty signature heads, with deterministic first-match subtraction `subSig`
+--   mirroring `RawCostSig.subtract` (no duplicate branching on interchangeable factors).
+-- - Ordered occurrence-preserving configurations (`Config`: `CNilCfg` / `CConsCfg`),
+--   retaining physical occurrence identities until explicit observation erasure (`observeBag`).
+-- - Four-rule take-or-skip located cover (`coverConfig`) mirroring `exactPurseCoversAux`
+--   and `exact_matching_cover_iff`, avoiding the k! permutation blow-up of unordered bags.
+-- - Reflective COMM-only dequotation via twin-slot binders (`^body:[Name -> Term -> Term]`,
+--   passing `(@q, q)` at COMM so `*$x` dequotes while free-standing `*@{T}` stays stuck).
+-- - `QuoteDrop` name equivalence (`@{*n} = n`) so aliased channels share purses.
+-- - Funded persistent contacts (`PRecvPersist`), charging purses on each firing and
+--   blocking when purses are exhausted.
+-- - Open-space fast path (`RhoCostSpace`) for direct space-program compilation of
+--   unit-token whole and split reactions.
+Module RhoCost {
+  Theory RhoCostSyntax() {
+    Types {
+      Sym = String;
+      Sig;
+      SubRes;
+      Stack;
+      Name;
+      Proc;
+      Term;
+      Config;
+    }
+    Terms {
+      -- Non-empty signature multisets (empty signature heads are unrepresentable).
+      SOne . s:Sym |- "sone" s : Sig;
+      SConsSig . s:Sym, rest:Sig |- "scons" s rest : Sig;
+      SubExact . |- "sub-exact" : SubRes;
+      SubRem . rem:Sig |- "sub-rem" rem : SubRes;
+      -- Located token stacks and channel names.
+      SEmpty . |- "()" : Stack;
+      SCons . s:Sig, st:Stack |- s ":" st : Stack;
+      NSig . s:Sig |- "nsig" s : Name;
+      NQuote . t:Term |- "@" "(" t ")" : Name;
+      -- Processes with twin-slot reflective receive binders `[Name -> Term -> Term]`.
+      PNil . |- "pnil" : Proc;
+      PPar . a:Proc, b:Proc |- "ppar" a b : Proc;
+      PSend . c:Name, q:Term |- c "!" "(" q ")" : Proc;
+      PRecv . c:Name, ^body:[Name -> Term -> Term] |- "for" "(" c ")" "{" body "}" : Proc;
+      PRecvPersist . c:Name, ^body:[Name -> Term -> Term] |- "for-persist" "(" c ")" "{" body "}" : Proc;
+      -- Cost terms, occurrence-preserving configuration list, and homogeneous bag carrier.
+      CNil . |- "cnil" : Term;
+      CJoin . a:Term, b:Term |- "cjoin" a b : Term;
+      CDrop . n:Name |- "*" "(" n ")" : Term;
+      CSigned . p:Proc, s:Sig |- "{" p "}" s : Term;
+      CPurse . c:Name, st:Stack |- "purse" c "{" st "}" : Term;
+      CPar . ts:HashBag(Term) |- "cpar" "{" ts sep("|") "}" : Term ![flatten, unit "CNil"];
+      CNilCfg . |- "cfg-nil" : Config;
+      CConsCfg . t:Term, rest:Config |- "cfg-cons" t rest : Config;
+    }
+    Equations {
+      QuoteDrop . n:Name |- "NQuote"("CDrop"(n)) = n;
+    }
+  }
+
+  Theory RhoCostOf(base: RhoCostSyntax) {
+    base
+    Types {
+      WholePick;
+      RecvPick;
+      SendPick;
+    }
+    Terms {
+      PickedWhole . c:Name, body:Name -> Term -> Term, q:Term, s:Sig, rest:Config
+        |- "picked-whole" c body q s rest : WholePick;
+      PickedRecv . c:Name, body:Name -> Term -> Term, s:Sig, rest:Config
+        |- "picked-recv" c body s rest : RecvPick;
+      PickedSend . q:Term, s:Sig, rest:Config
+        |- "picked-send" q s rest : SendPick;
+    }
+    Judgments {
+      apartSym(Sym, Sym);
+      appendSig(Sig, Sig) -> (Sig);
+      afterSubAtom(Sym, SubRes) -> (SubRes);
+      subAtom(Sym, Sig) -> (SubRes);
+      subSig(Sig, Sig) -> (SubRes);
+      afterSubCover(Name, Stack, Config, SubRes) -> (Config);
+      coverConfig(Name, Config, Sig) -> (Config);
+      flattenTerm(Term, Config) -> (Config);
+      observeBag(Config) -> (Term);
+      pickWhole(Config) -> (WholePick);
+      pickRecv(Config) -> (RecvPick);
+      pickPersistRecv(Config) -> (RecvPick);
+      pickSend(Name, Config) -> (SendPick);
+      stepConfig(Config) -> (Config);
+      stepObserved(Config) -> (Term);
+    }
+    Inferences {
+      -- Guarded apartness helper so `[Sym] s /= h` prunes BEFORE recursive calls.
+      ApartSymRule . s:Sym, h:Sym | [Sym] s /= h |- apartSym(s, h);
+
+      -- Signature product concatenation.
+      AppendSigOne . s:Sym, b:Sig |-
+        appendSig("SOne"(s), b, "SConsSig"(s, b));
+      AppendSigCons . s:Sym, a:Sig, b:Sig, out:Sig |
+        appendSig(a, b, out)
+        |- appendSig("SConsSig"(s, a), b, "SConsSig"(s, out));
+
+      -- Linear deterministic first-match atomic subtraction (O(|d|), zero duplicate branching).
+      AfterSubAtomExact . h:Sym |-
+        afterSubAtom(h, "SubExact", "SubRem"("SOne"(h)));
+      AfterSubAtomRem . h:Sym, out:Sig |-
+        afterSubAtom(h, "SubRem"(out), "SubRem"("SConsSig"(h, out)));
+
+      SubAtomHitLast . s:Sym |-
+        subAtom(s, "SOne"(s), "SubExact");
+      SubAtomHitHead . s:Sym, rem:Sig |-
+        subAtom(s, "SConsSig"(s, rem), "SubRem"(rem));
+      SubAtomSkip . s:Sym, h:Sym, rem:Sig, sub:SubRes, res:SubRes |
+        apartSym(s, h),
+        subAtom(s, rem, sub),
+        afterSubAtom(h, sub, res)
+        |- subAtom(s, "SConsSig"(h, rem), res);
+
+      -- Exact composite signature subtraction (`RawCostSig.subtract`).
+      SubSigOne . s:Sym, d:Sig, r:SubRes |
+        subAtom(s, d, r)
+        |- subSig("SOne"(s), d, r);
+      SubSigCons . s:Sym, hs:Sig, d:Sig, d1:Sig, r:SubRes |
+        subAtom(s, d, "SubRem"(d1)),
+        subSig(hs, d1, r)
+        |- subSig("SConsSig"(s, hs), d, r);
+
+      -- Occurrence-preserving take-or-skip exact cover over `Config` (`exactPurseCoversAux`):
+      -- computes `subSig(h, d)` once per matching purse via `afterSubCover`, and skips
+      -- any element via `CoverSkip` with zero redundant branching.
+      AfterSubCoverExact . c:Name, st:Stack, xs:Config |-
+        afterSubCover(c, st, xs, "SubExact", "CConsCfg"("CPurse"(c, st), xs));
+      AfterSubCoverRem . c:Name, st:Stack, xs:Config, rem:Sig, out:Config |
+        coverConfig(c, xs, rem, out)
+        |- afterSubCover(c, st, xs, "SubRem"(rem), "CConsCfg"("CPurse"(c, st), out));
+
+      CoverPurseTake . c:Name, h:Sig, st:Stack, xs:Config, d:Sig, sub:SubRes, out:Config |
+        subSig(h, d, sub),
+        afterSubCover(c, st, xs, sub, out)
+        |- coverConfig(c, "CConsCfg"("CPurse"(c, "SCons"(h, st)), xs), d, out);
+
+      CoverSkip . c:Name, x:Term, xs:Config, d:Sig, out:Config |
+        coverConfig(c, xs, d, out)
+        |- coverConfig(c, "CConsCfg"(x, xs), d, "CConsCfg"(x, out));
+
+      -- Deterministic flattening of a continuation `Term` onto a `Config`.
+      FlatNil . acc:Config |-
+        flattenTerm("CNil", acc, acc);
+      FlatJoin . a:Term, b:Term, acc:Config, mid:Config, out:Config |
+        flattenTerm(b, acc, mid),
+        flattenTerm(a, mid, out)
+        |- flattenTerm("CJoin"(a, b), acc, out);
+      FlatDrop . n:Name, acc:Config |-
+        flattenTerm("CDrop"(n), acc, "CConsCfg"("CDrop"(n), acc));
+      FlatSigned . p:Proc, s:Sig, acc:Config |-
+        flattenTerm("CSigned"(p, s), acc, "CConsCfg"("CSigned"(p, s), acc));
+      FlatPurse . c:Name, st:Stack, acc:Config |-
+        flattenTerm("CPurse"(c, st), acc, "CConsCfg"("CPurse"(c, st), acc));
+
+      -- Explicit observation erasure: forget occurrence list order into canonical `CPar` multiset.
+      ObsBagNil . |-
+        observeBag("CNilCfg", "CNil");
+      ObsBagCons . t:Term, rest:Config, bag:HashBag(Term) |
+        observeBag(rest, "CPar"({...bag}))
+        |- observeBag("CConsCfg"(t, rest), "CPar"({t, ...bag}));
+
+      -- Participant occurrence selection in source order.
+      PickWholeLR . c:Name, body:Name -> Term -> Term, q:Term, s:Sig, xs:Config |-
+        pickWhole("CConsCfg"("CSigned"("PPar"("PRecv"(c, ^x.^px.?body[x, px]), "PSend"(c, q)), s), xs),
+                  "PickedWhole"(c, ^x.^px.?body[x, px], q, s, xs));
+      PickWholeRL . c:Name, body:Name -> Term -> Term, q:Term, s:Sig, xs:Config |-
+        pickWhole("CConsCfg"("CSigned"("PPar"("PSend"(c, q), "PRecv"(c, ^x.^px.?body[x, px])), s), xs),
+                  "PickedWhole"(c, ^x.^px.?body[x, px], q, s, xs));
+      PickWholeLater . x:Term, xs:Config, c:Name, body:Name -> Term -> Term, q:Term, s:Sig, rem:Config |
+        pickWhole(xs, "PickedWhole"(c, ^y.^py.?body[y, py], q, s, rem))
+        |- pickWhole("CConsCfg"(x, xs), "PickedWhole"(c, ^y.^py.?body[y, py], q, s, "CConsCfg"(x, rem)));
+
+      PickRecvHere . c:Name, body:Name -> Term -> Term, s:Sig, xs:Config |-
+        pickRecv("CConsCfg"("CSigned"("PRecv"(c, ^x.^px.?body[x, px]), s), xs),
+                 "PickedRecv"(c, ^x.^px.?body[x, px], s, xs));
+      PickRecvLater . x:Term, xs:Config, c:Name, body:Name -> Term -> Term, s:Sig, rem:Config |
+        pickRecv(xs, "PickedRecv"(c, ^y.^py.?body[y, py], s, rem))
+        |- pickRecv("CConsCfg"(x, xs), "PickedRecv"(c, ^y.^py.?body[y, py], s, "CConsCfg"(x, rem)));
+
+      -- Persistent receiver stays in place in `Config` (`FundedPersistentContacts`).
+      PickPersistHere . c:Name, body:Name -> Term -> Term, s:Sig, xs:Config |-
+        pickPersistRecv("CConsCfg"("CSigned"("PRecvPersist"(c, ^x.^px.?body[x, px]), s), xs),
+                        "PickedRecv"(c, ^x.^px.?body[x, px], s,
+                                     "CConsCfg"("CSigned"("PRecvPersist"(c, ^x.^px.?body[x, px]), s), xs)));
+      PickPersistLater . x:Term, xs:Config, c:Name, body:Name -> Term -> Term, s:Sig, rem:Config |
+        pickPersistRecv(xs, "PickedRecv"(c, ^y.^py.?body[y, py], s, rem))
+        |- pickPersistRecv("CConsCfg"(x, xs), "PickedRecv"(c, ^y.^py.?body[y, py], s, "CConsCfg"(x, rem)));
+
+      PickSendHere . c:Name, q:Term, s:Sig, xs:Config |-
+        pickSend(c, "CConsCfg"("CSigned"("PSend"(c, q), s), xs),
+                 "PickedSend"(q, s, xs));
+      PickSendLater . c:Name, x:Term, xs:Config, q:Term, s:Sig, rem:Config |
+        pickSend(c, xs, "PickedSend"(q, s, rem))
+        |- pickSend(c, "CConsCfg"(x, xs), "PickedSend"(q, s, "CConsCfg"(x, rem)));
+
+      -- Occurrence-preserving funded COMM steps (whole, split, and funded persistent).
+      CommWhole . cfg:Config, c:Name, body:Name -> Term -> Term, q:Term, s:Sig,
+          rest:Config, funded:Config, out:Config |
+        pickWhole(cfg, "PickedWhole"(c, ^x.^px.?body[x, px], q, s, rest)),
+        coverConfig(c, rest, s, funded),
+        flattenTerm(?body["NQuote"(q), q], funded, out)
+        |- stepConfig(cfg, out);
+
+      CommSplit . cfg:Config, c:Name, body:Name -> Term -> Term, q:Term,
+          s1:Sig, s2:Sig, demand:Sig, afterRecv:Config, rest:Config, funded:Config, out:Config |
+        pickRecv(cfg, "PickedRecv"(c, ^x.^px.?body[x, px], s1, afterRecv)),
+        pickSend(c, afterRecv, "PickedSend"(q, s2, rest)),
+        appendSig(s1, s2, demand),
+        coverConfig(c, rest, demand, funded),
+        flattenTerm(?body["NQuote"(q), q], funded, out)
+        |- stepConfig(cfg, out);
+
+      CommSplitPersist . cfg:Config, c:Name, body:Name -> Term -> Term, q:Term,
+          s1:Sig, s2:Sig, demand:Sig, afterRecv:Config, rest:Config, funded:Config, out:Config |
+        pickPersistRecv(cfg, "PickedRecv"(c, ^x.^px.?body[x, px], s1, afterRecv)),
+        pickSend(c, afterRecv, "PickedSend"(q, s2, rest)),
+        appendSig(s1, s2, demand),
+        coverConfig(c, rest, demand, funded),
+        flattenTerm(?body["NQuote"(q), q], funded, out)
+        |- stepConfig(cfg, out);
+
+      -- Public bag-erased one-step frontier (`runtimeCostFrontier`).
+      StepErase . cfg:Config, next:Config, obs:Term |
+        stepConfig(cfg, next),
+        observeBag(next, obs)
+        |- stepObserved(cfg, obs);
+    }
+  }
+
+  Theory RhoCost() {
+    RhoCostOf(RhoCostSyntax())
+  }
+
+  -- Open-space rewrite slice for unit-token whole and split reactions (no nested bag
+  -- carrier in patterns), directly compilable to open `normal-carrier CPar` transforms.
+  Theory RhoCostSpace() {
+    Types {
+      Sym = String;
+      Sig;
+      Stack;
+      Name;
+      Term;
+    }
+    Terms {
+      SBase . |- "s0" : Sig;
+      SymSig . s:Sym |- "sym" s : Sig;
+      SEmpty . |- "()" : Stack;
+      SCons . s:Sig, st:Stack |- s ":" st : Stack;
+      NSig . s:Sig |- "nsig" s : Name;
+      NQuote . t:Term |- "@" "(" t ")" : Name;
+      CNil . |- "cnil" : Term;
+      CDrop . n:Name |- "*" "(" n ")" : Term;
+      CPurse . c:Name, st:Stack |- "purse" c "{" st "}" : Term;
+      CSignedNil . s:Sig |- "{0}" s : Term;
+      CSignedSend . c:Name, q:Term, s:Sig |- "{" c "!" "(" q ")" "}" s : Term;
+      CSignedRecv . c:Name, ^body:[Name -> Term], s:Sig |- "{" "for" "(" c ")" "{" body "}" "}" s : Term;
+      CSignedWhole . c:Name, ^body:[Name -> Term], q:Term, s:Sig |- "{" "whole" c body q "}" s : Term;
+      CPar . ts:HashBag(Term) |- "cpar" "{" ts sep("|") "}" : Term ![flatten, unit "CNil"];
+    }
+    Equations {
+      QuoteDrop . n:Name |- "NQuote"("CDrop"(n)) = n;
+    }
+    Rewrites {
+      CommWholeUnit . c:Name, body:Term, q:Term, s:Sig, st:Stack |-
+        {"CSignedWhole"(c, ^.body, q, s), "CPurse"(c, "SCons"(s, st)), ...rest} ~>
+        {["NQuote"(q)/#0]body, "CPurse"(c, st), ...rest};
+      CommSplitUnit . c:Name, body:Term, q:Term, s1:Sig, s2:Sig, st1:Stack, st2:Stack |-
+        {"CSignedRecv"(c, ^.body, s1), "CSignedSend"(c, q, s2),
+         "CPurse"(c, "SCons"(s1, st1)), "CPurse"(c, "SCons"(s2, st2)), ...rest} ~>
+        {["NQuote"(q)/#0]body, "CPurse"(c, st1), "CPurse"(c, st2), ...rest};
+      CParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+    }
+  }
+
+  theory RhoCost()
+}

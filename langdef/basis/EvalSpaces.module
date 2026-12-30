@@ -1,0 +1,158 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "Spaces.module" as MSpaces
+import "Evaluation.module" as MEvaluation
+import "Numbers.module" as MNumbers
+import "Repr.module" as MRepr
+import "Lambda.module" as MLambda
+import "TypeOf.module" as MTypeOf
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Space-parameterized evaluation and type reflection:
+-- - `EvalInSpaceOf`: `evalc`/2 and 2-arg `eval` (`eval-in`). Both hold their
+--   expression argument unevaluated via `unevaluated` (substituting
+--   already-bound caller values while preventing evaluation in the caller's
+--   ambient space) and evaluate it inside the target space via open
+--   `evalInSpace(Term, Term) -> (Term)`.
+-- - `MettaInOf`: HE-only `metta`/3 layered over `EvalInSpaceOf`; returns the
+--   unevaluated expression directly when its type argument satisfies open
+--   `isAtomTypeSym(Term)` (`Atom`), and evaluates in the target space otherwise.
+-- - `GetTypeSpaceOf`: `get-type-space`/2 over open `declaredIn(Term, Term) -> (Term)`.
+--   Holds its second operand unevaluated, cuts intrinsic kinds first via
+--   `TypeOf.isIntrinsicKind`, checks direct `declaredIn` and arrow
+--   applications against `space`, yields no answer on an ill-typed call to a
+--   head with an arrow declaration in `space`, and falls back to `%Undefined%`
+--   otherwise.
+Module EvalSpaces {
+  Theory EvalInSpaceOf(ev: MEvaluation.EvaluationOf, sp: MSpaces.SpacesOf) {
+    { ev \/ sp }
+    Terms {
+      EvalC   . t:Term, s:Term            |- "evalc" t s       : Term;
+      EvalIn  . t:Term, s:Term            |- "eval-in" t s     : Term;
+    }
+    Judgments {
+      -- Open space-scoped evaluator (space, unevaluated expr) -> value.
+      evalInSpace(Term, Term) -> (Term);
+    }
+    Inferences {
+      EvalCValue . t:Term, s:Term, u:Term, space:Term, v:Term |
+        unevaluated(t, u), value(s, space), evalInSpace(space, u, v)
+        |- value((EvalC t s), v);
+
+      EvalInValue . t:Term, s:Term, u:Term, space:Term, v:Term |
+        unevaluated(t, u), value(s, space), evalInSpace(space, u, v)
+        |- value((EvalIn t s), v);
+    }
+  }
+
+  Theory MettaInOf(ei: EvalInSpaceOf) {
+    ei
+    Terms {
+      MettaIn . t:Term, ty:Term, s:Term   |- "metta" t ty s    : Term;
+    }
+    Judgments {
+      -- Open predicate holding solely for the `Atom` type symbol.
+      isAtomTypeSym(Term);
+    }
+    Inferences {
+      MettaAtomValue . t:Term, ty:Term, s:Term, u:Term, tyv:Term, space:Term |
+        unevaluated(t, u), value(ty, tyv), isAtomTypeSym(tyv), value(s, space)
+        |- value((MettaIn t ty s), u);
+
+      MettaEvalValue . t:Term, ty:Term, s:Term, u:Term, tyv:Term, space:Term, v:Term |
+        unevaluated(t, u), value(ty, tyv), not isAtomTypeSym(tyv),
+        value(s, space), evalInSpace(space, u, v)
+        |- value((MettaIn t ty s), v);
+    }
+  }
+
+  Theory GetTypeSpaceOf(to: MTypeOf.TypeOfCoreOf, sp: MSpaces.SpacesOf) {
+    { to \/ sp }
+    Terms {
+      GetTypeSpace . s:Term, a:Term |- "get-type-space" s a : Term;
+    }
+    Judgments {
+      -- Open space-scoped `(: x T)` declaration lookup.
+      declaredIn(Term, Term) -> (Term);
+      -- Space-scoped type lookup & helpers.
+      typeInSpace(Term, Term) -> (Term);
+      typeInSpaceKnown(Term, Term) -> (Term);
+      checkArgTypesIn(Term, TermList, TermList);
+      fnTypeIn(Term, TermList) -> (Term);
+      hasArrowAppHeadIn(Term, Term);
+    }
+    Inferences {
+      CheckArgTypesInNil . space:Term |- checkArgTypesIn(space, (Nil), (Nil));
+      CheckArgTypesInUndef . space:Term, x:Term, xs:TermList, at:Term, ats:TermList |
+        not isTypeVar(at), [Term] at == (Lit (UndefType)),
+        checkArgTypesIn(space, xs, ats)
+        |- checkArgTypesIn(space, (Cons x xs), (Cons at ats));
+      CheckArgTypesInTyped . space:Term, x:Term, xs:TermList, at:Term, ats:TermList |
+        [Term] at /= (Lit (UndefType)),
+        typeInSpace(space, x, at), checkArgTypesIn(space, xs, ats)
+        |- checkArgTypesIn(space, (Cons x xs), (Cons at ats));
+
+      FnTypeInEval . space:Term, f:Term, args:TermList, decls:TermList, argTypes:TermList, out:Term |
+        declaredIn(space, f, (Expr (Cons (Lit (ArrowSym)) decls))),
+        splitArrow(decls, argTypes, out),
+        checkArgTypesIn(space, args, argTypes)
+        |- fnTypeIn(space, (Cons f args), out);
+
+      HasArrowAppHeadInRule . space:Term, f:Term, args:TermList, decls:TermList |
+        declaredIn(space, f, (Expr (Cons (Lit (ArrowSym)) decls)))
+        |- hasArrowAppHeadIn(space, (Expr (Cons f args)));
+
+      -- Intrinsic kinds cut before space declarations.
+      TypeInSpaceIntrinsic . space:Term, x:Term, t:Term |
+        isIntrinsicKind(x), typeOf(x, t)
+        |- typeInSpace(space, x, t);
+
+      -- Non-intrinsic known types: direct declaration or well-typed arrow call.
+      TypeInSpaceDeclared . space:Term, x:Term, t:Term |
+        not isIntrinsicKind(x), declaredIn(space, x, t)
+        |- typeInSpaceKnown(space, x, t);
+      TypeInSpaceFn . space:Term, f:Term, args:TermList, out:Term |
+        fnTypeIn(space, (Cons f args), out)
+        |- typeInSpaceKnown(space, (Expr (Cons f args)), out);
+
+      TypeInSpaceHit . space:Term, x:Term, t:Term |
+        not isIntrinsicKind(x), typeInSpaceKnown(space, x, t)
+        |- typeInSpace(space, x, t);
+
+      -- Fallback `%Undefined%` unless the term is an ill-typed application of
+      -- a head that has an arrow declaration in `space`.
+      TypeInSpaceFallback . space:Term, x:Term |
+        not isIntrinsicKind(x),
+        not typeInSpaceKnown(space, x),
+        not hasArrowAppHeadIn(space, x)
+        |- typeInSpace(space, x, (Lit (UndefType)));
+
+      GetTypeSpaceValue . s:Term, a:Term, space:Term, u:Term, ty:Term |
+        value(s, space), unevaluated(a, u), typeInSpace(space, u, ty)
+        |- value((GetTypeSpace s a), ty);
+    }
+  }
+
+  Theory EvalSpaces() {
+    let v = VCore.Value() in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let sp = MSpaces.SpacesOf(k, MPatterns.PatternsOf(e)) in (
+    let ev = MEvaluation.EvaluationOf(k) in (
+    let to = MTypeOf.TypeOfCoreOf(nc, MRepr.ReprOf(e, r), MLambda.LambdaOf(e)) in (
+      VCore.TruthValues(t)
+      \/ MettaInOf(EvalInSpaceOf(ev, sp))
+      \/ GetTypeSpaceOf(to, sp)
+    ))))))))))
+  }
+
+  theory EvalSpaces()
+}

@@ -1,0 +1,45 @@
+; An atom that comes or goes changes what follows, and only that.
+!(import! &self "../../../lib/gslt/petta/live.metta")
+; The program has functions with names that the space uses too.
+(= (Plus $a $b) not-from-here)
+(= (S $x) not-from-here)
+!(bind! &s (new-space))
+(: text-of (-> Atom %Undefined%))
+(= (text-of $answer) (case $answer (((quote $atom) (repr $atom)) ($other (repr $other)))))
+(: answers-to (-> Atom %Undefined%))
+(= (answers-to $question) (let $all (collapse (let $answer (live:answers &s page $question) (text-of $answer))) (sort-strings $all)))
+(: ask (-> Atom Atom %Undefined%))
+(= (ask $label $question) (let $all (answers-to $question) (println! ($label $all))))
+
+!(add-atom &s (= (Plus Z $y) $y))
+!(add-atom &s (= (Plus (S $x) $y) (S (Plus $x $y))))
+!(add-atom &s (=e Sum Plus))
+!(add-atom &s (: Z Nat))
+!(add-atom &s (: S (-> Nat Nat)))
+!(add-atom &s (: Cons (-> $a (List $a) (List $a))))
+!(add-atom &s (: numbers (List Number)))
+
+; ---- a change of each kind, while a program runs ----
+(: with (-> Atom Atom %Undefined%))
+(= (with $atom $question)
+   (let* (($before (answers-to $question)) ($_ (add-atom &s $atom)) ($then (answers-to $question)) ($_1 (add-atom &s (seen $atom))) ($_2 (remove-atom &s $atom)) ($after (answers-to $question)))
+     (println! (before $before with $then after $after))))
+!(with (= (Plus Z Z) Other) (step (Sum Z Z)))
+!(with (=e zero Z) (step (Sum zero (S zero))))
+!(with (: everybody Nat) (type (S everybody)))
+!(with (=e Nat Number) (type (S 5)))
+!(with (: Z Number) (type Z))
+; None of these is about the question.
+!(with (= (Minus Z Z) Other) (step (Sum Z Z)))
+!(with (: Minus (-> Nat Nat)) (type (S Z)))
+!(with (=e Minus (Plus Z everybody)) (step (Sum Z Z)))
+!(with (= (Plus Z) Other) (step (Sum Z Z)))
+
+; ---- what is refused, and only where a question reaches it ----
+!(with (=% (Plus Z Z) directed) (step (Sum Z Z)))
+!(with (:< Nat Integer) (type (S Z)))
+!(with (=e (Plus Z Z) (Plus Z everybody)) (step (Sum Z Z)))
+!(with (=e Z (S Z)) (step (Sum Z Z)))
+!(with (: none (List $a)) (type (Cons 1 none)))
+!(ask but-this-is-not (type (Cons 1 numbers)))
+!(let $_ (live:forget &s) (ask after-forgetting (type (Cons 1 numbers))))

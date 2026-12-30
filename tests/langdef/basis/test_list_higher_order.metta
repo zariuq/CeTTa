@@ -61,7 +61,7 @@
 ; nondeterministic, empty, and single-evaluation effect-count HO combinator cases!
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 16
+     (Beside 16
        (LCons (gslt:formatted "(= (LHOLang:arity{} (\"Lit\" (\"Symbol\" \"no-ans\"))) (\"Operand\" (\"NoMore\")))" ($suf))
        (LCons (gslt:formatted "(= (LHOLang:arity{} (\"Lit\" (\"Symbol\" \"to-sym\"))) (\"Operand\" (\"NoMore\")))" ($suf))
        (LCons (gslt:formatted "(= (LHOLang:arity{} (\"Lit\" (\"Symbol\" \"both\"))) (\"Operand\" (\"NoMore\")))" ($suf))

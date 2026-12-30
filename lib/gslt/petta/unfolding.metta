@@ -440,6 +440,12 @@
    (case (if (== $function $judgment) $operands none)
      (((LCons (token $value) LNil) (yes-or-no (petta:form1 $word (token $value))))
       ($_ (unfold:named $rest $function $operands $so-far)))))
+; Whether a value is a variable: a term with a constructor is none.
+(= (unfold:named (LCons (Unknowns $judgment $word) $rest) $function $operands $so-far)
+   (case (if (== $function $judgment) $operands none)
+     (((LCons (token $value) LNil) (yes-or-no (petta:form1 $word (token $value))))
+      ((LCons (form $_) LNil) nothing)
+      ($_1 (unfold:named $rest $function $operands $so-far)))))
 (= (unfold:named (LCons (Outside $asked) $rest) $function $operands $so-far)
    (if (== $function $asked) (if (== $so-far none) other $so-far) (unfold:named $rest $function $operands $so-far)))
 (= (unfold:named (LCons (TruthOnly $word) $rest) $function $operands $so-far) (unfold:named $rest $function $operands $so-far))
@@ -501,6 +507,12 @@
      (((form (LCons (token "\"Cons\"") (LCons $_ (LCons $rest LNil)))) (unfold:listed? $rest))
       ((form (LCons (token "\"Nil\"") LNil)) True)
       ($_1 False))))
+; A word of the language that the host lacks stays a word: its call is a question of
+; its own, see asked.metta. With constants alone it is worked out here.
+(= (unfold:named (LCons (Worded $call) $rest) $function $operands $so-far)
+   (unfold:named $rest $function $operands
+     (case (if (if (== $function $call) (not (== (gslt:collect-fields petta:formals $operands) LNil)) False) $operands none)
+       (((LCons (form (LCons (token "\"Lit\"") (LCons (form (LCons (token $constructor) LNil)) LNil))) $_) (if (== $so-far none) other $so-far)) ($_1 $so-far)))))
 ; All names for calls of functions in one, so that other questions pass them by.
 (= (unfold:named (LCons (Calls $call $calls) $rest) $function $operands $so-far)
    (if (== $function $call) (case (unfold:named $calls $function $operands $so-far) (((some $here) (some $here)) ($now (unfold:named $rest $function $operands $now))))
@@ -575,8 +587,16 @@
 (= (unfold:alike $a $b)
    (case ($a $b)
      ((((token $x) (token $y)) (if (== $x $y) True (and (petta:formal? $x) (petta:formal? $y))))
-      (((form $xs) (form $ys)) (unfold:inside-each $xs $ys))
+      ; A head can be computed, so it is looked into as well.
+      (((form (LCons $x $more)) (form (LCons $y $rest))) (if (unfold:inside $x $y) (unfold:fields-inside $more $rest) False))
+      (((form LNil) (form $_1)) True)
       ($_ False))))
+; Fields may be left out between the others. One pass from the left finds a way if
+; there is one.
+(= (unfold:fields-inside LNil $ys) True)
+(= (unfold:fields-inside (LCons $x $more) LNil) False)
+(= (unfold:fields-inside (LCons $x $more) (LCons $y $rest))
+   (if (unfold:inside $x $y) (unfold:fields-inside $more $rest) (unfold:fields-inside (LCons $x $more) $rest)))
 (= (unfold:inside-each $xs $ys)
    (case ($xs $ys)
      (((LNil LNil) True)

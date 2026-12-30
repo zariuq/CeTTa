@@ -21,9 +21,17 @@ import "Lists.module" as MLists
 import "ListHigherOrder.module" as MLHO
 import "Sorting.module" as MSorting
 import "Floats.module" as MFloats
+import "MathConsts.module" as MMathConsts
+import "MathFuncs.module" as MMathFuncs
+import "LogicOps.module" as MLogicOps
+import "HostRuntime.module" as MHostRuntime
 import "Repr.module" as MRepr
 import "StreamOps.module" as MStream
+import "BoundedStream.module" as MBoundedStream
 import "Spaces.module" as MSpaces
+import "TypedSpaces.module" as MTypedSpaces
+import "BindState.module" as MBindState
+import "EvalSpaces.module" as MEvalSpaces
 import "Outside.module" as MOutside
 import "Lambda.module" as MLambda
 import "TypeOf.module" as MTypeOf
@@ -43,44 +51,60 @@ import "../definitions/ho/BinArithText.module" as MDigits
 -- PeTTa, put together from its parts. Every part says what its words mean, and
 -- a language that differs in one of them exchanges that part.
 -- `PeTTa()` includes exact 53-bit IEEE 754 binary64 floats alongside integers;
+-- `PeTTaExtended()` adds extended-profile bounded stream operations (`BoundedStreamOf`);
 -- `PeTTaWithIntegers()` is the integer-only variant.
 Module PeTTa {
-  Theory PeTTa() {
-    let v = VCore.Value() in (
-    let q = VCore.Quoted(v) in (
-    let ls = VCore.TermLists(v) in (
-    let r = MRetVal.ReturnValueOf(v) in (
-    let t = VCore.Truth(v) in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
-    let z = MDigits.ArithText() in (
-    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+  Theory PeTTaCoreOf(
+    v: VCore.Value,
+    q: VCore.Quoted,
+    ls: VCore.TermLists,
+    ql: VCore.QuotedLists,
+    r: MRetVal.ReturnValueOf,
+    t: VCore.Truth,
+    e: MExpr.ExpressionsOf,
+    z: MDigits.ArithText,
+    nc: MNumbers.NumbersCoreOf,
+    k: MQuoting.QuotingOf,
+    l: MListing.ListingOf
+  ) {
     let ac = MArithmetic.ArithmeticCoreOf(nc) in (
     let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
-    let k = MQuoting.QuotingOf(e, r, t) in (
     let p = MPatterns.PatternsOf(e) in (
-    let l = MListing.ListingOf(e) in (
     let ch = MChoice.OrderedChoiceOf(ls) in (
     let lc = MLists.ListCoreOf(e, r, t) in (
     let ho = MLHO.ListHigherOrderOf(e, r, t) in (
     let repr = MRepr.ReprOf(e, r) in (
     let lam = MLambda.LambdaOf(e) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let unk = MUnknowns.UnknownsOf(ql) in (
+    let wb = MWrong.WrongBaseOf(nc, unk) in (
     let sp = MSpaces.SpacesOf(k, p) in (
     let li = MLists.ListIndexedOf(nc) in (
     let so = MSorting.SortingOf(nc) in (
     let st = MSpaces.StateOf(e, r, t) in (
     let to = MTypeOf.TypeOfCoreOf(nc, repr, lam) in (
-    let checked = MTypes.CheckedCallsOf(e) in (
+    let checked = MTypes.CheckedCallsCoreOf(e) in (
+    let ht = MTypes.HeldTypesOf(checked, to) in (
     let le = MLists.ListExcludeOf(lc) in (
     let iv = MUnknownsExt.IsVarOf(e, r, t) in (
+    let ig = MPlainWords.IsGroundOf(iv) in (
     let ae = MPlainWords.AlphaEqOf(e, r, t) in (
+    let ct = MPlainWords.CopyTermOf(e, r) in (
+    let au = MExtraOps.AlphaUniqueOf(ae, l) in (
     let o = MOutside.OutsideOf(e, r, t) in (
+    let tst = MTesting.TestingOf(e, r, t) in (
     let sq = MSequence.SequenceOf(q) in (
     let sm = MSeqMany.SequenceManyOf(q) in (
     let sf = MProg1.SequenceFirstOf(ls) in (
     let sl = MProgn.SequenceLastOf(ls) in (
     let fs = MOnce.FirstSuccessOf(v) in (
     let ends = MEnds.EndsOf(e) in (
+    let ev = MEvaluation.EvaluationOf(k) in (
+    let tr = MTruthOps.TruthOpsOf(e, r, t) in (
+    let mc = MMathConsts.MathConstsOf(fo) in (
+    let wmc = MMathConsts.WrongMathConstsOf(wb, mc) in (
+    let mf = MMathFuncs.MathFuncsOf(mc) in (
+    let rnd = MHostRuntime.RandomOf(fo) in (
+    let bs = MBindState.BindStateOf(st) in (
       VCore.TruthValues(t)
       \/ MBranch.BranchOf(t)
       \/ MBranch.BranchOnlyOf(t)
@@ -94,14 +118,14 @@ Module PeTTa {
       \/ fs
       \/ l
       \/ k
-      \/ MEvaluation.EvaluationOf(k)
+      \/ ev
       \/ MTypes.DeclaredOperandsOf(k)
       \/ sp
       \/ st
       \/ o
-      \/ MUnknowns.UnknownsOf(VCore.QuotedLists(q, ls))
+      \/ unk
       \/ MUnknowns.UnifyOf(e, r, t)
-      \/ MTruthOps.TruthOpsOf(e, r, t)
+      \/ tr
       \/ lc
       \/ li
       \/ MLHO.ListUtilOf(e, r, t)
@@ -110,41 +134,90 @@ Module PeTTa {
       \/ lam
       \/ MLambda.HyperposeOf(l)
       \/ MFloats.SortingFloatOf(so, fo)
-      \/ MFloats.NumEqualOf(fo)
+      \/ MSorting.SortingStrOf(so, repr)
+      \/ MFloats.NumEqualVarOf(MFloats.NumEqualOf(fo), iv)
+      \/ wmc
+      \/ MMathFuncs.WrongMathFuncsOf(wb, mf)
+      \/ MLogicOps.LogicOpsAllOf(e, r, t, tr, nc, wb)
+      \/ MHostRuntime.ReduceOf(ev)
+      \/ MHostRuntime.ArgvOf(nc)
+      \/ MHostRuntime.FormatTimeOf(repr)
+      \/ MHostRuntime.RandomMathConstsOf(rnd, mc)
+      \/ MHostRuntime.WrongRandomOf(wb, rnd)
       \/ repr
       \/ MTypeOf.TypeOfFloatOf(to, fo)
-      \/ MTypes.HeldTypesOf(checked, to)
+      \/ MTypeOf.TypeOfVarOf(to, iv, unk)
+      \/ MTypes.ArrowGuardsOf(ht, l, ig, ct, au)
       \/ MWrong.WrongAllOf(wb, ac, fo, li, so, st, repr, lam)
       \/ MErrors.StopsOf(wb)
       \/ MSorting.SortDedupOf(so)
       \/ le
       \/ MSpaces.AddAtomsOf(sp)
       \/ MSpaces.TransactionOf(sp)
+      \/ MTypedSpaces.TypedSpacesAllOf(sp, nc)
+      \/ MBindState.WrongBindStateOf(wb, bs)
       \/ MText.TextOf(nc, repr)
       \/ iv
       \/ ae
       \/ MPlainWords.ListSetDedupOf(lc)
       \/ MPlainWords.ListRemoveAllOf(le)
       \/ MPlainWords.NopOf(e, r)
-      \/ MPlainWords.IsGroundOf(iv)
-      \/ MPlainWords.CopyTermOf(e, r)
+      \/ ig
+      \/ ct
       \/ MPlainWords.IsSpaceOf(sp)
       \/ MPlainWords.AddAtomNodupOf(sp)
       \/ MPlainWords.FormatArgsOf(nc, repr)
       \/ MExtraOps.TermOrderOf(so)
-      \/ MExtraOps.AlphaUniqueOf(ae, l)
+      \/ au
       \/ MExtraOps.TraceOf(o)
       \/ MExtraOps.DeconsOf(lc)
       \/ MUnknownsExt.AlphaMemberOf(e, r, t)
       \/ MUnknownsExt.IntConstraintsOf(nc)
-      \/ MTesting.TestingOf(e, r, t)
+      \/ MTesting.TestingFormOf(tst, l)
       \/ MErrors.CatchOf(e)
       \/ MErrors.QuietCallsOf(ends)
       \/ MEnds.EndsOfFormsOf(ends, sq, sm, sl, sf, fs, k)
       \/ MEnds.EndsOfMatchesOf(ends, p, sp)
       \/ MEnds.EndsOfLambdasOf(ends, lam)
       \/ MStream.StreamOpsPeTTaOf(l, lc, ch)
-    )))))))))))))))))))))))))))))))))))
+      \/ MEvalSpaces.EvalInSpaceOf(ev, sp)
+      \/ MEvalSpaces.GetTypeSpaceOf(to, sp)
+    ))))))))))))))))))))))))))))))))))))))
+  }
+
+  Theory PeTTa() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+      PeTTaCoreOf(v, q, ls, ql, r, t, e, z, nc, k, l)
+    )))))))))))
+  }
+
+  -- Extended-profile PeTTa: plain `PeTTa()` plus bounded stream selection
+  -- (`collect`, `reify`, `select`/1, `select`/2).
+  Theory PeTTaExtended() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+      PeTTaCoreOf(v, q, ls, ql, r, t, e, z, nc, k, l)
+      \/ MBoundedStream.BoundedStreamOf(l, k, nc)
+    )))))))))))
   }
 
   -- Integer-only PeTTa (without `Float` literals or `FloatOpsOf`).

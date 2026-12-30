@@ -6,6 +6,7 @@ import "../../../langdef/basis/Numbers.module" as MNumbers
 import "../../../langdef/basis/TruthOps.module" as MTruthOps
 import "../../../langdef/basis/Wrong.module" as MWrong
 import "../../../langdef/basis/LogicOps.module" as MLogicOps
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
 import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
 
 -- Composed test language for `LogicOps.module` plus an exchanged control
@@ -14,15 +15,16 @@ import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
 Module LogicOpsPrograms {
   Theory LogicOpsLang() {
     let v = VCore.Value() in (
-    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
     let r = MRetVal.ReturnValueOf(v) in (
     let t = VCore.Truth(v) in (
     let to = MTruthOps.TruthOpsOf(e, r, t) in (
     let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
-    let wb = MWrong.WrongBaseOf(nc) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
       VCore.TruthValues(t)
       \/ MLogicOps.LogicOpsAllOf(e, r, t, to, nc, wb)
-    )))))))
+    ))))))))
   }
 
   Theory ExchangedImplies() {

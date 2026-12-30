@@ -1,4 +1,6 @@
+#define _POSIX_C_SOURCE 200809L
 #include "native_component.h"
+#include "tisa_print.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +25,16 @@ static bool linked_valid(const NmComponentImage *i) {
     return (uintptr_t)i->body-(uintptr_t)i->entry==sizeof landing &&
         body==(size_t)((uintptr_t)i->expected_end-(uintptr_t)i->expected) &&
         !memcmp(i->entry,landing,sizeof landing) && !memcmp(i->body,i->expected,body);
+}
+/* The program is the one whose image is linked: it has the same text. */
+static bool linked_program(const NmComponentImage *i,const TcIsaProgram *p) {
+    size_t linked=(size_t)((uintptr_t)i->text_end-(uintptr_t)i->text),length=0;
+    if (linked && i->text[linked-1]=='\n') --linked;
+    char *text=NULL;FILE *f=open_memstream(&text,&length);
+    bool printed=f && tisa_print_program(f,TISA_TEXT_HOL,p);
+    if (f && fclose(f)) printed=false;
+    bool same=printed && length==linked && !memcmp(text,i->text,length);
+    free(text);return same;
 }
 void nm_component_dispose(NmComponent *c) {
     if (!c) return;
@@ -51,12 +63,14 @@ bool nm_component_init(NmComponent *c,const NmComponentImage *i,const char *path
         nm_component_dispose(c);return false;
     }
     if (native && path) {
-        bool emitted=tisa_x86_emit(&c->source.prog,&c->native,error,size);
-        size_t length=(size_t)((uintptr_t)i->body_end-(uintptr_t)i->body);
-        if (!emitted || c->native.len!=length || memcmp(c->native.bytes,i->body,length)) {
-            if (emitted) failed(error,size,"%s",i->image_error);
-            nm_component_dispose(c);return false;
-        }
+        bool ready=linked_program(i,&c->source.prog);
+        if (!ready) failed(error,size,"%s",i->image_error);
+#if TISA_DEV_REFERENCE
+        /* The linked image comes from the emitter of its day; what the present
+           one makes of the program runs beside it in a comparison. */
+        ready=ready && tisa_x86_emit(&c->source.prog,&c->native,error,size) && tisa_x86_load(&c->native,error,size);
+#endif
+        if (!ready) { nm_component_dispose(c);return false; }
     }
     c->has_native=native;if (error && size) error[0]=0;return true;
 }
@@ -131,16 +145,17 @@ NmCallStatus nm_component_call_words(const NmComponent *c,const uint64_t *words,
     if (!c || !c->image || !words || !result || !c->has_native) return NM_CALL_BAD_ARGUMENT;
     native_run(c,words,0,0,budget,used,result);return NM_CALL_OK;
 }
-static NmComponentResult execute(const NmComponent *c,bool native,const NmComponentSpan *spans,
+enum { BY_REFERENCE,BY_LINKED,BY_EMITTED };   /* evaluator, linked image, image of the present emitter */
+static NmComponentResult execute(const NmComponent *c,int how,const NmComponentSpan *spans,
                                   uint64_t arg0,uint64_t arg1,uint64_t budget,uint64_t used) {
     TcIsaRuntimeFrame frame;frame_make(&frame,spans,c->image->regions,arg0,arg1,budget,used);
     uint64_t regs[TISA_NUM_VREGS]={0};regs[0]=(uint64_t)(uintptr_t)&frame;
     TcIsaX86 linked=c->native;linked.code=(void *)(uintptr_t)c->image->entry;
 #if TISA_DEV_REFERENCE
-    TcIsaOutcome outcome=native ? tisa_x86_run(&c->source.prog,&linked,&frame,regs) :
-        tisa_run(&c->source.prog,&frame,regs);
+    TcIsaOutcome outcome=how==BY_REFERENCE ? tisa_run(&c->source.prog,&frame,regs) :
+        tisa_x86_run(&c->source.prog,how==BY_EMITTED ? &c->native : &linked,&frame,regs);
 #else
-    (void)native;
+    (void)how;
     TcIsaOutcome outcome=tisa_x86_run(&c->source.prog,&linked,&frame,regs);
 #endif
     return (NmComponentResult){outcome,frame.ret_val,frame.fuel_used};
@@ -180,36 +195,36 @@ NmCallStatus nm_component_call(const NmComponent *c,NmExecution mode,const NmCom
         return call_failed(NM_CALL_BAD_ARGUMENT,error,size,"component span access differs from its declared interface");
     if (error && size) error[0]=0;
     if (mode==NM_NATIVE) { native_call(c,original,arg0,arg1,budget,used,result);return NM_CALL_OK; }
-    if (mode!=NM_COMPARE) { *result=execute(c,false,original,arg0,arg1,budget,used);return NM_CALL_OK; }
+    if (mode!=NM_COMPARE) { *result=execute(c,BY_REFERENCE,original,arg0,arg1,budget,used);return NM_CALL_OK; }
 #if TISA_DEV_REFERENCE
     TcIsaRuntimeFrame entry;frame_make(&entry,original,n,arg0,arg1,budget,used);
     uint64_t regs[TISA_NUM_VREGS]={0};regs[0]=(uint64_t)(uintptr_t)&entry;
     if (!tisa_entry_valid(&c->source.prog,&entry,regs)) {
         *result=(NmComponentResult){TISA_OUTCOME_INVALID_INPUT,3,used};return NM_CALL_OK;
     }
-    Copy ref[NM_COMPONENT_REGIONS]={0},nat[NM_COMPONENT_REGIONS]={0};
-    NmComponentSpan rs[NM_COMPONENT_REGIONS]={0},ns[NM_COMPONENT_REGIONS]={0};bool ready=true;
-    for (unsigned r=0;r<n && ready;++r) {
-        ready=copy_make(ref+r,original[r]) && copy_make(nat+r,original[r]);
-        if (ready) { rs[r]=ref[r].span;ns[r]=nat[r].span; }
+    /* Each way runs on copies of its own; the others must leave what the first has left. */
+    unsigned ways=c->native.code ? 3 : 2;bool ready=true,same=true;
+    Copy copies[3][NM_COMPONENT_REGIONS]={{{0}}};NmComponentSpan at[3][NM_COMPONENT_REGIONS]={{{0}}};
+    for (unsigned w=0;w<ways;++w) for (unsigned r=0;r<n && ready;++r) {
+        ready=copy_make(&copies[w][r],original[r]);
+        if (ready) at[w][r]=copies[w][r].span;
     }
     if (!ready) {
-        for (unsigned r=0;r<n;++r) { free(ref[r].owner);free(nat[r].owner); }
+        for (unsigned w=0;w<ways;++w) for (unsigned r=0;r<n;++r) free(copies[w][r].owner);
         return call_failed(NM_CALL_RESOURCE,error,size,"comparison storage allocation failed");
     }
-    NmComponentResult a=execute(c,false,rs,arg0,arg1,budget,used),b=execute(c,true,ns,arg0,arg1,budget,used);
-    bool same=a.outcome==b.outcome && a.payload==b.payload && a.fuel_used==b.fuel_used;
-    for (unsigned r=0;r<n;++r) {
-        same=same && copy_guard(ref+r) && copy_guard(nat+r) &&
-            (!original[r].bytes || !memcmp(rs[r].base,ns[r].base,original[r].bytes));
-        if (!original[r].writable && original[r].bytes)
-            same=same && !memcmp(original[r].base,rs[r].base,original[r].bytes) &&
-                !memcmp(original[r].base,ns[r].base,original[r].bytes);
+    NmComponentResult a[3];
+    for (unsigned w=0;w<ways;++w) {
+        a[w]=execute(c,(int)w,at[w],arg0,arg1,budget,used);
+        same=same && a[w].outcome==a[0].outcome && a[w].payload==a[0].payload && a[w].fuel_used==a[0].fuel_used;
+        for (unsigned r=0;r<n;++r) same=same && copy_guard(&copies[w][r]) && (!original[r].bytes ||
+            (!memcmp(at[w][r].base,at[0][r].base,original[r].bytes) &&
+             (original[r].writable || !memcmp(original[r].base,at[w][r].base,original[r].bytes))));
     }
     if (same) for (unsigned r=0;r<n;++r)
-        if (original[r].writable && original[r].bytes) memcpy(original[r].base,ns[r].base,original[r].bytes);
-    for (unsigned r=0;r<n;++r) { free(ref[r].owner);free(nat[r].owner); }
-    *result=b;return same ? NM_CALL_OK : call_failed(NM_CALL_DIFFERENCE,error,size,
+        if (original[r].writable && original[r].bytes) memcpy(original[r].base,at[BY_LINKED][r].base,original[r].bytes);
+    for (unsigned w=0;w<ways;++w) for (unsigned r=0;r<n;++r) free(copies[w][r].owner);
+    *result=a[BY_LINKED];return same ? NM_CALL_OK : call_failed(NM_CALL_DIFFERENCE,error,size,
         "native/reference result, region or memory-frame difference");
 #else
     return NM_CALL_BAD_ARGUMENT;

@@ -1,0 +1,143 @@
+import "HEWords.module" as MHEWords
+
+-- The rest of HE's library: names that have a type there and are data here. `(get-doc id)`
+-- stays as it is, and so does `(import! &self m)`. What files, modules and the documentation of
+-- the library hold is not a part of the language.
+--
+--    (get-type (BadType Number String))    ErrorDescription
+--    (get-type (@desc "a text"))           DocDescription
+--    (@desc 5)                             (Error (@desc 5) (BadArgType 1 String Number))
+Module HELibrary {
+  Theory HELibraryOf(w: MHEWords.HEWordsOf) {
+    w
+    Terms {
+      EquationWord . |- "=" : Val;
+      ErrorDescription . |- "ErrorDescription" : Val;
+      DocDescription . |- "DocDescription" : Val;
+      DocInformal . |- "DocInformal" : Val;
+      DocFormal . |- "DocFormal" : Val;
+      DocParameters . |- "DocParameters" : Val;
+      DocParameter . |- "DocParameter" : Val;
+      DocParameterInformal . |- "DocParameterInformal" : Val;
+      DocReturn . |- "DocReturn" : Val;
+      DocReturnInformal . |- "DocReturnInformal" : Val;
+      DocItem . |- "DocItem" : Val;
+      DocType . |- "DocType" : Val;
+      DocKindFunction . |- "DocKindFunction" : Val;
+      DocKindAtom . |- "DocKindAtom" : Val;
+
+      DocWord . |- "@doc" : Val;
+      DocFormalWord . |- "@doc-formal" : Val;
+      DescWord . |- "@desc" : Val;
+      ItemWord . |- "@item" : Val;
+      ParamWord . |- "@param" : Val;
+      ParamsWord . |- "@params" : Val;
+      DocReturnWord . |- "@return" : Val;
+      DocTypeWord . |- "@type" : Val;
+      GetDocWord . |- "get-doc" : Val;
+      GetDocAtomWord . |- "get-doc-atom" : Val;
+      GetDocFunctionWord . |- "get-doc-function" : Val;
+      GetDocParamsWord . |- "get-doc-params" : Val;
+      GetDocSingleWord . |- "get-doc-single-atom" : Val;
+      DocFunctionTypeWord . |- "undefined-doc-function-type" : Val;
+      HelpWord . |- "help!" : Val;
+      HelpInternalWord . |- "help-internal!" : Val;
+      HelpParamWord . |- "help-param!" : Val;
+      HelpSpaceWord . |- "help-space!" : Val;
+
+      ImportWord . |- "import!" : Val;
+      IncludeWord . |- "include" : Val;
+      GitModuleWord . |- "git-module!" : Val;
+      RegisterModuleWord . |- "register-module!" : Val;
+      ModuleSpaceWord . |- "mod-space!" : Val;
+      PrintModulesWord . |- "print-mods!" : Val;
+      PrintAlternativesWord . |- "print-alternatives!" : Val;
+
+      SwitchInternalWord . |- "switch-internal" : Val;
+      MinimalFoldWord . |- "_minimal-foldl-atom" : Val;
+      CollapseAddWord . |- "_collapse-add-next-atom-from-collapse-bind-result" : Val;
+      ResultsEqualWord . |- "_assert-results-are-equal" : Val;
+      ResultsEqualMsgWord . |- "_assert-results-are-equal-msg" : Val;
+      ResultsAlphaWord . |- "_assert-results-are-alpha-equal" : Val;
+      ResultsAlphaMsgWord . |- "_assert-results-are-alpha-equal-msg" : Val;
+    }
+    Inferences {
+      EquationFrom . t:Term |
+        unknown((Nil), t) |- from((EquationWord), (Cons t (Cons t (Cons (Lit (Undefined)) (Nil)))));
+
+      ErrorTypeIs . |- wordTypes((ErrorType), (Cons (Lit (TypeType)) (Nil)));
+      SpaceTypeIs . |- wordTypes((SpaceType), (Cons (Lit (TypeType)) (Nil)));
+      WrongCountIs . |- wordTypes((WrongCount), (Cons (Lit (ErrorDescription)) (Nil)));
+      BadArgTypeFrom . |- from3((BadArgType), (NumberType), (TypeType), (TypeType), (ErrorDescription));
+      BadTypeFrom . |- from2((BadType), (TypeType), (TypeType), (ErrorDescription));
+
+      DocTypes . |-
+        wordTypes((DocWord),
+        (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (AtomKind)) (Cons (Lit (DocDescription)) (Cons (Lit (DocInformal)) (Nil)))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (AtomKind)) (Cons (Lit (DocDescription)) (Cons (Lit (DocParameters)) (Cons (Lit (DocReturnInformal)) (Cons (Lit (DocInformal)) (Nil)))))))) (Nil))));
+      DocFormalTypes . |-
+        wordTypes((DocFormalWord),
+        (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (DocItem)) (Cons (Lit (DocKindFunction)) (Cons (Lit (DocType)) (Cons (Lit (DocDescription)) (Cons (Lit (DocParameters)) (Cons (Lit (DocReturn)) (Cons (Lit (DocFormal)) (Nil)))))))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (DocItem)) (Cons (Lit (DocKindAtom)) (Cons (Lit (DocType)) (Cons (Lit (DocDescription)) (Cons (Lit (DocFormal)) (Nil)))))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (DocItem)) (Cons (Lit (DocKindFunction)) (Cons (Lit (DocType)) (Cons (Lit (DocDescription)) (Cons (Lit (DocFormal)) (Nil)))))))) (Nil)))));
+      DescFrom . |- from1((DescWord), (StringType), (DocDescription));
+      ItemFrom . |- from1((ItemWord), (AtomKind), (DocItem));
+      ParamTypes . |-
+        wordTypes((ParamWord),
+        (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (StringType)) (Cons (Lit (DocParameterInformal)) (Nil))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (DocType)) (Cons (Lit (DocDescription)) (Cons (Lit (DocParameter)) (Nil)))))) (Nil))));
+      ParamsFrom . |- from1((ParamsWord), (ExpressionKind), (DocParameters));
+      DocReturnTypes . |-
+        wordTypes((DocReturnWord),
+        (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (StringType)) (Cons (Lit (DocReturnInformal)) (Nil))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (DocType)) (Cons (Lit (DocDescription)) (Cons (Lit (DocReturn)) (Nil)))))) (Nil))));
+      DocTypeFrom . |- from1((DocTypeWord), (TypeType), (DocType));
+      GetDocTypes . |-
+        wordTypes((GetDocWord),
+        (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (SpaceType)) (Cons (Lit (AtomKind)) (Cons (Lit (Undefined)) (Nil)))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (AtomKind)) (Cons (Lit (Undefined)) (Nil))))) (Nil))));
+      GetDocAtomFrom . |- from2((GetDocAtomWord), (SpaceType), (AtomKind), (Undefined));
+      GetDocFunctionFrom . |- from3((GetDocFunctionWord), (SpaceType), (AtomKind), (TypeType), (Undefined));
+      GetDocParamsFrom . |-
+        from3((GetDocParamsWord), (ExpressionKind), (AtomKind), (ExpressionKind), (ExpressionKind));
+      GetDocSingleFrom . |- from2((GetDocSingleWord), (SpaceType), (AtomKind), (Undefined));
+      DocFunctionTypeFrom . |- from1((DocFunctionTypeWord), (ExpressionKind), (TypeType));
+      HelpTypes . r:Term |
+        unit((Nil), r)
+        |- wordTypes((HelpWord), (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (AtomKind)) (Cons r (Nil))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons r (Nil)))) (Nil))));
+      HelpInternalTypes . r:Term |
+        unit((Nil), r)
+        |- wordTypes((HelpInternalWord), (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (AtomKind)) (Cons r (Nil))))) (Cons (Expr (Cons (Lit (Arrow)) (Cons (Lit (SymbolKind)) (Cons r (Nil))))) (Nil))));
+      HelpParamFrom . |- does1((HelpParamWord), (AtomKind));
+      HelpSpaceFrom . |- does1((HelpSpaceWord), (SpaceType));
+
+      ImportFrom . |- does2((ImportWord), (AtomKind), (AtomKind));
+      ImportGrounded . |- grounded((ImportWord));
+      IncludeFrom . |- from1((IncludeWord), (AtomKind), (Undefined));
+      IncludeGrounded . |- grounded((IncludeWord));
+      GitModuleFrom . |- does1((GitModuleWord), (AtomKind));
+      GitModuleGrounded . |- grounded((GitModuleWord));
+      RegisterModuleFrom . |- does1((RegisterModuleWord), (AtomKind));
+      RegisterModuleGrounded . |- grounded((RegisterModuleWord));
+      ModuleSpaceFrom . |- from1((ModuleSpaceWord), (AtomKind), (SpaceType));
+      ModuleSpaceGrounded . |- grounded((ModuleSpaceWord));
+      PrintModulesFrom . r:Term | unit((Nil), r) |- from((PrintModulesWord), (Cons r (Nil)));
+      PrintModulesGrounded . |- grounded((PrintModulesWord));
+      PrintAlternativesFrom . |- does2((PrintAlternativesWord), (AtomKind), (ExpressionKind));
+      PrintAlternativesGrounded . |- grounded((PrintAlternativesWord));
+
+      SwitchInternalFrom . |- from2((SwitchInternalWord), (AtomKind), (ExpressionKind), (AtomKind));
+      MinimalFoldFrom . |-
+        from((MinimalFoldWord), (Cons (Lit (ExpressionKind)) (Cons (Lit (AtomKind)) (Cons (Lit (VariableKind)) (Cons (Lit (VariableKind)) (Cons (Lit (AtomKind)) (Cons (Lit (SpaceType)) (Cons (Lit (Undefined)) (Nil)))))))));
+      MinimalFoldGrounded . |- grounded((MinimalFoldWord));
+      CollapseAddFrom . |- from2((CollapseAddWord), (ExpressionKind), (ExpressionKind), (AtomKind));
+      CollapseAddGrounded . |- grounded((CollapseAddWord));
+      ResultsEqualFrom . |- does3((ResultsEqualWord), (AtomKind), (AtomKind), (AtomKind));
+      ResultsEqualGrounded . |- grounded((ResultsEqualWord));
+      ResultsEqualMsgFrom . r:Term |
+        unit((Nil), r)
+        |- from((ResultsEqualMsgWord), (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons r (Nil)))))));
+      ResultsEqualMsgGrounded . |- grounded((ResultsEqualMsgWord));
+      ResultsAlphaFrom . |- does3((ResultsAlphaWord), (AtomKind), (AtomKind), (AtomKind));
+      ResultsAlphaGrounded . |- grounded((ResultsAlphaWord));
+      ResultsAlphaMsgFrom . r:Term |
+        unit((Nil), r)
+        |- from((ResultsAlphaMsgWord), (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons (Lit (AtomKind)) (Cons r (Nil)))))));
+      ResultsAlphaMsgGrounded . |- grounded((ResultsAlphaMsgWord));
+    }
+  }
+}

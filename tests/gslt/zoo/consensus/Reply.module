@@ -1,0 +1,66 @@
+import "../../../../examples/Voting.module" as V
+
+-- Two asynchronous replies to one question. A correction changes what a
+-- worker should answer. The right to publish attaches to the question.
+Module Reply {
+  Theory Room() {
+    V.Syntax()
+    Types { Revision; Right; }
+    Terms {
+      Initial . |- : Revision;
+      Next . old:Revision |- : Revision;
+      Free . |- : Right;
+      Spent . |- : Right;
+      Head . n:Revision, r:Right |- : Msg;
+      Edit . |- : Msg;
+      Ready . w:Voter, b:Block, read:Revision |- : Msg;
+      Sent . w:Voter, b:Block, read:Revision, now:Revision |- : Msg;
+    }
+    -- A pending vote models a proposed reply that still has to read
+    -- the question. A worker may finish after another message arrives.
+    Rewrites {
+      Start . w:Voter, b:Block, n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Vote"(w,b), "Head"(n,r), ...rest}
+        ~> {"Ready"(w,b,n), "Head"(n,r), ...rest};
+    }
+  }
+
+  Theory Retain() {
+    Room()
+    Rewrites {
+      Revise . n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Edit"(), "Head"(n,r), ...rest}
+        ~> {"Head"("Next"(n),r), ...rest};
+    }
+  }
+  Theory Reissue() {
+    Room()
+    Rewrites {
+      Revise . n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Edit"(), "Head"(n,r), ...rest}
+        ~> {"Head"("Next"(n),"Free"()), ...rest};
+    }
+  }
+
+  Theory Current(net: Room) {
+    net
+    Rewrites {
+      Publish . w:Voter, b:Block, n:Revision, rest:HashBag(Msg) |-
+        {"Ready"(w,b,n), "Head"(n,"Free"()), ...rest}
+        ~> {"Sent"(w,b,n,n), "Head"(n,"Spent"()), ...rest};
+    }
+  }
+  Theory Late(net: Room) {
+    net
+    Rewrites {
+      Publish . w:Voter, b:Block, m:Revision, n:Revision, rest:HashBag(Msg) |-
+        {"Ready"(w,b,m), "Head"(n,"Free"()), ...rest}
+        ~> {"Sent"(w,b,m,n), "Head"(n,"Spent"()), ...rest};
+    }
+  }
+  Theory CurrentOnce()  { Current(Retain()) }
+  Theory LateOnce()     { Late(Retain()) }
+  Theory CurrentAgain() { Current(Reissue()) }
+  Theory LateAgain()    { Late(Reissue()) }
+  theory CurrentOnce()
+}

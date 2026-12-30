@@ -1,0 +1,41 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Wrong.module" as MWrong
+import "../../../langdef/basis/BindState.module" as MBindState
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+Module BindStatePrograms {
+  Theory BindStateLang() {
+    MBindState.BindState()
+  }
+
+  -- Exchanged control: `bind!` returns `False` instead of `True`.
+  Theory ExchangedBind() {
+    let v = VCore.Value() in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let st = MSpaces.StateOf(e, r, t) in (
+      { VCore.TruthValues(t) \/ st }
+      Terms { BindOp . |- "bind!" : Val; }
+      Judgments { isNewStateSym(Term); }
+      Inferences {
+        IsBind . |- arity((Lit (BindOp)), (Operand (Operand (NoMore))));
+        CallBindFalse . name:Term, hd:Term, init:Term |
+          isNewStateSym(hd), stateChanged(name, init)
+          |- call((Lit (BindOp)),
+                  (Cons (Quote name)
+                    (Cons (Quote (Expr (Cons hd (Cons init (Nil))))) (Nil))),
+                  (False));
+      }
+    ))))))
+  }
+
+  theory BindStateLang()
+}

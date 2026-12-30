@@ -1,18 +1,19 @@
 """Native scopes and conditional receipt replay at checked maps."""
+import json
 from pathlib import Path
 import sys
 from runner import ROOT, BIN, run, exact
 
 sys.path.insert(0, str(ROOT / "tools"))
-from relay_theories import compile_views
+from relay_theories import compile_sources
 
-code = compile_views(BIN, [("Transport", Path("langdef/relay/ModelObservations.module"), "Scoped")])["Transport"]
+code = compile_sources(BIN, [("Transport", Path("langdef/relay/ModelObservations.module"), "Scoped")])["Transport"]
 preamble = f"""!(import! &self theory)
-!(bind! &code {code})
+!(bind! &code {json.dumps(code)})
 """
 
 def ask(q):
-    return f'!(theory:inquire Transport &code (quote {q}) Check 5000000)\n'
+    return f'!(theory:dispatch Transport (quote {q}) 5000000 Check &code (quote {q}))\n'
 
 def scope(t, x, y):
     return f'("Scope" ({x}. ("Scope" ({y}. ("M" {x} ("M" {y} {t}))))))'
@@ -48,7 +49,7 @@ base = producer + receiver.split("; Receiver.\n")[1]
 routes = {}
 for direction in ("Send", "Reflect"):
     line, = run(source + f"!(ring:produce &code {direction} (ring:maps))", 1)
-    if not line.startswith("[(Route ") or "(ByProof Transport " not in line or not line.endswith(")]"):
+    if not line.startswith("[(Route ") or "(derivation " not in line or not line.endswith(")]"):
         raise ValueError(line[:300])
     routes[direction] = line[1:-1]
 bad_map = "(0 1 2 3 0 1 3 2)"

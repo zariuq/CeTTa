@@ -148,9 +148,20 @@ typedef enum {
     TISA_BIN_OR       = 3,
     TISA_BIN_XOR      = 4,
     TISA_BIN_MULLO    = 5,
+    /* The exact signed sum, difference or product, when it is a signed word;
+     * otherwise the run ends with OVERFLOW. */
     TISA_BIN_SADD_CHK = 6,
-    TISA_BIN_SSUB_CHK = 7
+    TISA_BIN_SSUB_CHK = 7,
+    TISA_BIN_SMUL_CHK = 8,
+    /* The signed quotient, rounded towards zero, and the remainder that goes
+     * with it, for every pair of words: x = y * (x quo y) + (x rem y) modulo
+     * 2^64. x quo 0 = -1 and x rem 0 = x; -2^63 quo -1 = -2^63 and
+     * x rem -1 = 0. */
+    TISA_BIN_SDIV     = 9,
+    TISA_BIN_SREM     = 10
 } TcIsaBinOp;
+
+static inline bool tisa_bin_checked(uint8_t op) { return op >= TISA_BIN_SADD_CHK && op <= TISA_BIN_SMUL_CHK; }
 
 typedef enum {
     TISA_SHIFT_SHL  = 0,
@@ -170,13 +181,15 @@ typedef enum {
 typedef enum {
     TISA_OP_IMM     = 0, /* TAKE Reg(dst, old) -> MAKE Reg(dst, ty, imm64) */
     TISA_OP_MOV     = 1, /* TAKE Reg(dst, old), KEEP Reg({src}\{dst}) -> MAKE Reg(dst, ty) */
-    TISA_OP_BIN     = 2, /* TAKE Reg(dst, old), KEEP Reg({s1,s2}\{dst}) -> MAKE Reg(dst, ty, binop(s1,s2)) */
+    TISA_OP_BIN     = 2, /* TAKE Reg(dst, old), KEEP Reg({s1,s2}\{dst}) -> MAKE Reg(dst, ty, binop(s1,s2)), or OVERFLOW of a
+                            checked binop; s2 may be a constant */
     TISA_OP_SHIFT   = 3, /* TAKE Reg(dst, old), KEEP Reg({src}\{dst}) -> MAKE Reg(dst, ty, shift(src, imm)) */
     TISA_OP_EXTRACT = 4, /* TAKE Reg(dst, old), KEEP Reg({src}\{dst}) -> MAKE Reg(dst, ty, extract(src, lsb, width)) */
     TISA_OP_ADDR    = 5, /* TAKE Reg(dst, old), KEEP Cap(region), Reg({base,idx}\{dst}) -> MAKE Reg(dst, PTR(region)) */
     TISA_OP_LOAD    = 6, /* TAKE Reg(dst, old), KEEP Cap(region), Bytes(region, off..off+w), Reg({base}\{dst}) -> MAKE Reg(dst, ty) */
-    TISA_OP_STORE   = 7, /* KEEP Cap(region, RW), Reg({base,src}), TAKE Bytes(region, off..off+w, old) -> MAKE Bytes(new) */
-    TISA_OP_CMP     = 8, /* TAKE Reg(dst, old), KEEP Reg({s1,s2}\{dst}) -> MAKE Reg(dst, BOOL, cmp(s1,s2)) */
+    TISA_OP_STORE   = 7, /* KEEP Cap(region, RW), Reg({base,src}), TAKE Bytes(region, off..off+w, old) -> MAKE Bytes(new);
+                            src may be a constant, of which the low w bytes are stored */
+    TISA_OP_CMP     = 8, /* TAKE Reg(dst, old), KEEP Reg({s1,s2}\{dst}) -> MAKE Reg(dst, BOOL, cmp(s1,s2)); s2 may be a constant */
     TISA_OP_SELECT  = 9  /* TAKE Reg(dst, old), KEEP Reg({cond,vtrue,vfalse}\{dst}) -> MAKE Reg(dst, ty) */
 } TcIsaOpcode;
 
@@ -190,9 +203,10 @@ typedef struct {
     uint8_t       subop;    /* TcIsaBinOp / TcIsaShiftOp / TcIsaCmpCond / TcIsaMemWidth */
     uint8_t       region_id;/* Region capability ID for ADDR / LOAD / STORE */
     uint8_t       scale_lg2;/* 0, 1, 2, 3 (scale 1, 2, 4, 8 for ADDR) or lsb for EXTRACT */
-    uint8_t       bit_width;/* Bit width (1..64) for EXTRACT, or shift amount for SHIFT, or has_imm for CMP */
+    uint8_t       bit_width;/* Bit width (1..64) for EXTRACT, or shift amount for SHIFT, or has_imm for BIN, CMP and STORE */
     int32_t       disp32;   /* Signed byte displacement for ADDR / LOAD / STORE */
-    uint64_t      imm64;    /* Immediate constant for IMM / CMP-imm */
+    uint64_t      imm64;    /* Constant of IMM; with has_imm, in place of src2: the second operand of BIN and CMP, the
+                               value of STORE */
 } TcIsaInstr;
 
 /* =========================================================================
@@ -206,11 +220,15 @@ typedef enum {
     TISA_CTRL_COUNT_LOOP      = 3, /* Counted loop for idx in 0 .. bound_reg (max_iters static cap) */
     TISA_CTRL_EARLY_EXIT_LOOP = 4, /* Bounded loop exiting early when guard_bool_reg == 0 */
     TISA_CTRL_RETURN          = 5, /* Structured return with status outcome and return register */
-    TISA_CTRL_FUND            = 6  /* Pay u units of the program's cost grading */
+    TISA_CTRL_FUND            = 6, /* Pay u units of the program's cost grading */
+    TISA_CTRL_FUNDED_LOOP     = 7, /* Loop bounded by the allowance alone: each entry pays */
+    TISA_CTRL_LEAVE           = 8  /* End the funded loop in whose body this stands */
 } TcIsaCtrlKind;
 
 typedef struct TcIsaStmt TcIsaStmt;
 
+/* A statement may stand in several places of a program: it means there what
+ * its fields say, whatever stands around it. */
 struct TcIsaStmt {
     TcIsaCtrlKind kind;
     union {
@@ -244,6 +262,22 @@ struct TcIsaStmt {
         struct {
             uint32_t         units;      /* 1 .. 2^32-1 units of the program's cost grading */
         } fund;
+        /* Each entry pays units from what is left of the allowance
+         * (fuel_budget - fuel_used), as FUND does, and runs body; when body
+         * comes to its end, the next entry follows. An entry that the
+         * allowance does not cover pays nothing and runs pause instead of
+         * body; when pause comes to its end, control goes on behind the loop.
+         * LEAVE goes on behind the loop at once. Every run ends, because each
+         * entry pays: the loop has no index and no bound.
+         * A pause that returns makes the outcome depend on the allowance:
+         * with a larger one the same run would have gone on. */
+        struct {
+            uint32_t         units;      /* 1 .. 2^32-1, the price of an entry */
+            const TcIsaStmt *body;       /* LEAVE stands only where it ends: as the second part of a SEQ
+                                            there, or as a branch of an IF there */
+            const TcIsaStmt *pause;      /* without LEAVE; NULL is the empty statement, as everywhere;
+                                            FUND units ends the run as an unpaid FUND does */
+        } funded_loop;
     } u;
 };
 

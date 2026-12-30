@@ -37,6 +37,11 @@ enum {
     CETTA_SYMBOL_FLAG_PRIME_SYNTAX = 1u << 10,
     /* A name the PeTTa specializer made for calls of another relation. */
     CETTA_SYMBOL_FLAG_DERIVED_RELATION = 1u << 11,
+    /* Relay's own syntax has no word with this spelling. The same holds in
+     * every program, so one look at the name is enough. */
+    CETTA_SYMBOL_FLAG_NOT_RELAY_SYNTAX = 1u << 12,
+    /* nor has Relay's fast machine a meaning of its own for it */
+    CETTA_SYMBOL_FLAG_RELAY_PLAIN_HEAD = 1u << 13,
 };
 
 /* Imported evaluation forms only acquire a coordinate when their

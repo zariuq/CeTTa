@@ -1,0 +1,107 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Listing.module" as MListing
+import "Numbers.module" as MNumbers
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Extended-profile bounded stream collection and selection (`collect`, `reify`,
+-- `select`/1, `select`/2):
+-- - `collect` and `reify` collect all answers into a list via `ListingOf`.
+-- - `select`/1 (`Select1`) and `select 1` take one answer with its bindings via
+--   `FirstSuccessOf` (`once`), matching `once`.
+-- - `select 0` returns `()` without evaluating its body (lazy zero bound).
+-- - `select k` for `k >= 2` collects up to `k` copied answers via open
+--   `selectBounded(Z, Term) -> (TermList)` without demanding any answer past
+--   the `k`-th (terminating cleanly on infinite generators).
+-- - Negative or non-integer bounds return the structured error value via open
+--   `selectBadBound(Term, Term) -> (Term)`.
+Module BoundedStream {
+  Theory BoundedStreamOf(
+    l: MListing.ListingOf,
+    k: MQuoting.QuotingOf,
+    nc: MNumbers.NumbersCoreOf
+  ) {
+    { l \/ k \/ nc }
+    Terms {
+      Collect1 . a:Term         |- "collect" a   : Term;
+      Reify1   . a:Term         |- "reify" a     : Term;
+      Select1  . a:Term         |- "select1" a   : Term;
+      SelectN  . n:Term, a:Term |- "select" n a  : Term;
+    }
+    Judgments {
+      -- Open lazy bounded answer collector: collects at most `k` (`k >= 2`)
+      -- copied answers of `a` without demanding answer `k + 1`.
+      selectBounded(Z, Term) -> (TermList);
+      -- Open error constructor for negative or non-integer `select` bounds.
+      selectBadBound(Term, Term) -> (Term);
+      isNonNegInt(Term);
+    }
+    Inferences {
+      IsNonNegZero .         |- isNonNegInt((Lit (Int (zZero))));
+      IsNonNegPos  . p:Digits |- isNonNegInt((Lit (Int (zPos p))));
+
+      CollectAll . a:Term, vs:HashBag(Term), ts:TermList |
+        collect(vs, x, value(a, x)), once listed(vs, ts)
+        |- value((Collect1 a), (Expr ts));
+
+      ReifyAll . a:Term, vs:HashBag(Term), ts:TermList |
+        collect(vs, x, value(a, x)), once listed(vs, ts)
+        |- value((Reify1 a), (Expr ts));
+
+      SelectOneForm . a:Term, v:Term |
+        once value(a, v)
+        |- value((Select1 a), v);
+
+      -- `select 0 a` never evaluates `a`.
+      SelectZero . n:Term, a:Term |
+        value(n, (Lit (Int (zZero))))
+        |- value((SelectN n a), (Expr (Nil)));
+
+      -- `select 1 a` returns a single answer with its bindings (like `once`).
+      SelectOne . n:Term, a:Term, v:Term |
+        value(n, (Lit (Int (zPos (Odd (Zero)))))), once value(a, v)
+        |- value((SelectN n a), v);
+
+      -- `select k a` for `k >= 2` (even `2*p` with `p > 0`, or odd `2*p + 1` with `p > 0`).
+      SelectManyEven . n:Term, p:Digits, a:Term, ts:TermList |
+        value(n, (Lit (Int (zPos (Even p))))),
+        selectBounded((zPos (Even p)), a, ts)
+        |- value((SelectN n a), (Expr ts));
+
+      SelectManyOdd . n:Term, p:Digits, a:Term, ts:TermList |
+        value(n, (Lit (Int (zPos (Odd (Even p)))))),
+        selectBounded((zPos (Odd (Even p))), a, ts)
+        |- value((SelectN n a), (Expr ts));
+
+      SelectManyOddOdd . n:Term, p:Digits, a:Term, ts:TermList |
+        value(n, (Lit (Int (zPos (Odd (Odd p)))))),
+        selectBounded((zPos (Odd (Odd p))), a, ts)
+        |- value((SelectN n a), (Expr ts));
+
+      -- Negative or non-integer bound returns `(Error (select bad a) UnsignedIntegerIsExpected)`.
+      SelectBadBoundRule . n:Term, nv:Term, a:Term, u:Term, err:Term |
+        value(n, nv), not isNonNegInt(nv),
+        unevaluated(a, u), selectBadBound(nv, u, err)
+        |- value((SelectN n a), err);
+    }
+  }
+
+  Theory BoundedStream() {
+    let v = VCore.Value() in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+      VCore.TruthValues(t)
+      \/ BoundedStreamOf(l, k, nc)
+    ))))))))
+  }
+
+  theory BoundedStream()
+}

@@ -4,14 +4,16 @@ code answers (src/prepared_pure_native.c).
 
 Random programs of two kinds.  Integer programs: functions of one to three
 parameters whose bodies are arithmetic (with remainders by divisors that
-include zero and the word's edges), comparisons, conditionals and calls of
-earlier functions; a counting loop by tail calls; a tree recursion; heads
-of literal equations beside one guarded variable equation; and a head whose
-pattern has a literal beside a variable.  Queries call them on small
-arguments and on arguments near the edges of a 64-bit word, where an exact
-result leaves the word and the native code declines to the register code;
-every fourth runs in the PeTTa lane, whose `%` is the floor modulo where
-HE's is the truncating remainder.  Term programs: lists built, appended,
+include zero and the word's edges), comparisons, conditionals, values with
+a name (let, let*, case), answers that may be missing with a case whose arm
+Empty takes them, and calls of earlier functions; a counting loop by tail
+calls; a tree recursion; heads of literal equations beside one guarded
+variable equation; and a head whose pattern has a literal beside a variable.
+Queries call them on small arguments and on arguments near the edges of a
+64-bit word, where an exact result leaves the word and the native code
+declines to the register code; every fourth runs in the PeTTa lane, whose `%`
+is the floor modulo where HE's is the truncating remainder, and every fourth
+in the Relay lane.  Term programs: lists built, appended,
 reversed, mapped, filtered and summed; search trees; pairs taken apart by
 patterns and by let; symbols compared; literal lists as arguments; integers
 in terms near the edge of what a term word holds; in the HE lane.  Last,
@@ -29,6 +31,7 @@ recursion is, and each answers as its register code does.
 usage: check_prepared_pure_native.py CETTA [--programs N] [--seed S] [--borrowed-entry] [--scalar-slots]"""
 import argparse
 import concurrent.futures
+import itertools
 import os
 import random
 import subprocess
@@ -45,6 +48,9 @@ EDGES = ["0", "1", "-1", "2", "7", "-13", "100",
          "9223372036854775806", "-9223372036854775807"]
 DIVISORS = ["0", "1", "-1", "2", "-3", "7", "-10", "9223372036854775807",
             "-9223372036854775807"]
+
+
+NAMES = itertools.count()
 
 
 def expression(rng, params, functions, depth):
@@ -65,12 +71,52 @@ def expression(rng, params, functions, depth):
         return "(if %s %s %s)" % (condition(rng, params, functions, depth - 1),
                                   expression(rng, params, functions, depth - 1),
                                   expression(rng, params, functions, depth - 1))
+    if choice < 0.8:
+        return named(rng, params, functions, depth - 1)
+    if choice < 0.87:
+        return absent(rng, params, functions, depth - 1)
     if functions:
         name, arity = rng.choice(functions)
         args = " ".join(expression(rng, params, functions, depth - 1)
                         for _ in range(arity))
         return "(%s %s)" % (name, args)
     return rng.choice(params)
+
+
+def named(rng, params, functions, depth):
+    """A value with a name, which the rest uses never, once or often; now and
+    then the name has a value already, and the let compares."""
+    first, second = ("$v%d" % next(NAMES) for _ in range(2))
+    value = expression(rng, params, functions, depth)
+    choice = rng.random()
+    if choice < 0.1:
+        return "(let %s %s %s)" % (rng.choice(params), value, expression(rng, params, functions, depth))
+    if choice < 0.5:
+        return "(let %s %s %s)" % (first, value, expression(rng, params + [first, first], functions, depth))
+    if choice < 0.75:
+        return "(let* ((%s %s) (%s %s)) %s)" % (
+            first, value, second, expression(rng, params + [first], functions, depth),
+            expression(rng, params + [first, second], functions, depth))
+    return "(case %s ((%d %s) (%s %s)))" % (
+        value, rng.randint(-2, 2), expression(rng, params, functions, depth),
+        first, expression(rng, params + [first], functions, depth))
+
+
+def absent(rng, params, functions, depth):
+    """A key that may have no answer, by itself or through an operand, and a case
+    whose arm Empty takes that; now and then the arm has none either."""
+    name = "$v%d" % next(NAMES)
+    key = "(if %s %s (empty))" % (condition(rng, params, functions, depth),
+                                  expression(rng, params, functions, depth))
+    if rng.random() < 0.4:
+        key = "(%s %s %s)" % (rng.choice(["+", "-"]),
+                              *rng.sample([key, expression(rng, params, functions, depth)], 2))
+    instead = "(empty)" if rng.random() < 0.15 else expression(rng, params, functions, depth)
+    arms = ["(Empty %s)" % instead,
+            "(%s %s)" % (name, expression(rng, params + [name], functions, depth))]
+    if rng.random() < 0.3:
+        arms.insert(1, "(%d %s)" % (rng.randint(-2, 2), expression(rng, params, functions, depth)))
+    return "(case %s (%s))" % (key, " ".join(arms))
 
 
 def condition(rng, params, functions, depth):
@@ -82,6 +128,9 @@ def condition(rng, params, functions, depth):
 def program(rng):
     lines = []
     functions = []
+    if rng.random() < 0.3:
+        lines.append("(= (some $a) (if (> $a %d) $a (empty)))" % rng.randint(-9, 3))
+        functions.append(("some", 1))
     for k in range(rng.randint(1, 4)):
         arity = rng.randint(1, 3)
         params = ["$a", "$b", "$c"][:arity]
@@ -103,6 +152,9 @@ def program(rng):
     lines.append("(= (mix 0 $b) $b)")
     lines.append("(= (mix $a $b) (if (> $a 0) (mix (- $a 1) (+ $b %s)) (empty)))"
                  % expression(rng, ["$a"], [], 2))
+    # Every level waits for one that may have no answer.
+    lines.append("(= (deep $n) (if (== $n 0) (empty) (case (deep (- $n 1)) "
+                 "((Empty %s) ($x (+ $x 1))))))" % expression(rng, ["$n"], [], 2))
     # Truth values through mutual recursion.
     lines.append("(= (ev $n) (if (== $n 0) True (od (- $n 1))))")
     lines.append("(= (od $n) (if (== $n 0) False (ev (- $n 1))))")
@@ -116,6 +168,7 @@ def program(rng):
     queries.append("!(tree %d)" % rng.randint(-2, 18))
     queries.append("!(lit %d)" % rng.randint(-2, 25))
     queries.append("!(ev %d)" % rng.randint(0, 400))
+    queries.append("!(deep %d)" % rng.randint(0, 400))
     queries.append("!(mix %d %s)" % (rng.randint(-2, 300), rng.choice(EDGES[:7])))
     return "\n".join(lines + queries) + "\n"
 
@@ -374,13 +427,13 @@ def main():
                         help="compare boxed and unboxed execution in a scalar-slot build")
     args = parser.parse_args()
     rng = random.Random(args.seed)
-    lowered = {"he": 0, "petta": 0, "terms": 0}
+    lowered = {"he": 0, "petta": 0, "relay": 0, "terms": 0}
     with tempfile.TemporaryDirectory() as work:
         programs = []
         for index in range(args.programs):
             terms = index % 2 == 1
             source = term_program(rng) if terms else program(rng)
-            lang = "petta" if not terms and index % 8 == 6 else "he"
+            lang = "he" if terms else {6: "petta", 2: "relay"}.get(index % 8, "he")
             programs.append((index, lang, source))
         with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
             outcomes = pool.map(lambda case: compare(args, work, *case), programs)
@@ -540,10 +593,10 @@ def main():
                     else "otherwise than its register code"))
                 return 1
     print("PASS: %d random programs answer alike natively and on the register code "
-          "(lowered to native code: integers %d in HE, %d in PeTTa; terms %d); "
+          "(lowered to native code: integers %d in HE, %d in PeTTa, %d in Relay; terms %d); "
           "short runs stay on the register code and long ones are compiled; "
           "entry transport agrees on structural observations and finite fuel"
-          % (args.programs, lowered["he"], lowered["petta"], lowered["terms"]))
+          % (args.programs, lowered["he"], lowered["petta"], lowered["relay"], lowered["terms"]))
     return 0
 
 

@@ -26,6 +26,13 @@
        (let $_ (println! (FAIL $name got $got expected $expected))
          (system:exit 1))))
 
+(= (check-alpha $name $got $expected)
+   (if (=alpha $got $expected)
+       (let $_ (change-state! &mfpass (+ (get-state &mfpass) 1))
+         (println! (PASS $name)))
+       (let $_ (println! (FAIL $name got $got expected $expected))
+         (system:exit 1))))
+
 (= (is-diff? $res)
    (case $res
      (((Difference $_r $_d) True)
@@ -113,7 +120,8 @@
 (= (mc-val $_)    (empty))
 
 !(gslt:define &self
-   (MeTTa 14
+   (Beside 15
+     (LCons "(= (MathFuncsLang:unknown (\"Nil\")) $any)"
      (LCons "(= (MathFuncsLang:mathConst $s) (mc-val $s))"
      (LCons "(= (ExchangedMathFuncs:mathConst $s) (mc-val $s))"
      (LCons "(= (MathFuncsLang:fUnaryMath $w $fa) (host-unary $w $fa))"
@@ -128,7 +136,7 @@
      (LCons "(= (MathFuncsLang:errSym (\"TagFloatOvf\"))  (\"Lit\" (\"Symbol\" \"float_overflow\")))"
      (LCons "(= (MathFuncsLang:errSym (\"TagSlash\"))     (\"Lit\" (\"DivOp\")))"
      (LCons "(= (MathFuncsLang:errSym (\"TagPow\"))       (\"Lit\" (\"Symbol\" \"**\")))"
-            LNil))))))))))))))))
+            LNil)))))))))))))))))
 
 ; ---- Part 1: Finite transcendental evaluation -------------------------------
 !(let* (($_01 (check-eq exp-0       (run (op1 "ExpOp" (n-term 0))) ((f-one))))
@@ -146,49 +154,50 @@
 
 ; ---- Part 2: Error classification & mutual exclusion ------------------------
 !(let* (($_01 (check-eq call-exp-ovf-empty   (mf-call  "ExpOp" ((n-term 1000))) ()))
-        ($_02 (check-eq wrong-exp-ovf        (mf-wrong "ExpOp" ((n-term 1000)))
+        ($_02 (check-alpha wrong-exp-ovf     (mf-wrong "ExpOp" ((n-term 1000)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "float_overflow")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))))))))))
-        ($_03 (check-eq wrong-exp-nan        (mf-wrong "ExpOp" ((sym "nan")))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))) $u02)))))))
+        ($_03 (check-alpha wrong-exp-nan     (mf-wrong "ExpOp" ((sym "nan")))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))))))))))
-        ($_04 (check-eq wrong-exp-str        (mf-wrong "ExpOp" ((s-term "a")))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))) $u03)))))))
+        ($_04 (check-alpha wrong-exp-str     (mf-wrong "ExpOp" ((s-term "a")))
                                              ((expr ((sym "Error")
-                                                     (expr ((sym "type_error") (sym "evaluable") (s-term "a"))))))))
-        ($_05 (check-eq wrong-exp-sym        (mf-wrong "ExpOp" ((sym "foo")))
+                                                     (expr ((sym "type_error") (sym "evaluable") (s-term "a")))
+                                                     $u04)))))
+        ($_05 (check-alpha wrong-exp-sym     (mf-wrong "ExpOp" ((sym "foo")))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "type_error") (sym "evaluable") (expr (("Lit" ("DivOp")) (sym "foo") (n-term 0)))))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))))))))))
-        ($_06 (check-eq wrong-asin-2         (mf-wrong "AsinMath" ((n-term 2)))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("ExpOp")) (n-term 2))) $u05)))))))
+        ($_06 (check-alpha wrong-asin-2      (mf-wrong "AsinMath" ((n-term 2)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("AsinMath")) (n-term 2))))))))))
-        ($_07 (check-eq wrong-acos-2         (mf-wrong "AcosMath" ((n-term 2)))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("AsinMath")) (n-term 2))) $u06)))))))
+        ($_07 (check-alpha wrong-acos-2      (mf-wrong "AcosMath" ((n-term 2)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("AcosMath")) (n-term 2))))))))))
-        ($_08 (check-eq wrong-sin-inf        (mf-wrong "SinMath" ((sym "inf")))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("AcosMath")) (n-term 2))) $u07)))))))
+        ($_08 (check-alpha wrong-sin-inf     (mf-wrong "SinMath" ((sym "inf")))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("SinMath")) (n-term 2))))))))))
-        ($_09 (check-eq wrong-log-10-0       (mf-wrong "LogMath" ((n-term 10) (n-term 0)))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("SinMath")) (n-term 2))) $u08)))))))
+        ($_09 (check-alpha wrong-log-10-0    (mf-wrong "LogMath" ((n-term 10) (n-term 0)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "float_overflow")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))))))))))
-        ($_10 (check-eq wrong-log-1-5        (mf-wrong "LogMath" ((n-term 1) (n-term 5)))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))) $u09)))))))
+        ($_10 (check-alpha wrong-log-1-5     (mf-wrong "LogMath" ((n-term 1) (n-term 5)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "zero_divisor")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 2))))))))))
-        ($_11 (check-eq wrong-log-2-neg1     (mf-wrong "LogMath" ((n-term 2) (n-term -1)))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("DivOp")) (n-term 2))) $u10)))))))
+        ($_11 (check-alpha wrong-log-2-neg1  (mf-wrong "LogMath" ((n-term 2) (n-term -1)))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "evaluation_error") (sym "undefined")))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))))))))))
-        ($_12 (check-eq wrong-log-bad-arg    (mf-wrong "LogMath" ((n-term 2) (sym "foo")))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))) $u11)))))))
+        ($_12 (check-alpha wrong-log-bad-arg (mf-wrong "LogMath" ((n-term 2) (sym "foo")))
                                              ((expr ((sym "Error")
                                                      (expr ((sym "type_error") (sym "evaluable") (expr (("Lit" ("DivOp")) (sym "foo") (n-term 0)))))
-                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))))))))))
+                                                     (expr ((sym "context") (expr (("Lit" ("DivOp")) ("Lit" ("LogMath")) (n-term 3))) $u12)))))))
         ($_13 (check-eq no-wrong-exp-0       (mf-wrong "ExpOp" ((n-term 0))) ()))
         ($_14 (check-eq no-wrong-log-2-8     (mf-wrong "LogMath" ((n-term 2) (n-term 8))) ())))
    (println! (PART_2_TRANSCENDENTAL_ERRORS_OK)))

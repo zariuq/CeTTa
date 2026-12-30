@@ -4,6 +4,9 @@ import "Expressions.module" as MExpr
 import "ReturnValue.module" as MRetVal
 import "Quoting.module" as MQuoting
 import "TypeOf.module" as MTypeOf
+import "Listing.module" as MListing
+import "PlainWords.module" as MPlainWords
+import "ExtraOps.module" as MExtraOps
 
 -- Declared functions. `(: f (-> Atom Number Bool))` says that a call `(f a b)`
 -- hands on `a` as it is written and the value of `b`:
@@ -62,7 +65,7 @@ Module Types {
     }
   }
 
-  Theory CheckedCallsOf(e: MExpr.CallsOf) {
+  Theory CheckedCallsCoreOf(e: MExpr.CallsOf) {
     e
     Types { Signature; }
     Terms {
@@ -76,6 +79,8 @@ Module Types {
       hasType(Term, Term);
       accepts(Signature, TermList);
       agrees(Signature, TermList, Term);
+      checkedInput(Signature, TermList);
+      checkedOutput(Signature, TermList, Term) -> (Term);
       body(Term, TermList) -> (Term);
       checked(Term, Signature, TermList) -> (Term);
     }
@@ -101,22 +106,375 @@ Module Types {
         agrees(a, us, v) |- agrees((Either a b), us, v);
       AgreesSecond . a:Signature, b:Signature, us:TermList, v:Term |
         agrees(b, us, v) |- agrees((Either a b), us, v);
-      Checked . f:Term, s:Signature, us:TermList, v:Term |
-        once accepts(s, us), body(f, us, v), once agrees(s, us, v)
-        |- checked(f, s, us, v);
+      Checked . f:Term, s:Signature, us:TermList, v:Term, w:Term |
+        checkedInput(s, us), body(f, us, v), checkedOutput(s, us, v, w)
+        |- checked(f, s, us, w);
     }
   }
 
-  Theory HeldTypesOf(c: CheckedCallsOf, to: MTypeOf.TypeOfCoreOf) {
+  Theory CheckedCallsOf(e: MExpr.CallsOf) {
+    CheckedCallsCoreOf(e)
+    Inferences {
+      CheckedInputDefault . s:Signature, us:TermList |
+        once accepts(s, us) |- checkedInput(s, us);
+      CheckedOutputDefault . s:Signature, us:TermList, v:Term |
+        once agrees(s, us, v) |- checkedOutput(s, us, v, v);
+    }
+  }
+
+  Theory HeldTypesOf(c: CheckedCallsCoreOf, to: MTypeOf.TypeOfCoreOf) {
     { c \/ to }
     Judgments {
       ofType(Term, Term);
     }
     Inferences {
       OfType . v:Term, t:Term | typeOf(v, t) |- ofType(v, t);
-      TypeHolds . v:Term, t:Term | once ofType(v, t) |- hasType(v, t);
+      TypeHolds . v:Term, t:Term | ofType(v, t) |- hasType(v, t);
       KindHolds . v:Term, t:Term |
         not ofType(v, t), metaType(v, t) |- hasType(v, t);
+    }
+  }
+
+  -- Higher-order function result guarding and variable-preserving checked
+  -- input admission:
+  -- - Monomorphic, ground, non-arrow checked calls reduce directly to
+  --   `once accepts(s, us)` and `once agrees(s, us, v)` with zero wrapper cost.
+  -- - Polymorphic signatures copy `s` before pre-checking inputs so type
+  --   variables are never prematurely frozen across `accepts` and `agrees`.
+  -- - Non-ground operand lists enumerate each alpha-distinct instantiation
+  --   accepted by `s`, invoking the body once per distinct argument tuple.
+  -- - Signatures returning an arrow `(-> a1 ... ak out)` wrap untyped
+  --   callables (`Closure`, `Partial`, or undeclared symbols with matching
+  --   arity) in `Guarded(fn, arrows)`, enforcing the attached arrow signature(s)
+  --   upon every subsequent call and reflecting them in `get-type` and
+  --   `get-metatype`.
+  Theory ArrowGuardsOf(
+    ht: HeldTypesOf,
+    l: MListing.ListingOf,
+    ig: MPlainWords.IsGroundOf,
+    ct: MPlainWords.CopyTermOf,
+    au: MExtraOps.AlphaUniqueOf
+  ) {
+    { ht \/ l \/ ig \/ ct \/ au }
+    Terms {
+      Guarded . fn:Term, arrows:TermList |- "guarded" fn arrows : Term;
+      SigBox  . s:Signature |- "sig-box" s : Term;
+    }
+    Judgments {
+      hasOpenTerm(Term);
+      hasOpenExpr(Term);
+      hasOpenList(TermList);
+      hasOpenSig(Signature);
+      copiedSig(Signature) -> (Signature);
+      acceptsRaw(Signature, TermList);
+      acceptedInputsMono(Signature, TermList) -> (Term);
+      acceptedInputsPoly(Signature, TermList) -> (Term);
+      isArrowExpr(Term);
+      isArrowType(Term);
+      hasArrowResult(Signature);
+      acceptsAnyResult(Signature, TermList);
+      hasDeclaredType(Term);
+      isUntypedCallableVal(Term);
+      isUntypedCallable(Term);
+      arrowArityList(TermList) -> (Arity);
+      arrowArity(Term) -> (Arity);
+      joinedArity(TermList, Arity) -> (Arity);
+      callableAcceptsArrowVal(Term, Arity);
+      callableAcceptsArrow(Term, Term);
+      branchArrowResult(Signature, TermList) -> (Term);
+      matchingArrow(Signature, TermList, Term) -> (Term);
+      maxArity2(Arity, Arity) -> (Arity);
+      maxArrowArity(TermList) -> (Arity);
+      posArityLe(Arity) -> (Arity);
+      isUncheckedType(Term);
+      arrowDeclsToSig(TermList) -> (Signature);
+      arrowToSig(Term) -> (Signature);
+      arrowsForArity(TermList, TermList) -> (TermList);
+      arrowsToSig(TermList) -> (Signature);
+      unquoted(TermList) -> (TermList);
+      narrowArrowDecls(TermList, TermList) -> (Term);
+      narrowArrowPrefix(Term, TermList) -> (Term);
+      narrowArrowCandidate(TermList, TermList) -> (Term);
+    }
+    Inferences {
+      -- Open-variable checks over expressions and signatures (no Partial/Guarded patterns;
+      -- plain-variable guard on `hasOpenTerm` ensures unbound vars never unify with `Expr`).
+      HasOpenVar      . x:Term | isUnknown(x) |- hasOpenTerm(x);
+      HasOpenStep     . x:Term | not isUnknown(x), hasOpenExpr(x) |- hasOpenTerm(x);
+      HasOpenExprRule . ts:TermList | hasOpenList(ts) |- hasOpenExpr((Expr ts));
+      HasOpenListHead . x:Term, xs:TermList | hasOpenTerm(x) |- hasOpenList((Cons x xs));
+      HasOpenListTail . x:Term, xs:TermList | not hasOpenTerm(x), hasOpenList(xs) |- hasOpenList((Cons x xs));
+
+      HasOpenSigGives   . r:Term | hasOpenTerm(r) |- hasOpenSig((Gives r));
+      HasOpenSigNeedT   . t:Term, s:Signature | hasOpenTerm(t) |- hasOpenSig((Needs t s));
+      HasOpenSigNeedS   . t:Term, s:Signature | not hasOpenTerm(t), hasOpenSig(s) |- hasOpenSig((Needs t s));
+      HasOpenSigSkips   . s:Signature | hasOpenSig(s) |- hasOpenSig((Skips s));
+      HasOpenSigEitherL . a:Signature, b:Signature | hasOpenSig(a) |- hasOpenSig((Either a b));
+      HasOpenSigEitherR . a:Signature, b:Signature | not hasOpenSig(a), hasOpenSig(b) |- hasOpenSig((Either a b));
+
+      -- Freshen a Signature's type variables via `copiedTerm` using `SigBox`.
+      CopiedSigRule . s:Signature, s2:Signature |
+        copiedTerm((SigBox s), (SigBox s2))
+        |- copiedSig(s, s2);
+
+      -- Unquoted-value acceptance (keeps `Quote` wrappers out of runtime values and Relay residuals).
+      AcceptsRawDone   . r:Term |- acceptsRaw((Gives r), (Nil));
+      AcceptsRawAny    . |- acceptsRaw((GivesAny), (Nil));
+      AcceptsRawUnseen . s:Signature, u:Term, us:TermList |
+        acceptsRaw(s, us) |- acceptsRaw((Skips s), (Cons u us));
+      AcceptsRawNext   . t:Term, s:Signature, u:Term, us:TermList |
+        hasType(u, t), acceptsRaw(s, us) |- acceptsRaw((Needs t s), (Cons u us));
+      AcceptsRawFirst  . a:Signature, b:Signature, us:TermList |
+        acceptsRaw(a, us) |- acceptsRaw((Either a b), us);
+      AcceptsRawSecond . a:Signature, b:Signature, us:TermList |
+        acceptsRaw(b, us) |- acceptsRaw((Either a b), us);
+
+      -- Checked input admission:
+      -- 1. Ground operands + monomorphic signature: plain `once accepts` (fast path & unfolding).
+      -- 2. Ground operands + polymorphic signature: pre-check a fresh copy of `s` so type vars stay open.
+      -- 3. Non-ground operands: enumerate every alpha-distinct operand instantiation accepted by `s`.
+      CheckedInputGroundMono . s:Signature, us:TermList, rawUs:TermList |
+        unquoted(us, rawUs), not hasOpenList(rawUs), not hasOpenSig(s), once acceptsRaw(s, rawUs)
+        |- checkedInput(s, us);
+      CheckedInputGroundPoly . s:Signature, us:TermList, rawUs:TermList, s2:Signature |
+        unquoted(us, rawUs), not hasOpenList(rawUs), hasOpenSig(s), copiedSig(s, s2), once acceptsRaw(s2, rawUs)
+        |- checkedInput(s, us);
+
+      AcceptedInputsMonoRule . s:Signature, rawUs:TermList |
+        acceptsRaw(s, rawUs)
+        |- acceptedInputsMono(s, rawUs, (Expr rawUs));
+      CheckedInputOpenMono . s:Signature, us:TermList, rawUs:TermList, bag:HashBag(Term), raw:TermList, uniq:TermList |
+        not hasOpenSig(s), unquoted(us, rawUs), hasOpenList(rawUs),
+        collect(bag, x, acceptedInputsMono(s, rawUs, x)),
+        once listed(bag, raw), auList(raw, (Nil), uniq),
+        member(uniq, (Expr rawUs))
+        |- checkedInput(s, us);
+
+      AcceptedInputsPolyRule . s:Signature, rawUs:TermList, s2:Signature |
+        copiedSig(s, s2), acceptsRaw(s2, rawUs)
+        |- acceptedInputsPoly(s, rawUs, (Expr rawUs));
+      CheckedInputOpenPoly . s:Signature, us:TermList, rawUs:TermList, bag:HashBag(Term), raw:TermList, uniq:TermList |
+        hasOpenSig(s), unquoted(us, rawUs), hasOpenList(rawUs),
+        collect(bag, x, acceptedInputsPoly(s, rawUs, x)),
+        once listed(bag, raw), auList(raw, (Nil), uniq),
+        member(uniq, (Expr rawUs))
+        |- checkedInput(s, us);
+
+      -- Arrow-type classification (never unifies an unbound type variable).
+      IsArrowExprRule . a:Term, b:Term, rest:TermList |-
+        isArrowExpr((Expr (Cons (Lit (ArrowSym)) (Cons a (Cons b rest)))));
+      IsArrowTypeRule . r:Term |
+        not isUnknown(r), isArrowExpr(r) |- isArrowType(r);
+
+      HasArrowGives   . r:Term | isArrowType(r) |- hasArrowResult((Gives r));
+      HasArrowNeeds   . t:Term, s:Signature | hasArrowResult(s) |- hasArrowResult((Needs t s));
+      HasArrowSkips   . s:Signature | hasArrowResult(s) |- hasArrowResult((Skips s));
+      HasArrowEitherL . a:Signature, b:Signature | hasArrowResult(a) |- hasArrowResult((Either a b));
+      HasArrowEitherR . a:Signature, b:Signature |
+        not hasArrowResult(a), hasArrowResult(b) |- hasArrowResult((Either a b));
+
+      -- Whether any accepting branch of `s` has unrestricted `GivesAny`.
+      AcceptsAnyHere   . |- acceptsAnyResult((GivesAny), (Nil));
+      AcceptsAnyUnseen . s:Signature, u:Term, us:TermList |
+        acceptsAnyResult(s, us) |- acceptsAnyResult((Skips s), (Cons (Quote u) us));
+      AcceptsAnyNext   . t:Term, s:Signature, u:Term, us:TermList |
+        hasType(u, t), acceptsAnyResult(s, us)
+        |- acceptsAnyResult((Needs t s), (Cons (Quote u) us));
+      AcceptsAnyFirst  . a:Signature, b:Signature, us:TermList |
+        acceptsAnyResult(a, us) |- acceptsAnyResult((Either a b), us);
+      AcceptsAnySecond . a:Signature, b:Signature, us:TermList |
+        acceptsAnyResult(b, us) |- acceptsAnyResult((Either a b), us);
+
+      -- Untyped callable classification (never wraps declared symbols, data, or already-Guarded values).
+      HasDeclaredTypeRule . x:Term, ty:Term | declared(x, ty) |- hasDeclaredType(x);
+      UntypedClosure . name:LamName, n:Arity, lam:LamBody |-
+        isUntypedCallableVal((Closure name n lam));
+      UntypedPartial . f:Term, gs:TermList |-
+        isUntypedCallableVal((Partial f gs));
+      UntypedLit . v:Val |
+        hasArity((Lit v)), not hasDeclaredType((Lit v))
+        |- isUntypedCallableVal((Lit v));
+      IsUntypedCallableRule . v:Term |
+        not isUnknown(v), isUntypedCallableVal(v)
+        |- isUntypedCallable(v);
+
+      -- Arrow arity and callable arity compatibility.
+      ArrowArityOne  . out:Term |- arrowArityList((Cons out (Nil)), (NoMore));
+      ArrowArityMore . a:Term, b:Term, rest:TermList, n:Arity |
+        arrowArityList((Cons b rest), n)
+        |- arrowArityList((Cons a (Cons b rest)), (Operand n));
+      ArrowArityRule . decls:TermList, n:Arity |
+        arrowArityList(decls, n)
+        |- arrowArity((Expr (Cons (Lit (ArrowSym)) decls)), n);
+
+      JoinedArityNil  . k:Arity |- joinedArity((Nil), k, k);
+      JoinedArityCons . u:Term, us:TermList, k:Arity, n:Arity |
+        joinedArity(us, k, n)
+        |- joinedArity((Cons u us), k, (Operand n));
+
+      CallableArrowClosure . name:LamName, n:Arity, lam:LamBody |-
+        callableAcceptsArrowVal((Closure name n lam), n);
+      CallableArrowPartial . f:Term, gs:TermList, k:Arity, total:Arity |
+        joinedArity(gs, k, total), arity(f, total)
+        |- callableAcceptsArrowVal((Partial f gs), k);
+      CallableArrowLit . v:Val, k:Arity |
+        arity((Lit v), k)
+        |- callableAcceptsArrowVal((Lit v), k);
+      CallableAcceptsArrowRule . v:Term, r:Term, k:Arity |
+        not isUnknown(v), arrowArity(r, k), once callableAcceptsArrowVal(v, k)
+        |- callableAcceptsArrow(v, r);
+
+      -- Collect every arrow result from accepting branches of `s`.
+      BranchArrowGives  . r:Term | isArrowType(r) |- branchArrowResult((Gives r), (Nil), r);
+      BranchArrowUnseen . s:Signature, u:Term, us:TermList, r:Term |
+        branchArrowResult(s, us, r)
+        |- branchArrowResult((Skips s), (Cons (Quote u) us), r);
+      BranchArrowNext   . t:Term, s:Signature, u:Term, us:TermList, r:Term |
+        hasType(u, t), branchArrowResult(s, us, r)
+        |- branchArrowResult((Needs t s), (Cons (Quote u) us), r);
+      BranchArrowFirst  . a:Signature, b:Signature, us:TermList, r:Term |
+        branchArrowResult(a, us, r)
+        |- branchArrowResult((Either a b), us, r);
+      BranchArrowSecond . a:Signature, b:Signature, us:TermList, r:Term |
+        branchArrowResult(b, us, r)
+        |- branchArrowResult((Either a b), us, r);
+
+      MatchingArrowRule . s:Signature, us:TermList, v:Term, r:Term |
+        branchArrowResult(s, us, r), callableAcceptsArrow(v, r)
+        |- matchingArrow(s, us, v, r);
+
+      -- Checked output admission:
+      -- 1. No arrow result in `s`: ordinary `once agrees` (zero cost, unfolds cleanly).
+      -- 2. Arrow result in `s`, and an unrestricted `GivesAny` branch matches: keep `v` unguarded.
+      -- 3. Arrow result in `s`, untyped callable `v`: collect all matching arrows into `Guarded(v, arrows)`.
+      -- 4. Arrow result in `s`, declared symbol / already-Guarded / non-callable: ordinary `once agrees`.
+      CheckedOutputPlain . s:Signature, us:TermList, v:Term |
+        not hasArrowResult(s), once agrees(s, us, v)
+        |- checkedOutput(s, us, v, v);
+      CheckedOutputAny . s:Signature, us:TermList, v:Term |
+        hasArrowResult(s), once acceptsAnyResult(s, us)
+        |- checkedOutput(s, us, v, v);
+      CheckedOutputGuard . s:Signature, us:TermList, v:Term, bag:HashBag(Term), raw:TermList, r0:Term, rest:TermList |
+        hasArrowResult(s), not acceptsAnyResult(s, us),
+        isUntypedCallable(v),
+        collect(bag, r, matchingArrow(s, us, v, r)),
+        once listed(bag, raw), auList(raw, (Nil), (Cons r0 rest))
+        |- checkedOutput(s, us, v, (Guarded v (Cons r0 rest)));
+      CheckedOutputOrdinary . s:Signature, us:TermList, v:Term |
+        hasArrowResult(s), not acceptsAnyResult(s, us),
+        not isUntypedCallable(v), once agrees(s, us, v)
+        |- checkedOutput(s, us, v, v);
+
+      -- Guarded values: self-evaluating, Grounded, deduplicated arities 1..maxK, freshened get-type.
+      ValueGuarded . fn:Term, rs:TermList |-
+        value((Guarded fn rs), (Guarded fn rs));
+      MetaGuarded . fn:Term, rs:TermList |-
+        metaTypeKnown((Guarded fn rs), (Lit (GroundedMT)));
+      HasUnknownGuarded . fn:Term, rs:TermList |
+        hasUnknown(fn) |- hasUnknownComp((Guarded fn rs));
+
+      MaxArityZeroL . b:Arity |- maxArity2((NoMore), b, b);
+      MaxArityZeroR . a:Arity |- maxArity2((Operand a), (NoMore), (Operand a));
+      MaxArityBoth  . a:Arity, b:Arity, m:Arity |
+        maxArity2(a, b, m) |- maxArity2((Operand a), (Operand b), (Operand m));
+
+      MaxArrowArityOne  . r:Term, n:Arity |
+        arrowArity(r, n) |- maxArrowArity((Cons r (Nil)), n);
+      MaxArrowArityMore . r:Term, r1:Term, rs:TermList, n:Arity, m:Arity, out:Arity |
+        arrowArity(r, n), maxArrowArity((Cons r1 rs), m), maxArity2(n, m, out)
+        |- maxArrowArity((Cons r (Cons r1 rs)), out);
+
+      PosArityLeSelf . n:Arity |- posArityLe((Operand n), (Operand n));
+      PosArityLeDown . n:Arity, m:Arity |
+        posArityLe(n, m) |- posArityLe((Operand n), m);
+
+      ArityGuarded . fn:Term, rs:TermList, top:Arity, n:Arity |
+        maxArrowArity(rs, top), posArityLe(top, n)
+        |- arity((Guarded fn rs), n);
+
+      CandGuarded . fn:Term, rs:TermList, r:Term, r2:Term |
+        member(rs, r), copiedTerm(r, r2)
+        |- typeCandidate((Guarded fn rs), r2);
+
+      -- Prefix narrowing for partial calls on a Guarded callable (discharging
+      -- supplied operands to residual suffix arrows).
+      NarrowArrowDone . a:Term, b:Term, rest:TermList |-
+        narrowArrowDecls((Cons a (Cons b rest)), (Nil),
+          (Expr (Cons (Lit (ArrowSym)) (Cons a (Cons b rest)))));
+      NarrowArrowSkip . a:Term, b:Term, rest:TermList, u:Term, us:TermList, rem:Term |
+        not isUnknown(a), isUncheckedType(a), narrowArrowDecls((Cons b rest), us, rem)
+        |- narrowArrowDecls((Cons a (Cons b rest)), (Cons u us), rem);
+      NarrowArrowNeed . a:Term, b:Term, rest:TermList, u:Term, us:TermList, rem:Term |
+        not isUnknown(a), not isUncheckedType(a), hasType(u, a), narrowArrowDecls((Cons b rest), us, rem)
+        |- narrowArrowDecls((Cons a (Cons b rest)), (Cons u us), rem);
+      NarrowArrowNeedVar . a:Term, b:Term, rest:TermList, u:Term, us:TermList, rem:Term |
+        isUnknown(a), hasType(u, a), narrowArrowDecls((Cons b rest), us, rem)
+        |- narrowArrowDecls((Cons a (Cons b rest)), (Cons u us), rem);
+      NarrowArrowPrefixRule . decls:TermList, us:TermList, rem:Term |
+        narrowArrowDecls(decls, us, rem)
+        |- narrowArrowPrefix((Expr (Cons (Lit (ArrowSym)) decls)), us, rem);
+      NarrowArrowCandidateRule . rs:TermList, us:TermList, r:Term, r2:Term, rem:Term |
+        member(rs, r), copiedTerm(r, r2), narrowArrowPrefix(r2, us, rem)
+        |- narrowArrowCandidate(rs, us, rem);
+
+      -- Calling a Guarded callable converts matching-arity arrows to a fresh Signature
+      -- and enforces `checkedInput`, `apply`, and `checkedOutput` (recursively guarding nested arrows).
+      IsUncheckedUndef . |- isUncheckedType((Lit (UndefType)));
+
+      ArrowDeclsToSigAny  . out:Term |
+        not isUnknown(out), isUncheckedType(out)
+        |- arrowDeclsToSig((Cons out (Nil)), (GivesAny));
+      ArrowDeclsToSigGive . out:Term |
+        not isUnknown(out), not isUncheckedType(out)
+        |- arrowDeclsToSig((Cons out (Nil)), (Gives out));
+      ArrowDeclsToSigVar  . out:Term |
+        isUnknown(out)
+        |- arrowDeclsToSig((Cons out (Nil)), (Gives out));
+      ArrowDeclsToSigSkip . a:Term, b:Term, rest:TermList, s:Signature |
+        not isUnknown(a), isUncheckedType(a), arrowDeclsToSig((Cons b rest), s)
+        |- arrowDeclsToSig((Cons a (Cons b rest)), (Skips s));
+      ArrowDeclsToSigNeed . a:Term, b:Term, rest:TermList, s:Signature |
+        not isUnknown(a), not isUncheckedType(a), arrowDeclsToSig((Cons b rest), s)
+        |- arrowDeclsToSig((Cons a (Cons b rest)), (Needs a s));
+      ArrowDeclsToSigNeedVar . a:Term, b:Term, rest:TermList, s:Signature |
+        isUnknown(a), arrowDeclsToSig((Cons b rest), s)
+        |- arrowDeclsToSig((Cons a (Cons b rest)), (Needs a s));
+
+      ArrowToSigRule . decls:TermList, s:Signature |
+        arrowDeclsToSig(decls, s)
+        |- arrowToSig((Expr (Cons (Lit (ArrowSym)) decls)), s);
+
+      ArrowsForArityNil  . qs:TermList |- arrowsForArity((Nil), qs, (Nil));
+      ArrowsForArityKeep . r:Term, rs:TermList, qs:TermList, n:Arity, out:TermList |
+        arrowArity(r, n), exact(qs, n), arrowsForArity(rs, qs, out)
+        |- arrowsForArity((Cons r rs), qs, (Cons r out));
+      ArrowsForArityDrop . r:Term, rs:TermList, qs:TermList, n:Arity, out:TermList |
+        arrowArity(r, n), not exact(qs, n), arrowsForArity(rs, qs, out)
+        |- arrowsForArity((Cons r rs), qs, out);
+
+      ArrowsToSigOne  . r:Term, r2:Term, s:Signature |
+        copiedTerm(r, r2), arrowToSig(r2, s)
+        |- arrowsToSig((Cons r (Nil)), s);
+      ArrowsToSigMore . r:Term, r1:Term, rs:TermList, r2:Term, s1:Signature, s2:Signature |
+        copiedTerm(r, r2), arrowToSig(r2, s1), arrowsToSig((Cons r1 rs), s2)
+        |- arrowsToSig((Cons r (Cons r1 rs)), (Either s1 s2));
+
+      UnquotedNil  . |- unquoted((Nil), (Nil));
+      UnquotedCons . u:Term, qs:TermList, us:TermList |
+        unquoted(qs, us)
+        |- unquoted((Cons (Quote u) qs), (Cons u us));
+
+      CallGuardedExact . fn:Term, rs:TermList, qs:TermList, r0:Term, more:TermList, sig:Signature, us:TermList, v:Term, w:Term |
+        arrowsForArity(rs, qs, (Cons r0 more)), arrowsToSig((Cons r0 more), sig),
+        checkedInput(sig, qs), unquoted(qs, us), apply(fn, us, v),
+        checkedOutput(sig, qs, v, w)
+        |- call((Guarded fn rs), qs, w);
+
+      CallGuardedPartial . fn:Term, rs:TermList, qs:TermList, us:TermList, bag:HashBag(Term), raw:TermList, r0:Term, rest:TermList |
+        arrowsForArity(rs, qs, (Nil)), unquoted(qs, us),
+        collect(bag, rem, narrowArrowCandidate(rs, us, rem)),
+        once listed(bag, raw), auList(raw, (Nil), (Cons r0 rest))
+        |- call((Guarded fn rs), qs, (Guarded (Partial fn us) (Cons r0 rest)));
     }
   }
 

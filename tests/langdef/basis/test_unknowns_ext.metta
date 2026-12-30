@@ -60,7 +60,7 @@
 
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 7
+     (Beside 7
        (LCons (gslt:formatted "(= (UnknownsExtLang:unknown{} (\"Nil\")) (mk-unknown!))" ($suf))
        (LCons (gslt:formatted "(= (UnknownsExtLang:isUnknown{} $x) (is-unk? $x))" ($suf))
        (LCons (gslt:formatted "(= (UnknownsExtLang:clpIsUnknown{} $x) (is-unk? $x))" ($suf))

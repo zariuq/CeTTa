@@ -119,21 +119,20 @@ def main():
 !(import! &self theory)
 !(let* (($q (quote (translate zero Nat)))
         ((Derived $theory $goal $proof) (theory:select-shared ExplicitPaths $q 50000))
-        ((ByProof $page $call $fields) (theory:open-proof $proof))
-        ($tampered (map-atom $fields $v (if (== $v ("Nat")) ("Bool") $v)))
-        ($bad (theory:store-proof Shared (quote (ByProof $page $call $tampered)))))
-     (Probe (car-atom $proof) (theory:shared-results $q $proof 1)
+        ($dict (index-atom $proof 1))
+        ($rows (cdr-atom (cdr-atom $proof)))
+        ($tampered (map-atom $dict $w (if (== $w "Nat") "Bool" $w)))
+        ($bad (cons-atom derivation (cons-atom $tampered $rows))))
+     (Probe (car-atom $dict) (theory:outputs $proof 1)
         (theory:replay ExplicitPaths $goal $bad 50000)
         (theory:replay ExplicitPaths $goal $proof 50000)))
-!(theory:open-proof (QDag "invalid"))
-!(let* (($q (quote (translate zero Nat)))
-        ((Derived $theory $goal (QDag $wire)) (theory:select-shared ExplicitPaths $q 50000)))
-   (theory:replay ExplicitPaths $goal (QDag (str:byte-slice $wire 0 80)) 50000))
+!(theory:cell (quote (terms (lam 1))) 2 1 5)
+!(theory:cell (quote (terms (lam 2) "Nat")) 3 1 5)
 !(theory:select-shared ExplicitPaths (quote (translate zero (Sort 0))) 50000)
 !(theory:select-shared ExplicitPaths (quote (translate $open Nat)) 50000)
 !(theory:select-shared ExplicitPaths (quote (translate zero Nat)) 0)
-""", "(Probe QDag (Pending output) (Rejected article) (Checked ExplicitPaths))",
-          "(Rejected article)", "(Rejected article)", "(Pending selection)", "(Outside open)",
+""", "(Probe terms (Pending output) (Rejected article) (Checked ExplicitPaths))",
+          "(Outside reference)", "(Outside reference)", "(Pending selection)", "(Outside open)",
           "(Pending budget)")
     # Reordering named arms is allowed and preserved. Nested uses of
     # identical layout share a single principle in the abstraction.

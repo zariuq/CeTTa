@@ -401,7 +401,7 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
                  (!extensions && pattern->kind == ATOM_EXPR &&
                   he_library_declares(head) &&
                   !he_library_declares_arity(head, pattern->expr.len - 1u)) ||
-                 (dtt && he_dtt_library_redefines(head))))
+                 he_dtt_library_redefines(head)))
                 mask[i] = 1u;
             continue;
         }
@@ -452,8 +452,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
         if (!space_admit_atom(space, arena, equation))
             space_add(space, equation);
     }
-    /* he-dtt takes HE-fixed's rows where they differ from upstream's. */
-    for (size_t i = 0u; ok && dtt && i < he_dtt_library_atom_count(); i++) {
+    /* Take HE-fixed's match-types and undefined-to-variables rows across HE profiles. */
+    for (size_t i = 0u; ok && i < he_dtt_library_atom_count(); i++) {
         Atom *row = he_dtt_library_atom_at(i);
         if (!row) {
             ok = false;

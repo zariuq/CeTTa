@@ -26,6 +26,7 @@ Module ArithmeticExt {
       PowMath   . |- "pow-math" : Val;
     }
     Judgments {
+      isMinMaxExpr(Term);
       zMin(Z, Z) -> (Z);
       zMax(Z, Z) -> (Z);
       zMinList(Z, TermList) -> (Z);
@@ -99,12 +100,20 @@ Module ArithmeticExt {
         zMax(m, n, r)
         |- call((Lit (MaxOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
 
+      IsMinMaxExprRule . xs:TermList |- isMinMaxExpr((Expr xs));
+
       CallMinAtom . x:Z, xs:TermList, out:Z |
         zMinList(x, xs, out)
         |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons (Lit (Int x)) xs))) (Nil)), (Lit (Int out)));
+      CallMinAtomNonList . x:Term |
+        not isMinMaxExpr(x)
+        |- call((Lit (MinAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
       CallMaxAtom . x:Z, xs:TermList, out:Z |
         zMaxList(x, xs, out)
         |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons (Lit (Int x)) xs))) (Nil)), (Lit (Int out)));
+      CallMaxAtomNonList . x:Term |
+        not isMinMaxExpr(x)
+        |- call((Lit (MaxAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
 
       CallAbsMath . m:Z, out:Z |
         zAbs(m, out)

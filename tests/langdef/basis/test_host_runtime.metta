@@ -71,7 +71,7 @@
    (repr (format-time $fmt)))
 
 !(gslt:define &self
-   (MeTTa 6
+   (Beside 6
      (LCons "(= (HostRuntimeLang:program $u) $u)"
      (LCons "(= (HostRuntimeLang:argvAt $z) (mock-argv $z))"
      (LCons "(= (HostRuntimeLang:rngHandle (\"Lit\" (\"Symbol\" \"&rng\"))) True)"

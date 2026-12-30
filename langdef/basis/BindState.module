@@ -1,0 +1,77 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "Spaces.module" as MSpaces
+import "Numbers.module" as MNumbers
+import "Wrong.module" as MWrong
+import "Unknowns.module" as MUnknowns
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Expression-level PeTTa `bind!/2` on `(new-state $v)` wrappers:
+-- - `bind!` evaluates both operands left-to-right under ordinary PeTTa demand
+--   (supporting partial application, dynamic head dispatch, computed wrappers,
+--   and open variable unification with `(new-state $v)`).
+-- - `(new-state $v)` itself stays ordinary data (never a builtin call).
+-- - When the second operand matches `(new-state init)` and `name` is a valid
+--   state atom, `stateChanged(name, init)` stores `init` and returns `True`;
+--   non-`(new-state ...)` second operands yield no answer.
+-- - `WrongBindStateOf` raises `(Error (type_error atom name) (context (: system (/ nb_setval 2)) $V0))`
+--   when `name` is not a valid state atom (e.g. a number, non-empty expression,
+--   partial, or closure), mutually exclusive with `BindStateOf`.
+Module BindState {
+  Theory BindStateOf(st: MSpaces.StateOf) {
+    st
+    Terms {
+      BindOp . |- "bind!" : Val;
+    }
+    Judgments {
+      -- Holds solely for the `new-state` wrapper head symbol (not a `Val`
+      -- builtin, so `(new-state v)` stays ordinary data everywhere else).
+      isNewStateSym(Term);
+    }
+    Inferences {
+      IsBind . |- arity((Lit (BindOp)), (Operand (Operand (NoMore))));
+
+      CallBindNewState . name:Term, hd:Term, init:Term |
+        isNewStateSym(hd), stateChanged(name, init)
+        |- call((Lit (BindOp)),
+                (Cons (Quote name)
+                  (Cons (Quote (Expr (Cons hd (Cons init (Nil))))) (Nil))),
+                (True));
+    }
+  }
+
+  Theory WrongBindStateOf(wb: MWrong.WrongBaseOf, bs: BindStateOf) {
+    { wb \/ bs }
+    Inferences {
+      WrongBindBadName . name:Term, hd:Term, init:Term, te:Term, at:Term, ns:Term, e:Term |
+        isNewStateSym(hd), isNotStateAtom(name),
+        errSym((TagTypeError), te), errSym((TagAtom), at), errSym((TagNbSetval), ns),
+        mkErrSysCtx((Expr (Cons te (Cons at (Cons name (Nil))))), ns, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (BindOp)),
+                 (Cons (Quote name)
+                   (Cons (Quote (Expr (Cons hd (Cons init (Nil))))) (Nil))),
+                 e);
+    }
+  }
+
+  Theory BindState() {
+    let v = VCore.Value() in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let st = MSpaces.StateOf(e, r, t) in (
+    let wb = MWrong.WrongBaseOf(nc, MUnknowns.UnknownsOf(ql)) in (
+    let bs = BindStateOf(st) in (
+      VCore.TruthValues(t)
+      \/ WrongBindStateOf(wb, bs)
+    )))))))))
+  }
+
+  theory BindState()
+}

@@ -1,6 +1,7 @@
 #ifndef CETTA_SPACE_MATCH_SCAN_H
 #define CETTA_SPACE_MATCH_SCAN_H
 
+#include "eval_completion.h"
 #include "space.h"
 #include "term_universe.h"
 
@@ -42,6 +43,10 @@ typedef enum {
     SPACE_MATCH_SCAN_END = 0,
     SPACE_MATCH_SCAN_OCCURRENCE,
     SPACE_MATCH_SCAN_INVALIDATED,
+    /* The underlying cursor hit a capacity/memory bound. */
+    SPACE_MATCH_SCAN_CAPACITY,
+    /* The underlying cursor stopped incomplete without invalidation or capacity failure. */
+    SPACE_MATCH_SCAN_INCOMPLETE,
     /* The matcher could not try an occurrence (SPACE_MATCH_OCCURRENCE_FAILED). */
     SPACE_MATCH_SCAN_FAILED,
     /* The space's source has no occurrence ready: the scan stands where it
@@ -124,13 +129,42 @@ bool space_match_scan_clone_unstarted(const SpaceMatchScan *src,
                                       SpaceMatchScan *dst);
 /* A scan at SRC's exact place, owning its own readers. */
 bool space_match_scan_clone(const SpaceMatchScan *src, SpaceMatchScan *dst);
-/* A step of the scan's reader as the scan's step. */
+/* A step of the scan's reader as the scan's step: distinct failure causes
+ * remain distinct (Polling.FailureViews.one_code_iff). */
 static inline SpaceMatchScanStep space_match_scan_step(
     SpaceOccurrenceCursorStep step) {
-    return step == SPACE_OCCURRENCE_CURSOR_ITEM ? SPACE_MATCH_SCAN_OCCURRENCE
-        : step == SPACE_OCCURRENCE_CURSOR_END   ? SPACE_MATCH_SCAN_END
-        : step == SPACE_OCCURRENCE_CURSOR_PROGRESS ? SPACE_MATCH_SCAN_WAITS
-                                                : SPACE_MATCH_SCAN_INVALIDATED;
+    switch (step) {
+    case SPACE_OCCURRENCE_CURSOR_ITEM:
+        return SPACE_MATCH_SCAN_OCCURRENCE;
+    case SPACE_OCCURRENCE_CURSOR_END:
+        return SPACE_MATCH_SCAN_END;
+    case SPACE_OCCURRENCE_CURSOR_PROGRESS:
+        return SPACE_MATCH_SCAN_WAITS;
+    case SPACE_OCCURRENCE_CURSOR_INVALIDATED:
+        return SPACE_MATCH_SCAN_INVALIDATED;
+    case SPACE_OCCURRENCE_CURSOR_CAPACITY:
+        return SPACE_MATCH_SCAN_CAPACITY;
+    case SPACE_OCCURRENCE_CURSOR_INCOMPLETE:
+        return SPACE_MATCH_SCAN_INCOMPLETE;
+    }
+    return SPACE_MATCH_SCAN_INCOMPLETE;
+}
+/* Map an incomplete scan step to the evaluator completion vocabulary. */
+static inline CettaEvalCompletion space_match_scan_incompletion(
+    SpaceMatchScanStep step) {
+    switch (step) {
+    case SPACE_MATCH_SCAN_INVALIDATED:
+        return CETTA_EVAL_INCOMPLETE_INVALIDATED;
+    case SPACE_MATCH_SCAN_CAPACITY:
+    case SPACE_MATCH_SCAN_FAILED:
+        return CETTA_EVAL_INCOMPLETE_CAPACITY;
+    case SPACE_MATCH_SCAN_INCOMPLETE:
+        return CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+    case SPACE_MATCH_SCAN_WAITS:
+        return CETTA_EVAL_INCOMPLETE_SUSPENDED;
+    default:
+        return CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+    }
 }
 /* Wait until SCAN, which WAITS, may be read on; the reader holds no space
  * meanwhile.  False where its source has no way to be waited for. */

@@ -180,3 +180,25 @@ fn shared_subtries_are_counted_once_and_a_number_beyond_64_bits_is_reported() {
     assert_eq!(count(&three, b""), None);
     assert_eq!(count(&three, &[b'a'; 31]), Some(1 + (1 << 31) + (1 << 62)));
 }
+
+#[test]
+fn a_suffix_without_a_copy_may_have_any_size() {
+    let half = doubled(31);
+    let count = |factors: &[PathMap<()>], focus: &[u8]| {
+        let mut zipper = ProductZipper::new(
+            factors[0].read_zipper(),
+            factors[1..].iter().map(|trie| trie.read_zipper()),
+        );
+        zipper.descend_to(focus);
+        product_val_count(&zipper, factors)
+    };
+    // The last three factors together do not fit in 64 bits.
+    let behind_nothing = [PathMap::new(), half.clone(), half.clone(), half.clone()];
+    assert_eq!(count(&behind_nothing, b""), Some(0));
+    let mut one = PathMap::new();
+    one.set_val_at(b"x", ());
+    let behind_an_empty_one = [one.clone(), PathMap::new(), half.clone(), half.clone(), half.clone()];
+    assert_eq!(count(&behind_an_empty_one, b""), Some(1));
+    // With one copy the size matters again.
+    assert_eq!(count(&[one, half.clone(), half.clone(), half], b""), None);
+}

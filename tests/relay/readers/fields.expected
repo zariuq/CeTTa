@@ -1,0 +1,8 @@
+none
+(some alpha)
+(gslt:bad "conflicting token declarations" "A")
+(some alpha)
+((apply Arrow (LCons (apply "A" LNil) (LCons (apply Vec (LCons (apply Multi (LCons (apply "B" LNil) LNil)) LNil)) LNil))))
+()
+(A)
+(A B B)

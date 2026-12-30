@@ -64,7 +64,7 @@
 ; Open host answers for `Sorting` (`nameLess`/`boolName`/`valName`),
 ; `PlainWords.AlphaEqOf` (`alphaSame`), `Listing` (`listed`), `Outside` (`printed`).
 !(gslt:define &self
-   (MeTTa 10
+   (Beside 10
      (LCons "(= (ExtraOpsLang:nameLess $a $b) (if (@< $a $b) True (empty)))"
      (LCons "(= (ExchangedTermOrder:nameLess $a $b) (if (@< $a $b) True (empty)))"
      (LCons "(= (ExtraOpsLang:boolName (\"False\")) \"false\")"

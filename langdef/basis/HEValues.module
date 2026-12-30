@@ -1,0 +1,313 @@
+import "HETypes.module" as MHETypes
+
+-- The value of an atom.
+--
+-- HE evaluates an atom in a space, where a type is asked for: v is a value of the atom a if
+-- `as(here, a, t, v)`. The type t that is asked for decides three things. An atom stays as
+-- it is written where its own kind or `Atom` is asked for. A call is evaluated by the first
+-- function type of its head whose operands and whose result fit. A value of another type is
+-- an error.
+--
+--    (: f (-> Atom Number))
+--    (f (+ 1 2))                 f gets the call (+ 1 2) itself
+--    (: g (-> Number Number))
+--    (g (+ 1 2))                 g gets 3
+--    (g "a")                     (Error (g "a") (BadArgType 1 Number String))
+--    (g a)                       g gets a, about which nothing is known
+--    (h (+ 1 2))                 (h 3) if there is no equation for h: h makes data
+--
+-- A call can have several values. An error is one only if there is no other.
+--
+-- The space says which equations and which declared types there are. It is the program,
+-- `&self`, unless `metta` or `evalc` names another one.
+Module HEValues {
+  Theory HEValuesOf(ty: MHETypes.HETypesOf) {
+    ty
+    Types { Choice; Operands; Step; }
+    Terms {
+      NotReducible . |- "NotReducible" : Val;
+
+      Chosen . ps:TermList, ds:Places |- "chosen" ps ds : Choice;
+      NoneFits . |- "none-fits" : Choice;
+      Took . us:TermList, d:Place |- "took" us d : Operands;
+      Ended . e:Term |- "ended" e : Operands;
+      Becomes . r:Term |- "becomes" r : Step;
+      Stays . |- "stays" : Step;
+    }
+    Judgments {
+      -- What a word of HE does with its operands, and whether a program can say more about
+      -- it, see HEWords.module. What a body of `function` returns, see HEMinimal.module.
+      acts(Term, Val, TermList) -> (Term);
+      library(Val);
+      functionBody(Term) -> (Term);
+      minimal(Term, Term) -> (Term);
+      returns(Term, Term, Term) -> (Term);
+
+      wordAt(Term, Term, Term) -> (Term);
+      doneAt(Term, Term, Term) -> (Term);
+      callAt(Term, Term, TermList, Term) -> (Term);
+      valueAt(Term, Term, Term) -> (Term);
+      answer(Term, TermList, Term) -> (Term);
+      told(Term, TermList, Term) -> (Term);
+      picked(TermList) -> (Term);
+      success(TermList);
+      succeeds(TermList);
+      cast(Term, Term, Term) -> (Term);
+      castBy(Term, Term, Term, TermList) -> (Term);
+      hasTypeFor(Term, Term, TermList);
+
+      outcome(Term, Term, TermList, Term) -> (Term);
+      outcomeBy(Term, TermList, Term, TermList, Term) -> (Term);
+      asData(Term, Term, TermList, Term) -> (Term);
+      choice(Term, TermList, TermList, Term) -> (Choice);
+      firstFit(Term, TermList, TermList, Term) -> (TermList, Places);
+      described(Term, Term, TermList, Term) -> (TermList, Places);
+      chosenGives(Term, Choice, TermList, Term, TermList, Term) -> (Term);
+
+      called(Term, Term, TermList, TermList, Places) -> (Operands);
+      goesOn(Term, Term, Term, TermList, Places) -> (Operands);
+      broken(Term, Term);
+      operandsAs(Term, TermList, Places) -> (Operands);
+      placed(Term, Term, Place) -> (Term);
+      aKind(Term);
+      withHead(Term, Operands) -> (Operands);
+      partsAs(Term, TermList) -> (Operands);
+      partGoesOn(Term, Term, TermList) -> (Operands);
+
+      finished(Term, Operands, Term) -> (Term);
+      returned(Term, TermList, Place, Term, Step) -> (Term);
+      resultAs(Term, Place, Term, Term) -> (Term);
+      expressionAt(Term) -> (Term);
+      holdsCalls(Term);
+      heldTo(Term, Term, Term) -> (Term);
+      callOf(Term) -> (TermList);
+      written(Term) -> (TermList);
+      heldAnswer(Term, TermList, Term) -> (Term);
+      toldHeld(Term, TermList, Term) -> (Term);
+      stuck(Term, Term, Place, Term) -> (Term);
+
+      step(Term, TermList) -> (Step);
+      own(Term, Term, TermList) -> (Term);
+      equated(Term, Term, TermList) -> (Term);
+      openHead(Term);
+      reached(Term, Term, Term) -> (Step);
+      reachedValue(Term) -> (Step);
+    }
+    Inferences {
+      AsOpen . here:Term, a:Term, t:Term | isUnknown(a) |- as(here, a, t, a);
+      AsClosed . here:Term, a:Term, t:Term, v:Term | not isUnknown(a), valueAt(here, a, t, v) |- as(here, a, t, v);
+      AtTrue . here:Term, t:Term, v:Term | wordAt(here, (True), t, v) |- valueAt(here, (True), t, v);
+      AtFalse . here:Term, t:Term, v:Term | wordAt(here, (False), t, v) |- valueAt(here, (False), t, v);
+      AtWord . here:Term, x:Val, t:Term, v:Term | wordAt(here, (Lit x), t, v) |- valueAt(here, (Lit x), t, v);
+      AtUnit . here:Term, t:Term, v:Term | cast(here, (Expr (Nil)), t, v) |- valueAt(here, (Expr (Nil)), t, v);
+      AtHeld . here:Term, h:Term, as:TermList, t:Term |
+        holdsCalls(t) |- valueAt(here, (Expr (Cons h as)), t, (Expr (Cons h as)));
+      AtCall . here:Term, h:Term, as:TermList, t:Term, v:Term |
+        not holdsCalls(t), callAt(here, h, as, t, v) |- valueAt(here, (Expr (Cons h as)), t, v);
+      AtDone . here:Term, xs:TermList, ts:TermList, t:Term, v:Term |
+        stillOpen(xs), doneAt(here, (Done xs ts), t, v) |- valueAt(here, (Done xs ts), t, v);
+      AtSince . here:Term, xs:TermList, ts:TermList, t:Term, v:Term |
+        not stillOpen(xs), as(here, (Expr ts), t, v) |- valueAt(here, (Done xs ts), t, v);
+      -- A word stays where its own kind is asked for, and an error is its own value.
+      WordHeld . here:Term, a:Term, t:Term | heldAs(t, a) |- wordAt(here, a, t, a);
+      WordCast . here:Term, a:Term, t:Term, v:Term | not heldAs(t, a), cast(here, a, t, v) |- wordAt(here, a, t, v);
+      DoneHeld . here:Term, a:Term, t:Term | holdsCalls(t) |- doneAt(here, a, t, a);
+      DoneCast . here:Term, a:Term, t:Term, v:Term | not holdsCalls(t), cast(here, a, t, v) |- doneAt(here, a, t, v);
+      CallError . here:Term, h:Term, as:TermList, t:Term |
+        [Term] h == (Lit (ErrorWord)) |- callAt(here, h, as, t, (Expr (Cons h as)));
+      CallAnswer . here:Term, h:Term, as:TermList, t:Term, v:Term |
+        [Term] h /= (Lit (ErrorWord)), answer(here, (Cons h as), t, v) |- callAt(here, h, as, t, v);
+
+      -- An answer comes with the call and the type as they are then: what it has found out
+      -- about their variables belongs to it. `Empty` is no answer.
+      Answer . here:Term, ts:TermList, t:Term, rs:HashBag(Term), all:TermList, v:Term |
+        collect(rs, r, told(here, ts, t, r)), once listed(rs, all),
+        picked(all, (Expr (Cons (Expr ts) (Cons t (Cons v (Nil)))))) |- answer(here, ts, t, v);
+      Told . here:Term, h:Term, as:TermList, t:Term, v:Term |
+        outcome(here, h, as, t, v), [Term] v /= (Lit (EmptyWord))
+        |- told(here, (Cons h as), t, (Expr (Cons (Expr (Cons h as)) (Cons t (Cons v (Nil))))));
+      PickedSuccess . all:TermList, c:Term, t:Term, v:Term |
+        success(all), member(all, (Expr (Cons c (Cons t (Cons v (Nil)))))), not isError(v)
+        |- picked(all, (Expr (Cons c (Cons t (Cons v (Nil))))));
+      PickedError . all:TermList, x:Term | not success(all), member(all, x) |- picked(all, x);
+      Success . all:TermList | once succeeds(all) |- success(all);
+      SucceedsHere . c:Term, t:Term, v:Term, rest:TermList |
+        not isError(v) |- succeeds((Cons (Expr (Cons c (Cons t (Cons v (Nil))))) rest));
+      SucceedsLater . x:Term, rest:TermList | succeeds(rest) |- succeeds((Cons x rest));
+
+      -- A value has the type that is asked for, or it is an error for each type it has.
+      CastAny . here:Term, a:Term, t:Term | wild(t) |- cast(here, a, t, a);
+      CastTyped . here:Term, a:Term, t:Term, ks:TermList, v:Term |
+        not wild(t), typings(here, (Check), a, ks), castBy(here, a, t, ks, v) |- cast(here, a, t, v);
+      CastUntyped . here:Term, a:Term, t:Term |- castBy(here, a, t, (Nil), a);
+      CastFits . here:Term, a:Term, t:Term, ks:TermList | hasTypeFor(here, t, ks) |- castBy(here, a, t, ks, a);
+      CastNot . here:Term, a:Term, t:Term, ks:TermList, s:Term, e:Term |
+        not hasTypeFor(here, t, ks), goodType(ks, s),
+        error(a, (Expr (Cons (Lit (BadType)) (Cons t (Cons s (Nil))))), e) |- castBy(here, a, t, ks, e);
+      CastIll . here:Term, a:Term, t:Term, ks:TermList, e:Term, f:Term |
+        not hasTypeFor(here, t, ks), not hasGood(ks), member(ks, (Ill e f)) |- castBy(here, a, t, ks, e);
+      -- The first type that fits says what the variables in it stand for.
+      HasTypeFirst . here:Term, t:Term, s:Term, ks:TermList |
+        fits(here, t, s) |- hasTypeFor(here, t, (Cons (Has s) ks));
+      HasTypeLater . here:Term, t:Term, s:Term, ks:TermList |
+        not fits(here, t, s), hasTypeFor(here, t, ks) |- hasTypeFor(here, t, (Cons (Has s) ks));
+      HasTypeAfterIll . here:Term, t:Term, e:Term, f:Term, ks:TermList |
+        hasTypeFor(here, t, ks) |- hasTypeFor(here, t, (Cons (Ill e f) ks));
+
+      -- A head about which nothing is known makes data. Otherwise the first function type
+      -- that fits decides. If there is none, a head with a type of another form makes data,
+      -- and every function type has its reasons against the call.
+      OutcomeOf . here:Term, h:Term, as:TermList, t:Term, hs:TermList, v:Term |
+        typings(here, (Check), h, hs), outcomeBy(here, hs, h, as, t, v) |- outcome(here, h, as, t, v);
+      ByNothing . here:Term, h:Term, as:TermList, t:Term, v:Term |
+        asData(here, h, as, t, v) |- outcomeBy(here, (Nil), h, as, t, v);
+      ByTypes . here:Term, k:Term, hs:TermList, h:Term, as:TermList, t:Term, c:Choice, v:Term |
+        choice(here, (Cons k hs), as, t, c), chosenGives(here, c, (Cons k hs), h, as, t, v)
+        |- outcomeBy(here, (Cons k hs), h, as, t, v);
+      AsData . here:Term, h:Term, as:TermList, t:Term, g:Operands, v:Term |
+        partsAs(here, (Cons h as), g), finished(here, g, t, v) |- asData(here, h, as, t, v);
+      ChoiceFirst . here:Term, hs:TermList, as:TermList, t:Term, ps:TermList, ds:Places |
+        firstFit(here, hs, as, t, ps, ds) |- choice(here, hs, as, t, (Chosen ps ds));
+      ChoiceNone . here:Term, hs:TermList, as:TermList, t:Term |
+        not firstFit(here, hs, as, t) |- choice(here, hs, as, t, (NoneFits));
+      FirstFit . here:Term, k:Term, hs:TermList, as:TermList, t:Term, ps:TermList, ds:Places |
+        described(here, k, as, t, ps, ds) |- firstFit(here, (Cons k hs), as, t, ps, ds);
+      LaterFit . here:Term, k:Term, hs:TermList, as:TermList, t:Term, ps:TermList, ds:Places |
+        not described(here, k, as, t), firstFit(here, hs, as, t, ps, ds)
+        |- firstFit(here, (Cons k hs), as, t, ps, ds);
+      Described . here:Term, f:Term, as:TermList, t:Term, ps:TermList, ds:Places |
+        arrow(f, ps), read(ps, ds), describes(here, as, ds, (Settled), t) |- described(here, (Has f), as, t, ps, ds);
+      ChosenType . here:Term, ps:TermList, ds:Places, hs:TermList, h:Term, as:TermList, t:Term, g:Operands, v:Term |
+        called(here, h, as, ps, ds, g), finished(here, g, t, v) |- chosenGives(here, (Chosen ps ds), hs, h, as, t, v);
+      NoneMakesData . here:Term, hs:TermList, h:Term, as:TermList, t:Term, v:Term |
+        hasData(hs), asData(here, h, as, t, v) |- chosenGives(here, (NoneFits), hs, h, as, t, v);
+      NoneIsRefused . here:Term, hs:TermList, h:Term, as:TermList, t:Term, ps:TermList, ds:Places, e:Term |
+        functionIn(hs, ps, ds), verdict(here, (Run), (Expr (Cons h as)), as, ds, t, (Refused e))
+        |- chosenGives(here, (NoneFits), hs, h, as, t, e);
+      NoneIsIll . here:Term, hs:TermList, h:Term, as:TermList, t:Term, e:Term, f:Term |
+        not hasGood(hs), member(hs, (Ill e f)) |- chosenGives(here, (NoneFits), hs, h, as, t, e);
+
+      -- The head at the function type, and each operand at its place, from left to right.
+      -- An operand that becomes an error ends the call, one that is written there does not.
+      CalledWord . here:Term, h:Term, as:TermList, ps:TermList, ds:Places, g:Operands |
+        not partsOf(h), goesOn(here, h, h, as, ds, g) |- called(here, h, as, ps, ds, g);
+      CalledHead . here:Term, h:Term, ts:TermList, as:TermList, ps:TermList, ds:Places, f:Term, g:Operands |
+        partsOf(h, ts), as(here, h, (Expr (Cons (Lit (Arrow)) ps)), f), goesOn(here, h, f, as, ds, g)
+        |- called(here, h, as, ps, ds, g);
+      GoesOnNot . here:Term, a:Term, u:Term, as:TermList, ds:Places |
+        broken(a, u) |- goesOn(here, a, u, as, ds, (Ended u));
+      GoesOn . here:Term, a:Term, u:Term, as:TermList, ds:Places, g:Operands, g1:Operands |
+        not broken(a, u), operandsAs(here, as, ds, g), withHead(u, g, g1) |- goesOn(here, a, u, as, ds, g1);
+      Broken . a:Term, u:Term | isError(u), not isError(a) |- broken(a, u);
+      OperandsNone . here:Term, d:Place |- operandsAs(here, (Nil), (Gives d), (Took (Nil) d));
+      OperandsMore . here:Term, a:Term, as:TermList, d:Place, ds:Places, u:Term, g:Operands |
+        placed(here, a, d, u), goesOn(here, a, u, as, ds, g) |- operandsAs(here, (Cons a as), (Takes d ds), g);
+      WithHead . u:Term, us:TermList, d:Place |- withHead(u, (Took us d), (Took (Cons u us) d));
+      WithHeadEnded . u:Term, e:Term |- withHead(u, (Ended e), (Ended e));
+      -- Where a type variable stands for a kind, the operand is evaluated and not held.
+      PlacedFixed . here:Term, a:Term, p:Term, u:Term | as(here, a, p, u) |- placed(here, a, (Fixed p), u);
+      PlacedFree . here:Term, a:Term, p:Term, u:Term |
+        not aKind(p), as(here, a, p, u) |- placed(here, a, (Free p), u);
+      PlacedKind . here:Term, a:Term, p:Term, u:Term |
+        aKind(p), as(here, a, (Lit (Undefined)), u) |- placed(here, a, (Free p), u);
+      HoldsAtom . p:Term | [Term] p == (Lit (AtomKind)) |- holdsCalls(p);
+      HoldsExpression . p:Term | [Term] p == (Lit (ExpressionKind)) |- holdsCalls(p);
+      KindAtom . p:Term | [Term] p == (Lit (AtomKind)) |- aKind(p);
+      KindExpressionIs . p:Term | [Term] p == (Lit (ExpressionKind)) |- aKind(p);
+      KindSymbolIs . p:Term | [Term] p == (Lit (SymbolKind)) |- aKind(p);
+      KindVariableIs . p:Term | [Term] p == (Lit (VariableKind)) |- aKind(p);
+      KindGroundedIs . p:Term | [Term] p == (Lit (GroundedKind)) |- aKind(p);
+      -- Data: every part has its value, and an error in a part is the value of the whole.
+      PartsAsNone . here:Term |- partsAs(here, (Nil), (Took (Nil) (Fixed (Lit (Undefined)))));
+      PartsAsMore . here:Term, a:Term, as:TermList, u:Term, g:Operands |
+        as(here, a, (Lit (Undefined)), u), partGoesOn(here, u, as, g) |- partsAs(here, (Cons a as), g);
+      PartGoesOnNot . here:Term, u:Term, as:TermList | isError(u) |- partGoesOn(here, u, as, (Ended u));
+      PartEmpty . here:Term, u:Term, as:TermList |
+        not isError(u), [Term] u == (Lit (EmptyWord)) |- partGoesOn(here, u, as, (Ended u));
+      PartGoesOn . here:Term, u:Term, as:TermList, g:Operands, g1:Operands |
+        not isError(u), [Term] u /= (Lit (EmptyWord)), partsAs(here, as, g), withHead(u, g, g1)
+        |- partGoesOn(here, u, as, g1);
+
+      -- The call of values takes a step, and what it gives has its value where the result of
+      -- the function stands. A call that takes none is a value itself.
+      FinishedEnded . here:Term, e:Term, t:Term |- finished(here, (Ended e), t, e);
+      Finished . here:Term, us:TermList, d:Place, t:Term, s:Step, v:Term |
+        step(here, us, s), returned(here, us, d, t, s, v) |- finished(here, (Took us d), t, v);
+      ReturnedStays . here:Term, us:TermList, d:Place, t:Term, c:Term, v:Term |
+        done(us, c), stuck(here, c, d, t, v) |- returned(here, us, d, t, (Stays), v);
+      ReturnedBecomes . here:Term, us:TermList, d:Place, t:Term, r:Term, v:Term |
+        resultAs(here, d, t, r, v) |- returned(here, us, d, t, (Becomes r), v);
+      StuckData . here:Term, c:Term, p:Term, t:Term, v:Term |
+        [Term] p == (Lit (Undefined)), cast(here, c, t, v) |- stuck(here, c, (Fixed p), t, v);
+      StuckTyped . here:Term, c:Term, p:Term, t:Term |
+        [Term] p /= (Lit (Undefined)) |- stuck(here, c, (Fixed p), t, c);
+      StuckFree . here:Term, c:Term, p:Term, t:Term |- stuck(here, c, (Free p), t, c);
+      -- `%Undefined%` says nothing about the result, so the type that is asked for holds. An
+      -- `Expression` is evaluated once more. `Atom` holds the result as it is.
+      ResultAsked . here:Term, p:Term, t:Term, r:Term, v:Term |
+        [Term] p == (Lit (Undefined)), as(here, r, t, v) |- resultAs(here, (Fixed p), t, r, v);
+      ResultExpression . here:Term, p:Term, t:Term, q:Term, r:Term, v:Term |
+        [Term] p == (Lit (ExpressionKind)), expressionAt(t, q), as(here, r, q, v)
+        |- resultAs(here, (Fixed p), t, r, v);
+      ResultFixed . here:Term, p:Term, t:Term, r:Term, v:Term |
+        [Term] p /= (Lit (Undefined)), [Term] p /= (Lit (ExpressionKind)), as(here, r, p, v)
+        |- resultAs(here, (Fixed p), t, r, v);
+      ResultFreeAsked . here:Term, p:Term, t:Term, r:Term, v:Term |
+        [Term] p == (Lit (Undefined)), as(here, r, t, v) |- resultAs(here, (Free p), t, r, v);
+      ResultFree . here:Term, p:Term, t:Term, r:Term, v:Term |
+        [Term] p /= (Lit (Undefined)), not holdsCalls(p), as(here, r, p, v) |- resultAs(here, (Free p), t, r, v);
+      -- Where a type variable stands for `Expression` or `Atom`, a call is evaluated, and each
+      -- answer has to be of this kind.
+      ResultHeldCall . here:Term, p:Term, t:Term, r:Term, ts:TermList, v:Term |
+        holdsCalls(p), callOf(r, ts), heldAnswer(here, ts, p, v) |- resultAs(here, (Free p), t, r, v);
+      ResultHeldValue . here:Term, p:Term, t:Term, r:Term, u:Term, v:Term |
+        holdsCalls(p), not callOf(r), as(here, r, (Lit (Undefined)), u), heldTo(here, p, u, v)
+        |- resultAs(here, (Free p), t, r, v);
+      CallOf . r:Term, ts:TermList | not isUnknown(r), written(r, ts), not isError(r) |- callOf(r, ts);
+      Written . h:Term, as:TermList |- written((Expr (Cons h as)), (Cons h as));
+      HeldAnswer . here:Term, ts:TermList, p:Term, rs:HashBag(Term), all:TermList, v:Term |
+        collect(rs, r, toldHeld(here, ts, p, r)), once listed(rs, all),
+        picked(all, (Expr (Cons (Expr ts) (Cons p (Cons v (Nil)))))) |- heldAnswer(here, ts, p, v);
+      ToldHeld . here:Term, h:Term, as:TermList, p:Term, u:Term, v:Term |
+        outcome(here, h, as, (Lit (Undefined)), u), [Term] u /= (Lit (EmptyWord)), heldTo(here, p, u, v)
+        |- toldHeld(here, (Cons h as), p, (Expr (Cons (Expr (Cons h as)) (Cons p (Cons v (Nil))))));
+      ExpressionTuple . t:Term | tupleAsked(t) |- expressionAt(t, t);
+      ExpressionAny . t:Term | not tupleAsked(t) |- expressionAt(t, (Lit (Undefined)));
+      HeldToAtom . here:Term, p:Term, u:Term | [Term] p == (Lit (AtomKind)) |- heldTo(here, p, u, u);
+      HeldToOpen . here:Term, p:Term, u:Term | [Term] p /= (Lit (AtomKind)), isUnknown(u) |- heldTo(here, p, u, u);
+      HeldToParts . here:Term, p:Term, u:Term, us:TermList |
+        [Term] p /= (Lit (AtomKind)), parts(u, us) |- heldTo(here, p, u, u);
+      HeldToCast . here:Term, p:Term, u:Term, v:Term |
+        [Term] p /= (Lit (AtomKind)), not isUnknown(u), not partsOf(u), cast(here, u, p, v) |- heldTo(here, p, u, v);
+
+      -- A word of HE acts by itself. Otherwise an equation says what the call is, one of the
+      -- program or of HE's library.
+      StepOpen . here:Term, f:Term, us:TermList | openHead(f) |- step(here, (Cons f us), (Stays));
+      StepOwn . here:Term, f:Term, us:TermList, r:Term, s:Step |
+        not openHead(f), own(here, f, us, r), reachedValue(r, s) |- step(here, (Cons f us), s);
+      StepEquated . here:Term, f:Term, us:TermList, r:Term, s:Step |
+        not openHead(f), not own(here, f, us), equated(here, f, us, r), reached(here, (Expr (Cons f us)), r, s)
+        |- step(here, (Cons f us), s);
+      StepNone . here:Term, f:Term, us:TermList |
+        not openHead(f), not own(here, f, us), not equated(here, f, us) |- step(here, (Cons f us), (Stays));
+      OwnWord . here:Term, x:Val, us:TermList, r:Term |
+        not library(x), acts(here, x, us, r) |- own(here, (Lit x), us, r);
+      EquatedLibrary . here:Term, x:Val, us:TermList, r:Term |
+        library(x), isModule(here), acts(here, x, us, r) |- equated(here, (Lit x), us, r);
+      EquatedProgram . here:Term, f:Term, us:TermList, ps:TermList, b:Term |
+        equation(here, (Cons f us), ps, b), allMeet(ps, (Cons f us)) |- equated(here, f, us, b);
+      OpenHead . f:Term | isUnknown(f) |- openHead(f);
+      OpenHeadInside . f:Term, h:Term, ts:TermList |
+        not isUnknown(f), partsOf(f, (Cons h ts)), openHead(h) |- openHead(f);
+
+      -- What the call c has become. `(function b)` stands for what the instructions of b
+      -- return, and `NotReducible` says that there was no step.
+      ReachedFunction . here:Term, c:Term, r:Term, b:Term, u:Term, s:Step |
+        functionBody(r, b), returns(here, c, b, u), reachedValue(u, s) |- reached(here, c, r, s);
+      ReachedOther . here:Term, c:Term, r:Term, s:Step |
+        not functionBody(r), reachedValue(r, s) |- reached(here, c, r, s);
+      ReachedNone . r:Term | [Term] r == (Lit (NotReducible)) |- reachedValue(r, (Stays));
+      ReachedSome . r:Term | [Term] r /= (Lit (NotReducible)) |- reachedValue(r, (Becomes r));
+    }
+  }
+}

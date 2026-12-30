@@ -30,6 +30,8 @@ Module Lists {
       SubtractionAtom  . |- "subtraction-atom"  : Val;
     }
     Judgments {
+      isConsTerm(Term);
+      isListTerm(Term);
       listAppend(TermList, TermList) -> (TermList);
       listHas(Term, TermList) -> (Term);
       listMemberHit(Term, TermList);
@@ -53,6 +55,8 @@ Module Lists {
       IsSubtraction    . |- arity((Lit (SubtractionAtom)),  (Operand (Operand (NoMore))));
 
       -- Structural helpers
+      IsConsTermRule . x:Term, xs:TermList |- isConsTerm((Expr (Cons x xs)));
+      IsListTermRule . xs:TermList |- isListTerm((Expr xs));
       ListAppendNil  . ys:TermList |- listAppend((Nil), ys, ys);
       ListAppendCons . x:Term, xs:TermList, ys:TermList, zs:TermList |
         listAppend(xs, ys, zs)
@@ -110,12 +114,14 @@ Module Lists {
         call((Lit (DeconsAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Expr (Cons x (Cons (Expr xs) (Nil)))));
       CallCarAtomCons . x:Term, xs:TermList |-
         call((Lit (CarAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), x);
-      CallCarAtomEmpty . |-
-        call((Lit (CarAtom)), (Cons (Quote (Expr (Nil))) (Nil)), (Expr (Nil)));
+      CallCarAtomNonCons . x:Term |
+        not isConsTerm(x)
+        |- call((Lit (CarAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
       CallCdrAtomCons . x:Term, xs:TermList |-
         call((Lit (CdrAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Expr xs));
-      CallCdrAtomEmpty . |-
-        call((Lit (CdrAtom)), (Cons (Quote (Expr (Nil))) (Nil)), (Expr (Nil)));
+      CallCdrAtomNonCons . x:Term |
+        not isConsTerm(x)
+        |- call((Lit (CdrAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
 
       CallAppend . xs:TermList, ys:TermList, zs:TermList |
         listAppend(xs, ys, zs)
@@ -135,9 +141,18 @@ Module Lists {
       CallUniqueAtom . xs:TermList, out:TermList |
         listUnique(xs, (Nil), out)
         |- call((Lit (UniqueAtom)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallUniqueAtomNonList . x:Term |
+        not isListTerm(x)
+        |- call((Lit (UniqueAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
       CallIntersectionAtom . xs:TermList, ys:TermList, out:TermList |
         listIntersect(xs, ys, out)
         |- call((Lit (IntersectionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+      CallIntersectionAtomNonListLeft . x:Term, y:Term |
+        not isListTerm(x)
+        |- call((Lit (IntersectionAtom)), (Cons (Quote x) (Cons (Quote y) (Nil))), (Expr (Nil)));
+      CallIntersectionAtomNonListRight . xs:TermList, y:Term |
+        not isListTerm(y)
+        |- call((Lit (IntersectionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote y) (Nil))), (Expr (Nil)));
       CallSubtractionAtom . xs:TermList, ys:TermList, out:TermList |
         listSubtract(xs, ys, out)
         |- call((Lit (SubtractionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
@@ -179,6 +194,7 @@ Module Lists {
       IndexAtom . |- "index-atom" : Val;
     }
     Judgments {
+      isIndexedList(Term);
       listLenDigits(TermList) -> (Digits);
       listIndex(TermList, Digits) -> (Term);
     }
@@ -186,6 +202,8 @@ Module Lists {
       IsLength    . |- arity((Lit (LengthOp)),  (Operand (NoMore)));
       IsSizeAtom  . |- arity((Lit (SizeAtom)),  (Operand (NoMore)));
       IsIndexAtom . |- arity((Lit (IndexAtom)), (Operand (Operand (NoMore))));
+
+      IsIndexedListRule . xs:TermList |- isIndexedList((Expr xs));
 
       ListLenNil  . |- listLenDigits((Nil), (Zero));
       ListLenCons . x:Term, xs:TermList, d:Digits, d1:Digits |
@@ -207,6 +225,9 @@ Module Lists {
       CallSizeAtom . xs:TermList, d:Digits, k:Z |
         listLenDigits(xs, d), mkPos(d, k)
         |- call((Lit (SizeAtom)), (Cons (Quote (Expr xs)) (Nil)), (Lit (Int k)));
+      CallSizeAtomNonList . x:Term |
+        not isIndexedList(x)
+        |- call((Lit (SizeAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
       CallIndexZero . xs:TermList, out:Term |
         listIndex(xs, (Zero), out)
         |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Lit (Int (zZero)))) (Nil))), out);

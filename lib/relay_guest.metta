@@ -2,7 +2,6 @@
 ; takes text, never an ambient path or a sequence of host commands.
 ; Only a single complete parse selects a declaration tree.
 !(import! &self langdef)
-!(import! &self relay (reverse))
 !(import! &self reader)
 !(import! &self theory)
 !(import! &self syntax)
@@ -844,7 +843,7 @@
 
 (= (guest:project-column $space $names $tag $use $worker $limit)
    (let $rows (answers:values (reify (guest:column-row $space $tag)))
-     (guest:project-rows $space $names $worker $limit (guest:cost-rows $rows)
+     (guest:projection $space $names $worker $limit (guest:cost-rows $rows)
                        (Single (str:symbol->string $tag) $use $rows))))
 
 ; Only a shared key and two distinct payload slots denote this join.
@@ -872,14 +871,14 @@
           ($cost (guest:row-cost (guest:cost-rows $xs) (guest:cost-rows $ys))))
      (if (< $cost 0) (Outside column)
        (if (or (== $first take) (== $second take))
-         (guest:project-rows $space $names $worker $limit (* 2 $cost)
+         (guest:projection $space $names $worker $limit (* 2 $cost)
            (Consuming $left $right $first $second $xs $ys))
          (let $rows (answers:values (reify (guest:joined-row $space $l $r)))
-           (guest:project-rows $space $names $worker $limit
+           (guest:projection $space $names $worker $limit
              (guest:row-cost $cost (guest:cost-rows $rows))
              (Joined $left $right $xs $ys $rows)))))))
 
-(= (guest:project-rows $space $names $worker $limit $cost $selection)
+(= (guest:projection $space $names $worker $limit $cost $selection)
    (if (< $cost 0) (Outside column)
      (if (> $cost $limit) (NeedsExpansion $cost $limit)
        (case (guest:from-space-names $space $names $worker (Column (- $limit $cost)))
@@ -1002,7 +1001,8 @@
      ((((accepted)) (quote (accepted)))
       (($item)
         (case (car-atom $item)
-          ((answer $item) (goal Unproved) (under Unproved) (return-values Unproved)
+          ((answer $item) (goal Unproved) (@scope Unproved) (@exit Unproved)
+           (under Unproved) (return-values Unproved)
            ($other Waiting))))
       ($other Waiting))))
 (= (guest:publication $state $view)
@@ -1107,27 +1107,36 @@
 (= (gslt:parse-module-file (Documents $parser $docs) $key $env)
    (let (some $text) (guest:lookup $docs $key)
      (case (guest:parse $parser $text)
-       (((gslt:parsed-document $module $blocks) (gslt:parsed $module $env))
+       (((gslt:parsed-document $module LNil) (gslt:parsed $module $env))
+        ((gslt:parsed-document $module $blocks) (Refused attached-strategy))
         ($bad $bad)))))
+; A guest grants the stated inference parameters. Inferring another
+; parameter from a misspelling can turn a diagonal into an arbitrary pair.
+(= (undeclared:supply $_items $_written $_inferences $missing)
+   (gslt:bad "a guest inference must declare its parameters" $missing))
+(= (written:read-block $value $label $owner $n $rows $_scope)
+   (gslt:bad "expected explicit rule syntax" $label))
 (= (gslt:open-prepared-language $language) (gslt:prepare-language $language))
 (= (gslt:ref-rules-of $id $label) (gslt:bad "foreign index" $label))
 (= (gslt:ref-all-terms $id) (gslt:bad "foreign index" $id))
+(= (gslt:read-token $sort $pattern) (gslt:bad "expected a constructor sort" $sort))
+(= (compiler:token $rx) (gslt:bad "expected a constructor sort" $rx))
+
 (= (guest:parse $parser $text)
    (case (reader:unique $parser $text)
      (((Parsed $tree) (gslt:decode-document $tree))
-      ((Refused parse $issue) (guest:read-written $parser $text $issue))
       ($bad $bad))))
 
 ; There are at most n+1 modules on a simple import path in a closed
 ; catalog of n documents and one root. No ambient search path is read.
 (= (guest:resolve $parser $text $docs)
    (case (guest:parse $parser $text)
-     (((gslt:parsed-document $module $blocks)
+     (((gslt:parsed-document $module LNil)
         (let $depth (+ 1 (size-atom $docs))
           (case (gslt:theories-of (Documents $parser $docs) $docs (genv LNil) Main $module $depth)
-            (((Scoped $env $scope) (Resolved $env $scope (ModuleSource $module $blocks)))
+            (((Scoped $env $scope) (Resolved $env $scope $module))
              ($bad $bad)))))
-      ((Refused parse $issue) (guest:other-grammar $text $docs $issue))
+      ((gslt:parsed-document $module $blocks) (Refused attached-strategy))
       ($bad $bad))))
 
 (= (guest:documents $text $docs)
@@ -1139,74 +1148,56 @@
 
 (= (guest:result $answer)
    (case $answer
-     (((gslt:bad $_ ($sort (gslt:no-reading $service))) (gslt:no-reading $service))
-      ((gslt:invalid $_ ($sort (gslt:no-reading $service))) (gslt:no-reading $service))
-      ((gslt:bad $reason $detail) (Refused formation $reason $detail))
-      ((gslt:invalid $reason $detail) (Refused formation $reason $detail))
+     (((gslt:bad $reason $detail) (Refused formation $reason $detail))
+      ((gslt:refused $reason $detail) (Refused formation $reason $detail))
       ($other $other))))
 
-; Preserve an uninterpreted public request as data. A failed parse
-; or an ill-formed declaration keeps its own diagnostic.
-(= (guest:contents $input)
-   (if (not (theory:closed $input)) (Outside open)
-     (guest:result (case $input
-         (((Bundle $text $docs) (guest:documents $text $docs))
-          ($plain (guest:documents $plain ())))))))
-(= (guest:reply $answer $request)
-   (case $answer (((gslt:no-reading $service) $request) ($result $result))))
 (= (guest:book $input)
-   (case (guest:contents $input)
-     (((Resolved $env $scope $module)
-       (Book (fn job (guest:reply (guest:entry $env $scope $module job) job))))
-      ($bad (guest:reply $bad (quote (guest:book $input)))))))
-(= (guest:direct $input $job $request)
-   (case (guest:contents $input)
-     (((Resolved $env $scope $module)
-       (guest:reply (guest:entry $env $scope $module $job) $request))
-      ($bad (guest:reply $bad $request)))))
+   (if (not (theory:closed $input)) (Outside open)
+     (let $result (case $input
+         (((Bundle $text $docs) (guest:documents $text $docs))
+          ($plain (guest:documents $plain ()))))
+       (case $result
+         (((Resolved $env $scope $module)
+           (Book (fn job (guest:entry $env $scope $module job))))
+          ($bad (guest:result $bad)))))))
 
 (= (guest:entry $env $scope $module $job)
    (if (not (theory:closed $job)) (Outside open)
      (case $job
-       (((Compile $entry) (guest:projection $env $scope $module $entry Execute))
-        ((Checked $entry) (guest:projection $env $scope $module $entry Checked))
-        ((CompileProofs $entry) (guest:projection $env $scope $module $entry Proofs))
-        ((Places $entry) (guest:projection $env $scope $module $entry Places))
-        ((Declarations $entry) (guest:projection $env $scope $module $entry Inspect))
-        ((Presentation $entry) (guest:projection $env $scope $module $entry Presentation))
-        ((Firings $entry) (guest:projection $env $scope $module $entry Execute))
-        ((Firings $entry Proofs) (guest:projection $env $scope $module $entry Proofs))
+       (((Presentation $entry) (guest:build $env $scope $module $entry Presentation))
+        ((Compile $entry) (guest:build $env $scope $module $entry))
+        ((Firings $entry) (guest:build $env $scope $module $entry Firings))
+        ((Firings $entry Proofs) (guest:build $env $scope $module $entry ProofFirings))
         ((Route $name $entry $links)
-         (guest:route (fn key (guest:projection $env $scope $module key Station)) $name $entry $links))
+         (guest:route (fn key (guest:build $env $scope $module key)) $name $entry $links))
         ((Prepare $entry) (guest:service (guest:build $env $scope $module $entry) Prepare))
         ((Study $entry $sort $from $rel $to)
          (guest:service (guest:build $env $scope $module $entry)
             (quote (Study $sort $from $rel $to))))
         ((Open $entry) (guest:service (guest:build $env $scope $module $entry) Open))
-        ((Paths $entry) (guest:service (guest:projection $env $scope $module $entry Paths) Paths))
         ((Scoped $entry $resets)
          (guest:service (guest:build $env $scope $module $entry) (Scoped $resets)))
         ($bad (Outside request))))))
 
-; Keep the signature fixed across a route. Compare the scoped operands
-; retained by the resolved book, including every dependency. Rule names
-; stay fixed while schematic names may change.
+; A route lives in the same resolved book as its entries. Keep mode,
+; sort and context declarations fixed. Match the entire inference scheme
+; up to bound and schematic names, retaining each rule's declared name.
 (= (guest:station $entry $compiled)
    (case $compiled
-     (((Compared (Images $declarations $plain $proofs) $schemas)
-       (let* (($forms (theory:records $declarations))
-              ($fixed (filter-atom $forms $r (not (== (car-atom $r) rule-site))))
-              ($sites (filter-atom $forms $r (== (car-atom $r) rule-site)))
-              ($names (map-atom $sites $r (index-atom $r 1)))
-              ($rules (map-atom $schemas $text (theory:records $text))))
+     (((Compiled $n $frames $program)
+       (let* (($forms (theory:records $program))
+              ($fixed (filter-atom $forms $r (not (== (car-atom $r) infer))))
+              ($rules (filter-atom $forms $r (== (car-atom $r) infer)))
+              ($names (map-atom $rules $r (index-atom $r 1))))
          (if (not (foldl-atom $fixed True $ok $r
                (and $ok (guest:list-has
-                  (quote (native-binder result-sort congruence object-signature ports focus-port))
+                  (quote (step native-binder result-sort congruence object-signature mode family context))
                   (car-atom $r)))))
            (Outside route-signature)
            (if (not (== (size-atom $rules) (size-atom (unique-atom $names))))
              (Rejected ambiguous-rule)
-             (case (guest:load (Images $declarations $plain $proofs) $forms (Scoped ()))
+             (case (guest:load $program $forms (Scoped ()))
                (((Guest $id $v $ask) (quote (Station $entry $id $fixed $rules $names $ask)))
                 ($bad $bad)))))))
       ($bad $bad))))
@@ -1265,23 +1256,27 @@
               ($bad $bad))))
           ($bad $bad))))))
 
-; The sender has already checked the witness and the ordered sites.
-; Move only rule addresses. Locals and every binder in the witness
-; stay unchanged. Each receiver validates its entire article.
-(= (guest:relocate $to $plan $site)
-   (if (== $site assumption) assumption
-     (case (index-atom $plan $site)
-       (((To $label $j) $j)
-        ((Missing $label) (Rejected (MissingRule $to $label)))
-        ($bad (Outside rule))))))
+; Replay the full question at the sender first. Only the rule ordinal
+; moves. Assumptions refer to the unchanged context and parents to the
+; same node positions. Each receiver rechecks the translated article.
+(= (guest:relocate $to $plan $row)
+   (case $row
+     (((assumption $goal $i) $row)
+      ((inference $goal $i $fresh $parents $reads $members)
+       (case (index-atom $plan $i)
+         (((To $label $j) (quote (inference $goal $j $fresh $parents $reads $members)))
+          ((Missing $label) (Rejected (MissingRule $to $label)))
+          ($bad (Outside rule)))))
+      ($bad (Outside route-proof)))))
 
 (= (guest:transfer $state (Leg $kind $to $id $plan) $check $goal $budget)
    (case $state
-     (((Delivered $from $claim (ByProof (GuestPort $n $types $sites) $term $fields))
-       (let* (($moved (map-atom $sites $site (guest:relocate $to $plan $site)))
-              ($blocked (filter-atom $moved $r (== (get-metatype $r) Expression))))
+     (((Delivered $from $claim $article)
+       (let* (($rows (map-atom (cdr-atom $article) $row (guest:relocate $to $plan $row)))
+              ($blocked (filter-atom $rows $r
+                 (not (guest:list-has (quote (inference assumption)) (car-atom $r))))))
          (if (== $blocked ())
-           (let $proof (quote (ByProof (GuestPort $n $types $moved) $term $fields))
+           (let $proof (cons-atom derivation $rows)
              (case ($check (quote (Query (Replay $proof) $goal $budget)))
                (((Checked $key) (if (== $key $id) (quote (Delivered $id $goal $proof))
                                                   (Rejected receiver)))
@@ -1311,171 +1306,66 @@
 
 (= (guest:service $compiled $boundary)
    (case $compiled
-     (((Images $declarations $plain $proofs)
-       (guest:load $compiled (theory:records $declarations) $boundary))
+     (((Compiled $rules $frames $program)
+       (guest:load $program (theory:records $program) $boundary))
       ($bad $bad))))
 
-; Build both proof directions from the same resolved declarations. A
-; rewrite-only page has no judgment port to record or call.
 (= (guest:build $env $scope $module $entry)
-   (guest:projection $env $scope $module $entry Install))
-
-(= (guest:proof-images $name $value $decls $plain)
-   (let* (($forms (theory:records $decls))
-          ($modes (filter-atom $forms $r (== (car-atom $r) ports))))
-     (if (== $modes ())
-       (Images $decls $plain NoJudgments)
-       (case (article:proof-interface $name $value)
-         (((Declarations $_n $_m $layout)
-           (case (gslt:transform-with-proofs $name $value record-instance)
-             (((Compiled $_r $_f $record)
-               (case (gslt:transform-with-proofs $name $value check-proof)
-                 (((Compiled $_c $_g $check)
-                   (Images $decls $plain (Receivers $layout $record $check)))
-                  ($bad $bad))))
-              ($bad $bad))))
-          ($bad $bad))))))
-
-(= (guest:indexed-page $forms)
-   (foldl-atom $forms False $seen $row
-     (if $seen True
-       (case $row
-         (((ports $j $in $out (telescope $fields)) True)
-          ($other (== (car-atom $row) telescope)))))))
-(= (guest:receivers $role $name $value $lang $named $decls $plain)
-   (let $forms (theory:records $decls)
-     (if (guest:indexed-page $forms)
-         (let* (((gvalue $items $_ $_1 $_2 $_3) $named)
-                ($typing (places:inspection $lang $items $plain
-                          (gslt:language-terms $lang) (stage:with-laws $plain))))
-           (guest:typed-images $name $value $decls $plain $typing (theory:tokens $forms)))
-         ; Paths replay the actual firings, including any judgment premises.
-         ; Only a separate judgment port needs a proof producer and checker.
-         (if (== $role Paths) (Images $decls $plain NoJudgments)
-             (guest:proof-images $name $value $decls $plain)))))
-
-(= (guest:well $typing $sort $term $budget)
-   (let $request (quote (kind (e. empty) (e. $sort)
-                         (@ (well (e. empty) (e. $sort) (e. $term) (@ (answer formed))))))
-     (guest:formed $typing $request $budget)))
-(= (guest:formed $reader $request $budget)
-     (case (theory:command-text (guest:image-for $reader $request) $request)
-       (((Command $image)
-         (case (theory:path-select $image "first" $budget)
-           (((Selected formed $steps $w)
-             (case (theory:path-check $image $steps $budget)
-               (((Replayed formed) Ok) ((Pending $why) (Pending $why)) ($other (Rejected scope)))))
-            ((Exhausted $w) (Rejected scope))
-            ((Interrupted $w) (Pending search))
-            ($other $other))))
-        ($bad $bad))))
-
-(= (guest:indexed-term $typing $resets $sort $term $budget)
-   (if (and (not (== $resets ())) (== (guest:lexical $resets () $term) Invalid))
-       (Rejected scope)
-       (guest:well $typing $sort $term $budget)))
-
-(= (guest:indexed-checker $typing $resets)
-   (fn request
-     (case request
-       (((For $sort $term $budget) (guest:indexed-term $typing $resets $sort (theory:lower $term) $budget))
-        ((Image $sort $term $budget) (guest:indexed-term $typing $resets $sort $term $budget))
-        ($other (Outside request))))))
-
-(= (guest:views $role $name $value $lang $named $table)
-   (case $table
-     (((RouteTable $declarations $keys)
-       (case (guest:views $role $name $value $lang $named $declarations)
-         (((Images $decls $plain $evidence) (Compared (Images $decls $plain $evidence) $keys))
-          ($bad $bad))))
-      ((Declarations $_n $_m $decls)
-       (case (gslt:compile-declarations $lang $named LNil)
-         (((Compiled $_r $_f $plain) (guest:receivers $role $name $value $lang $named $decls $plain))
-          ($bad $bad))))
-      ($bad $bad))))
-
-; An omitted parameter can widen a diagonal relation to all pairs.
-; Compilation may infer it. A service checks the selected source's
-; declaration marks before elaboration drops them.
-(= (guest:grant (gvalue $items $_ $_1 $_2 (Notation $_3 $sites $_4 $_5)))
-   (case (undeclared:marks-in $sites)
-     (((undeclared:marks LNil LNil $_rest) Ok)
-      ((undeclared:marks $waiting $variables $_rest)
-       (Rejected (ImplicitParameters $waiting $variables))))))
-
-; Inspection returns declarations as data. The executable view contains
-; only the transformations generated by the ordinary scoped compiler.
-(= (guest:projection $env $scope $source $entry $role)
+   (guest:build $env $scope $module $entry Inferences))
+(= (guest:build $env $scope $module $entry $target)
    (guest:result
-     (case (guest:selection $env $scope $source $entry)
-       (((gslt:theory-document $name $value $blocks)
-         (case (gslt:program-presentation $name $value () $blocks)
+     (case (gslt:entry-in $env $scope $module $entry)
+       (((gslt:theory-value $name $value)
+         (case (gslt:read-presentation $name $value)
            (((Presentation $lang $named)
-             (case $role
-               ((Presentation (Presented $name $lang $named))
-                (Inspect (article:table $lang $named False))
-                (Execute (gslt:compile-declarations $lang $named LNil))
-                (Checked (gslt:checked-declarations $lang $named LNil))
-                (Proofs (gslt:transform-with-proofs $name $value check-proof))
-                (Places (places:projection $lang $named))
-                ($view
-                 (case (guest:grant $value)
-                   ((Ok (guest:views $view $name $value $lang $named (article:table $lang $named (== $view Station))))
-                    ($issue $issue)))))))
+             (if (== $target Presentation) (Presented $name $lang $named)
+                 (gslt:compile-judgment-theory $target $lang $named LNil LNil)))
             ($bad $bad))))
         ($bad $bad)))))
 
-(= (guest:declarations $input $entry)
-   (guest:direct $input (quote (Declarations $entry)) (quote (guest:declarations $input $entry))))
 (= (guest:compile $input $entry)
-   (guest:direct $input (quote (Compile $entry)) (quote (guest:compile $input $entry))))
-(= (guest:compile-checked $input $entry)
-   (guest:direct $input (quote (Checked $entry)) (quote (guest:compile-checked $input $entry))))
-(= (guest:compile-proofs $input $entry)
-   (guest:direct $input (quote (CompileProofs $entry)) (quote (guest:compile-proofs $input $entry))))
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Compile $entry))))
+      ($bad $bad))))
+(= (guest:firings $input $entry)
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Firings $entry))))
+      ($bad $bad))))
+(= (guest:firings $input $entry Proofs)
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Firings $entry Proofs))))
+      ($bad $bad))))
 (= (guest:open $input $entry)
-   (guest:direct $input (quote (Open $entry)) (quote (guest:open $input $entry))))
-(= (guest:paths $input $entry)
-   (guest:direct $input (quote (Paths $entry)) (quote (guest:paths $input $entry))))
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Open $entry))))
+      ($bad $bad))))
 (= (guest:scoped $input $entry $resets)
-   (guest:direct $input (quote (Scoped $entry $resets)) (quote (guest:scoped $input $entry $resets))))
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Scoped $entry $resets))))
+      ($bad $bad))))
 
 ; The compiled program belongs to the receiver. Its vocabulary is a
 ; closed value with no rules and can be reused by an independent fold.
 ; Read the port sorts from the selected program, never from a claim.
-; The service closes over port counts and sorts, keeping sites private.
+; Drop the schematic variables in the modes before closing over them.
 (= (guest:load $program $forms $boundary)
-   (case $program
-     (((Images $decls $plain (IndexedChecks $typing $evidence))
-       (let* (($id (GuestRules (sha256 $decls)))
-              ($vocab (quote (Vocabulary $forms)))
-              ($modes (filter-atom $forms $r (== (car-atom $r) ports)))
-              ($ports (map-atom $modes $row
-                       (Ports (index-atom $row 1) (- (size-atom (index-atom $row 2)) 1)
-                              (- (size-atom (index-atom $row 3)) 1) (index-atom $row 4)))))
-         (if (== $boundary Prepare)
-             (Prepared (fn job (guest:reply (guest:select $id $program $ports $vocab job) job)))
-             (guest:select $id $program $ports $vocab $boundary))))
-      ($ordinary (guest:positional $program $forms $boundary)))))
-
-(= (guest:positional $program $forms $boundary)
    (let* (($kinds (unique-atom (map-atom $forms $r (car-atom $r))))
           ($ok (foldl-atom $kinds True $valid $k
             (and $valid (not (== () (filter-atom
-              (quote (native-binder result-sort congruence object-signature ports rule-site focus-port step-site law-site))
+              (quote (step native-binder result-sort congruence object-signature mode family infer context rewrite equation))
               $label (== $label $k)))))))
           ($decls (filter-atom $forms $r
                     (or (== (car-atom $r) result-sort) (== (car-atom $r) congruence))))
           ($vocab (quote (Vocabulary $decls)))
-          ($modes (filter-atom $forms $r (== (car-atom $r) ports)))
+          ($modes (filter-atom $forms $r (== (car-atom $r) mode)))
           ($ports (map-atom $modes $row
              (Ports (index-atom $row 1) (- (size-atom (index-atom $row 2)) 1)
                                         (- (size-atom (index-atom $row 3)) 1)
                                         (cdr-atom (index-atom $row 4))))))
      (if (not $ok) (Outside program)
-      (case (if (== (theory:tokens $forms) ()) (syntax:describe $vocab ()) (syntax:describe $vocab () (theory:tokens $forms)))
+      (case (syntax:describe $vocab ())
         (((Signature $v $ss $cs $hs)
-          (let $id (GuestRules (sha256 (index-atom $program 1)))
+          (let $id (GuestRules (sha256 $program))
             (if (== $boundary Prepare)
               (Prepared (fn job (guest:select $id $program $ports $vocab job)))
               (guest:select $id $program $ports $vocab $boundary))))
@@ -1483,40 +1373,24 @@
 
 ; A prepared entry shares the immutable compiled theory and declaration
 ; table. Each receiver still chooses its policy and issues its own checks.
-(= (guest:scope-checker $program $vocab $resets)
-   (case $program
-     (((Images $decls $plain (IndexedChecks $typing $evidence))
-       (guest:indexed-scope $typing $vocab $resets))
-      ($plain (guest:positional-checker $program $vocab $resets)))))
-
-(= (guest:positional-checker $program $vocab $resets)
-   (let* (($forms (theory:records (theory:declarations $program)))
-          ($tokens (theory:tokens $forms)))
-     (if (== $tokens ()) (syntax:checker $vocab $resets)
-         (syntax:checker $vocab $resets $tokens))))
-
 (= (guest:select $id $program $ports $vocab $job)
    (if (not (theory:closed $job)) (Outside open)
      (case $job
-       ((Paths (guest:select $id $program () $vocab Open))
-        (Open (let $verify (case $program
-                    (((Images $decls $plain (IndexedChecks $typing $evidence)) (guest:indexed-checker $typing ()))
-                     ($ordinary Plain)))
-                (guest:attach $id $program $ports $vocab $verify)))
+       ((Open (guest:attach $id $program $ports $vocab Plain))
         ((Study $sort $from $rel $to)
          (if (guest:relation $sort $rel)
            (let $case (quote (Problem $id $program $vocab $sort $from $rel $to))
              (Study (fn request (guest:consider $case (Prior None () None) request))))
            (Outside relation)))
         ((Scoped $resets)
-         (case (guest:scope-checker $program $vocab $resets)
+         (case (syntax:checker $vocab $resets)
            (((Ready $verify)
               (guest:attach (ScopedGuest $id $resets) $program $ports $vocab $verify))
             ($failure $failure))))
         ($bad (Outside request))))))
 
 (= (guest:attach $id $program $ports $vocab $verify)
-   (let $ask (fn q (guest:reply (guest:request $id $program $ports $verify q) q))
+   (let $ask (fn q (guest:request $id $program $ports $verify q))
      (quote (Guest $id $vocab $ask))))
 
 (= (guest:request $id $program $ports $verify $request)
@@ -1534,12 +1408,7 @@
 ; At a scoped interface validate only the public terms. This is not a
 ; statement about intermediate premises of the guest's own derivation.
 (= (guest:boundary $verify $head $sorts $args $start $budget)
-   (case $verify
-     ((Plain Ok)
-      ((IndexedPolicy $read)
-       (case ($read (cdr-atom (theory:goal (cons-atom $head $args))))
-         (((Fields $_) Ok) (Invalid (Rejected scope)) ($other $other))))
-      ($ordinary (syntax:ports $verify For $head $sorts $args $start $budget)))))
+   (if (== $verify Plain) Ok (syntax:ports $verify For $head $sorts $args $start $budget)))
 
 (= (guest:ask $id $program $ports $verify $action $claim $budget)
    (if (or (not (== (get-metatype $claim) Expression)) (== $claim ())) (Outside judgment)
@@ -1549,40 +1418,34 @@
                (and (== $head $op) (== $n (if (== $action Infer) $i (+ $i $o)))))))
        (case $declared
          ((((Ports $head $i $o $sorts))
-           (case $program
-             (((Images $decls $plain (IndexedChecks $_ $receivers))
-               (guest:typed-query $id $decls $plain $receivers $action $claim $budget $sorts $i $o))
-              ($ordinary
-               (if (not (== (size-atom $sorts) (+ $i $o))) (Outside ports)
-                 (case (guest:boundary $verify $head $sorts $args 0 $budget)
-                   ((Ok (guest:query $id $program $verify $action $claim $budget $sorts $i))
-                    ($failure $failure))))))))
+           (if (not (== (size-atom $sorts) (+ $i $o))) (Outside ports)
+             (case (guest:boundary $verify $head $sorts $args 0 $budget)
+               ((Ok (guest:query $id $program $verify $action $claim $budget $sorts $i))
+                ($failure $failure)))))
           ($bad (Outside judgment)))))))
 
 (= (guest:query $id $program $verify $action $claim $budget $sorts $i)
    (let $goal (theory:goal $claim)
      (case $action
        ((Infer (guest:synthesize $id $program $verify $claim $goal $budget $sorts $i))
-        (Check (theory:inquire $id $program $goal Check $budget))
-        (Explain (theory:inquire $id $program $goal Explain $budget))
-        ((Replay $article) (theory:review-in $id $program $goal $article $budget Check))
+        (Check (theory:dispatch $id $claim $budget Check $program $goal))
+        (Explain (theory:dispatch $id $claim $budget Explain $program $goal))
+        ((Replay $article) (theory:inspect $id $program $goal $article $budget Check))
         ($bad (Outside operation))))))
 
 ; One proof per returned occurrence. The input-only query cannot
 ; certify an answer; replay a full question with the proposed outputs.
 (= (guest:synthesize $id $program $verify $claim $goal $budget $sorts $i)
-   (let $trace (theory:inquire $id $program $goal Infer $budget)
-     (case $trace
+   (let $trace (theory:dispatch $id $claim $budget Infer $program $goal)
+     (case (theory:from-trace $id $trace)
        (((Candidates $rows)
          (let* (($article (reflect $rows))
-                ((ByProof $owner $call $values) $article)
-                ($results (theory:source-outputs $claim $values))
-                ($answer (union-atom $claim (map-atom $results $x (theory:guest-result $x))))
+                ($answer (theory:conclusion-with theory:guest-result $claim $article))
                 ($target (theory:goal $answer)))
-           (case (theory:review-in $id $program $target $article $budget Check)
+           (case (theory:inspect $id $program $target $article $budget Check)
              (((Checked $key)
                (let ($head $args) (decons-atom $answer)
-                 (if (not (== (size-atom $args) (theory:width $sorts))) (Outside ports)
+                 (if (not (== (size-atom $args) (size-atom $sorts))) (Outside ports)
                    (case (guest:boundary $verify $head $sorts $args $i $budget)
                      ((Ok (quote (Inferred $id $answer $article)))
                       ($failure $failure))))))
@@ -1591,25 +1454,17 @@
 
 ; A candidate supplies only a witness. Even the endpoint sort, both
 ; terms and the relation are reconstructed at the receiver's question.
-(= (guest:sort-code $sort)
-   (if (compiler:is "string" $sort) True
-     (if (and (== (get-metatype $sort) Expression) (not (== $sort ())))
-         (and (compiler:is "string" (car-atom $sort)) (== (theory:lower $sort) $sort))
-         False)))
 (= (guest:relation $sort $rel)
-   (let (Pair $a $b) (gslt:path-sorts $sort)
-     (and (and (guest:sort-code $a) (guest:sort-code $b))
-          (or (and (== $rel =) (== $a $b)) (or (== $rel ~>) (== $rel ~>*))))))
+   (and (compiler:is "string" $sort) (or (== $rel =) (or (== $rel ~>) (== $rel ~>*)))))
 
 (= (guest:goal $verify $sort $from $rel $to $budget)
    (if (not (guest:relation $sort $rel)) (Outside relation)
      (case (theory:preflight (quote (Endpoints $from $to)) $budget)
        ((Ok
-         (let (Pair $a $b) (gslt:path-sorts $sort)
-           (case (guest:boundary $verify Proof ($a $b) (quote ($from $to)) 0 $budget)
+         (case (guest:boundary $verify Proof ($sort $sort) (quote ($from $to)) 0 $budget)
            ((Ok (let* (($x (theory:lower $from)) ($y (theory:lower $to)))
                    (quote (Goal (prove $sort $x $rel $y)))))
-             ($failure $failure)))))
+            ($failure $failure))))
         ($bad $bad)))))
 
 (= (guest:proof $id $program $verify $action $sort $from $rel $to $budget)
@@ -1618,14 +1473,12 @@
        (case $action
        ((Find (guest:find $id $program $verify $goal $budget False))
         (Explore (guest:find $id $program $verify $goal $budget True))
-        (List (guest:list-paths $program $goal $budget))
-        (Stream (guest:path-stream $program $goal $budget))
         ((Replay $w) (guest:replay-verdict (guest:recheck $id $program $verify $goal $w $budget)))
         ($bad (Outside operation)))))
       ($other $other))))
 
-; Only external vertices of the chosen path are visible to the scope
-; policy. Replaying a firing word reconstructs them in the receiver.
+; Walk the top-level states of the replayed path, not a purported
+; reading supplied by the caller. A segment may itself have conversions.
 (= (guest:state $verify $sort $t $index $budget)
    (case ($verify (quote (Image $sort $t $budget)))
      ((Ok Ok)
@@ -1633,77 +1486,66 @@
       ((Pending $why) (Pending (Scope Path $index $sort $why)))
       ($other $other))))
 
-(= (guest:vertices origin $acc) $acc)
-(= (guest:vertices (path $s $x $previous) $acc)
-   (guest:vertices $previous (cons-atom (quote (at $s $x)) $acc)))
+(= (guest:states $verify $sort $w $budget)
+   (if (not (== (car-atom $w) witness)) (Outside path)
+     (let (At $end $status)
+       (foldl-atom (cdr-atom $w) (At 0 Ok) $prev $edge
+         (let (At $i $ok) $prev
+           (if (== $ok Ok)
+             (At (+ 1 $i) (guest:edge $verify $sort $edge (+ 1 $i) $budget))
+             $prev)))
+       $status)))
 
-(= (guest:checked-path $id $verify $log $budget)
-   (if (== $verify Plain) (Checked $id)
-     (let* (($vertices (guest:vertices $log ()))
-            ($checked (foldl-atom (range-atom 0 (size-atom $vertices)) Ok $status $i
-               (if (== $status Ok)
-                  (let (at $s $x) (index-atom $vertices $i)
-                     (guest:state $verify $s $x $i $budget))
-                  $status))))
-       (if (== $checked Ok) (Checked $id) $checked))))
+; Index zero is the origin. A path segment can have more than one
+; elementary motion. The ordinal inside such a segment is local to it.
+(= (guest:edge $verify $sort $edge $i $budget)
+   (case $edge
+     (((prove $s $x $rel $y $w)
+       (if (not (== $s $sort)) (Outside path-sort)
+         (case (guest:state $verify $s $x (- $i 1) $budget)
+           ((Ok (case (guest:state $verify $s $y $i $budget)
+                  ((Ok (guest:states $verify $s $w $budget))
+                   ($bad $bad))))
+            ($bad $bad)))))
+      ((structural $t) (guest:state $verify $sort $t $i $budget))
+      ((symmetry $t $e)
+       (case (guest:state $verify $sort $t $i $budget)
+         ((Ok (guest:edge $verify $sort $e $i $budget))
+          ($bad $bad))))
+      ($other
+       (if (or (== (car-atom $edge) forward)
+               (or (== (car-atom $edge) reverse) (== (car-atom $edge) rewrite)))
+         (let* (($place (index-atom $edge 2))
+                ($next (index-atom $edge 3))
+                ($rep (if (> (size-atom $place) 1) (index-atom $place 1) None))
+                ($before (case $rep
+                   (((in $t) (guest:state $verify $sort $t (- $i 1) $budget))
+                    ($none Ok)))))
+           (if (== $before Ok) (guest:state $verify $sort $next $i $budget) $before))
+         (Outside path))))))
 
-; A cut only narrows discovery. Its terms must still come from the
-; receiver's vocabulary. It never grants a step or permits a scope.
-(= (guest:avoid $signature $cuts $budget)
-   (if (not (== (get-metatype $cuts) Expression)) Invalid
-     (foldl-atom (reverse $cuts) nil $tail $cut
-       (case $tail
-         ((Invalid Invalid)
-          ((Pending $why) $tail)
-          ($more
-           (case $cut
-             (((at $s $x)
-               (let $formed (case $signature
-                      (((IndexedChecks $typing $evidence)
-                        (if (guest:sort-code $s) (guest:well $typing $s $x $budget) Invalid))
-                       ($ordinary (if (== (theory:field-at $signature () $s $x) Invalid) Invalid Ok))))
-                 (case $formed
-                   ((Ok (quote (avoid $s (e. $x) $tail)))
-                    ((Pending $why) $formed)
-                    ($bad Invalid)))))
-              ($bad Invalid)))))))))
-
-; guest:goal has already checked both indexed endpoints. Positional
-; guests can also request a path without a scope policy.
-(= (guest:path-image (Images $decls $plain $proofs) (prove $s $x $op $y) $cuts $mode $budget)
-   (let* (($indexed (case $proofs (((IndexedChecks $_ $_1) True) ($other False))))
-          ($signature (if $indexed $proofs (theory:catalogue (theory:records $decls))))
-          ($omit (guest:avoid $signature $cuts $budget))
-          ((Pair $a $b) (gslt:path-sorts $s)))
-     (case $omit
-       ((Invalid (Rejected witness))
-        ((Pending $why) $omit)
-        ($ready
-         (if (if $indexed False
-               (or (== (theory:field-at $signature () $a $x) Invalid)
-                   (== (theory:field-at $signature () $b $y) Invalid)))
-           (Outside endpoints)
-           (let* (($request (quote (prove $s $x $op $y)))
-                  ($text (stage:target $plain "" $request (repr $omit) $mode)))
-             (Command $text))))))))
+(= (guest:checked-path $id $verify (prove $s $x $rel $y $w) $budget)
+   (case (guest:state $verify $s $x 0 $budget)
+     ((Ok
+       (case (guest:states $verify $s $w $budget)
+         ((Ok (case (guest:state $verify $s $y (- (size-atom $w) 1) $budget)
+                ((Ok (Checked $id))
+                 ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
 
 (= (guest:recheck $id $program $verify $goal $w $budget)
-   (case $w
-     (((witness $original () (history $word $path))
-       (if (== $original $goal)
-           (guest:read-history $id $program $verify $goal $word $path $budget)
-           (Rejected witness)))
-      ((witness $original $cuts $steps)
-       (if (not (== $original $goal)) (Rejected witness)
-          (case (guest:path-image $program $goal $cuts trace $budget)
-            (((Command $text)
-              (case (theory:path-check $text $steps $budget)
-                (((Replayed $path) (guest:checked-path $id $verify $path $budget))
-                 ((Pending $why) (Pending $why))
-                 ($bad (Rejected witness)))))
-             ((Pending $why) (Pending replay))
-             ($bad (Rejected witness))))))
-      ($bad (Outside witness)))))
+   (if (not (and (== (get-metatype $w) Expression) (not (== $w ())))) (Outside witness)
+     (if (not (== (car-atom $w) witness)) (Outside witness)
+       (let* (($full (union-atom $goal (cons-atom $w ())))
+               ($cmd (if (== $verify Plain) check-proof read-proof)))
+         (case (theory:run-command $program (quote ($cmd $full)) $budget)
+           ((((proof checked $work)) (if (== $verify Plain) (Checked $id) (Outside reading)))
+            (((proof-reading $path) (proof checked $work))
+              (guest:checked-path $id $verify $path $budget))
+            (((proof invalid-witness $work)) (Rejected witness))
+            (((proof unfinished $work)) (Pending replay))
+            ($other (Outside response))))))))
 
 ; Replay is about this particular article. Discovery may learn a
 ; forbidden vertex from the receiver's own failed scope check, then
@@ -1721,26 +1563,25 @@
          (quote (Search $status (Avoided $why) (Work $work))))
        $status)))
 
-; Direct and sliced searches start from the same closed request.
-; A slice returns the real cursor, including its unvisited queue.
-(= (guest:discover $program $goal $cuts $left $mode)
+; Run and a sequence of slices consume the very same discovery
+; question. A slice yields the cursor, never a proof from a status bit.
+(= (guest:discover $program $request $left $mode)
    (case $mode
-     (((Resume $reader $steps) (guest:poll (work:fork $reader) $steps))
-      ($new
-       (case (guest:path-image $program $goal $cuts silent $left)
+     ((Run
+       (case (theory:run-command $program $request $left)
+         ((($w (proof proved (work $n))) (quote (Candidate $w $n Run)))
+          (((proof refused (work $n))) (End $n))
+          (((proof unfinished (work $n))) (Cut $n))
+          ($other (Outside response)))))
+      ((Slice $steps)
+       (case (theory:command-text $program $request)
          (((Command $text)
-           (case $mode
-             ((Run (case (theory:path-select $text "shortest" $left)
-                     (((Selected reached $word $spent) (quote (Candidate $word $spent Run)))
-                      ((Exhausted $spent) (End $spent))
-                      ((Interrupted $spent) (Cut $spent))
-                      ($bad $bad))))
-              ((Slice $steps)
-               (case (transform:frontier $text $left)
-                 (((Refused $reason) (Outside frontier))
-                  ($reader (guest:poll $reader $steps))))))))
-          ((Outside endpoints) (End 0))
-          ($bad $bad)))))))
+           (let $h (transform:frontier $text $left)
+             (case $h
+               (((Refused $reason) (Outside frontier))
+                ($reader (guest:poll $reader $steps))))))
+          ($bad $bad))))
+      ((Resume $reader $steps) (guest:poll (work:fork $reader) $steps)))))
 
 (= (guest:poll $reader $steps)
    (let* (((ProofFrontier $a $before $b $c $d) (work:view $reader))
@@ -1752,19 +1593,20 @@
         (complete
           (case $xs
             ((() (End $spent))
-             (($word)
+             (((prove $s $x $rel $y $w))
                (let $remain (- $steps (- $calls $before))
-                 (quote (Candidate $word $spent (Slice $remain)))))
+                 (quote (Candidate $w $spent (Slice $remain)))))
              ($bad (Outside response)))))
         ($other (Outside response))))))
 
 (= (guest:seek $id $program $verify $goal $budget $left $history $mode)
    (if (== $left 0) (Search (Pending search) $history $budget)
-     (let $cuts (map-atom $history (Blocked $i $s $x) (quote (at $s $x)))
-       (case (guest:discover $program $goal $cuts $left $mode)
-         (((Candidate $word $n $next)
-           (let* (($w (quote (witness $goal $cuts $word)))
-                  ($rest (- $left $n)) ($spent (- $budget $rest)))
+     (let* (($cuts (map-atom $history (Blocked $i $s $x) (quote (at $s $x))))
+            ($request (if (== $cuts ()) $goal
+                        (union-atom $goal (cons-atom (cons-atom avoiding $cuts) ())))))
+       (case (guest:discover $program $request $left $mode)
+         (((Candidate $w $n $next)
+           (let* (($rest (- $left $n)) ($spent (- $budget $rest)))
              (case (guest:recheck $id $program $verify $goal $w $budget)
                (((Checked $owner) (quote (Search (Proved $id $w) $history $spent)))
                 ((Blocked $i $sort $t)
@@ -1785,10 +1627,10 @@
 (= (guest:consider $problem $prior $request)
    (if (not (theory:closed $request)) (Outside open)
      (case $request
-       (((Under $cuts $budget) (guest:reply (guest:under $problem $prior $cuts $budget Run) $request))
+       (((Under $cuts $budget) (guest:under $problem $prior $cuts $budget Run))
         ((Under $cuts $budget $steps)
           (if (guest:quota $steps)
-            (guest:reply (guest:under $problem $prior $cuts $budget (Slice $steps)) $request)
+            (guest:under $problem $prior $cuts $budget (Slice $steps))
             (Outside advances)))
         ($bad (Outside request))))))
 
@@ -1798,7 +1640,7 @@
 (= (guest:under $problem $prior $cuts $budget $mode)
    (if (and (not (== $mode Run)) (not (guest:quota $budget))) (Outside budget)
      (let (Problem $rule $program $vocab $sort $from $rel $to) $problem
-       (case (guest:scope-checker $program $vocab $cuts)
+       (case (syntax:checker $vocab $cuts)
          (((Ready $verify)
             (case (guest:goal $verify $sort $from $rel $to $budget)
               (((Goal $goal)

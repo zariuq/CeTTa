@@ -290,8 +290,10 @@ typedef enum {
     /* A committed first-match selection: operand 1's value is tested
      * against the patterns of operand 2's (pattern body) arms in order, and
      * the first that matches answers its body under the pattern's bindings.
-     * No matching arm answers nothing.  A pattern any part of which
-     * computes is left to the canonical evaluator. */
+     * No matching arm answers nothing.  Nor does a key without an answer,
+     * unless an arm takes that, as the dialect has it: an arm written Empty
+     * does.  A pattern any part of which computes is left to the canonical
+     * evaluator. */
     CETTA_PREPARED_PURE_EXPRESSION_SELECT,
     /* The complete expression is syntax data. Substitute lexical slots and
      * build its fields without interpreting a head or demanding an operand. */
@@ -452,6 +454,9 @@ typedef struct {
      * is a constant that the dialect's own plans hold as one value.  NULL
      * for a dialect whose plans hold none. */
     bool (*constant_is_value)(void *context, const Atom *source);
+    /* The names a let binds are variables of their own, seen only in its
+     * body, whatever else has these names (cetta_scope_let_names). */
+    bool scoped_lets;
     /* Decline a named executable occurrence whose admitted rule semantics
      * this compiler cannot realize. Checked during compilation, including
      * callees, and at runtime-created application boundaries. */
@@ -763,6 +768,16 @@ bool cetta_prepared_pure_program_has_multiple_calls(
 bool cetta_prepared_pure_program_returns_optional(
     const CettaPreparedPureProgram *program);
 
+/* A run that is given back to the host's evaluator has done its calls for
+ * nothing, and the evaluator may come to a call of the same function at every
+ * level of the same recursion.  So the host says when it takes a call back
+ * after a run, because the run declined or its outcome is for the evaluator to
+ * give; and it asks before a run whether to leave the call to the evaluator.
+ * That is so for as many calls as the run given back was worth: the work for
+ * nothing stays in proportion to the evaluator's own. */
+void cetta_prepared_pure_program_given_back(CettaPreparedPureProgram *program);
+bool cetta_prepared_pure_program_rests(CettaPreparedPureProgram *program);
+
 /* The compiled node graph only selects, constructs, or observes values.
  * It neither interprets argument syntax nor matches/binds caller variables.
  * A live unresolved branch condition can still decline at execution. */
@@ -845,9 +860,11 @@ typedef enum {
     CETTA_PREPARED_PURE_OPTIONAL_INVALIDATED,
 } CettaPreparedPureOptionalResult;
 
-/* Only the dialect's explicit zero operation produces EMPTY. An unmatched
- * call or unsupported operation declines without claiming emptiness. VALUE
- * is borrowed under the same scratch/survivor lifetime as closed execution.
+/* EMPTY is an answer of none: from the dialect's explicit zero operation, a
+ * value that no arm or let pattern matches, or a call that no equation takes
+ * where the dialect gives such a call none. An unsupported operation declines
+ * without claiming emptiness. VALUE is borrowed under the same
+ * scratch/survivor lifetime as closed execution.
  * This pure synchronous ABI supplies no retained resumption or effect rights. */
 CettaPreparedPureOptionalResult cetta_prepared_pure_program_execute_closed_optional(
     CettaPreparedPureProgram *program, Arena *arena,

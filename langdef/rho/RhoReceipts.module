@@ -1,0 +1,268 @@
+import "RhoCost.module" as rc
+
+-- Observer-transparent causal pomset receipt layer over `RhoCost`.
+-- Every live component occurrence in `OccConfig` carries its producer tag:
+--   - `PInit`: initial source component (contributes no causal arc; indistinguishable
+--     initial occurrences acquire no invented identity).
+--   - `PFrom(id)`: produced by event `id` (preserved across skips; consumed occurrences
+--     contribute `id` to the event's cause multiset, retaining duplicates such as `{0, 0}`).
+--
+-- Occurrence identities remain intact across `stepReceipt` until an explicit observation
+-- (`eraseState`, `observeReceipt`) forgets producer tags and/or occurrence list order.
+Module RhoReceipts {
+  Theory RhoReceiptsOf(base: rc.RhoCostOf) {
+    base
+    Types {
+      EventId;
+      Producer;
+      Causes;
+      ObsCauses;
+      Funding;
+      Fundings;
+      ObsFundings;
+      Event;
+      ObsEvent;
+      EventLog;
+      OccConfig;
+      OCoverRes;
+      OWholePick;
+      ORecvPick;
+      OSendPick;
+      TState;
+      ObsReceipt;
+    }
+    Terms {
+      EZ . |- "ez" : EventId;
+      ES . n:EventId |- "es" n : EventId;
+      PInit . |- "pinit" : Producer;
+      PFrom . id:EventId |- "pfrom" id : Producer;
+      CauseNil . |- "cause-nil" : Causes;
+      CauseCons . id:EventId, cs:Causes |- "cause-cons" id cs : Causes;
+      ObsCauseBag . cs:HashBag(EventId) |- "obs-causes" "{" cs sep(",") "}" : ObsCauses;
+      Fund . c:Name, h:Sig |- "fund" c h : Funding;
+      FundNil . |- "fund-nil" : Fundings;
+      FundCons . f:Funding, fs:Fundings |- "fund-cons" f fs : Fundings;
+      ObsFundBag . fs:HashBag(Funding) |- "obs-funds" "{" fs sep(",") "}" : ObsFundings;
+      Event . id:EventId, cs:Causes, fs:Fundings, consumed:Sig |- "event" id cs fs consumed : Event;
+      ObsEvent . id:EventId, cs:ObsCauses, fs:ObsFundings, consumed:Sig |- "obs-event" id cs fs consumed : ObsEvent;
+      LogNil . |- "log-nil" : EventLog;
+      LogSnoc . prev:EventLog, ev:Event |- "log-snoc" prev ev : EventLog;
+      OCNil . |- "oc-nil" : OccConfig;
+      OCCons . p:Producer, t:Term, rest:OccConfig |- "oc-cons" p t rest : OccConfig;
+      OCovered . cfg:OccConfig, cs:Causes, fs:Fundings |- "ocovered" cfg cs fs : OCoverRes;
+      OPickedWhole . p:Producer, c:Name, body:Name -> Term -> Term, q:Term, s:Sig, rest:OccConfig
+        |- "opicked-whole" p c body q s rest : OWholePick;
+      OPickedRecv . p:Producer, c:Name, body:Name -> Term -> Term, s:Sig, rest:OccConfig
+        |- "opicked-recv" p c body s rest : ORecvPick;
+      OPickedSend . p:Producer, q:Term, s:Sig, rest:OccConfig
+        |- "opicked-send" p q s rest : OSendPick;
+      TState . nextId:EventId, cfg:OccConfig, log:EventLog |- "tstate" nextId cfg log : TState;
+      ObsReceipt . ev:ObsEvent, residual:Term |- "obs-receipt" ev residual : ObsReceipt;
+    }
+    Judgments {
+      initOccs(Config) -> (OccConfig);
+      initState(Config) -> (TState);
+      eraseOccs(OccConfig) -> (Config);
+      eraseState(TState) -> (Config);
+      eraseStateBag(TState) -> (Term);
+      addCause(Producer, Causes) -> (Causes);
+      observeCauses(Causes) -> (ObsCauses);
+      observeFundings(Fundings) -> (ObsFundings);
+      observeEvent(Event) -> (ObsEvent);
+      flattenTagged(Producer, Term, OccConfig) -> (OccConfig);
+      afterSubOcc(EventId, Name, Producer, Sig, Stack, OccConfig, SubRes) -> (OCoverRes);
+      coverOccConfig(EventId, Name, OccConfig, Sig) -> (OCoverRes);
+      pickOccWhole(OccConfig) -> (OWholePick);
+      pickOccRecv(OccConfig) -> (ORecvPick);
+      pickOccPersistRecv(OccConfig) -> (ORecvPick);
+      pickOccSend(Name, OccConfig) -> (OSendPick);
+      stepReceipt(TState) -> (TState);
+      stepReceiptObserved(TState) -> (ObsReceipt);
+    }
+    Inferences {
+      -- Initialization and exact erasure (forgetting producer tags, preserving order).
+      InitOccNil . |- initOccs("CNilCfg", "OCNil");
+      InitOccCons . t:Term, xs:Config, out:OccConfig |
+        initOccs(xs, out)
+        |- initOccs("CConsCfg"(t, xs), "OCCons"("PInit", t, out));
+
+      InitStateRule . cfg:Config, occs:OccConfig |
+        initOccs(cfg, occs)
+        |- initState(cfg, "TState"("EZ", occs, "LogNil"));
+
+      EraseOccNil . |- eraseOccs("OCNil", "CNilCfg");
+      EraseOccCons . p:Producer, t:Term, xs:OccConfig, out:Config |
+        eraseOccs(xs, out)
+        |- eraseOccs("OCCons"(p, t, xs), "CConsCfg"(t, out));
+
+      EraseStateRule . id:EventId, occs:OccConfig, log:EventLog, cfg:Config |
+        eraseOccs(occs, cfg)
+        |- eraseState("TState"(id, occs, log), cfg);
+
+      EraseStateBagRule . st:TState, cfg:Config, obs:Term |
+        eraseState(st, cfg),
+        observeBag(cfg, obs)
+        |- eraseStateBag(st, obs);
+
+      -- Producer-to-cause accumulation preserving multiplicity; `PInit` contributes no arc.
+      AddCauseInit . cs:Causes |- addCause("PInit", cs, cs);
+      AddCauseFrom . id:EventId, cs:Causes |- addCause("PFrom"(id), cs, "CauseCons"(id, cs));
+
+      -- Explicit canonical multiset observation of causes, fundings, and events.
+      ObsCausesNil . |- observeCauses("CauseNil", "ObsCauseBag"({}));
+      ObsCausesCons . id:EventId, cs:Causes, bag:HashBag(EventId) |
+        observeCauses(cs, "ObsCauseBag"({...bag}))
+        |- observeCauses("CauseCons"(id, cs), "ObsCauseBag"({id, ...bag}));
+
+      ObsFundNil . |- observeFundings("FundNil", "ObsFundBag"({}));
+      ObsFundCons . f:Funding, fs:Fundings, bag:HashBag(Funding) |
+        observeFundings(fs, "ObsFundBag"({...bag}))
+        |- observeFundings("FundCons"(f, fs), "ObsFundBag"({f, ...bag}));
+
+      ObsEventRule . id:EventId, cs:Causes, fs:Fundings, sig:Sig, ocs:ObsCauses, ofs:ObsFundings |
+        observeCauses(cs, ocs),
+        observeFundings(fs, ofs)
+        |- observeEvent("Event"(id, cs, fs, sig), "ObsEvent"(id, ocs, ofs, sig));
+
+      -- Deterministic continuation flattening tagging every produced component with `PFrom(curId)`.
+      FlatTagNil . p:Producer, acc:OccConfig |-
+        flattenTagged(p, "CNil", acc, acc);
+      FlatTagJoin . p:Producer, a:Term, b:Term, acc:OccConfig, mid:OccConfig, out:OccConfig |
+        flattenTagged(p, b, acc, mid),
+        flattenTagged(p, a, mid, out)
+        |- flattenTagged(p, "CJoin"(a, b), acc, out);
+      FlatTagDrop . p:Producer, n:Name, acc:OccConfig |-
+        flattenTagged(p, "CDrop"(n), acc, "OCCons"(p, "CDrop"(n), acc));
+      FlatTagSigned . p:Producer, pr:Proc, s:Sig, acc:OccConfig |-
+        flattenTagged(p, "CSigned"(pr, s), acc, "OCCons"(p, "CSigned"(pr, s), acc));
+      FlatTagPurse . p:Producer, c:Name, st:Stack, acc:OccConfig |-
+        flattenTagged(p, "CPurse"(c, st), acc, "OCCons"(p, "CPurse"(c, st), acc));
+
+      -- Occurrence-preserving take-or-skip cover tracking causes & fundings:
+      -- computes `subSig(h, d)` once per matching purse via `afterSubOcc`, while
+      -- `OCoverSkip` preserves any other element with its original producer tag.
+      AfterSubOccExact . curId:EventId, c:Name, p:Producer, h:Sig, st:Stack, xs:OccConfig,
+          cs:Causes |
+        addCause(p, "CauseNil", cs)
+        |- afterSubOcc(curId, c, p, h, st, xs, "SubExact",
+                       "OCovered"("OCCons"("PFrom"(curId), "CPurse"(c, st), xs),
+                                  cs, "FundCons"("Fund"(c, h), "FundNil")));
+
+      AfterSubOccRem . curId:EventId, c:Name, p:Producer, h:Sig, st:Stack, xs:OccConfig,
+          rem:Sig, outCfg:OccConfig, restCs:Causes, allCs:Causes, restFs:Fundings |
+        coverOccConfig(curId, c, xs, rem, "OCovered"(outCfg, restCs, restFs)),
+        addCause(p, restCs, allCs)
+        |- afterSubOcc(curId, c, p, h, st, xs, "SubRem"(rem),
+                       "OCovered"("OCCons"("PFrom"(curId), "CPurse"(c, st), outCfg),
+                                  allCs, "FundCons"("Fund"(c, h), restFs)));
+
+      OCoverPurseTake . curId:EventId, c:Name, p:Producer, h:Sig, st:Stack, xs:OccConfig,
+          d:Sig, sub:SubRes, res:OCoverRes |
+        subSig(h, d, sub),
+        afterSubOcc(curId, c, p, h, st, xs, sub, res)
+        |- coverOccConfig(curId, c, "OCCons"(p, "CPurse"(c, "SCons"(h, st)), xs), d, res);
+
+      OCoverSkip . curId:EventId, c:Name, p:Producer, x:Term, xs:OccConfig,
+          d:Sig, outCfg:OccConfig, cs:Causes, fs:Fundings |
+        coverOccConfig(curId, c, xs, d, "OCovered"(outCfg, cs, fs))
+        |- coverOccConfig(curId, c, "OCCons"(p, x, xs), d,
+                          "OCovered"("OCCons"(p, x, outCfg), cs, fs));
+
+      -- Occurrence-preserving participant picks in source order.
+      OPickWholeLR . p:Producer, c:Name, body:Name -> Term -> Term, q:Term, s:Sig, xs:OccConfig |-
+        pickOccWhole("OCCons"(p, "CSigned"("PPar"("PRecv"(c, ^x.^px.?body[x, px]), "PSend"(c, q)), s), xs),
+                     "OPickedWhole"(p, c, ^x.^px.?body[x, px], q, s, xs));
+      OPickWholeRL . p:Producer, c:Name, body:Name -> Term -> Term, q:Term, s:Sig, xs:OccConfig |-
+        pickOccWhole("OCCons"(p, "CSigned"("PPar"("PSend"(c, q), "PRecv"(c, ^x.^px.?body[x, px])), s), xs),
+                     "OPickedWhole"(p, c, ^x.^px.?body[x, px], q, s, xs));
+      OPickWholeLater . px:Producer, x:Term, xs:OccConfig, p:Producer, c:Name,
+          body:Name -> Term -> Term, q:Term, s:Sig, rem:OccConfig |
+        pickOccWhole(xs, "OPickedWhole"(p, c, ^y.^py.?body[y, py], q, s, rem))
+        |- pickOccWhole("OCCons"(px, x, xs),
+                        "OPickedWhole"(p, c, ^y.^py.?body[y, py], q, s, "OCCons"(px, x, rem)));
+
+      OPickRecvHere . p:Producer, c:Name, body:Name -> Term -> Term, s:Sig, xs:OccConfig |-
+        pickOccRecv("OCCons"(p, "CSigned"("PRecv"(c, ^x.^px.?body[x, px]), s), xs),
+                    "OPickedRecv"(p, c, ^x.^px.?body[x, px], s, xs));
+      OPickRecvLater . px:Producer, x:Term, xs:OccConfig, p:Producer, c:Name,
+          body:Name -> Term -> Term, s:Sig, rem:OccConfig |
+        pickOccRecv(xs, "OPickedRecv"(p, c, ^y.^py.?body[y, py], s, rem))
+        |- pickOccRecv("OCCons"(px, x, xs),
+                       "OPickedRecv"(p, c, ^y.^py.?body[y, py], s, "OCCons"(px, x, rem)));
+
+      OPickPersistHere . p:Producer, c:Name, body:Name -> Term -> Term, s:Sig, xs:OccConfig |-
+        pickOccPersistRecv("OCCons"(p, "CSigned"("PRecvPersist"(c, ^x.^px.?body[x, px]), s), xs),
+                           "OPickedRecv"(p, c, ^x.^px.?body[x, px], s,
+                                         "OCCons"(p, "CSigned"("PRecvPersist"(c, ^x.^px.?body[x, px]), s), xs)));
+      OPickPersistLater . px:Producer, x:Term, xs:OccConfig, p:Producer, c:Name,
+          body:Name -> Term -> Term, s:Sig, rem:OccConfig |
+        pickOccPersistRecv(xs, "OPickedRecv"(p, c, ^y.^py.?body[y, py], s, rem))
+        |- pickOccPersistRecv("OCCons"(px, x, xs),
+                              "OPickedRecv"(p, c, ^y.^py.?body[y, py], s, "OCCons"(px, x, rem)));
+
+      OPickSendHere . c:Name, p:Producer, q:Term, s:Sig, xs:OccConfig |-
+        pickOccSend(c, "OCCons"(p, "CSigned"("PSend"(c, q), s), xs),
+                    "OPickedSend"(p, q, s, xs));
+      OPickSendLater . c:Name, px:Producer, x:Term, xs:OccConfig, p:Producer, q:Term, s:Sig, rem:OccConfig |
+        pickOccSend(c, xs, "OPickedSend"(p, q, s, rem))
+        |- pickOccSend(c, "OCCons"(px, x, xs), "OPickedSend"(p, q, s, "OCCons"(px, x, rem)));
+
+      -- Receipt-observed whole-redex, split-endpoint, and funded persistent COMM.
+      CommWholeReceipt . curId:EventId, occs:OccConfig, log:EventLog,
+          pWhole:Producer, c:Name, body:Name -> Term -> Term, q:Term, s:Sig,
+          rest:OccConfig, funded:OccConfig, fundCs:Causes, allCs:Causes, fs:Fundings, outCfg:OccConfig |
+        pickOccWhole(occs, "OPickedWhole"(pWhole, c, ^x.^px.?body[x, px], q, s, rest)),
+        coverOccConfig(curId, c, rest, s, "OCovered"(funded, fundCs, fs)),
+        addCause(pWhole, fundCs, allCs),
+        flattenTagged("PFrom"(curId), ?body["NQuote"(q), q], funded, outCfg)
+        |- stepReceipt("TState"(curId, occs, log),
+                       "TState"("ES"(curId), outCfg,
+                                "LogSnoc"(log, "Event"(curId, allCs, fs, s))));
+
+      CommSplitReceipt . curId:EventId, occs:OccConfig, log:EventLog,
+          pRecv:Producer, pSend:Producer, c:Name, body:Name -> Term -> Term, q:Term,
+          s1:Sig, s2:Sig, demand:Sig, afterRecv:OccConfig, rest:OccConfig,
+          funded:OccConfig, fundCs:Causes, cs1:Causes, allCs:Causes, fs:Fundings, outCfg:OccConfig |
+        pickOccRecv(occs, "OPickedRecv"(pRecv, c, ^x.^px.?body[x, px], s1, afterRecv)),
+        pickOccSend(c, afterRecv, "OPickedSend"(pSend, q, s2, rest)),
+        appendSig(s1, s2, demand),
+        coverOccConfig(curId, c, rest, demand, "OCovered"(funded, fundCs, fs)),
+        addCause(pRecv, fundCs, cs1),
+        addCause(pSend, cs1, allCs),
+        flattenTagged("PFrom"(curId), ?body["NQuote"(q), q], funded, outCfg)
+        |- stepReceipt("TState"(curId, occs, log),
+                       "TState"("ES"(curId), outCfg,
+                                "LogSnoc"(log, "Event"(curId, allCs, fs, demand))));
+
+      CommSplitPersistReceipt . curId:EventId, occs:OccConfig, log:EventLog,
+          pRecv:Producer, pSend:Producer, c:Name, body:Name -> Term -> Term, q:Term,
+          s1:Sig, s2:Sig, demand:Sig, afterRecv:OccConfig, rest:OccConfig,
+          funded:OccConfig, fundCs:Causes, cs1:Causes, allCs:Causes, fs:Fundings, outCfg:OccConfig |
+        pickOccPersistRecv(occs, "OPickedRecv"(pRecv, c, ^x.^px.?body[x, px], s1, afterRecv)),
+        pickOccSend(c, afterRecv, "OPickedSend"(pSend, q, s2, rest)),
+        appendSig(s1, s2, demand),
+        coverOccConfig(curId, c, rest, demand, "OCovered"(funded, fundCs, fs)),
+        addCause(pRecv, fundCs, cs1),
+        addCause(pSend, cs1, allCs),
+        flattenTagged("PFrom"(curId), ?body["NQuote"(q), q], funded, outCfg)
+        |- stepReceipt("TState"(curId, occs, log),
+                       "TState"("ES"(curId), outCfg,
+                                "LogSnoc"(log, "Event"(curId, allCs, fs, demand))));
+
+      -- Explicit canonical observation of one receipt step (bag-erased causes, fundings, and residual).
+      StepReceiptObs . st:TState, nextId:EventId, occs:OccConfig, prevLog:EventLog, ev:Event,
+          oev:ObsEvent, cfg:Config, obs:Term |
+        stepReceipt(st, "TState"(nextId, occs, "LogSnoc"(prevLog, ev))),
+        observeEvent(ev, oev),
+        eraseOccs(occs, cfg),
+        observeBag(cfg, obs)
+        |- stepReceiptObserved(st, "ObsReceipt"(oev, obs));
+    }
+  }
+
+  Theory RhoReceipts() {
+    RhoReceiptsOf(rc.RhoCost())
+  }
+
+  theory RhoReceipts()
+}

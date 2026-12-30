@@ -67,7 +67,7 @@
 ; Wire open `declared`, `registered`, and `made` hooks plus sample user functions.
 !(let $suf (if (== (gslt:dialect) he) "-raw" "")
    (gslt:define &self
-     (MeTTa 8
+     (Beside 8
        (LCons (gslt:formatted "(= (TypeOfLang:declared{} $x) (match &decls (decl $x $ty) $ty))" ($suf))
        (LCons (gslt:formatted "(= (TypeOfLang:registered{} $x) (match &regs (reg $x) True))" ($suf))
        (LCons (gslt:formatted "(= (TypeOfLang:made{} (\"Nil\")) (fresh-lam!))" ($suf))

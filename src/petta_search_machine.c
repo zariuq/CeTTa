@@ -27129,7 +27129,11 @@ static bool petta_machine_advance_choice(
                     return false;
                 }
                 if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
-                    *failure = PETTA_MACHINE_STEP_INVALIDATED;
+                    *failure = step == SPACE_MATCH_SCAN_INVALIDATED
+                        ? PETTA_MACHINE_STEP_INVALIDATED
+                        : (step == SPACE_MATCH_SCAN_CAPACITY || step == SPACE_MATCH_SCAN_FAILED)
+                            ? PETTA_MACHINE_STEP_CAPACITY
+                            : PETTA_MACHINE_STEP_HOST_ERROR;
                     return false;
                 }
                 ArenaMark candidate_mark = arena_mark(&machine->heap);
@@ -27156,6 +27160,14 @@ static bool petta_machine_advance_choice(
         }
         if (step == SPACE_MATCH_SCAN_INVALIDATED) {
             *failure = PETTA_MACHINE_STEP_INVALIDATED;
+            return false;
+        }
+        if (step == SPACE_MATCH_SCAN_CAPACITY) {
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        if (step == SPACE_MATCH_SCAN_INCOMPLETE) {
+            *failure = PETTA_MACHINE_STEP_HOST_ERROR;
             return false;
         }
         if (step != SPACE_MATCH_SCAN_OCCURRENCE)
