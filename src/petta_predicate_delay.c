@@ -154,10 +154,10 @@ bool petta_libpl_delay_collect(PettaLibplDelay *delay, Arena *arena,
         ? arena_alloc(arena, sizeof(*goals) * reached_len) : NULL;
     for (uint32_t index = 0u; ok && index < reached_len; index++) {
         /* Each goal is carried with every variable it waits on. */
-        ok = petta_libpl_collect_vars(reached[index]->goal, &carried);
-        goals[index] = ok ? bindings_apply_if_vars(environment, arena,
-                                                   reached[index]->goal)
-                          : NULL;
+        Atom *goal = reached[index]->client < CETTA_DELAY_CLIENT_SET ? reached[index]->goal
+            : petta_clpfd_statement(arena, delay->service, reached[index]);
+        ok = goal && petta_libpl_collect_vars(goal, &carried);
+        goals[index] = ok ? bindings_apply_if_vars(environment, arena, goal) : NULL;
         ok = ok && goals[index] != NULL;
     }
     if (ok && reached_len > 0u) {
@@ -300,213 +300,64 @@ static Atom *body_of(Atom *goal) {
     return petta_libpl_predicate_body(goal, &body) ? body : goal;
 }
 
-Atom *petta_libpl_delay_checks(Arena *arena, Atom *components) {
+struct PettaChecks {
+    Arena terms;
+    Atom *goals;
+    /* The constraints about integers among them, and all that follows. */
+    CettaDelayService *known;
+    CettaSettled said;
+    Atom *culprit;
+};
+
+static Atom *fresh_variable(void *arena) {
+    return atom_var_with_id(arena, "_", fresh_var_id());
+}
+
+PettaChecks *petta_libpl_checks_open(Atom *components) {
     PettaLibplItems todo = {0}, leaves = {0};
-    bool ok = true;
-    for (CettaExprIndex i = components->expr.len; ok && i; --i) {
-        Atom *component = components->expr.elems[i-1];
-        ok = petta_libpl_add(&todo, component->expr.elems[0]);
-    }
+    PettaChecks *checks = calloc(1u, sizeof(*checks));
+    if (!checks)
+        return NULL;
+    arena_init(&checks->terms);
+    checks->known = cetta_delay_service_new();
+    bool ok = checks->known != NULL;
+    for (CettaExprIndex i = components->expr.len; ok && i; --i)
+        ok = petta_libpl_add(&todo, components->expr.elems[i - 1u]->expr.elems[0]);
     while (ok && todo.len) {
         Atom *item = todo.items[--todo.len];
         Atom *body = body_of(item);
         if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
-            atom_is_symbol(body->expr.elems[0], ",")) {
+            atom_is_symbol(body->expr.elems[0], ","))
             ok = petta_libpl_add(&todo, body->expr.elems[2]) &&
                  petta_libpl_add(&todo, body->expr.elems[1]);
-            continue;
-        }
-        if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
-            atom_is_symbol(body->expr.elems[0], ":") &&
-            atom_is_symbol(body->expr.elems[1], "clpfd") &&
-            petta_clpfd_is_relation_goal(body->expr.elems[2]))
-            item = body->expr.elems[2];
-        ok = petta_libpl_add(&leaves, item);
+        else
+            ok = petta_libpl_add(&leaves, item);
     }
-    Atom *goals = ok && leaves.len <= UINT32_MAX ?
-        atom_expr(arena, leaves.items, (CettaExprLen)leaves.len) : NULL;
+    Atom *goals = ok && leaves.len <= UINT32_MAX
+        ? atom_expr(&checks->terms, leaves.items, (CettaExprLen)leaves.len) : NULL;
+    checks->goals = goals ? atom_deep_copy(&checks->terms, goals) : NULL;
     free(todo.items);
     free(leaves.items);
-    return goals ? atom_deep_copy(arena, goals) : NULL;
-}
-
-static bool integer_value(const Atom *x) {
-    return x->kind == ATOM_GROUNDED &&
-           (x->ground.gkind == GV_INT || x->ground.gkind == GV_BIGINT);
-}
-
-/* Indicate which side of an inclusive interval contains the value.
- * A comparison that cannot be justified leaves the test open. */
-static int interval_side(Atom *value, Atom *a, Atom *b) {
-    int left = -1, right = 1;
-    if ((!atom_is_symbol(a, "inf") &&
-         (!integer_value(a) || !petta_semantics_term_compare(a, value, &left))) ||
-        (!atom_is_symbol(b, "sup") &&
-         (!integer_value(b) || !petta_semantics_term_compare(b, value, &right))))
-        return 2;
-    return left > 0 ? -1 : right < 0 ? 1 : 0;
-}
-
-/* A foreign domain arrives as an integer, an inclusive interval or a
- * union. Walk the union without expanding any range, including unbounded
- * ones. Unrecognized syntax cannot authorize a speculative write. */
-static int permits_range(Atom *value, Atom *domain) {
-    PettaLibplItems pending = {0};
-    int result = 0;
-    for (;;) {
-        Atom *range = body_of(domain);
-        int side;
-        if (integer_value(range)) {
-            side = interval_side(value, range, range);
-        } else if (range->kind == ATOM_EXPR && range->expr.len == 3 &&
-                   atom_is_symbol(range->expr.elems[0], "..")) {
-            side = interval_side(value, range->expr.elems[1], range->expr.elems[2]);
-        } else if (range->kind == ATOM_EXPR && range->expr.len == 3 &&
-                   atom_is_symbol(range->expr.elems[0], "\\/")) {
-            if (!petta_libpl_add(&pending, range->expr.elems[2])) {
-                result = -1;
-                break;
-            }
-            domain = range->expr.elems[1];
-            continue;
-        } else {
-            result = 2;
-            break;
-        }
-        if (side == 2) {
-            result = 2;
-            break;
-        }
-        if (!side)
-            result = 1;
-        if (!pending.len)
-            break;
-        domain = pending.items[--pending.len];
+    ok = checks->goals != NULL;
+    const PettaClpfdTurn turn = {.service = checks->known, .arena = &checks->terms,
+                                 .fresh = fresh_variable, .context = &checks->terms};
+    for (CettaExprIndex i = 0u; ok && i < checks->goals->expr.len && !checks->said; ++i)
+        if (petta_clpfd_is_constraint(checks->goals->expr.elems[i]))
+            checks->said = petta_clpfd_take(&turn, checks->goals->expr.elems[i], &checks->culprit);
+    if (!ok || checks->said == CETTA_NO_MEMORY) {
+        petta_libpl_checks_close(checks);
+        return NULL;
     }
-    free(pending.items);
-    return result;
+    cetta_delay_commit(checks->known);
+    return checks;
 }
 
-/* The native provider retains an ordered list of disjoint intervals.
- * Both representations admit the same pure membership test. */
-static int permits_integer(Atom *value, Atom *domain) {
-    if (value->kind == ATOM_VAR)
-        return 2;
-    if (!integer_value(value))
-        return 0;
-    Atom *const *items;
-    CettaExprLen count;
-    if (!atom_sequence_view(domain, &items, &count))
-        return permits_range(value, domain);
-    CettaExprIndex lo = 0, hi = count;
-    while (lo < hi) {
-        CettaExprIndex mid = lo + (hi - lo) / 2;
-        Atom *range = body_of(items[mid]);
-        if (range->kind != ATOM_EXPR || range->expr.len != 3 ||
-            !atom_is_symbol(range->expr.elems[0], "-"))
-            return 2;
-        int side = interval_side(value, range->expr.elems[1], range->expr.elems[2]);
-        if (side == 2)
-            return 2;
-        if (side < 0)
-            hi = mid;
-        else if (side > 0)
-            lo = mid + 1;
-        else
-            return 1;
-    }
-    return 0;
-}
-
-/* A predicate provider can return an integer domain as a qualified
- * in/2 goal with interval and union constructors. Interpret only that
- * closed data grammar. Unknown shapes stay with the provider. */
-static int residual_domain(Atom *body) {
-    if (!body || body->kind != ATOM_EXPR || body->expr.len != 3 ||
-        !atom_is_symbol(body->expr.elems[0], ":") ||
-        !atom_is_symbol(body->expr.elems[1], "clpfd"))
-        return 2;
-    Atom *test = body_of(body->expr.elems[2]);
-    if (test->kind != ATOM_EXPR || test->expr.len != 3 ||
-        !atom_is_symbol(test->expr.elems[0], "in"))
-        return 2;
-    Atom *value = test->expr.elems[1];
-    if (value->kind == ATOM_VAR) return 2;
-    bool integer = integer_value(value);
-    int result = 0;
-    PettaLibplItems pending = {0};
-    Atom *item = test->expr.elems[2];
-    for (;;) {
-        Atom *d = body_of(item);
-        if (integer_value(d)) {
-            int order = 0;
-            if (integer && !petta_semantics_term_compare(value, d, &order)) {
-                result = 2;
-                break;
-            }
-            result |= integer && order == 0;
-        } else if (d->kind == ATOM_EXPR && d->expr.len == 3 &&
-                   atom_is_symbol(d->expr.elems[0], "..")) {
-            Atom *lo = d->expr.elems[1], *hi = d->expr.elems[2];
-            int left = -1, right = -1;
-            if ((!atom_is_symbol(lo, "inf") &&
-                 (!integer_value(lo) || (integer && !petta_semantics_term_compare(lo, value, &left)))) ||
-                (!atom_is_symbol(hi, "sup") &&
-                 (!integer_value(hi) || (integer && !petta_semantics_term_compare(value, hi, &right))))) {
-                result = 2;
-                break;
-            }
-            result |= integer && left <= 0 && right <= 0;
-        } else if (d->kind == ATOM_EXPR && d->expr.len == 3 &&
-                   atom_is_symbol(d->expr.elems[0], "\\/")) {
-            if (!petta_libpl_add(&pending, d->expr.elems[2])) { result = -1; break; }
-            item = d->expr.elems[1];
-            continue;
-        } else {
-            result = 2;
-            break;
-        }
-        if (!pending.len) break;
-        item = pending.items[--pending.len];
-    }
-    free(pending.items);
-    return result;
-}
-
-/* Recheck an already-posted domain before re-entering the predicate
- * provider. Calling in/2 with an incompatible fresh argument would raise
- * a formation error. Here it is a failed substitution. A component can
- * also carry other goals. Never step over an opaque call or discard it. */
-int petta_libpl_check_wake(Arena *arena, const Bindings *bindings, Atom *goal) {
-    Atom *item = body_of(goal);
-    if (item->kind != ATOM_EXPR || item->expr.len != 3 ||
-        (!atom_is_symbol(item->expr.elems[0], ":") &&
-         !atom_is_symbol(item->expr.elems[0], ",")))
-        return 2;
-    PettaLibplItems pending = {0};
-    int result = 1;
-    for (;;) {
-        item = body_of(item);
-        if (item->kind == ATOM_EXPR && item->expr.len == 3 &&
-            atom_is_symbol(item->expr.elems[0], ",")) {
-            if (!petta_libpl_add(&pending, item->expr.elems[2])) { result = -1; break; }
-            item = item->expr.elems[1];
-            continue;
-        }
-        Atom *current = bindings_apply_if_vars((Bindings *)bindings, arena, item);
-        int answered = current ? residual_domain(body_of(current)) : -1;
-        if (answered == 2 && item->kind == ATOM_EXPR && item->expr.len == 3 &&
-            atom_is_symbol(item->expr.elems[0], "dif")) {
-            result = 2;  /* pure, but the provider must still check it */
-        } else if (answered != 1) {
-            result = answered;
-            break;
-        }
-        if (!pending.len) break;
-        item = pending.items[--pending.len];
-    }
-    free(pending.items);
-    return result;
+void petta_libpl_checks_close(PettaChecks *checks) {
+    if (!checks)
+        return;
+    cetta_delay_service_free(checks->known);
+    arena_free(&checks->terms);
+    free(checks);
 }
 
 static int pure_test(Atom *goal) {
@@ -519,11 +370,7 @@ static int pure_test(Atom *goal) {
         if (!atom_has_vars(x) && !atom_has_vars(y))
             return 1;
     }
-    if (body->kind == ATOM_EXPR && body->expr.len == 4 &&
-        atom_is_symbol(body->expr.elems[0], "$restore_attribute") &&
-        atom_is_symbol(body->expr.elems[2], "clpfd"))
-        return permits_integer(body->expr.elems[1], body->expr.elems[3]);
-    return residual_domain(body);
+    return 2;
 }
 
 /* A check over a local witness of collect, absent or unique may
@@ -541,49 +388,75 @@ static bool petta_observes_check(const Bindings *bindings, Arena *arena, Atom *s
     return !now || cetta_observation_atoms_share_variable(current, now);
 }
 
-/* Refine only with pure checks. Tentative matches can run more than
- * once, so a delayed effect does not have permission to run here.
- * Integer equations can determine another variable. Each such pass
- * reduces the number of unbound variables in this finite packet. */
-int petta_libpl_delay_refine(Arena *arena, BindingsBuilder *builder, Atom *checks,
-                             Atom *scope, bool publication, Atom **error) {
-    bool changed, pending, required;
+typedef struct {
+    const Bindings *bindings;
+    PettaLibplItems cells;
+    Arena *arena;
+} PettaBoundCells;
+
+/* What a cell with one value has is known on both sides. */
+static bool note_bound_cell(void *context, const CettaDelayGoal *goal) {
+    PettaBoundCells *bound = context;
+    if (goal->client != CETTA_DELAY_CLIENT_SET || cetta_set_is_single(goal->set) ||
+        !bindings_lookup_value_id((Bindings *)bound->bindings, goal->vars[0]).skeleton)
+        return true;
+    Atom *var = atom_var_with_id(bound->arena, "_", goal->vars[0]);
+    return var && petta_libpl_add(&bound->cells, var);
+}
+
+/* The constraints meet the values that BUILDER has for their variables, and
+ * what follows from that is bound in it: 1, or 0 if it cannot be. */
+static int petta_checks_meet(PettaChecks *checks, Arena *arena, BindingsBuilder *builder) {
+    enum { AFTER = 1 };
+    CettaDelayFound found;
+    PettaBoundCells bound = {.arena = arena};
+    int result = 1;
     do {
-        changed = pending = required = false;
-        for (CettaExprIndex i = 0; i < checks->expr.len; ++i) {
-            const Bindings *bindings = bindings_builder_bindings(builder);
-            Atom *original = checks->expr.elems[i];
-            Atom *goal = bindings_apply_if_vars((Bindings *)bindings, arena, original);
-            if (!goal)
-                return -1;
-            if (petta_clpfd_is_relation_goal(goal)) {
-                PettaClpfdDecision d;
-                if (!petta_clpfd_recheck(arena, goal, &d))
-                    return -1;
-                switch (d.kind) {
-                case PETTA_CLPFD_FAILS: return 0;
-                case PETTA_CLPFD_RAISES: *error = d.error; return -1;
-                case PETTA_CLPFD_HOLDS: continue;
-                case PETTA_CLPFD_BINDS:
-                    if (!petta_semantics_match_lowered_head(arena, d.variable, d.value, builder))
-                        return -1;
-                    changed = true;
-                    continue;
-                case PETTA_CLPFD_RESIDUAL: break;
-                }
-            } else {
-                int test = pure_test(goal);
-                if (test < 0)
-                    return -1;
-                if (test == 0)
-                    return 0;
-                if (test == 1)
-                    continue;
-            }
-            pending = true;
-            if (petta_observes_check(bindings, arena, scope, publication, original, goal))
-                required = true;
+        while (result > 0 && cetta_delay_take_found(checks->known, AFTER, &found)) {
+            CettaIntegers n = {arena, false};
+            Atom *var = atom_var_with_id(arena, "_", found.var);
+            Atom *value = found.same ? atom_var_with_id(arena, "_", found.other) : cetta_end_atom(&n, found.value);
+            if (!var || !value)
+                result = -1;
+            else if (!petta_semantics_match_lowered_head(arena, var, value, builder))
+                result = 0;
+            else if (!found.same && cetta_delay_meet(checks->known, AFTER, found.var, value))
+                result = -1;
         }
-    } while (changed && pending);
-    return required ? 2 : 1;
+        bound.cells.len = 0u;
+        bound.bindings = bindings_builder_bindings(builder);
+        if (result > 0 && !cetta_delay_visit_live(checks->known, note_bound_cell, &bound))
+            result = -1;
+        for (size_t i = 0u; result > 0 && i < bound.cells.len; ++i) {
+            Atom *var = bound.cells.items[i];
+            Atom *value = bindings_apply_if_vars((Bindings *)bound.bindings, arena, var);
+            CettaSettled said = value ? cetta_delay_meet(checks->known, AFTER, var->var_id, value) : CETTA_NO_MEMORY;
+            if (said)
+                result = said == CETTA_NO_MEMORY ? -1 : 0;
+        }
+    } while (result > 0 && bound.cells.len);
+    free(bound.cells.items);
+    return result;
+}
+
+/* Refine only with pure checks. Tentative matches can run more than
+ * once, so a delayed effect does not have permission to run here. */
+int petta_libpl_checks_refine(PettaChecks *checks, Arena *arena, BindingsBuilder *builder,
+                              Atom *scope, bool publication) {
+    if (checks->said)
+        return 0;
+    int result = petta_checks_meet(checks, arena, builder);
+    bool required = false;
+    for (CettaExprIndex i = 0; result > 0 && i < checks->goals->expr.len; ++i) {
+        const Bindings *bindings = bindings_builder_bindings(builder);
+        Atom *original = checks->goals->expr.elems[i];
+        Atom *goal = bindings_apply_if_vars((Bindings *)bindings, arena, original);
+        int test = !goal ? -1 : !petta_clpfd_is_constraint(original) ? pure_test(goal) : atom_has_vars(goal) ? 2 : 1;
+        if (test <= 0)
+            result = test;
+        else if (test == 2 && petta_observes_check(bindings, arena, scope, publication, original, goal))
+            required = true;
+    }
+    cetta_delay_rollback(checks->known, 0);
+    return result > 0 && required ? 2 : result;
 }

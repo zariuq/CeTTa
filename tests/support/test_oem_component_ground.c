@@ -373,6 +373,66 @@ static void shared_entry_facts(CettaOpenEquationCursor *cursor, Atom *x, Atom *y
     checks += 13u;
 }
 
+/* Every suffix of an interleaved two-coordinate relation. A blank
+ * position on the left imposes no test. An open input imposes none
+ * either. The second test is inside a constructor of known length.
+ * Compute the next surviving ordinal by scanning the written rows. */
+static void check_paired_paths(CettaOpenEquationCursor *cursor, Arena *arena,
+                               Atom *x, Atom *y) {
+    enum { ROWS = 137, OPEN = -1, WRONG_SHAPE = -2 };
+    OemMatchOp ops[ROWS * 3u];
+    OemEquation equations[ROWS] = {0};
+    OemRelation relation = {.arity = 2u, .equation_count = ROWS};
+    CettaOpenEquationProgram program = {
+        .relations = &relation, .equations = equations, .ops = ops,
+    };
+    int left[ROWS], right[ROWS];
+    uint32_t used = 0u;
+    for (uint32_t i = 0u; i < ROWS; ++i) {
+        left[i] = i % 13u ? (int)((i * 3u) % 7u) : OPEN;
+        right[i] = i % 17u ? (int)((i * 5u) % 11u) : OPEN;
+        OemEquation *eq = &equations[i];
+        eq->register_count = 4u;
+        eq->first_op = used;
+        if (left[i] != OPEN)
+            ops[used++] = (OemMatchOp){.kind = OEM_M_ATOM,
+                .reg = 0u, .literal = atom_int(arena, left[i])};
+        if (right[i] != OPEN) {
+            ops[used++] = (OemMatchOp){.kind = OEM_M_EXPR,
+                .reg = 1u, .operand = 2u, .length = 2u};
+            ops[used++] = (OemMatchOp){.kind = OEM_M_ATOM,
+                .reg = 3u, .literal = atom_int(arena, right[i])};
+        }
+        eq->op_count = used - eq->first_op;
+    }
+    assert(oem_build_index(&program, 0u));
+    assert(relation.wide_indexed && relation.index_path_count == 2u);
+    Atom *tag = atom_symbol(arena, "cell");
+    for (int a = OPEN; a <= 7; a++) {
+        for (int b = WRONG_SHAPE; b <= 11; b++) {
+            Atom *args[] = {
+                a == OPEN ? x : atom_int(arena, a),
+                b == WRONG_SHAPE ? tag : atom_expr2(arena, tag, b == OPEN ? y : atom_int(arena, b)),
+            };
+            OemWideSelection input = oem_wide_index_candidates(cursor, &program, &relation, args);
+            for (uint32_t start = 0u; start <= ROWS; start++) {
+                uint32_t want = start;
+                while (want < ROWS &&
+                       ((a != OPEN && left[want] != OPEN && left[want] != a) ||
+                        (b != OPEN && right[want] != OPEN && right[want] != b)))
+                    want++;
+                assert(oem_wide_skip(cursor, &program, &relation, input, start) == want);
+                checks++;
+            }
+        }
+    }
+    free(program.index_paths);
+    free(program.index_steps);
+    free(program.index_keys);
+    free(program.index_tables);
+    free(program.index_postings);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -397,6 +457,7 @@ int main(void) {
     Atom *z = oem_new_cell(&cursor);
     Atom *w = oem_new_cell(&cursor);
     assert(x && y && z && w);
+    check_paired_paths(&cursor, &source, x, y);
     shared_entry_facts(&cursor, x, y);
     Atom *base = atom_expr3(&cursor.region, tag, x, y);
     Atom *closed[128];
@@ -463,7 +524,7 @@ int main(void) {
                actual == reference(&cursor, 3u, root));
         checks++;
     }
-    printf("PASS: %llu independent occurrence and root-read checks; closed components with "
+    printf("PASS: %llu occurrence, paired selection and root-read checks, closed components with "
            "open siblings, duplicate open DAGs, aliases, cycles, rollback "
            "logical headers and optional-allocation failure\n", (unsigned long long)checks);
     free(cursor.cells);

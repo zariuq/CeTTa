@@ -1,0 +1,40 @@
+(said left)
+(said right)
+(said (pair left right))
+(said left)
+(said right)
+(said 1)
+(said 1)
+(said p)
+(said $V0)
+(said say)
+(got nat 5)
+(got foo 6)
+(got 7 8)
+(got f 1)
+()
+(got f 1)
+(got z f 2)
+(got z q 2)
+(z done)
+()
+3
+(three 1 2 3)
+same
+()
+()
+3
+()
+()
+yes
+((got 1) (got 3))
+(got z)
+(list 1 (2 3) d)
+f
+f
+(got say 5 6)
+((made 2) f)
+(made f)
+2
+1
+(yes)

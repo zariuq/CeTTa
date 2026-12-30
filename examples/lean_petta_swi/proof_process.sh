@@ -12,3 +12,21 @@ run_proof_engine() (
     fi
     exit "$result"
 )
+
+# Both translated routes start the same PeTTa entry point with the same
+# library prelude. Only the Prolog interpreter changes.
+run_translated_petta() {
+    case "$1" in
+        swi)
+            run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$2"
+            ;;
+        cetta-prolog)
+            run_proof_engine "$CETTA_BIN" --lang prolog --profile swi \
+                "$PETTA_DIR/src/main.pl" -- --silent "$2"
+            ;;
+        *)
+            echo "unknown PeTTa host $1" >&2
+            return 2
+            ;;
+    esac
+}

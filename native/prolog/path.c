@@ -527,7 +527,7 @@ static bool file_mode(Pl *p, const PlCall *call) {
 static bool set_file_mode(Pl *p, const PlCall *call) {
     Name path = path_of(p, call->args[0]);
     int64_t mode;
-    return path && pl_int_argument(p, call->args[1], &mode) &&
+    return path && pl_system_int(p, call->args[1], &mode) &&
            (!chmod(path, (mode_t)mode) || told(p, "change", "file", call->args[0]));
 }
 /* $file_times(File, Accessed, Modified, Changed) */

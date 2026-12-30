@@ -1462,6 +1462,9 @@ void    var_intern_free(VarInternTable *t);
 VarId   var_intern(VarInternTable *t, SymbolId spelling);
 bool    fresh_var_id_try(VarId *id_out);
 VarId   fresh_var_id(void);
+/* COUNT identities with consecutive bases, above all that this thread has
+ * minted so far; *FIRST is the lowest. */
+bool    fresh_var_ids_try(uint32_t count, VarId *first);
 /* A base no fresh variable this thread minted so far has, and no base it
  * mints from now on is below: those minted later have bases >= it. */
 uint64_t fresh_var_base_watermark(void);
@@ -2159,10 +2162,10 @@ bool atom_value_eq(Atom *a, Atom *b);
  * value, so 1 and 1.0, and 1/2 and 0.5, hash alike.  atom_hash stays the
  * hash of the representation. */
 uint32_t atom_value_hash(Atom *a);
-/* A hash constant on the classes of the current lane's atom_eq: in HE, where
- * numbers of different kinds compare equal by value (2 and 2.0), the value
- * hash; elsewhere the hash of the representation.  Keys of tables that
- * compare with atom_eq use it. */
+/* A hash constant on the classes of the current lane's atom_eq: in PeTTa,
+ * which tells 0.0 from -0.0, the hash of the representation; elsewhere the
+ * value hash, since the two zeros are equal there, and in HE 2 and 2.0 too.
+ * Keys of tables that compare with atom_eq use it. */
 uint32_t atom_lane_hash(Atom *a);
 
 /* A grounded leaf in caller storage, standing in for an unboxed Int, Float

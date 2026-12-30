@@ -76,3 +76,115 @@
 (= (late $n) (+ $n 1))
 (= (one-step) (eval (late 5)))
 !(one-step)
+
+; A comparison may arrive through a Boolean operation, a fresh local
+; or a chain of helpers that return an argument. Follow the actual
+; position even when the helpers reuse the same parameter spelling.
+(= (receive $x $y) $y)
+(= (send $y) (receive False $y))
+(= (inside $x)
+   (let $test (not (or (< $x 2) (> $x 5)))
+       (if (send $test) (In $x) (Out $x))))
+(= (range-tag $x) (if (and (>= $x 2) (<= $x 5)) inside outside))
+(= (smaller $n $a) (if (send (<= $n 0)) $a (smaller (- $n 1) (+ $a 1))))
+!(inside 2)
+!(inside 6)
+!(smaller 100 7)
+!(range-tag 4)
+!(range-tag 8)
+!(range-tag unknown)
+
+; A held answer keeps its marks across an edit. A new call sees the
+; new definition. A matching variable or second definition adds an answer.
+(= (at-key k0) (stored 0))
+(= (at-key k1) (stored 1))
+(= (at-key k2) (stored 2))
+(= (at-key k3) (stored 3))
+(= (at-key k4) (stored 4))
+(= (at-key (pair k5 6)) (outer (stored 5)))
+!(at-key k2)
+!(at-key (pair k5 6))
+!(let $before (at-key k2) (let $_ (add-atom &self (= (stored 2) live)) (both $before (at-key k2))))
+!(remove-atom &self (= (stored 2) live))
+!(at-key k2)
+!(add-atom &self (= (at-key k2) (stored 22)))
+!(let $bag (collapse (at-key k2)) (sort-atom $bag))
+!(remove-atom &self (= (at-key k2) (stored 2)))
+!(at-key k2)
+!(add-atom &self (= (at-key $which) (more $which)))
+!(let $bag (collapse (at-key k2)) (sort-atom $bag))
+!(collapse (at-key missing))
+
+; Only the matching right side runs. It can write even though the
+; other rules of this function all return plain data.
+(= (store 0) zero)
+(= (store 1) one)
+(= (store 2) two)
+(= (store 3) three)
+(= (store 4) four)
+(= (store 5) (let $_ (add-atom &self (event wrote)) five))
+!(store 0)
+!(store 5)
+!(collapse (match &self (event $x) $x))
+
+; Even a matching pattern can have a computed argument or a typed key.
+(= (take-key 0) zero)
+(= (take-key 1) one)
+(= (take-key 2) two)
+(= (take-key 3) three)
+(= (take-key 4) four)
+(= (take-key key) literal)
+(= key 3)
+!(take-key key)
+!(take-key (+ 2 2))
+(: take-key (-> Number Symbol))
+!(take-key 2)
+
+; A path through a pattern proposes one candidate. The matcher still
+; enforces repeated variables and substitutes the selected field.
+(= (lookup-pair (pair 0 $x) $x) (found 0 $x))
+(= (lookup-pair (pair 1 $x) $x) (found 1 $x))
+(= (lookup-pair (pair 2 $x) $x) (found 2 $x))
+(= (lookup-pair (pair 3 $x) $x) (found 3 $x))
+(= (lookup-pair (pair 4 $x) $x) (found 4 $x))
+!(lookup-pair (pair 2 leaf) leaf)
+!(collapse (lookup-pair (pair 2 leaf) leaf))
+!(reify (lookup-pair (pair 3 leaf) leaf))
+!(lookup-pair (pair 2 leaf) other)
+!(collapse (lookup-pair (pair 2 leaf) other))
+!(add-atom &self (= (lookup-pair (pair 2 leaf) leaf) another))
+; No ordered policy was requested. Compare both occurrences of the bag.
+!(let $bag (collapse (lookup-pair (pair 2 leaf) leaf)) (sort-atom $bag))
+
+; Duplicate occurrences, a miss and an effect among inert results.
+; A failed direct collection must publish nothing before the usual call.
+(= (copies a) (one a))
+(= (copies b) (one b))
+(= (copies c) (one c))
+(= (copies d) (one d))
+(= (copies e) (one e))
+(= (copies e) (one e))
+!(collapse (copies e))
+!(collapse (copies f))
+!(let $held (collapse (copies f)) (let $_ (add-atom &self (= (copies f) found)) ($held (copies f))))
+!(add-atom &self (= (copies e) (let $_ (add-atom &self (copy-event visited)) (more e))))
+!(let $bag (collapse (copies e)) (sort-atom $bag))
+!(collapse (match &self (copy-event $x) $x))
+; More answers than fit the inline collection must all be delivered.
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+(= (visits p) red)
+!(let $hits (collapse (visits p)) (size-atom $hits))
+
+; A raw operand is still syntax. Replacing a comparison by an arbitrary
+; scalar must leave the ordinary type diagnostic intact.
+(= (test-value $x) (if (send $x) yes no))
+!(test-value True)
+!(test-value False)
+!(test-value 1)

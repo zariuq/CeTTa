@@ -213,8 +213,7 @@ law((sub_atom('éaéaé', B, _, A, 'éaé')), B-A, [0-2, 2-0]).
 law((sub_atom('éb', B, _, _, '')), B, [0, 1, 2]).
 law((sub_atom('日本語', _, 1, 0, S)), S, [語]).
 law((sub_atom(abc, 18446744073709551615, _, _, S)), S, []).
-law((sub_atom(abc, _, 18446744073709551616, _, S)), S,
-    raises(representation_error(size_t(18446744073709551616)))).
+law((sub_atom(abc, _, 18446744073709551616, _, S)), S, []).
 law((sub_atom(abc, _, _, -1, S)), S, raises(domain_error(not_less_than_zero, -1))).
 law((sub_atom(abc, a, b, _, S)), S, raises(type_error(integer, a))).
 law((atom_concat(X, Y, 'éa')), X-Y, [''-'éa', é-a, 'éa'-'']).
@@ -236,8 +235,7 @@ law((string_code(1, "abc", foo)), x, []).
 law((string_code(_, 12, _)), x, raises(type_error(string, 12))).
 law((get_string_code(2, "aé", C)), C, [233]).
 law((get_string_code(4, "abc", _)), x, raises(domain_error(range(1, 3), 4))).
-law((get_string_code(9223372036854775808, "abc", _)), x,
-    raises(representation_error(int64_t(9223372036854775808)))).
+law((get_string_code(9223372036854775808, "abc", _)), x, raises(domain_error(range(1, 3), 9223372036854775808))).
 law((sub_atom_icasechk('Hello World', S, world)), S, [6]).
 law((sub_atom_icasechk('hello world', S, 'World')), S, []).
 law((sub_atom_icasechk('hello world', 2, llo)), x, [x]).

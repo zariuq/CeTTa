@@ -230,7 +230,7 @@ static bool init_goals(Pl *p, const PlCall *call) {
 static bool style(Pl *p, const PlCall *call) {
     int64_t bits;
     if (!meet(p, call->args[0], pl_integer_atom(p, p->style)) ||
-        !pl_int_argument(p, call->args[1], &bits))
+        !pl_system_int(p, call->args[1], &bits))
         return false;
     p->style = (int)bits;
     return true;

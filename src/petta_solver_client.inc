@@ -905,8 +905,11 @@ static bool petta_solver_goals(const void *state,
                 inherited = index != SIZE_MAX && client->vars[index].key < client->inherited_before;
             }
         }
-        *goal = (CettaDelayGoal){CETTA_DELAY_CLIENT_PROLOG, component->expr.elems[0],
-                                 vars, count, true, inherited};
+        *goal = (CettaDelayGoal){
+            .client = CETTA_DELAY_CLIENT_PROLOG, .goal = component->expr.elems[0],
+            .vars = vars, .var_len = count, .views = CETTA_SEES_BINDING,
+            .suspended = true, .inherited = inherited,
+        };
         ok = visit(context, goal);
     }
     g_petta_libpl_active_runtime = previous;

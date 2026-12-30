@@ -445,13 +445,14 @@ void pl_waited_variables(Pl *, Atom *list, bool live, CettaVarMap *);
  * other values or fewer variables. If it STAYS, the last reader that sees it
  * has this LEVEL. NEXT is another version with the same one. */
 typedef struct {
-    Atom *value, **vars;
-    uint32_t count, goal, first, last, since, level, next;
-    size_t slot;
+    Atom *value, **vars; /* a cell and a law have no value, and no slot */
+    uint32_t count, first, last, since, level, next;
+    size_t goal, slot;
+    uint64_t mark, serial; /* its last change, see delay_service.h */
     bool lasts, stays;
 } PlWaited;
-size_t pl_waited(Pl *, const uint32_t *marks, uint32_t states, PlWaited **);
-const uint32_t *pl_move_waits(Pl *, Delays *to, const uint32_t *marks, uint32_t states,
+size_t pl_waited(Pl *, const uint64_t *marks, uint32_t states, PlWaited **);
+const size_t *pl_move_waits(Pl *, Delays *to, const uint64_t *marks, uint32_t states,
                               const PlWaited *, size_t, Arena *lasting);
 bool pl_marks_residue(const PlWaited *);
 size_t pl_delay_bytes(const Delays *);
@@ -789,11 +790,11 @@ bool pl_gives_count(Pl *, Atom *x, size_t);
 /* The natural number X, PL_ANY_COUNT if it is open. One beyond every length is
  * the next smaller number; as an argument that counts it is an error. */
 #define PL_ANY_COUNT SIZE_MAX
-bool pl_natural(Pl *, Atom *x, size_t *);
 bool pl_count_argument(Pl *, Atom *x, size_t *);
 bool pl_size_argument(Pl *, Atom *x, size_t *);
 /* The integer X. SWI has a C int for these arguments. */
 bool pl_int_argument(Pl *, Atom *x, int64_t *);
+bool pl_system_int(Pl *, Atom *x, int64_t *);
 /* The text of an argument. Without a TYPE it is no error to have none. */
 bool pl_argument_text(Pl *, Atom *, unsigned allow, Name type, CettaText *);
 bool pl_text_octets(Pl *, CettaText, const uint8_t **bytes, size_t *len);

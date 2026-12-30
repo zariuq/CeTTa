@@ -29,13 +29,15 @@ def inputs():
         (p.suffix in {".c",".h",".S",".py",".metta",".txt",".hol"} or p.name=="Makefile")}
     for directory in [repo/"tisa",repo/"tisa/text"]:
         for p in directory.iterdir():
-            if p.is_file() and p.suffix in {".c",".h"}:paths[str(p.relative_to(repo))]=p
+            if p.is_file() and (p.suffix in {".c",".h",".mk"} or p.name=="Makefile"):
+                paths[str(p.relative_to(repo))]=p
     if args.cetta:
         host=args.cetta.resolve()
         for p in (host/"native/tcalc").iterdir():
             if p.is_file() and p.suffix in {".c",".h",".export",".data"}:
                 paths["host/"+str(p.relative_to(host))]=p
-        for name in ["src/runner.h","src/runner_axes.export","src/generated/runner_axes.generated.h",
+        for name in ["native/kernel/build.mk","native/tcalc/build.mk","native/mam/cetta_mam_place.h",
+                     "src/runner.h","src/runner_axes.export","src/generated/runner_axes.generated.h",
                      "src/generated/runner_lists.generated.h","lib/runner_axes.data"]:
             paths["host/"+name]=host/name
     return {name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in sorted(paths.items())}

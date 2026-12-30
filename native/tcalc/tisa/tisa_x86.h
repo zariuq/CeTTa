@@ -1,10 +1,9 @@
 /*
  * tisa_x86.h -- t-ISA to x86-64 (SysV LP64).
  *
- * An admitted program becomes one image with the reference's observable
- * behaviour (tisa_x86.c says how checks are decided). The image starts with
- * the public entry; its spans name the byte pattern and statement behind every
- * byte range, and each loop has a record of the checks decided at its entry.
+ * The entry is at offset zero. For inspection, tisa_x86_emit records the
+ * byte pattern and source statement for each span and the checks decided
+ * at each loop entry. Callers that only run the code use tisa_x86_compile.
  */
 #pragma once
 
@@ -19,6 +18,7 @@ typedef struct {
     const char      *template_name;    /* the template these bytes instantiate */
     const TcIsaStmt *stmt;             /* the statement realized; NULL for the wrapper and handlers */
     bool             fast;             /* in a loop's copy without its entry-decided checks */
+    size_t           occurrence;      /* preorder index, omitting SEQ nodes */
 } TcIsaX86Span;
 
 /* What became of one loop: whether its checks were decided at its entry
@@ -35,12 +35,13 @@ typedef struct {
      * (base is a register, or 0xFE for the region's own base). */
     uint32_t         nranges;
     struct { uint8_t region, base; uint32_t k; int64_t lo, hi; } ranges[16];
+    size_t           occurrence;      /* same numbering as the spans */
 } TcIsaX86Loop;
 
 typedef struct {
-    uint8_t      *bytes;  size_t len;     /* the exact image; the entry is offset 0 */
+    uint8_t      *bytes;  size_t len;     /* inspection copy, if requested; image size */
     TcIsaX86Span *spans;  size_t nspans;
-    void         *code;   size_t mapped;  /* an executable copy after tisa_x86_load, else NULL */
+    void         *code;   size_t mapped;  /* executable after load or compile, else NULL */
     TcIsaX86Loop *loops;  size_t nloops;  /* one record per loop, in emission order */
 } TcIsaX86;
 
@@ -49,6 +50,11 @@ bool tisa_x86_emit(const TcIsaProgram *prog, TcIsaX86 *out, char *err, size_t ca
 
 /* Maps the image executable (written, then made read-only and executable). */
 bool tisa_x86_load(TcIsaX86 *x, char *err, size_t cap);
+
+/* Admit, emit and load for execution. The mapping owns its bytes and
+ * retains no source pointers. Keep the program's entry declarations for
+ * tisa_x86_run. Its statement tree may be released after this call. */
+bool tisa_x86_compile(const TcIsaProgram *prog, TcIsaX86 *out, char *err, size_t cap);
 
 /* Validates the entry (section 6) and runs the loaded image: the native
  * counterpart of tisa_run. */

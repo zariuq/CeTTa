@@ -134,11 +134,9 @@ static inline bool pl_collects(const Pl *p, Name name, unsigned arity) {
     return arity == 3 &&
            (!strcmp(name, "findall") || !strcmp(name, "bagof") || !strcmp(name, "setof"));
 }
-/* A control expression nests to any depth on the right, and this deep on the left. */
-enum { PL_LEFT_NESTING = 16384 };
-/* ISO defines call/2 to call/8. SWI-Prolog takes any number of arguments. */
+/* A goal can get any number of further arguments. The standard lists call/2 to call/8. */
 static inline bool pl_applies(const Pl *p, Name name, unsigned arity) {
-    return arity >= 2 && (arity <= 8 || pl_swi(p)) && !strcmp(name, "call");
+    return arity >= 2 && (arity <= 8 || !p->strict) && !strcmp(name, "call");
 }
 /* Grammars are the third part of ISO/IEC 13211. The strict profile has the first. */
 static inline bool pl_phrase_call(const Pl *p, Name name, unsigned arity) {

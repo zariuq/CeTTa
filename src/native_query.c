@@ -201,6 +201,9 @@ typedef struct {
     size_t exact_len;
     /* Atoms given as a list that a variable meets whole. */
     bool whole_atoms;
+    /* The atoms and probes read, and how many a run that may give up reads
+     * at most, 0 for any number (CettaNativeQuery.read_limit). */
+    uint64_t read, read_limit;
     /* Per leg kept in a relation: whether atoms of the space may match it
      * too (0 not yet asked, 1 none, 2 some). */
     uint8_t kept_atoms[NATIVE_QUERY_LEGS];
@@ -898,6 +901,7 @@ static bool native_query_kept_visit(NativeQueryLoops *loops,
                                     size_t depth) {
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_NATIVE_QUERY_LOOP_OCCURRENCE,
                             native_query_facts_count(facts));
+    loops->read += native_query_facts_count(facts) + 1u;
     bool ok = true;
     for (size_t i = 0u; ok && i < facts->len; i += facts->arity) {
         const CettaDenseId *tuple = facts->items + i;
@@ -974,8 +978,10 @@ static bool native_query_leg_atoms(NativeQueryLoops *loops,
                 : CETTA_ATOM_ID_NONE;
         }
         if (space_match_candidates_ids64(leg->space, loops->universe, columns,
-                                         leg->len, atom_indices, count))
+                                         leg->len, atom_indices, count)) {
+            loops->read += (uint64_t)*count + 1u;
             return true;
+        }
     }
     ArenaMark mark = arena_mark(&loops->probes);
     Atom **elements =
@@ -1001,6 +1007,7 @@ static bool native_query_leg_atoms(NativeQueryLoops *loops,
     }
     Atom *probe = atom_expr(&loops->probes, elements, leg->len);
     *count = probe ? space_match_candidates64(leg->space, probe, atom_indices) : 0u;
+    loops->read += (uint64_t)*count + 1u;
     arena_reset(&loops->probes, mark);
     return probe != NULL;
 }
@@ -1495,6 +1502,10 @@ static bool native_query_loops_leg(NativeQueryLoops *loops, size_t depth) {
             return false;
         loops->answers++;
         return loops->visit(loops->context, loops->values, 1u);
+    }
+    if (loops->read_limit && loops->read > loops->read_limit) {
+        loops->declined = true;
+        return false;
     }
     if ((loops->afresh >> depth & 1u) && depth > 0u &&
         !native_query_afresh_note(loops, depth))
@@ -2760,9 +2771,45 @@ bool cetta_native_query_present(Space *space, Arena *arena, Atom *pattern,
     return true;
 }
 
+/* How many elements of a pattern are no variable. */
+static size_t native_query_fixed(const Atom *pattern) {
+    size_t fixed = 0u;
+    for (CettaExprIndex c = 0u; pattern->kind == ATOM_EXPR && c < pattern->expr.len; c++)
+        fixed += pattern->expr.elems[c]->kind != ATOM_VAR;
+    return fixed;
+}
+
+/* The variables whose values the query's answers, effects and conditions
+ * read. False when there are more than a view holds. */
+static bool native_query_observed(const CettaNativeQuery *query,
+                                  NativeQueryVariables *seen) {
+    Atom *const single[] = {query->template_atom, query->guard_pattern,
+                            query->else_atom, query->distinct_key};
+    bool all = true;
+    for (size_t i = 0u; all && i < sizeof(single) / sizeof(*single); i++)
+        all = !single[i] || native_query_nested_variables(seen, single[i]);
+    for (size_t i = 0u; all && query->effects && i < query->effect_count; i++)
+        all = !query->effects[i].data ||
+            native_query_nested_variables(seen, query->effects[i].data);
+    for (size_t i = 0u; all && query->filters && i < query->filter_count; i++)
+        all = native_query_nested_variables(seen, query->filters[i].left) &&
+            native_query_nested_variables(seen, query->filters[i].right);
+    for (size_t i = 0u; all && query->inert_heads && i < query->inert_head_count; i++)
+        all = native_query_nested_variables(seen, query->inert_heads[i]);
+    return all;
+}
+
+bool cetta_native_query_selective(Atom *const *patterns, size_t pattern_count) {
+    for (size_t i = 0u; i < pattern_count; i++)
+        if (native_query_fixed(patterns[i]) >= 2u)
+            return true;
+    return false;
+}
+
 bool cetta_native_query_count(Space *space, Arena *scratch,
                                Atom *const *patterns, size_t pattern_count,
-                               const Bindings *seed, uint64_t *count_out) {
+                               const Bindings *seed, uint64_t read_limit,
+                               uint64_t *count_out) {
     if (!space || !scratch || !patterns || !count_out || pattern_count == 0u ||
         pattern_count > NATIVE_QUERY_LEGS || space_has_dependencies(space) ||
         space_dense_deep_meets(space, patterns, pattern_count))
@@ -2780,6 +2827,7 @@ bool cetta_native_query_count(Space *space, Arena *scratch,
         .template_atom = bound[0],
         .consumer = CETTA_NATIVE_QUERY_COLLECT,
         .count_only = true,
+        .read_limit = read_limit,
     };
     CettaNativeQueryResult result;
     if (cetta_native_query_run(&query, scratch, &result) !=
@@ -3023,23 +3071,14 @@ CettaNativeQueryStatus cetta_native_query_run(
      * by variable over sorted views of them, which bounds a dense cyclic
      * query's work by its output whatever the data.  A single pattern that
      * only its head selects joins nothing: its atoms are read as they stand. */
-    bool cyclic = true;
-    if (!query->atoms &&
-        !cetta_relational_patterns_cyclic(query->patterns, query->pattern_count,
-                                          &cyclic))
-        return CETTA_NATIVE_QUERY_DECLINED;
-    bool dense = cyclic;
-    bool selective = false;
-    for (size_t i = 0u; !query->atoms && i < query->pattern_count; i++) {
-        size_t fixed = 0u;
-        for (CettaExprIndex c = 0u; c < query->patterns[i]->expr.len; c++)
-            fixed += query->patterns[i]->expr.elems[c]->kind != ATOM_VAR;
-        dense = dense && fixed <= 1u;
-        selective = selective || fixed >= 2u;
-    }
+    for (size_t i = 0u; !query->atoms && i < query->pattern_count; i++)
+        if (!query->patterns[i] || query->patterns[i]->kind != ATOM_EXPR)
+            return CETTA_NATIVE_QUERY_DECLINED;
+    const bool selective = !query->atoms &&
+        cetta_native_query_selective(query->patterns, query->pattern_count);
     bool meets_kept = !query->atoms && one_space &&
         native_query_meets_kept(query);
-    NativeQueryVariables variables = {0};
+    NativeQueryVariables variables = {0}, observed = {0};
     NativeQueryLoops *loops = NULL;
     CettaRelationalPlan *plan = NULL;
     CettaDenseQuery *dense_query = NULL;
@@ -3073,7 +3112,7 @@ CettaNativeQueryStatus cetta_native_query_run(
                 leg->fixed[c] = term_universe_store_atom_id(
                     universe, arena, leg->pattern->expr.elems[c]);
         }
-    } else if (one_space && !query->afresh && (dense || !selective) &&
+    } else if (one_space && !query->afresh && !selective &&
                query->pattern_count >= 2u &&
                (!meets_kept || native_query_projects(query)) &&
                cetta_dense_query_prepare(query->source, arena, query->patterns,
@@ -3085,11 +3124,12 @@ CettaNativeQueryStatus cetta_native_query_run(
         for (size_t i = 0u; i < variables.len; i++)
             variables.ids[i] = cetta_dense_query_variable_at(dense_query, i);
     } else if (one_space && !query->guard_space && !query->afresh &&
-               (dense || !selective) && !meets_kept &&
-               cetta_relational_plan_prepare(
-                   query->source, arena, query->patterns,
-                   query->pattern_count, NULL,
-                   CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan)) {
+               !selective && !meets_kept &&
+               cetta_relational_plan_prepare_view(
+                   query->source, arena, query->patterns, query->pattern_count,
+                   native_query_observed(query, &observed)
+                       ? &(CettaRelationalView){observed.ids, observed.len} : NULL,
+                   &plan)) {
         variables.len = cetta_relational_plan_variable_count(plan);
         if (variables.len > NATIVE_QUERY_VARIABLES) {
             cetta_relational_plan_free(plan);
@@ -3126,6 +3166,7 @@ CettaNativeQueryStatus cetta_native_query_run(
             free(loops);
             return CETTA_NATIVE_QUERY_DECLINED;
         }
+        loops->read_limit = query->count_only && !effects ? query->read_limit : 0u;
         /* An atom met halfway may decline the whole query, which must then
          * have made no effect. */
         deferred |= effects && (selective || !meets_kept ||

@@ -1,0 +1,9 @@
+(true true true true true true)
+((plain (bake (knead flour))) (choice (knead rye)) (twice (both (knead oats) (knead oats))) (steps (serve (bake (knead corn)) (knead corn))) (outside (both mixed (knead bran))) (unread baked) (unread baked) (unread baked))
+done
+(text 7)
+true
+(both (knead spelt) (knead spelt))
+((plain (bake (knead flour))) (choice (knead rye)) (twice (both (knead oats) (knead oats))) (steps (serve (bake (knead corn)) (knead corn))) (outside (both mixed (knead bran))) (unread baked) (unread baked) (unread baked))
+(if (== 1 2) none (let $V0 (knead rye) $V0))
+(if (== 1 2) none (let $V0 (knead spelt) (both $V0 $V0)))

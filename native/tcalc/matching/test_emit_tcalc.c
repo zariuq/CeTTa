@@ -8,7 +8,7 @@
 #include <time.h>
 #include "tcalc_core.export.c"
 
-typedef struct { NmTcalcTermView base;NmTermView raw;Solver *solver; } View;
+typedef struct { NmTcalcTermView base;NmTermView raw;Solver *solver; } OutputView;
 typedef struct { uint64_t total,prepare,execute,adopt;size_t nodes,edges,expanded; } Measure;
 static volatile uint64_t sink;
 static uint64_t now(void) {
@@ -16,13 +16,13 @@ static uint64_t now(void) {
     return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
 }
 static NmViewStatus inspect(void *context,NmHostValue value,NmViewNode *node) {
-    View *v=context;return v->raw.inspect(v->raw.context,value,node);
+    OutputView *v=context;return v->raw.inspect(v->raw.context,value,node);
 }
 static NmViewStatus child(void *context,NmHostValue value,uint64_t index,NmHostValue *out) {
-    View *v=context;return v->raw.child(v->raw.context,value,index,out);
+    OutputView *v=context;return v->raw.child(v->raw.context,value,index,out);
 }
 static NmViewStatus binding(void *context,NmHostValue value,bool *bound,NmHostValue *out) {
-    View *v=context;TcTerm term=(TcTerm)value.syntax;TcKind kind=tc_kind(v->base.terms,term);uint32_t i=tc_index(v->base.terms,term);
+    OutputView *v=context;TcTerm term=(TcTerm)value.syntax;TcKind kind=tc_kind(v->base.terms,term);uint32_t i=tc_index(v->base.terms,term);
     TcTerm target=0;
     if (kind==TC_LOCAL) {
         if (value.context!=600 || i>=v->solver->local_cap) return NM_VIEW_DEFER;
@@ -47,7 +47,7 @@ static void release_work(NmEmitWork *w) {
 static void bundle(const NmEmitProgram *program,NmExecution mode,TcTerms *terms,Solver *solver,
                     const TcTerm *roots,size_t count,TcTerm *result,Measure *measure) {
     uint64_t start=now();
-    View v={.base={terms,(TcTerm)(terms->nodes-1),900},.solver=solver};v.raw=nm_tcalc_term_view(&v.base);
+    OutputView v={.base={terms,(TcTerm)(terms->nodes-1),900},.solver=solver};v.raw=nm_tcalc_term_view(&v.base);
     NmTermView view={&v,inspect,child,binding};NmHostConstraint *constraints=calloc(count ? count : 1,sizeof *constraints);assert(constraints);
     for (size_t i=0;i<count;++i) constraints[i]=(NmHostConstraint){{roots[i],600},{roots[i],600}};
     NmPreparedMatch *prepared=NULL;
@@ -87,6 +87,7 @@ static void bundle(const NmEmitProgram *program,NmExecution mode,TcTerms *terms,
 }
 static void correctness(const NmEmitProgram *program) {
     TcTerms *terms=tc_terms_new();assert(terms);Solver s={0};
+    assert(!native_kernel(terms));
     assert(reserve(&s.local,&s.local_cap,16) && reserve_unknowns(&s,16));
     TcTerm a=tc_symbol(terms,"a",1),b=tc_symbol(terms,"b",1),f=tc_symbol(terms,"f",1);
     TcTerm x=tc_local(terms,0),y=tc_local(terms,1),u=tc_unknown(terms,0),v=tc_unknown(terms,1);

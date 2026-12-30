@@ -49,6 +49,75 @@ class ProcessBoundary(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, (data, line, result))
 
 
+    def test_all_three_hosts_replay_each_other(self):
+        runner = kernel.ROOT / 'examples/lean_petta_swi/run_lean_petta.sh'
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / 'runtime inputs'
+            folder.mkdir()
+            source = folder / 'export.ndjson'
+            source.write_text('{}\n')
+            log = folder / 'replays'
+            # Give each finder a distinct stream. The receiving checker
+            # records its actual input, independently of the printed labels.
+            program = r'''#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+case "$1" in
+    --silent) host=swi; text=$(cat "$2") ;;
+    --lang)
+        case "$2" in
+            petta) host=cetta; text=$5 ;;
+            prolog)
+                [ "$3" = --profile ] && [ "$4" = swi ] || exit 5
+                [ "$5" = "$dir/src/main.pl" ] && [ "$6" = -- ] || exit 5
+                [ "$7" = --silent ] || exit 5
+                host=prolog; text=$(cat "$8") ;;
+            *) exit 5 ;;
+        esac ;;
+    *) exit 5 ;;
+esac
+case "$text" in
+    *search:main-with*) echo "$host" ;;
+    *stream-check:main-with*)
+        writer=$(cat)
+        echo "$writer->$host" >> "$dir/replays"
+        if [ -f "$dir/fault" ] && [ "$host" = prolog ] && [ "$writer" = swi ]; then
+            echo '(Refused 1 End)'
+            exit 1
+        fi ;;
+    *check:main-with*) ;;
+    *) exit 5 ;;
+esac
+echo '(Verified 2)'
+'''
+            for exe in (folder / 'run.sh', folder / 'cetta'):
+                exe.write_text(program)
+                exe.chmod(0o700)
+
+            def run(mode, *options):
+                return subprocess.run(['sh', runner, '--runtime', mode,
+                                       '--petta-dir', folder, '--cetta', folder / 'cetta',
+                                       *options, source], capture_output=True, text=True)
+
+            hosts = ('swi', 'cetta', 'prolog')
+            pairs = [f'{a}->{b}' for a in hosts for b in hosts if a != b]
+            result = run('all')
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout.count('Cross-replay '), 6)
+            self.assertCountEqual(log.read_text().splitlines(), pairs)
+            (folder / 'fault').touch()
+            mismatch = run('all')
+            self.assertEqual(mismatch.returncode, 2, mismatch)
+            self.assertIn('CROSS-REPLAY MISMATCH', mismatch.stderr)
+            self.assertCountEqual(log.read_text().splitlines(), pairs * 2)
+            saved = run('all', '--witnesses', log)
+            self.assertEqual(saved.returncode, 0, saved)
+            self.assertEqual(saved.stdout.count('(Verified 2)'), 3)
+            self.assertNotIn('Cross-replay ', saved.stdout)
+            single = run('cetta-prolog', '--witnesses', log)
+            self.assertEqual(single.returncode, 0, single)
+            self.assertEqual(single.stdout, '(Verified 2)\n')
+
     def test_refusal_needs_two_matching_replays(self):
         runner = kernel.ROOT / 'examples/lean_petta_swi/run_lean_petta.sh'
         # Both finders always agree. Vary only the answer of the reader.

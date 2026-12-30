@@ -134,3 +134,40 @@
 (= (nat98) Z)
 (= (nat98) (let $n (nat98) (S $n)))
 !(Nat (let Z (nat98) yes))
+
+; Separate callers of a shared definition keep independent choices. The
+; pending call finishes its old alternatives. A call in its continuation
+; observes a rule added after the first answer.
+(= (row99 $x) (left $x))
+(= (row99 $x) (right $x))
+(= (read99 $x) (row99 $x))
+(= (first99 $x) (read99 $x))
+(= (again99 $x) (read99 $x))
+!(Before99 (collapse (first99 a)))
+!(During99 (collapse
+   (let $old (again99 a)
+     (let $_ (if (== $old (left a))
+                 (add-atom &self (= (row99 $v) (later $v))) ())
+       (pair $old (again99 b))))))
+!(remove-atom &self (= (row99 $x) (left $x)))
+!(After99 (collapse (first99 c)))
+!(Demand99 (collapse (let (left d) (again99 d) stale)))
+
+; The first field of Pair was known to leave the program unchanged.
+; A new alternative two calls away can now define the second field.
+; Reusing the old output projection would discard the demanded answer
+; before the new alternative gets to run.
+(= (secret100 $x) ok)
+(= (read100 $x) (secret100 $x))
+(= (caller100 $x) (read100 $x))
+(= (apply100 $x) (Pair (read100 $x) (later100 $x)))
+(= (ask100 $x) (let (Pair $z seen) (apply100 $x) yes))
+!(Prime100 (caller100 a))
+!(add-atom &self (= (outside100 $x) independent))
+!(Primed100 (caller100 b))
+!(Miss100 (collapse (ask100 a)))
+!(add-atom &self (= (other100 $x) ($x held)))
+!(Still100 (collapse (ask100 a)))
+!(add-atom &self (= (secret100 $y) (add-atom &self (= (later100 $y) seen))))
+!(After100 (collapse (ask100 a)))
+!(Visible100 (later100 a))

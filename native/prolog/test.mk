@@ -103,7 +103,8 @@ PROLOG_LAWS := load_messages sandboxed_loads sandbox_ways_out table_modes determ
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
 	reading_words program_checks changed_files cross_references source_colours source_sites live_frames choice_frames \
 	exception_hook trace_points table_readers table_scopes table_captures table_captures_changing small_libraries \
-	integer_operations reified_relations global_constraints labelings waiting_constraints constraint_events \
+	integer_operations reified_relations global_constraints labelings waiting_constraints \
+	known_integers known_integers_changing constraint_events \
 	compiled_constraints linear_programs boolean_constraints
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python

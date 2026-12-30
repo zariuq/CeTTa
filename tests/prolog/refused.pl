@@ -235,6 +235,15 @@ case(conditional_variables) :-
     once(selected_term(k,V)), \+ (V=banana), V=apricot.
 case(shifted_domains) :-
     X in 1\/4..6, Y #= 10-X, 3*Y #>= 14, Y #< 6, X == 5, Y == 5.
+case(long_numbers) :- F is 2**200, X in 1..F, Y #= X*X+F, X #> F-3, findall(Y, label([X]), [_, _, _]).
+case(later_turn) :-
+    freeze(X, garbage_collect), X in 1..5, Y in 0..100, Z in 0..100, X+2*Y #= 2*Z+1, \+ X = 4, X = 3.
+case(moved_constraints) :-
+    [X, Y, Z] ins 0..5, X+Y #= Z+1, X #< 1, garbage_collect, Z #> 3, garbage_collect, Y == 5, Z == 4.
+case(formula_and_table) :-
+    [X, Y] ins 1..9, B #<==> X*Y+1 #> 70, tuples_in([[X, Z]], [[7, 1], [8, 2], [9, 3]]), B = 1, garbage_collect, X #< 9, Y == 9, Z == 2.
+case(different_numbers) :-
+    length(L, 5), L ins 1..5, all_distinct(L), L = [1, 2|R], garbage_collect, R = [_, _, 3], findall(R, labeling([ff], R), [_, _]).
 :- table estimate(min).
 estimate(4).
 estimate(2) :- opposite(a).

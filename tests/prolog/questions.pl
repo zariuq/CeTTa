@@ -100,10 +100,10 @@ law(current_op(_, _, 3), x, raises(type_error(atom, 3))).
 law(current_op(0, _, is), x, raises(domain_error(operator_priority, 0))).
 law(current_op(1201, _, is), x, raises(domain_error(operator_priority, 1201))).
 law(current_op(a, _, is), x, raises(type_error(integer, a))).
-law(current_op(2147483648, _, is), x, raises(representation_error(int(2147483648)))).
+law(current_op(2147483648, _, is), x, raises(domain_error(operator_priority, 2147483648))).
 law(current_op(_, prefix, is), x, raises(domain_error(operator_specifier, prefix))).
 law(current_op(_, [], is), x, raises(domain_error(operator_specifier, []))).
-law(op(100000000000000000000, xfx, ===>), x, raises(representation_error(int(100000000000000000000)))).
+law(op(100000000000000000000, xfx, ===>), x, raises(domain_error(operator_priority, 100000000000000000000))).
 law(op(700, xfx, [===>|x]), x, raises(type_error(list, x))).
 law(op(700, xfx, [===>|_]), x, raises(instantiation_error)).
 
@@ -126,22 +126,9 @@ law(current_predicate(other:here), x, raises(type_error(predicate_indicator, oth
 law(current_predicate(here/a), x, raises(type_error(predicate_indicator, here/a))).
 law(current_predicate(here/(-1)), x, raises(domain_error(not_less_than_zero, -1))).
 law((current_predicate(changing, H), \+ H = other:_), H, [changing(_)]).
-law(abolish(here/100000), x, raises(representation_error(max_procedure_arity))).
-% Constructing a term, calling it and extending it have distinct bounds.
-wide(T) :- current_prolog_flag(max_procedure_arity, Max), N is Max+1, functor(T,broad,N).
-law((wide(T), callable(T), functor(T,broad,N), current_prolog_flag(max_procedure_arity,M),
-     N =:= M+1), ok, [ok]).
-law((wide(T), call(T)), x, raises(representation_error(max_procedure_arity))).
-law((wide(T), call(user:T,1)), x, raises(representation_error(max_procedure_arity))).
-law((current_prolog_flag(max_procedure_arity,M), N is M-2, functor(T,broad,N),
-     call(T,a,b,c)), x, raises(representation_error(max_procedure_arity))).
-law((wide(T), assertz(T)), x, raises(representation_error(max_procedure_arity))).
-law((wide(T), assertz((broad_body :- fail,T))), x, raises(representation_error(max_procedure_arity))).
-law((wide(T), retractall(T)), x, raises(representation_error(max_procedure_arity))).
-law((wide(T), clause(T,_)), x, raises(representation_error(max_procedure_arity))).
-law((current_prolog_flag(max_procedure_arity,M), functor(T,broad,M),
-     setup_call_cleanup(assertz(T,Ref), once(call(T)), erase(Ref))), ok, [ok]).
-law(abolish(here/3000000000), x, raises(representation_error(int(3000000000)))).
+% A predicate that no term can call does not exist, whatever its arity.
+law(abolish(here/100000), x, [x]).
+law(abolish(here/3000000000), x, [x]).
 law(abolish(here/(-1)), x, raises(domain_error(not_less_than_zero, -1))).
 law(abolish(atom_length/2), x, raises(permission_error(modify, static_procedure, atom_length/2))).
 

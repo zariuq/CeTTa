@@ -85,6 +85,20 @@ Code) or a checked value. An explicit hold or run overrides that choice.
 quote and eval spell the same operations. A held computation can be run
 twice. Use delay and force to share one result within a branch.
 
+In the eager profile a closed calculation on integers can use the same
+checked word compiler as Relay. For example, the following gives 5050.
+
+    (= (total $n $k) (if (== $n 0) $k (total (- $n 1) (+ $n $k))))
+    !(total 100 0)
+
+Each function needs one equation with distinct variable arguments.
+The compiler accepts the ordinary numeric signatures of the built-in
+operations. It leaves overloaded operations, custom strategies and
+user contracts to the evaluator. Overflow retries the call with the
+original values. A limited query keeps its source steps. Set
+CETTA_PREPARED_PURE_DEBUG=1 to see the selected calls and
+CETTA_PREPARED_PURE_NATIVE=0 to compare with the evaluator.
+
     (: choose (AbtSignature choose (Fields first second) Bind0))
     (: (Strategy choose) (seq first))
     (= (choose $a $b) $a)

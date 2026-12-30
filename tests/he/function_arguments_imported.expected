@@ -52,3 +52,8 @@
 [(late 5)]
 [(late (late 1))]
 [6]
+[(module-answer 5)]
+[()]
+[15]
+[()]
+[(module-answer 5)]

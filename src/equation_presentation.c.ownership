@@ -17,6 +17,10 @@
     (stores-record 2 ((read space) (borrow 0)) ((member space) (borrow 0))))
   (unchecked cetta_presentation_open_cursor
     (obligation "Tests the output pointer then forwards to checked presentation_init_cursor."))
+  (unchecked (pattern_key pattern_shown_compare pattern_below pattern_place
+              pattern_parts pattern_rows_meet pattern_group_meets
+              cetta_some_patterns_meet)
+    (obligation "Reads the patterns during the call. All places live in the arena of cetta_some_patterns_meet, which is freed before it returns; nothing of them is kept."))
   (unchecked (cetta_presentation_parse_one cetta_patterns_overlap
               cetta_equation_presentation_exact_atoms cetta_equation_presentation_exact)
     (obligation "Keeps its arena, binding and cursor storage live while comparing the presentation.")))

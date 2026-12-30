@@ -65,3 +65,5 @@ true
 (type_error evaluable (/ a 0))
 (type_error evaluable (/ a 0))
 (type_error evaluable (/ a 0))
+(kept)
+(visited)

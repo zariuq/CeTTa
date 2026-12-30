@@ -1,0 +1,174 @@
+The t-ISA compiler
+==================
+
+Build the library and command with a C11 compiler on x86-64 SysV.
+
+    make tisa
+    runtime/tisa --check native/kernel/native_pair_prog.txt
+    runtime/tisa --image pair.hol native_pair native/kernel/native_pair_prog.txt
+
+The command accepts the HOL and S-expression spellings of TProg. The check
+reads the declarations, checks register types and region permissions, and
+reports the number of statements, regions and funding points. The image
+command also emits machine code and records the source, bytes, spans and
+loop checks. It does not execute the program. A new image record still
+needs independent verification before anyone can claim a proof about it.
+
+The same files build on their own. From this directory run
+
+    make all check
+
+This creates build/libtisa.a, build/tisa and a small client. BUILD selects
+another output directory. Only a C compiler, its system headers, an
+archiver and make are needed. The standalone library and the matcher use
+the same sources and object rules in build.mk. The reference interpreter
+is enabled separately for differential testing.
+
+Comparing a frame program
+-------------------------
+
+The optional target `make tisarun` adds a development command. From the
+CeTTa root it is runtime/tisarun. In a standalone build it is build/tisarun.
+
+    tisarun [--quiet] [--image FILE NAME] PROGRAM CASES
+
+The cases supply the frame, including arg0 and arg1. The program can
+declare regions and reads its inputs through the frame. A program with
+additional entry registers needs a typed client instead.
+
+Each case starts with `case NAME`. Use `region INDEX BYTES` once for each
+region, including empty ones. Fill bytes with `fill INDEX BYTE` or write
+consecutive 64-bit words with `words INDEX BYTE_OFFSET VALUE ...`. The
+fields arg0, arg1, budget and used each take an unsigned decimal word.
+Unwritten bytes and fields start at zero. Give `expect OUTCOME RETURN_VALUE`
+and any number of `want INDEX BYTE_OFFSET VALUE` word checks, then `run`.
+
+The reference and native executions receive independent copies. The
+comparison checks the outcome, return value, amount spent and every region
+byte. The expected results also detect a mistake common to both executions.
+Exit status 1 reports a disagreement or missed expectation. Status 2
+reports malformed input or a setup error. The requested image is published
+only when every case succeeds.
+
+From a frontend to a call
+-------------------------
+
+A frontend may read a TisaProgram with tisa_load_file, or build a
+TcIsaProgram directly. The text reader and the prepared evaluator allocate
+statements with tisa_builder.h. Blocks keep the addresses of earlier
+statements stable. NULL denotes a skip, so a builder must check the
+arena's failed flag before handing a root to the compiler.
+
+For execution, call tisa_x86_compile and then tisa_x86_run. Keep the
+program's entry declarations for each call. If the program came from a
+TisaProgram, copy its prog field and clear the copy's root before freeing
+the input. The executable holds no statement pointers. Its mapping is
+read-only and executable. Release it with tisa_x86_free. The caller owns
+the frame, arguments and declared regions for the duration of a call.
+
+For inspection, use tisa_x86_emit. This retains the emitted bytes and
+records the source of each span and loop. Keep the statements alive while
+reading those records. tisa_x86_load makes an executable copy when needed.
+Both routes use the same emission and entry checks.
+
+A region's address, length and access mode matter on every entry. So do
+the argument representations. For example, 4294967296 is a valid U64
+input and an invalid U32Z input. The frame's fuel_used is a receipt on
+entry and exit. A zero budget cannot pay a positive FUND. The two
+operations of the length example cost one unit each. A budget of one
+leaves one unit spent and reports exhaustion. A budget of two permits
+the return. Modular addition wraps. Checked signed addition reports
+overflow and publishes no wrapped result.
+
+Why each occurrence matters
+---------------------------
+
+A comparison followed by a conditional can branch directly on processor
+flags. Its Boolean result is also needed if either arm or a later step
+reads it before overwriting it. The same source conditional can have
+different continuations at different sites. Each site therefore gets a
+separate position in the flattened sequence. An inspected image uses
+the position to recover the original path, including sequence nodes.
+Both copies of a loop refer to the same source occurrences.
+
+For each block tisa_flow.h stores two register sets. Entry demand for a
+live exit set L is read union (pass intersect L). A read before a write
+contributes to read. A path through without a write contributes to pass.
+Composition runs backwards through a sequence and takes the union at a
+branch. If E is required by the loop exit and controller, the least set H
+satisfying H = E union read union (pass intersect H) is E union read.
+The initial index is written before entering the loop. The arithmetic
+emitter can fold a literal into a checked add or subtract only if its
+encoding is exact and the old register value will no longer be read.
+
+The mathematical account of observed registers, branch flags and closed
+loop demands is in Mettapedia.Machines.TIsa.WordLiveness. The native tests
+compare actual results, work and image records. These checks do not prove
+the concrete C compiler or a new machine-code template correct.
+
+Checks from the CeTTa root
+---------------------------
+
+    make test-tisa-client test-tisa-cesta test-tisa-images
+    make test-tisa-programs test-tcalc-matching
+    make test-tisa-checked-arith test-prepared-native-image
+    make test-prepared-pure-native test-relay-index-lowering
+
+tests/tisa/lengths.metta authors two functions with different word
+widths. tests/tisa/lengths.cesta calls them through declared foreign
+operations and checks both sides of the comparison. The C boundary
+supplies a checked entry and a separate frame on each invocation. The
+test uses the Cesta checked caller and the native t-ISA library. It
+does not lower arbitrary Cesta functions or assume the older optional
+adapter's fuel convention.
+
+benchmarks/compiled/checked_registers.metta runs in HE, PeTTa and Relay.
+Each pair of calls restores the positions of two values and adds five
+to each. The adjacent stopping points give 500004 and 500016. Compare
+CETTA_PREPARED_PURE_NATIVE=0 and CETTA_PREPARED_PURE_NATIVE=eager, and
+use CETTA_PREPARED_PURE_DEBUG=1 separately to see which calls compiled.
+
+benchmarks/compiled/let_calls.metta uses a fresh variable to receive the
+result of each call. The expected answers are 700003 and 42. The shared
+register compiler writes directly to a fresh local. When the source
+language requires a comparison with an existing binding, the compiler
+keeps that comparison. The producer runs even if the body ignores its
+value.
+
+benchmarks/compiled/closed_observers.metta asks for the same integer
+through a direct call, a collection, a case and a sequence. It runs in
+HE, PeTTa, Relay and TMeTTa with the eager profile for TMeTTa. A second
+copy of an input must still give a second answer. The compiler does not
+change the scheduling of a budgeted or live search.
+
+benchmarks/compiled/guard_delivery.metta compares two ways of computing
+a condition. HE can keep a Boolean operation in register code and pass
+a comparison through ordinary functions that return an argument. An
+unknown test, a changed declaration or a shadowed name still needs the
+language's own decision. Compare with CETTA_PREPARED_PURE_REFERENCE=1.
+
+benchmarks/compiled/live_equations.metta replaces one rule at a time
+and asks for both the updated value and a value under an unchanged key.
+HE and PeTTa give 2048 and 73920. A closed key can reach both an
+exact rule and a rule with a variable at that position. The index
+offers the candidates in program order, retaining duplicates. The
+ordinary matcher checks the pattern, including repeated variables.
+An ordered cursor follows the head chain across a postings refresh.
+
+benchmarks/compiled/growing_answers.metta adds two identical equations
+per key and counts the results. HE and PeTTa give 1 and 256. In HE a
+collection of inert answers can use the live rules directly. An effect,
+a computed field or an inconclusive lookup keeps ordinary dispatch for
+the entire collection. An exhaustive miss on a data argument leaves
+the call as a value in HE. PeTTa applies its own failure convention.
+
+Automatic compilation counts inner calls and returns across successful
+invocations of one prepared program. The entry itself earns no credit.
+A completed short run leaves its credit for the next entry. A long run
+can restart at a safe point once compilation has succeeded. If the
+compiler declines, the same register frame continues in place.
+
+An inconclusive attempt to prepare or run a closed call can delay the
+next attempt on that key. The first retry is immediate. Later gaps double
+up to 65536 calls for compilation and 256 for execution. Calls in between
+run on the ordinary evaluator. A pause carries no answer or failure.

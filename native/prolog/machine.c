@@ -1047,13 +1047,12 @@ bool pl_inference_limit(Pl *p, const PlCall *call) {
     if (!atom_is_symbol(value, "infinite")) {
         if (value->kind == ATOM_SYMBOL || cetta_term_is_nil(value, p->lists))
             return pl_atom_domain(p, "inference_limit", value);
-        if (pl_is_bigint(value))
-            return pl_unrepresentable(p, "int64_t", value);
-        if (!pl_is_int64(value))
-            return pl_atom_type(p, "integer", value);
-        if (value->ground.ival < 0)
+        int64_t most;
+        if (!pl_int_argument(p, value, &most))
+            return false;
+        if (most < 0)
             return pl_atom_domain(p, "not_less_than_zero", value);
-        allowance = (uint64_t)value->ground.ival;
+        allowance = (uint64_t)most;
     }
     p->context = "catch";
     p->context_arity = 3;
@@ -1540,6 +1539,8 @@ static bool waits_in_body(const Goal *g) {
     case SUCCEED:
     case FAIL:
     case UNFREEZE:
+    case SETTLE:
+    case ANNOUNCE:
     case DETERMINE_REST: return true;
     default: return pl_branch(g->op);
     }
@@ -2127,7 +2128,7 @@ bool pl_frame_operation(Pl *p, const PlCall *call) {
         Atom *number = pl_part(p, key, 0);
         size_t n;
         if (number->kind == ATOM_VAR) return pl_instantiation(p);
-        if (!pl_natural(p, number, &n)) return false;
+        if (!pl_count_argument(p, number, &n)) return false;
         if (!n) return pl_atom_domain(p, "natural", number);
         answer = frame_argument(p, view, n);
     } else if (pl_has(key, "has_alternatives", 0)) {
@@ -2987,6 +2988,8 @@ static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *
     case FAIL: return false;
     case SUCCEED: return true;
     case UNFREEZE: return pl_unfreeze(p, g);
+    case SETTLE: return pl_settle_integers(p, g);
+    case ANNOUNCE: return pl_announce(p, g);
     case META:
         /* A call of true or fail has no separate predicate entry. */
         if (g->target->op == SUCCEED || g->target->op == FAIL) {

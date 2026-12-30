@@ -221,10 +221,8 @@ law(functor(_, f(x), -1), x, raises(type_error(atomic, f(x)))).
 law(functor(_, f, a), x, raises(type_error(integer, a))).
 law(functor(_, f, -1180591620717411303424), x,
     raises(domain_error(not_less_than_zero, -1180591620717411303424))).
-law(functor(_, f, 1180591620717411303424), x,
-    raises(representation_error(size_t(1180591620717411303424)))).
-law(compound_name_arity(_, f, 1180591620717411303424), x,
-    raises(representation_error(size_t(1180591620717411303424)))).
+law(functor(_, f, 1180591620717411303424), x, raises(resource_error(memory))).
+law(compound_name_arity(_, f, 1180591620717411303424), x, raises(resource_error(memory))).
 
 % The cells of a term. A compound that is shared counts once, a number or a
 % string every time.
@@ -266,8 +264,7 @@ law(numbervars(t(_), 0, _, [singletons|1]), x, raises(type_error(list,1))).
 law((T = f(X), \+ numbervars(T, 0, 7)), X, [_]).
 law(numbervars(f(_), _, _), x, raises(instantiation_error)).
 law(numbervars(f(_), a, _), x, raises(type_error(integer, a))).
-law(numbervars(f(_), 1180591620717411303424, _), x,
-    raises(representation_error(long(1180591620717411303424)))).
+law(numbervars(f(_), 1180591620717411303424, End), End, [1180591620717411303425]).
 law((put_attr(X, attribute, 1), numbervars(X, 0, _)), x, raises(instantiation_error)).
 law((put_attr(X, attribute, 1), catch(numbervars(f(X), 0, _), error(type_error(T, f(_)), _), true)), T,
     [free_of_attvar]).
@@ -364,7 +361,7 @@ law((X=f(X),Y=f(f(Y)),term_hash(X,H),term_hash(Y,H),term_hash(X,-1,1000000000,K)
     H-K,[570532129-712556512]).
 law(term_hash(_, _, 7, _), ok, raises(instantiation_error)).
 law(term_hash(_, -2, 7, _), ok, raises(domain_error(not_less_than_zero,-2))).
-law(term_hash(_, 1, 2147483648, _), ok, raises(representation_error(int(2147483648)))).
+law(term_hash(_, 1, 2147483648, _), ok, [ok]).
 law((member(S,["-9223372036854775808r1","-18446744073709551616r2","-18446744073709551616r1"]),
      term_string(X,S),integer(X)), X, [-9223372036854775808,-9223372036854775808,-18446744073709551616]).
 

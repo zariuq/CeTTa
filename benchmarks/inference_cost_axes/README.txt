@@ -248,6 +248,23 @@ controls in make test-petta-result-templates exercise fresh instantiation,
 including when collection moves the surrounding computation. Build with
 ENABLE_RUNTIME_STATS=1 to check the admission counters as well.
 
+  ./cetta --lang he benchmarks/inference_cost_axes/literal_tails.metta
+
+A countdown builds a list of grounded integers. Appending and reversing
+it exercise a tuple made by the program, a projected tail and the empty
+tuple. The same file runs in PeTTa. The expected lengths are 2002 and 60.
+The smaller calls expose the order of the fields and both unit laws.
+
+  ./cetta --lang petta benchmarks/inference_cost_axes/fresh_rows.metta
+
+Four calls decorate the same three colors. Each item has two references
+to one fresh cell. The twelve cells in the four rows are distinct.
+The two projections in let* are independent. Probing for reuse of the
+second projection across alternatives used to interrupt observation of
+the entire call, even on a deterministic path. The result-template test
+compares the answers and counts actual recursive calls in the evaluator
+with result reuse enabled and disabled.
+
 Pinned scan retirement
 ----------------------
 

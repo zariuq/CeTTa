@@ -838,6 +838,26 @@ bool petta_program_candidate_snapshot_lease_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaCandidateSnapshotLease *lease,
     PettaCandidateSnapshotStats *stats);
+/* Whether a function with many equations keeps changing between its uses,
+ * so that reading it as a whole does not pay. Asking is a use. */
+bool petta_program_function_changes(PettaProgram *program, Space *space,
+    SymbolId head);
+
+/* Moves when a function that kept changing is worth preparing after all.
+ * Whoever has left one out of its code looks again then. */
+uint64_t petta_program_settled_epoch(const PettaProgram *program);
+
+/* The equations of a large function that can fit a closed call, at most
+ * CAPACITY, in the order of the program and as PeTTa reads its patterns.
+ * False: more can fit, or the space's index cannot tell. */
+bool petta_program_call_rules(PettaProgram *program, Space *space, Atom *call,
+    CettaRuleDescriptor *rules, size_t capacity, size_t *count);
+
+/* The same few equations as candidates of a call, for a function that keeps
+ * changing. Nothing is prepared for the others. False: the call needs all
+ * candidates. */
+bool petta_program_call_candidate_lease(PettaProgram *program, Space *space,
+    Atom *call, PettaCandidateSnapshotLease *lease);
 void petta_program_candidate_snapshot_lease_release(
     PettaCandidateSnapshotLease *lease);
 /* Pin a host lease before retaining it across a callback or suspension.

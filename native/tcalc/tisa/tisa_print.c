@@ -4,6 +4,10 @@
  * styles; only literals, lists and tuples are spelled differently.
  */
 #include "tisa_print.h"
+#include "tisa_flow.h"
+
+#include <stdlib.h>
+#include <string.h>
 
 #include <inttypes.h>
 
@@ -172,67 +176,107 @@ bool tisa_print_program(FILE *f, TcIsaTextStyle style, const TcIsaProgram *p) {
     return true;
 }
 
-/* Every statement with its path, for spans found by statement. */
-typedef struct { const TcIsaStmt *s; char path[256]; } StmtPath;
-static void stmt_paths(const TcIsaStmt *s, const char *path, StmtPath *out, size_t *k, size_t cap) {
-    if (!s) return;
-    if (*k < cap) { out[*k].s = s; snprintf(out[*k].path, sizeof out[*k].path, "%s", path); }
-    ++*k;
-    char child[256];
-    #define CHILD(n) (snprintf(child, sizeof child, "%s%s%d", path, *path ? "." : "", (n)), child)
+/* Use the emitter's preorder. Equal statement pointers at different paths
+ * remain distinct, and the two copies of a loop keep the same paths. */
+typedef struct { const TcIsaStmt *s; char *path; } StmtPath;
+typedef struct PathEdge {
+    const struct PathEdge *parent;
+    char digit;
+} PathEdge;
+
+static void free_paths(StmtPath *paths) {
+    for (size_t i = 0; paths[i].s; ++i) free(paths[i].path);
+    free(paths);
+}
+
+static bool stmt_paths(const TcIsaStmt *s, const PathEdge *prefix, size_t depth, StmtPath **at) {
+    if (!s) return true;
+    if (s->kind != TISA_CTRL_SEQ) {
+        if (depth > SIZE_MAX / 2) return false;
+        size_t len = depth ? 2 * depth - 1 : 0;
+        char *path = malloc(len + 1);
+        if (!path) return false;
+        path[len] = '\0';
+        for (const PathEdge *edge = prefix; edge; edge = edge->parent) {
+            path[--len] = edge->digit;
+            if (edge->parent) path[--len] = '.';
+        }
+        **at = (StmtPath){s, path};
+        ++(*at);
+    }
+    const TcIsaStmt *first, *second = NULL;
+    char digit = '0';
     switch (s->kind) {
     case TISA_CTRL_SEQ:
-        stmt_paths(s->u.seq.first, CHILD(0), out, k, cap);
-        stmt_paths(s->u.seq.second, CHILD(1), out, k, cap);
-        return;
+        first = s->u.seq.first;
+        second = s->u.seq.second;
+        break;
     case TISA_CTRL_IF:
-        stmt_paths(s->u.if_cond.then_branch, CHILD(1), out, k, cap);
-        stmt_paths(s->u.if_cond.else_branch, CHILD(2), out, k, cap);
-        return;
-    case TISA_CTRL_COUNT_LOOP: case TISA_CTRL_EARLY_EXIT_LOOP:
-        stmt_paths(s->kind == TISA_CTRL_COUNT_LOOP ? s->u.count_loop.body : s->u.early_exit_loop.body,
-                   CHILD(0), out, k, cap);
-        return;
-    default: return;
+        first = s->u.if_cond.then_branch;
+        second = s->u.if_cond.else_branch;
+        digit = '1';
+        break;
+    case TISA_CTRL_COUNT_LOOP: first = s->u.count_loop.body; break;
+    case TISA_CTRL_EARLY_EXIT_LOOP: first = s->u.early_exit_loop.body; break;
+    default: return true;
     }
-    #undef CHILD
+    PathEdge edge = {prefix, digit};
+    if (!stmt_paths(first, &edge, depth + 1, at)) return false;
+    edge.digit++;
+    return stmt_paths(second, &edge, depth + 1, at);
+}
+
+static StmtPath *image_paths(const TcIsaProgram *p, const TcIsaX86 *code) {
+    size_t count = tisa_step_count(p->root);
+    if (count == SIZE_MAX) return NULL;
+    StmtPath *paths = calloc(count + 1, sizeof *paths), *at = paths;
+    if (!paths) return NULL;
+    if (!stmt_paths(p->root, NULL, 0, &at)) goto failed;
+    for (size_t k = 0; k < code->nspans; ++k) {
+        const TcIsaX86Span *span = &code->spans[k];
+        if (span->stmt && (span->occurrence >= count || paths[span->occurrence].s != span->stmt))
+            goto failed;
+    }
+    for (size_t k = 0; k < code->nloops; ++k) {
+        const TcIsaX86Loop *loop = &code->loops[k];
+        if (loop->occurrence >= count || paths[loop->occurrence].s != loop->loop)
+            goto failed;
+    }
+    return paths;
+failed:
+    free_paths(paths);
+    return NULL;
 }
 
 size_t tisa_span_paths(const TcIsaProgram *p, const TcIsaX86 *code, char (*paths)[256]) {
-    static StmtPath table[8192];
-    size_t n = 0;
-    stmt_paths(p->root, "", table, &n, 8192);
-    if (n > 8192) return 0;
-    for (size_t k = 0; k < code->nspans; k++) {
-        if (!code->spans[k].stmt) { snprintf(paths[k], 256, "-"); continue; }
-        size_t j = 0;
-        while (j < n && table[j].s != code->spans[k].stmt) ++j;
-        if (j == n) return 0;
-        snprintf(paths[k], 256, "%s", table[j].path);
+    StmtPath *table = image_paths(p, code);
+    if (!table) return 0;
+    for (size_t k = 0; k < code->nspans; ++k) {
+        const TcIsaX86Span *span = &code->spans[k];
+        const char *path = span->stmt ? table[span->occurrence].path : "-";
+        size_t n = strlen(path) + 1;
+        if (n > sizeof paths[k]) {
+            free_paths(table);
+            return 0;
+        }
+        memcpy(paths[k], path, n);
     }
+    free_paths(table);
     return code->nspans;
 }
 
 /* Spans name their statement's path, "-" for the wrapper and handlers; a span
    in a loop's copy without hoisted checks has its path prefixed by "F". */
-bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code) {
-    static StmtPath paths[8192];
-    size_t n = 0;
-    stmt_paths(p->root, "", paths, &n, 8192);
-    if (n > 8192) return false;
+static bool print_image(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code,
+                        const StmtPath *paths) {
     fprintf(f, "tisa_image \"%s\" `", name);
     if (!tisa_print_program(f, TISA_TEXT_HOL, p)) return false;
     fputs("` \"", f);
     for (size_t b = 0; b < code->len; b++) fprintf(f, "%02x", code->bytes[b]);
     fputs("\" [", f);
     for (size_t k = 0; k < code->nspans; k++) {
-        const char *path = "-";
-        if (code->spans[k].stmt) {
-            size_t j = 0;
-            while (j < n && paths[j].s != code->spans[k].stmt) ++j;
-            if (j == n) return false;
-            path = paths[j].path;
-        }
+        const TcIsaX86Span *span = &code->spans[k];
+        const char *path = span->stmt ? paths[span->occurrence].path : "-";
         fprintf(f, "%s(%u,%u,\"%s\",\"%s%s\")", k ? "; " : "", code->spans[k].offset, code->spans[k].length,
                 code->spans[k].template_name, code->spans[k].fast ? "F" : "", path);
     }
@@ -246,10 +290,7 @@ bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, c
     for (size_t l = 0; l < code->nloops; ++l) {
         const TcIsaX86Loop *lp = &code->loops[l];
         if (!lp->hoisted) continue;
-        size_t j = 0;
-        while (j < n && paths[j].s != lp->loop) ++j;
-        if (j == n) return false;
-        fprintf(f, "%s(\"%s\", [", first ? "" : "; ", paths[j].path);
+        fprintf(f, "%s(\"%s\", [", first ? "" : "; ", paths[lp->occurrence].path);
         for (uint32_t q = 0; q < lp->nranges; ++q)
             fprintf(f, "%s(%u, %u, %u, %lld, %lld)", q ? "; " : "", lp->ranges[q].region, lp->ranges[q].base,
                     lp->ranges[q].k, (long long)lp->ranges[q].lo, (long long)lp->ranges[q].hi);
@@ -258,4 +299,13 @@ bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, c
     }
     fputs("];;\n", f);
     return true;
+}
+
+bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code) {
+    if (!code->bytes) return false;
+    StmtPath *paths = image_paths(p, code);
+    if (!paths) return false;
+    bool ok = print_image(f, name, p, code, paths);
+    free_paths(paths);
+    return ok;
 }

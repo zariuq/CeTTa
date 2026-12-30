@@ -82,28 +82,20 @@ static bool relay_emit(RelayLower *l, PpnCode ins) {
 
 /* Each entered symbol is resolved in the live registry. A binding can
  * redirect a primitive too, independently of the Space's revision. */
-static bool relay_undeclared_head(const TmProgram *program, Atom *head) {
-    if (!head || head->kind != ATOM_SYMBOL || tm_named(head, "&self") ||
-        tm_declaration(program, head)) return false;
+static bool tm_ordinary_demand(const TmProgram *program, Atom *head) {
+    if (!head || head->kind != ATOM_SYMBOL || tm_named(head, "&self")) return false;
     for (TmStrategy *p = program->strategies; p; p = p->next)
         if (head->sym_id == p->head) return false;
     return true;
 }
 
+static bool relay_undeclared_head(const TmProgram *program, Atom *head) {
+    return tm_ordinary_demand(program, head) && !tm_declaration(program, head);
+}
+
 static bool relay_plain_head(const TmProgram *program, Atom *head, uint32_t arity) {
     return relay_undeclared_head(program, head) &&
         !abt_signature_lookup(&program->binders, head->sym_id, arity);
-}
-
-static bool relay_read_head(RelayLower *l, Atom *head, uint32_t arity) {
-    if (!relay_plain_head(l->program, head, arity)) return false;
-    for (size_t i = 0; i < l->read_len; ++i)
-        if (head->sym_id == l->reads[i]) return true;
-    SymbolId *r = relay_reserve(l->reads, sizeof *r, &l->read_cap, l->read_len + 1);
-    if (!r) return false;
-    l->reads = r;
-    r[l->read_len++] = head->sym_id;
-    return true;
 }
 
 static int relay_integer_op(Atom *head) {
@@ -116,6 +108,38 @@ static int relay_integer_op(Atom *head) {
     if (tm_named(head, ">=")) return PPN_GE;
     if (tm_named(head, "==")) return PPN_EQ;
     return -1;
+}
+
+/* TMeTTa declares its integer operations. The checked word lowering
+ * supplies two numbers and returns a number or a truth value. An
+ * overflow retries with the original operands in the source evaluator.
+ * A different demand, overload or result type needs the full contract. */
+static bool tm_word_contract(Atom *head, uint32_t arity, const TmDeclaration *d) {
+    int op = relay_integer_op(head);
+    if (op < 0 || arity != 2u || d->dependent || d->next != UINT32_MAX ||
+        d->count != 2u || d->type->kind != ATOM_EXPR || d->type->expr.len != 4u)
+        return false;
+    Atom **t = d->type->expr.elems;
+    if (!tm_named(t[0], "->")) return false;
+    if (op == PPN_EQ)
+        return t[1]->kind == ATOM_VAR && t[2]->kind == ATOM_VAR &&
+               var_id_eq(t[1]->var_id, t[2]->var_id) && tm_named(t[3], "Bool");
+    return tm_named(t[1], "Number") && tm_named(t[2], "Number") &&
+           tm_named(t[3], op < PPN_EQ ? "Number" : "Bool");
+}
+
+static bool relay_read_head(RelayLower *l, Atom *head, uint32_t arity) {
+    if (!tm_ordinary_demand(l->program, head) ||
+        abt_signature_lookup(&l->program->binders, head->sym_id, arity)) return false;
+    const TmDeclaration *d = tm_declaration(l->program, head);
+    if (d && (l->program->relay || !tm_word_contract(head, arity, d))) return false;
+    for (size_t i = 0; i < l->read_len; ++i)
+        if (head->sym_id == l->reads[i]) return true;
+    SymbolId *r = relay_reserve(l->reads, sizeof *r, &l->read_cap, l->read_len + 1);
+    if (!r) return false;
+    l->reads = r;
+    r[l->read_len++] = head->sym_id;
+    return true;
 }
 
 static bool relay_equation_head(Atom *head, uint32_t arity) {
@@ -656,39 +680,55 @@ static bool relay_native_run(TmMachine *m, TmBranch *b, PpnImage *image,
 
 /* The event interface is independent of diagnostic prose. Encode the
  * symbol bytes so even quoted names cannot change record boundaries. */
-static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
+static void tm_equation_route_event(const TmProgram *program, const char *event,
+                                    Atom *head, uint32_t arity) {
     if (!ppn_debug_enabled()) return;
+    const char *language = program->relay ? "relay" : "tmetta";
     const char *name = atom_name_cstr(head);
     const char *mode = getenv("CETTA_PREPARED_PURE_DEBUG");
     if (!mode || strcmp(mode, "events")) {
-        fprintf(stderr, "relay equation: %s %s/%u\n", event, name, arity);
+        fprintf(stderr, "%s equation: %s %s/%u\n", language, event, name, arity);
         return;
     }
     flockfile(stderr);
-    fprintf(stderr, "relay.route.v1\t%s\t%u\t", event, arity);
+    fprintf(stderr, "%s.route.v1\t%s\t%u\t", language, event, arity);
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
         fprintf(stderr, "%02x", (unsigned)*p);
     fputc('\n', stderr);
     funlockfile(stderr);
 }
 
+/* This only licenses replacing an already certified, deterministic,
+ * effect-free call by its value. In a full depth-first traversal the
+ * selected branch keeps the front of the queue until it yields. Neither
+ * a waiting case nor a collector sees the private steps of that call.
+ * The ordinary continuation still publishes each answer, selects the
+ * arm, commits a first answer or discards the branch. A fair turn, a
+ * bounded prefix or a live dependency trace can observe those steps. */
+static bool tm_can_run_closed_value(const TmMachine *m, const TmBranch *b) {
+    return m->answer_use == TM_VALUES_ONLY && !m->read_only && !m->transaction &&
+           !m->live && !m->retain_reads && !m->checkpoint.instance_id &&
+           !m->partial_demand && !m->fifo && !m->suspended && !m->committed_choice &&
+           !b->provider && !b->pull && !b->census && !b->delay &&
+           !b->residual && !b->retry_constraints && !b->world &&
+           !cetta_eval_episode_counts(&m->episode) &&
+           m->episode.completion == CETTA_EVAL_COMPLETE && !m->error;
+}
+
 /* Count actual selected calls, not results and not elapsed time.
  * A hot region gets one cache entry on its immutable program. Replacing
  * that entry starts a new warm-up for the former owner. */
-enum { RELAY_WARM_ENTRIES = 32 };
+enum { TM_WARM_ENTRIES = 32 };
 
-static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *call,
-                             bool *handled, bool *warming) {
+static bool tm_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *call,
+                          bool *handled, bool *warming) {
     TmProgram *p = m->program;
     const TmEquation *eq = p->equations[ordinal];
     uint32_t *visits = &p->visits[ordinal];
     *handled = false;
     *warming = false;
     if (!eq->projection || *visits == UINT32_MAX || m->native_declined == p ||
-        m->answer_use != TM_VALUES_ONLY || m->read_only || m->transaction || m->retain_reads ||
-        m->checkpoint.instance_id || m->collectors || b->collector != &m->root ||
-        b->producer || b->census || b->delay || b->residual || b->retry_constraints ||
-        m->pending || m->suspended || cetta_eval_episode_counts(&m->episode) ||
+        !tm_can_run_closed_value(m, b) ||
         b->code->op != TM_CALL || call->kind != ATOM_EXPR ||
         call->expr.len != eq->left->expr.len || call->expr.len < 2 ||
         call->expr.len > PPN_MAX_ARITY + 1u) return true;
@@ -709,7 +749,7 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *ca
     struct RelayImage *entry = p->auto_method;
     Atom *head = call->expr.elems[0];
     if (!entry || entry->entry != eq || !ppn_symbols_agree(&entry->symbols, &symbols)) {
-        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) {
+        if (mode != PPN_AUTO_EAGER && ++*visits < TM_WARM_ENTRIES) {
             /* The source evaluator observes each recursive entry. A
              * whole-call shortcut here would hide the remaining visits. */
             *warming = true;
@@ -721,7 +761,7 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *ca
             m->native_declined = p;
             return !tm_capacity_failed();
         }
-        relay_route_event("compiled", head, arity);
+        tm_equation_route_event(p, "compiled", head, arity);
     }
     for (size_t j = 0; j < entry->read_len; ++j)
         if (registry_lookup_id(m->registry, entry->reads[j])) {
@@ -733,7 +773,7 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *ca
     if (!space_theory_token_matches_live_space(p->token, m->space)) return true;
     bool ok = relay_native_run(m, b, entry->image, args, arity, handled);
     if (ok)
-        relay_route_event(!*handled ? "declined" :
+        tm_equation_route_event(p, !*handled ? "declined" :
             m->episode.completion == CETTA_EVAL_COMPLETE ? "native" : "interrupted", head, arity);
     return ok;
 }

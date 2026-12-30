@@ -1313,7 +1313,7 @@ static Term *read_numeric(Reader *r, bool negative) {
     }
     if (r->kind == MIN_MAG && negative)
         return integer(r->p, INT64_MIN);
-    if (pl_swi(r->p)) {
+    {
         CettaBigInteger value, base, next;
         cetta_big_init(&value);
         cetta_big_init(&base);
@@ -1336,8 +1336,6 @@ static Term *read_numeric(Reader *r, bool negative) {
         pl_error(r->p, "resource_error", "memory", NULL);
         return NULL;
     }
-    pl_error(r->p, "representation_error", negative ? "min_integer" : "max_integer", NULL);
-    return NULL;
 }
 /* SWI reads arguments and list elements up to priority 1200. The comma, and
  * in a list the bar, then separates them and is no operator. In ISO their
@@ -1400,7 +1398,7 @@ static Term *applied(Reader *r, Parser *s, Open *o) {
     size_t n = s->n - o->args;
     advance(r);
     if (n > PL_MAX_ARITY) {
-        pl_error(r->p, "representation_error", "max_arity", NULL);
+        pl_too_wide(r->p);
         return NULL;
     }
     Term *t = pl_application(r->p, o->name, (unsigned)n);
@@ -1530,7 +1528,7 @@ static Term *dict(Reader *r, Parser *s, Open *o) {
     advance(r);
     s->n = o->args;
     if (2 * n >= PL_MAX_ARITY) {
-        pl_error(p, "representation_error", "max_arity", NULL);
+        pl_too_wide(p);
         return NULL;
     }
     Term *t = functor(p, PL_DICT, (unsigned)(2 * n + 1));

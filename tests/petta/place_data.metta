@@ -93,3 +93,15 @@
    (Results (map-atom $xs $e (invoke-saved $e 1))
             (map-atom $ys $e (invoke-saved $e 2))
             (map-atom $xs $e (invoke-saved $e 3))))
+
+; A resumed branch must recover its captured argument after many calls to
+; the same closure. Repeated alternatives remain distinct observations.
+(= (indices $n) (if (> $n 0) (cons-atom $n (indices (- $n 1))) ()))
+(= (tagged $id)
+   (Lam $id (|-> ($x) (Lam $x (|-> ($y) (Packet $id $x $y))))))
+!(collapse
+  (let* (($id (superpose (A B A)))
+         ($p (apply-data (tagged $id) 7))
+         ($first (apply-data $p 0))
+         ($last (foldl-atom (indices 80) () $prev $v (apply-data $p $v))))
+    (Results $first $last (apply-data $p after))))

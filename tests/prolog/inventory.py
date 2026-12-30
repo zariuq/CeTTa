@@ -257,12 +257,6 @@ def check_exceptions():
     check("type_error(atom,3)", "functor(_,3,1)", "_=..[3,a]", "a=..[3,a]")
     check("type_error(integer,x)", "functor(_,a,x)", "arg(x,p(a),_)")
     check("domain_error(not_less_than_zero,-1)", "functor(_,a,-1)", "arg(-1,p(a),_)")
-    check(
-        "representation_error(max_arity)",
-        "functor(_,x,65536)",
-        "abolish(x/65536)",
-        "functor(X,p,65535),call(X,a)",
-    )
     check("type_error(compound,1)", "arg(1,1,_)")
     check("domain_error(non_empty_list,[])", "_=..[]")
 
@@ -387,7 +381,7 @@ def check_exceptions():
     )
     for flag in ("unknown", "char_conversion", "debug", "double_quotes"):
         check(f"domain_error(flag_value,{flag}+wrong)", f"set_prolog_flag({flag},wrong)")
-    for flag in ("bounded", "max_arity", "integer_rounding_function", "max_integer", "min_integer"):
+    for flag in ("bounded", "max_arity", "integer_rounding_function"):
         check(
             f"permission_error(modify,flag,{flag})",
             f"current_prolog_flag({flag},V),set_prolog_flag({flag},V)",
@@ -420,17 +414,19 @@ def check_exceptions():
         "(-1)**0.5",
     ):
         check("evaluation_error(undefined)", f"_ is {arg}")
-    for arg in (
-        "abs(-9223372036854775808)",
-        "-(-9223372036854775808)",
-        "9223372036854775807+1",
-        "-9223372036854775808-1",
-        "2^63",
-        "1<<63",
-        "-9223372036854775808//(-1)",
-        "round(1.0e21)",
+    # Integers are not bounded.
+    for arg, digits in (
+        ("abs(-9223372036854775808)", "9223372036854775808"),
+        ("-(-9223372036854775808)", "9223372036854775808"),
+        ("9223372036854775807+1", "9223372036854775808"),
+        ("-9223372036854775808-1", "-9223372036854775809"),
+        ("2^63", "9223372036854775808"),
+        ("1<<63", "9223372036854775808"),
+        ("-9223372036854775808//(-1)", "9223372036854775808"),
+        ("round(1.0e21)", "1000000000000000000000"),
     ):
-        check("evaluation_error(int_overflow)", f"_ is {arg}")
+        run(f"X is {arg}, X == {digits}, halt(42).", 42)
+        count += 1
     for arg in ("exp(1000)", "1.0e300*1.0e300", "10.0**500"):
         check("evaluation_error(float_overflow)", f"_ is {arg}")
 
@@ -446,8 +442,8 @@ def check_exceptions():
 def check_environment():
     actual = run("current_prolog_flag(N,_),write(N),nl,fail;halt.").stdout.split()
     defaults = {
-        "bounded": "true", "max_integer": 9223372036854775807, "min_integer": -9223372036854775808,
-        "integer_rounding_function": "toward_zero", "max_arity": 65535, "char_conversion": "on",
+        "bounded": "false",
+        "integer_rounding_function": "toward_zero", "max_arity": "unbounded", "char_conversion": "on",
         "debug": "off", "unknown": "error", "double_quotes": "codes",
     }
     assert sorted(actual) == sorted(defaults)

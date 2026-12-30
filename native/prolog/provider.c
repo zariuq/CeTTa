@@ -341,13 +341,12 @@ static bool initialize(Provider *r) {
             ":- use_module(library(lists)). "
             /* A predicate can be called with a delayed integer relation
              * even when its own program mentions no arithmetic. */
-            ":- autoload(library(clpfd),['#='/2,'#\\\\='/2,'#<'/2,'#>'/2,'#=<'/2,'#>='/2]). "
+            ":- autoload(library(clpfd),['#='/2,'#\\\\='/2,'#<'/2,'#>'/2,'#=<'/2,'#>='/2,in/2]). "
             /* A fresh port takes the attribute itself. A bound or
              * already attributed port must meet it by ordinary unification
              * so the module's hook can check or combine the two values. */
             "'$restore_attribute'(X,M,D) :- "
             " ( var(X), \\+ get_attr(X,M,_) -> put_attr(X,M,D)"
-            " ; M==clpfd, nonvar(X), \\+ integer(X) -> fail"
             " ; put_attr(Y,M,D), Y=X ). "
             "'get-atoms'(Space,Pattern):-current_predicate(Space/N),functor(H,Space,N),"
             "clause(H,true),H=..[Space|Pattern]. "

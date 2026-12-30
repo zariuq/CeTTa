@@ -450,18 +450,26 @@ bool space_theory_head_clock_current(
 typedef struct SpaceHeadSetStamp {
     uint64_t table_id;
     uint64_t combined_rev;
+    /* The part of it that concerns every name, and up to which change of a
+     * single name the list has been compared. */
+    uint64_t shared_rev;
+    uint64_t seen;
     uint32_t head_count;
     uint8_t roles;
     uint8_t active;
+    uint8_t ordered; /* the names ascend */
 } SpaceHeadSetStamp;
 
 bool space_theory_head_set_clock_capture(
     Space *s, const SymbolId *heads, uint32_t head_count, uint8_t roles,
     SpaceHeadSetStamp *out);
 
+/* Whether nothing that the stamp covers has changed since. A stamp over
+ * ascending names is compared with the latest changes only, and remembers in
+ * `seen` how far: the cost follows the changes, not the length of the list. */
 bool space_theory_head_set_clock_current(
     const Space *s, const SymbolId *heads, uint32_t head_count,
-    const SpaceHeadSetStamp *stamp);
+    SpaceHeadSetStamp *stamp);
 
 /* A short list of named reads made while inspecting a presentation. Overflow
  * loses precision, never a dependency. Hold a space observation across the

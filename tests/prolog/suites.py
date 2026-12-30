@@ -32,7 +32,7 @@ CASES = {
     "core/test_bags": 4,
     "core/test_bips": 49,
     "core/test_body_index": 9,
-    "core/test_call": 56,
+    "core/test_call": 54,
     "core/test_code_type": 1,
     "core/test_continuation": 52,
     "core/test_copy_term": 11,
@@ -84,7 +84,7 @@ CASES = {
     "core/test_write": 85,
     "db/test_abolish": 1,
     "db/test_cgc": 1,
-    "db/test_db": 20,
+    "db/test_db": 18,
     "db/test_dbref": 7,
     "db/test_jit": 20,
     "db/test_module": 7,
@@ -191,6 +191,14 @@ OCCURS_ERRORS = {
     "core/test_bips": ("bips_occurs_check_error", 7),
     "core/test_occurs_check": ("occurs_check_error", 5),
 }
+# Two tests in a unit of each file check SWI-Prolog's largest arity of a
+# predicate. Here only memory limits it, so the others are selected by name.
+SELECTED = {
+    "core/test_call": "call1,apply,callN:[error,if_then_else,disj,conj,qn8,an8,qe8,ae8],"
+                      "cross_module_call,at2,snip,no_autoload,setup_call_cleanup,catch",
+    "db/test_db": "assert:[right_cyclic_head,cyclic_head,cyclic_body,cut_cond],"
+                  "retract,retractall,dynamic,protect,res_compiler",
+}
 DONE = "completed_original_suite"
 
 
@@ -266,7 +274,8 @@ def suite_runs(name):
     # Some self-checking goals print progress dots without a final
     # newline. Start the completion marker on a line of its own.
     expected = 0 if name in GOALS else CASES.get(name, FIXED_CASES.get(name))
-    yield "default", f"{prefix},{module}:{stem},nl,writeln({DONE}),halt", expected
+    entry = f"run_tests([{SELECTED[name]}])" if name in SELECTED else stem
+    yield "default", f"{prefix},{module}:{entry},nl,writeln({DONE}),halt", expected
     if name in OCCURS_ERRORS:
         unit, count = OCCURS_ERRORS[name]
         yield ("occurs_check=error",

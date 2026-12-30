@@ -8,6 +8,7 @@
  * decimal form and checked against the field that holds them.
  */
 #include "tisa_load.h"
+#include "tisa_builder.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -15,17 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct TisaStmtBlock {
-    TisaStmtBlock  *next;
-    size_t    used, cap;
-    TcIsaStmt items[];
-};
-
 typedef struct {
     const char     *s;
     size_t          n, i;
     bool            hol;
-    TisaProgram      *out;
+    TisaProgram    *out;
+    TcIsaArena      arena;
     TisaTextError        *err;
     bool            failed;
 } Parser;
@@ -68,17 +64,11 @@ static const char *shown(const Parser *p, size_t at, char buf[24]) {
 /* ---- statement storage ---------------------------------------------------- */
 
 static TcIsaStmt *new_stmt(Parser *p, TcIsaCtrlKind kind) {
-    TisaStmtBlock *b = p->out->blocks;
-    if (!b || b->used == b->cap) {
-        size_t cap = b ? 2 * b->cap : 256;
-        TisaStmtBlock *nb = malloc(sizeof *nb + cap * sizeof(TcIsaStmt));
-        if (!nb) { fail_at(p, p->i, "out of memory after %zu statements", p->out->nstmts); return NULL; }
-        nb->next = b; nb->used = 0; nb->cap = cap;
-        p->out->blocks = b = nb;
+    TcIsaStmt *s = tisa_stmt_new(&p->arena, kind);
+    if (!s) {
+        fail_at(p, p->i, "out of memory after %zu statements", p->out->nstmts);
+        return NULL;
     }
-    TcIsaStmt *s = &b->items[b->used++];
-    memset(s, 0, sizeof *s);
-    s->kind = kind;
     p->out->nstmts++;
     return s;
 }
@@ -408,7 +398,7 @@ static bool program(Parser *p) {
 
 void tisa_program_free(TisaProgram *p) {
     if (!p) return;
-    for (TisaStmtBlock *b = p->blocks, *next; b; b = next) { next = b->next; free(b); }
+    tisa_blocks_free(p->blocks);
     memset(p, 0, sizeof *p);
 }
 
@@ -425,7 +415,9 @@ bool tisa_parse_prefix(const char *text, size_t len, TcIsaTextStyle style,
                      TisaProgram *out, size_t *end, TisaTextError *err) {
     memset(out, 0, sizeof *out);
     Parser p = {.s = text, .n = len, .i = 0, .hol = style == TISA_TEXT_HOL, .out = out, .err = err};
-    if (!program(&p)) { tisa_program_free(out); return false; }
+    bool ok = program(&p);
+    out->blocks = p.arena.blocks;
+    if (!ok) { tisa_program_free(out); return false; }
     if (end) *end = p.i;
     return true;
 }

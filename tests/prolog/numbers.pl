@@ -31,11 +31,16 @@ law(locale_create(_, "C", [foo]), x, raises(type_error(locale_property, foo))).
 law((locale_create(L, "C", [foo(1)]), locale_property(L, decimal_point(P))), P, ['.']).
 law((locale_create(L, "C", [grouping([3, repeat(2)])]), locale_property(L, grouping(G))), G,
     [[3, repeat(2)]]).
-law((member(G, [[0], [200], [5000000000], [repeat(a)], [3|a], [_]]),
+law((member(G, [[0], [-3], [repeat(a)], [3|a], [_]]),
      catch(locale_create(_, "C", [grouping(G)]), error(E, _), true)), E,
-    [domain_error(digit_group_size, 0), domain_error(digit_group_size, 200),
-     representation_error(int(5000000000)), type_error(integer, a), type_error(list, a),
-     instantiation_error]).
+    [domain_error(digit_group_size, 0), domain_error(digit_group_size, -3), type_error(integer, a),
+     type_error(list, a), instantiation_error]).
+% A group has any size.
+law((locale_create(L, "C", [thousands_sep(','), grouping([3, repeat(200)])]), locale_property(L, grouping(G)),
+     current_locale(Old), set_locale(L), N is 10**420, format(string(S), "~:d", [N]), set_locale(Old), split_string(S, ",", "", Ps), maplist(string_length, Ps, Ls)), G-Ls,
+    [[3, repeat(200)]-[18, 200, 200, 3]]).
+law((locale_create(L, "C", [grouping([5000000000, 1180591620717411303424])]), locale_property(L, grouping(G))), G,
+    [[5000000000, 1180591620717411303424]]).
 law((current_locale(L), locale_create(M, L, [decimal_point('/')]), M \== L, set_locale(M), current_locale(N),
      N == M, set_locale(L)), x, [x]).
 law(set_locale(nosuch), x, raises(existence_error(locale, nosuch))).
@@ -179,8 +184,7 @@ law((flag(value, _, pi), flag(value, X, 1.5), flag(value, Y, Y)), X-Y, [pi-1.5])
 law((flag(kept, _, 3), \+ flag(kept, 4, 5), flag(kept, X, X)), X, [3]).
 law((flag(kept, _, 3), catch(flag(kept, _, 1 rdiv 3), error(E, _), true), flag(kept, X, X)), E-X,
     [type_error(flag_value, 1r3)-3]).
-law((flag(kept, _, 3), catch(flag(kept, _, 2**70), error(E, _), true), flag(kept, X, X)), E-X,
-    [representation_error(int64_t(1180591620717411303424))-3]).
+law((flag(kept, _, 2**70), flag(kept, X, X+1), flag(kept, Y, 3)), X-Y, [1180591620717411303424-1180591620717411303425]).
 law(flag(_, _, 1), x, raises(instantiation_error)).
 law(flag("key", _, 1), x, raises(type_error(key, "key"))).
 

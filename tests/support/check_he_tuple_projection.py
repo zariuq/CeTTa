@@ -46,6 +46,77 @@ def same_answers(source, expected, actual):
             compare_he_source(source, "\n".join(expected[1]), "\n".join(actual[1]))[0])
 
 
+def check_literal_rows(binary, profile):
+    # A deconstruction leaves an unmarked suffix. A real constructor
+    # already evaluated by HE must survive a later change to the program.
+    root = Path(__file__).resolve().parents[2]
+    fixture = root / "benchmarks/inference_cost_axes/literal_tails.metta"
+    rows = fixture.read_text().replace("countdown 2000", "countdown 32").replace(
+        "countdown 60", "countdown 9")
+    definitions = rows.split("\n!", 1)[0]
+    edits = definitions + """
+!(let $ys (backwards (1 2))
+   (let $one (backwards (1))
+     (let $raw (keep (1 2))
+       (let $change (add-atom &self (= (1) (9)))
+         (Values $ys $one $raw (1))))))
+!(backwards (1))
+!(remove-atom &self (= (1) (9)))
+!(backwards (1))
+"""
+    dangers = definitions + """
+!(prepend-all (0 late 2) (4))
+!(backwards (1 late 2))
+!(prepend-all (quote ((+ 1 2))) (3))
+!(let $x (keep (0 + 1 2)) (project $x))
+!(let $x (keep (0 + 1 2)) (hold-rest $x))
+!(backwards ((1 2) (3)))
+!(prepend-all (1) (a b))
+!(prepend-all (1) (quote (a b)))
+(: raw (-> Atom Atom))
+(= (raw $x) $x)
+!(raw (backwards (1 2)))
+!(add-atom &self (held-row (9 late 2)))
+!(match &self (held-row $t) (prepend-all $t (3)))
+!(match &self (held-row $t) (let $r (project $t) $r))
+!(match &self (held-row $t) (hold-rest $t))
+"""
+    for i, source in enumerate((rows, edits, dangers)):
+        reference, _ = run(binary, profile, source, reference=True)
+        actual, trace = run(binary, profile, source)
+        if not same_answers(source, reference, actual):
+            raise AssertionError((profile, "literal suffix", reference, actual))
+        if i == 0 and not profile:
+            if actual != (0, ["[34]", "[9]", "[(4 3 2 1)]", "[(3 4)]", "[(3 4)]"]):
+                raise AssertionError(("literal list results", actual))
+            if ("bodies lowered to register code" not in trace or
+                    "the HE marks of its answers are not decided call=(countdown " in trace or
+                    "the HE marks of its answers are not decided call=(backwards " in trace):
+                raise AssertionError(("literal list admission", trace[:500]))
+
+    # The answer collector asks before there is a compiled program.
+    # An empty branch can overlap the equation for the base case. The
+    # entry can decline once on source syntax, then the recursive calls
+    # have value arguments and should carry their own tuple evidence.
+    alternatives = definitions + """
+(= (glue () $ys) $ys)
+(= (glue $xs $ys)
+   (if (== $xs ()) (empty)
+       (let ($x $tail) (decons-atom $xs)
+         (let $more (glue $tail $ys) (cons-atom $x $more)))))
+!(let $xs (countdown 32)
+   (let $all (glue $xs (8 9)) (size-atom $all)))
+"""
+    reference, _ = run(binary, profile, alternatives, reference=True)
+    actual, trace = run(binary, profile, alternatives)
+    if not same_answers(alternatives, reference, actual):
+        raise AssertionError((profile, "overlapping clauses", reference, actual))
+    if not profile:
+        refused = "the HE marks of its answers are not decided call=(glue "
+        if actual != (0, ["[34]"]) or trace.count(refused) > 1:
+            raise AssertionError(("recursive tuple evidence", actual, trace[:500]))
+
+
 def check_fuel(binary, profile, source, answer):
     # Both implementations must finish with the right result when given
     # enough fuel. A shorter run may finish or explicitly exhaust its budget.
@@ -206,6 +277,8 @@ def check(binary, profile):
 
 if __name__ == "__main__":
     for lane in [[], ["--profile", "extended"], ["--profile", "he-dtt"]]:
+        check_literal_rows(str(Path(sys.argv[1]).absolute()), lane)
         check(str(Path(sys.argv[1]).absolute()), lane)
         check_tuple_types(str(Path(sys.argv[1]).absolute()), lane)
+    check_literal_rows(str(Path(sys.argv[1]).absolute()), ["--profile", "he-compat"])
     check_tuple_types(str(Path(sys.argv[1]).absolute()), ["--profile", "he-compat"])

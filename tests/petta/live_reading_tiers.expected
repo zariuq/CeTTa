@@ -38,3 +38,17 @@
 true
 (CalledAfter (Called (f94 v)))
 (Nat yes)
+(Before99 ((left a) (right a)))
+(During99 ((pair (left a) (left b)) (pair (left a) (right b)) (pair (left a) (later b)) (pair (right a) (left b)) (pair (right a) (right b)) (pair (right a) (later b))))
+true
+(After99 ((right c) (later c)))
+(Demand99 ())
+(Prime100 ok)
+true
+(Primed100 ok)
+(Miss100 ())
+true
+(Still100 ())
+true
+(After100 (yes))
+(Visible100 seen)

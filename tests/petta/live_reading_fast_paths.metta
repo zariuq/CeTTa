@@ -167,3 +167,16 @@
      (CertifiedBehind (eval (let $u (add-atom &self (= (late27) 9)) $d)))))
 !(Front (eval (pair28 (late28) (add-atom &self (= (late28) 8)))))
 !(AfterGoal (eval (pair29 (add-atom &self (= (late29) 9)) (late29))))
+
+; A data occurrence in an operand can itself acquire an equation
+; before the dispatch is reached. The newly active operand then
+; supplies both the argument and the equation that consumes it.
+(= (carry30 $x) $x)
+!(let $f answer30
+   (let $_ (add-atom &self (= (make30)
+             (let $_ (add-atom &self (= (answer30 key) chosen)) key)))
+      ($f (make30))))
+!(let $f answer31
+   (let $_ (add-atom &self (= (make31)
+             (let $_ (add-atom &self (= (answer31 key) nested)) key)))
+      ($f (carry30 (make31)))))

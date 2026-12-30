@@ -5884,7 +5884,7 @@ an empty answer list pending.
 
 The clause representation uses `ask` as a data constructor. If the calling
 space gives `ask` an executable meaning, import the compiler into a named
-space and evaluate its query there with `(metta QUERY %Undefined% SPACE)`.
+space and evaluate its query there with `(evalc QUERY SPACE)`.
 The runnable example is `tests/tcalc/modules/occurrences/space-answers.metta`.
 
 A range-restricted first-order

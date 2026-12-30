@@ -61,9 +61,7 @@ fill(I, Filled, Value) :- arg(I, Filled, Value), I1 is I-1, fill(I1, Filled, Val
         )
     ).
 
-is_key(Key) :- atom(Key), !.
-is_key([]) :- !.
-is_key(Key) :- integer(Key), current_prolog_flag(max_tagged_integer, Max), abs(Key) =< Max.
+is_key(Key) :- ( atom(Key) -> true ; integer(Key) -> true ; Key == [] ).
 
 /* '$btree_avl_put'(+Key, +Tree, +Value, -New): put_assoc/4. What is no tree on
  * the way to the place of Key makes it fail. */

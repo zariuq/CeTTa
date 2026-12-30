@@ -580,8 +580,10 @@ def terms():
     error("X is 2.0^9007199254740993", "evaluation_error(float_overflow)")
     error("X is (-2)^(-1)", "type_error(float,-2)")
     succeeds("(-1)^(-3) =:= -1, (-1)^(-2) =:= 1, 2.0^(-1) =:= 0.5.")
-    error("X is 2^(2^60)", "evaluation_error(int_overflow)")
-    error("current_prolog_flag(max_arity,A),N is A+1,abolish(p/N)", "representation_error(max_arity)")
+    error("X is 2^(2^60)", "resource_error(integer)")
+    succeeds("X is 2^100,X=:=1<<100,X//2^99=:=2,X mod 7=:=2,-(X)<0,abs(-(X))=:=X,X>1.0e30,X@>1.0,"
+             "round(1.0e21)=:=10^21,Y is X-X,Y==0,integer(X),number_codes(X,L),number_codes(Z,L),X==Z.")
+    succeeds("current_prolog_flag(max_arity,unbounded),abolish(p/100000),functor(T,p,100000),functor(T,_,100000).")
     succeeds("set_prolog_flag(unknown,fail),bagof(X,(Y^(X=1;Y=2);X=3),[3]).")
     succeeds("set_prolog_flag(unknown,fail),setof(X,(Y^(X=1;Y=2);X=3),[3]).")
     error("X is Y+1", "instantiation_error")
@@ -602,7 +604,7 @@ def terms():
     succeeds("V=4,calc(V+2,12),constant,call(is,X,3+2),X=5.", arithmetic)
     succeeds("catch((calc(_+1,_),fail),error(instantiation_error,(>=)/2),true).", arithmetic)
     fails("calc(3,5).", arithmetic)
-    error("X is 9223372036854775807+1", "evaluation_error(int_overflow)")
+    succeeds("X is 9223372036854775807+1,X==9223372036854775808,Y is -9223372036854775807-2,Y== -9223372036854775809.")
     succeeds("sum(10000,0,50005000).", "sum(0,A,A):-!. sum(N,A,S):-N>0,M is N-1,B is A+N,sum(M,B,S).")
 
 
@@ -712,17 +714,12 @@ def source_and_updates():
             "number_codes(42,[48,120,50,97]),number_chars(42,['0','4','2']).")
         run("--profile",profile,"--query",
             "number_chars(42,['4',N]),N=='2',number_codes(42,[52|Tail]),Tail==[50].")
-    for text, limit in [("9223372036854775808", "max_integer"),
-                        ("184467440737095516160", "max_integer"),
-                        ("-9223372036854775809", "min_integer"),
-                        ("-0x8000000000000001", "min_integer"),
-                        ("-184467440737095516160", "min_integer")]:
-        formal = f"representation_error({limit})"
-        error(f'number_codes(_,"{text}")', formal)
-        run("--query", f"catch((read(_),fail),error({formal},_),true),read(ok).",
-            stdin=text + ". ok.")
-    run("--query", "catch((read(_),fail),error(representation_error(max_integer),_),true),read(ok).",
-        stdin="3 - 9223372036854775809. ok.")
+    for text, power in [("9223372036854775808", "2^63"), ("184467440737095516160", "10*2^64"),
+                        ("-9223372036854775809", "-(2^63)-1"), ("-0x8000000000000001", "-(2^63)-1"),
+                        ("-184467440737095516160", "-10*2^64")]:
+        succeeds(f'number_codes(N,"{text}"),N =:= {power}.')
+        run("--query", f"read(N),N =:= {power},read(ok).", stdin=text + ". ok.")
+    run("--query", "read(3-N),N=:=2^63+1,read(ok).", stdin="3 - 9223372036854775809. ok.")
     run("--query", "read(-9223372036854775808),read(9223372036854775807).",
         stdin="-0x8000000000000000. 9223372036854775807.")
     # Terms, goals and expressions can nest to any depth, on either side.
@@ -1151,9 +1148,12 @@ def iso_alternatives():
                              expected=2, output="")
         assert terminal_error.stderr == "ERROR: error(system_error,uncaught(bla))\n"
         verify("catch((" + unhandled + "),B,true),B==bla")
-        # 7.11 and 8.9.4. The ISO limit applies to predicate indicators.
-        verify("current_prolog_flag(bounded,true),current_prolog_flag(max_arity,M),"
-               "N is M+1,catch(abolish(p/N),error(F,_),true),F==representation_error(max_arity),"
+        # 7.11 and 8.9.4. Integers and the arity of terms and predicates have no limit. The standard
+        # lists call/2 to call/8, and iso takes a goal with any number of further arguments.
+        missing = "p/100000" if mode == "iso" else "call/100001"
+        verify("current_prolog_flag(bounded,false),\\+current_prolog_flag(max_integer,_),current_prolog_flag(max_arity,unbounded),"
+               "abolish(p/100000),functor(T,p,100000),T=..[p|As],G=..[call,p|As],"
+               f"catch(call(G),error(Z,_),true),Z==existence_error(procedure,{missing}),"
                "catch(current_prolog_flag(max_procedure_arity,_),error(E,_),true),"
                "E==domain_error(prolog_flag,max_procedure_arity)")
         # 7.1.6.3 and 8.10. Only the leading quantifiers are peeled.
@@ -1174,7 +1174,7 @@ def iso_alternatives():
         verify(conversion + "read('b+c'),get_char(' '),get_char('^')", stdin="^b+c^. ^")
         verify(r"number_chars(3.3,['3','.','3','E',+,'0']),\+number_chars(3.3,['3','.','4'])")
         verify("catch(X is 0^(-1),error(A,_),true),var(X),A==evaluation_error(undefined),"
-               "catch(Y is 2^(2^60),error(B,_),true),var(Y),B==evaluation_error(int_overflow),"
+               "catch(Y is 2^(2^60),error(B,_),true),var(Y),B==resource_error(integer),"
                "(-1)^(-1)=:= -1,0^0=:=1")
         # The strict specifier domain and the implicit stream designation.
         error_term = ("domain_error(operator_specifier,0)" if mode == "iso-strict"

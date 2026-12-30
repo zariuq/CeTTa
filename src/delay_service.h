@@ -2,6 +2,8 @@
 #define CETTA_DELAY_SERVICE_H
 
 #include "atom.h"
+#include "integer_laws.h"
+#include "integer_set.h"
 #include "match.h"
 
 #include <stdbool.h>
@@ -21,7 +23,19 @@
  * (rollback_exec; split_logs_keep_stale_wakeups is what a separate history
  * would leave behind).  A branch with no suspended goal has no service and
  * pays nothing (bind_unwatched).
+ *
+ * What is known about a variable is kept in the same table: a cell, with the
+ * set of integers that it can still be. Such knowledge only grows. Whoever
+ * waits for a variable names its views, the changes that matter to it, and
+ * nobody else is woken.
+ *
+ * A law about integers is a record as well. It names every variable that it
+ * reads, also those that never wake it, so it is copied and kept with all that
+ * belongs to it. Between two calls of the service every law rests.
  */
+
+/* The position of a change in the history of the client. */
+typedef uint64_t CettaDelayMark;
 
 typedef enum {
     /* PeTTa's delayed goals, as Prolog goal terms: CLP(FD) constraints
@@ -31,20 +45,43 @@ typedef enum {
     CETTA_DELAY_CLIENT_PROLOG = 1,
     CETTA_DELAY_CLIENT_TMETTA = 2,
     CETTA_DELAY_CLIENT_SPACE = 3,  /* a source and the epoch observed there */
+    CETTA_DELAY_CLIENT_SET = 4,    /* the service itself: a cell, */
+    CETTA_DELAY_CLIENT_LAW = 5,    /* and a law about cells */
 } CettaDelayClient;
+
+/* What can happen to a variable. Outside the solver only the first counts:
+ * the client has bound it. The others are for those who take part in the
+ * propagation, and are told when the cell has met a new set. If there is a cell,
+ * they hear of a value from it. */
+enum {
+    CETTA_SEES_BINDING = 1,
+    CETTA_SEES_LOW = 2,   /* the least possible value is a greater one */
+    CETTA_SEES_HIGH = 4,  /* the greatest one is less */
+    CETTA_SEES_ANY = 8,   /* some value is no longer possible */
+    CETTA_SEES_ONE = 16,  /* one value is left */
+    CETTA_SEES_SAME = 32, /* it has become the same as another variable */
+};
 
 typedef struct {
     CettaDelayClient client;
-    /* The client's goal, owned by the service. */
-    Atom *goal;
-    /* The variables it waits on. */
+    /* Owned by the service. */
+    union {
+        Atom *goal;                 /* the client's goal */
+        const CettaIntegerSet *set; /* of a cell, which has one variable */
+        const struct CettaDelayLaw *law;
+    };
+    /* The variables it reads. A goal wakes at the changes that it sees. */
     VarId *vars;
-    uint32_t var_len;
+    size_t var_len;
+    uint8_t views;
     /* Suspended, and not yet woken. */
     bool suspended;
     /* A child starts with the parent's active occurrences. A new
      * suspension or a replacement in the child belongs to its proof. */
     bool inherited;
+    CettaDelayMark since; /* the mark of its last change */
+    /* A later change has a greater number. Copies and projections keep it. */
+    uint64_t serial;
 } CettaDelayGoal;
 
 typedef struct CettaDelayService CettaDelayService;
@@ -116,7 +153,7 @@ bool cetta_delay_visit_owned_roots(
 /* Export retained conditional goals into the ordinary table at an explicit
  * foreign/answer boundary, then reset the client's current solver epoch.
  * The old epoch remains rewindable until the shared history commits it. */
-bool cetta_delay_materialize(CettaDelayService *service, uint32_t mark);
+bool cetta_delay_materialize(CettaDelayService *service, CettaDelayMark mark);
 
 /* What a caller that keeps delayed goals hands a foreign call: its service,
  * NULL while it holds none.  A caller that keeps none passes no view. */
@@ -137,8 +174,11 @@ CettaDelayService *cetta_delay_service_clone(const CettaDelayService *service);
 /* Whether any goal waits on any variable: the unwatched path's one test. */
 bool cetta_delay_watching(const CettaDelayService *service);
 bool cetta_delay_serialized(const CettaDelayService *service);
+/* Whether some goal waits until VAR is bound from outside. */
 bool cetta_delay_watches(const CettaDelayService *service, VarId var);
-/* On an already substituted term, does a suspended goal wait on any
+/* Whether anything waits for VAR or is known about it. */
+bool cetta_delay_concerns(const CettaDelayService *service, VarId var);
+/* On an already substituted term, does the service hold anything on any
  * of its variables? False return means the observation failed. */
 bool cetta_delay_touches(const CettaDelayService *service, const Atom *term,
                          bool *touches);
@@ -147,45 +187,140 @@ bool cetta_delay_touches(const CettaDelayService *service, const Atom *term,
  * already bound (`bound_now`; ConstraintPropagation.table_suspend_bound);
  * `trail_mark` is the binding trail's position of the snapshot taken for
  * this change. */
-bool cetta_delay_suspend(CettaDelayService *service, uint32_t trail_mark,
+bool cetta_delay_suspend(CettaDelayService *service, CettaDelayMark trail_mark,
                          CettaDelayClient client, Atom *goal,
-                         const VarId *vars, uint32_t var_len,
+                         const VarId *vars, size_t var_len,
                          bool bound_now);
+/* The same for a goal that takes part in the propagation. It wakes, once, at
+ * a change that is among VIEWS. */
+bool cetta_delay_observe(CettaDelayService *service, CettaDelayMark mark,
+                         CettaDelayClient client, Atom *goal,
+                         const VarId *vars, size_t var_len, unsigned views);
 /* `var` was bound: every goal suspended on it moves to the woken queue, in
  * the order they were suspended, and leaves the index of every variable it
- * waited on, so it is woken once (table_bind_wakes, table_bind_wf). */
-bool cetta_delay_bound(CettaDelayService *service, uint32_t trail_mark,
-                       VarId var);
+ * waited on, so it is woken once (table_bind_wakes, table_bind_wf).
+ * If VAR has a cell, the cell takes its own place in this order, unless VALUE
+ * is the one value that is left in it. A value that is not told is NULL. */
+bool cetta_delay_bound(CettaDelayService *service, CettaDelayMark trail_mark,
+                       VarId var, const Atom *value);
+
+/* ---- What is known about a variable ---- */
+
+/* The integers that VAR can still be, or NULL if it has no cell. */
+const CettaIntegerSet *cetta_delay_known(const CettaDelayService *service, VarId var);
+typedef enum {
+    CETTA_SETTLED,       /* nobody has anything to add */
+    CETTA_CONTRADICTION, /* no value is left for some variable */
+    CETTA_NO_INTEGER,    /* something is no integer that has to be one */
+    CETTA_NO_EXPRESSION, /* something is no expression over integers */
+    CETTA_NO_MEMORY,
+} CettaSettled;
+/* VAR is one of SET. It gets a cell if it has none. Unless this gives
+ * CETTA_SETTLED the branch has failed, and the service waits for the rollback. */
+CettaSettled cetta_delay_tell(CettaDelayService *service, CettaDelayMark mark, VarId var,
+                              const CettaIntegerSet *set);
+/* The turn of a cell that was taken from the queue: VAR now stands for VALUE,
+ * an integer or another variable, which then has the knowledge of both. */
+CettaSettled cetta_delay_meet(CettaDelayService *service, CettaDelayMark mark, VarId var,
+                              const Atom *value);
+/* The same in two parts, for an integer that is to have its turn after other
+ * goals. The cell has it at once, but a law about VAR that still has an unknown
+ * hears of it when VAR is announced, or all laws do so if nobody has the name
+ * any more (VAR_ID_NONE). If the first part does not give CETTA_SETTLED, the cell
+ * knows what it knew before. */
+CettaSettled cetta_delay_note(CettaDelayService *service, CettaDelayMark mark, VarId var, const Atom *value);
+CettaSettled cetta_delay_announce(CettaDelayService *service, CettaDelayMark mark, VarId var);
+/* So many laws and other goals read what is known about VAR. One that looks at
+ * all distinct unknowns together counts twice. */
+size_t cetta_delay_degree(const CettaDelayService *service, VarId var);
+/* The variable that a search takes next: the first one, one with the fewest
+ * values, of these one with the highest degree, or one with the least lowest or
+ * the greatest highest value. Among equals it is the first. COUNT if there is none. */
+typedef enum { CETTA_FIRST, CETTA_FEWEST, CETTA_FEWEST_BUSIEST, CETTA_LOWEST, CETTA_HIGHEST } CettaDelayChoice;
+size_t cetta_delay_choose(const CettaDelayService *service, CettaIntegers *, CettaDelayChoice by,
+                          const VarId *vars, size_t count);
+/* The relation holds between the two expressions. The CULPRIT is what stands
+ * in the way of reading them. */
+CettaSettled cetta_delay_post(CettaDelayService *service, CettaDelayMark mark, const CettaLawTerms *,
+                              CettaRelation, Atom *left, Atom *right, Atom **culprit);
+/* The same for a relation that the client has read, and whose variables it can
+ * have renamed since. */
+CettaSettled cetta_delay_enter(CettaDelayService *service, CettaDelayMark mark, const CettaReading *);
+/* What follows at present if the laws of READING hold. They do not stay. */
+CettaSettled cetta_delay_consider(CettaDelayService *service, CettaDelayMark mark, const CettaReading *);
+/* A client with propagators of its own holds the laws while one of them runs.
+ * What it tells is known at once, and wakes others, but no law has a turn
+ * before the client lets them go. A long run can come in slices of so many
+ * LOOKS: as long as something is pending, settle goes on with it. */
+void cetta_delay_set_slice(CettaDelayService *service, size_t looks);
+/* A formula can become relations with unknowns of their own. FRESH gives a
+ * variable for each of these. NULL: any new name. */
+void cetta_delay_set_client(CettaDelayService *service, VarId (*fresh)(void *client), void *client);
+bool cetta_delay_hold(CettaDelayService *service, CettaDelayMark mark);
+CettaSettled cetta_delay_settle(CettaDelayService *service, CettaDelayMark mark);
+bool cetta_delay_is_held(const CettaDelayService *service);
+bool cetta_delay_is_pending(const CettaDelayService *service);
+/* No queue has anything for a law or for the client, and nobody holds the laws. */
+bool cetta_delay_is_at_rest(const CettaDelayService *service);
+/* The same without the last part. */
+bool cetta_delay_is_idle(const CettaDelayService *service);
+/* What the propagation has found for the client to bind, one after the other:
+ * VAR has one value left, which lives as long as the cell, or it is the same
+ * as the variable OTHER. False when nothing is left, and for no other reason. */
+typedef struct {
+    VarId var, other;
+    CettaEnd value;
+    bool same;
+} CettaDelayFound;
+bool cetta_delay_take_found(CettaDelayService *service, CettaDelayMark mark, CettaDelayFound *found);
+/* Laws from elsewhere. They have a turn only if they are NEWS here. They have
+ * none if they were at rest with all that they read, and this is here as well. */
+bool cetta_delay_add_laws(CettaDelayService *service, CettaDelayMark mark, const CettaReading *reading, bool news);
+/* The law of GOAL about those of its variables that have no value yet. The one
+ * at the place I was at FROM[I], for which there is room for all of them. */
+bool cetta_delay_law(const CettaDelayService *service, const CettaDelayGoal *goal, CettaIntegers *, CettaLaw *,
+                     size_t *from);
+/* Whether a goal of this service is a cell that adds nothing to the others: its
+ * variable has its value, or it only knows that this is an integer and another
+ * goal says so too. */
+bool cetta_delay_adds_nothing(const CettaDelayService *service, const CettaDelayGoal *goal);
+/* What a cell or a law says, as a term that can be read again: X in 1..3, or
+ * 2*Y #= X. NULL: no memory. */
+Atom *cetta_delay_statement(const CettaDelayService *service, const CettaDelayGoal *goal,
+                            CettaIntegers *, const CettaLawTerms *);
 /* A change short of binding. Wake only the selected indexed goals,
  * in suspension order. Other observers keep their places. The selector
  * borrows an occurrence during this call and must not edit the service.
  * A retained solver owns its own notifications and is unaffected. */
 typedef bool (*CettaDelaySelect)(void *context, const CettaDelayGoal *goal);
-bool cetta_delay_notify(CettaDelayService *service, uint32_t trail_mark, VarId var,
+bool cetta_delay_notify(CettaDelayService *service, CettaDelayMark trail_mark, VarId var,
                         CettaDelaySelect select, void *context);
 /* Withdraw every goal suspended on `var` without waking it: a client that
  * carried those goals into a call has replaced them with the call's own
  * delayed goals. */
-bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
+bool cetta_delay_withdraw(CettaDelayService *service, CettaDelayMark trail_mark,
                           VarId var);
+/* The same for what is known only: the cell of VAR and the laws that read it. */
+bool cetta_delay_forget(CettaDelayService *service, CettaDelayMark mark, VarId var);
 /* Remove this variable from each suspended goal's watch set. Goals
  * with another watch retain their original queue order. Losing the
  * last watch withdraws a goal without running it. */
-bool cetta_delay_unwatch(CettaDelayService *service, uint32_t trail_mark,
+bool cetta_delay_unwatch(CettaDelayService *service, CettaDelayMark trail_mark,
                          VarId var);
 /* Change the payload of one suspended goal without changing its
  * position or dependencies. NULL withdraws that occurrence. CURRENT
  * is borrowed from cetta_delay_goals_on for VAR on the unchanged
  * service. A retained client's private entries cannot be revised. */
-bool cetta_delay_revise(CettaDelayService *service, uint32_t trail_mark, VarId var,
+bool cetta_delay_revise(CettaDelayService *service, CettaDelayMark trail_mark, VarId var,
                         const CettaDelayGoal *current, Atom *payload);
 /* Take the oldest woken goal; false when the queue is empty. */
-bool cetta_delay_take_woken(CettaDelayService *service, uint32_t trail_mark,
+bool cetta_delay_take_woken(CettaDelayService *service, CettaDelayMark trail_mark,
                             CettaDelayGoal *goal);
 bool cetta_delay_has_woken(const CettaDelayService *service);
+size_t cetta_delay_queued(const CettaDelayService *service);
 
 /* Undo every change recorded at or after `trail_mark`. */
-void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark);
+void cetta_delay_rollback(CettaDelayService *service, CettaDelayMark trail_mark);
 /* The binding trail was committed: no change so far can be undone. */
 void cetta_delay_commit(CettaDelayService *service);
 /* The binding trail was compacted to the checkpoints `kept` (ascending, no
@@ -201,7 +336,7 @@ void cetta_delay_rebase(CettaDelayService *service, const uint32_t *kept,
  * wait at that time. */
 typedef bool (*CettaDelayChangeVisit)(void *context, const CettaDelayGoal *now,
                                       const CettaDelayGoal *then);
-bool cetta_delay_visit_changes(const CettaDelayService *service, uint32_t mark,
+bool cetta_delay_visit_changes(const CettaDelayService *service, CettaDelayMark mark,
                                CettaDelayChangeVisit visit, void *context);
 /* The states at MARKS, which do not descend, are numbered from 0 on, and the
  * last one has every change so far. A goal can be another VERSION in a later
@@ -209,21 +344,23 @@ bool cetta_delay_visit_changes(const CettaDelayService *service, uint32_t mark,
  * some state sees suspended, with the first and the last such state: the
  * goals in the order in which they were suspended, INDEX telling them apart,
  * and the versions of one goal in the order of the states. */
-typedef bool (*CettaDelayVersionVisit)(void *context, uint32_t index, const CettaDelayGoal *goal,
+typedef bool (*CettaDelayVersionVisit)(void *context, size_t index, const CettaDelayGoal *goal,
                                        uint32_t first, uint32_t last);
-bool cetta_delay_visit_versions(const CettaDelayService *service, const uint32_t *marks,
+bool cetta_delay_visit_versions(const CettaDelayService *service, const CettaDelayMark *marks,
                                 uint32_t count, CettaDelayVersionVisit visit, void *context);
 /* A new service that has the same goals in each of these states, in the same
  * order. The number of a state is now its mark, and what no state sees is not
  * there. CHOOSE is asked in the order of the visit above. It can give VERSION
- * another payload and other names for its variables, which it owns. Without
- * its approval this version is left out, and it must approve no later one of
- * the same goal. NULL when memory ran out, when a client keeps goals of its
- * own here, or while a goal is queued, which must be in none of the states. */
-typedef bool (*CettaDelayVersionChoice)(void *context, uint32_t index, CettaDelayGoal *version,
+ * another payload and other names for its variables, which it owns. A
+ * variable of a law that has a value in every state gets VAR_ID_NONE: the law
+ * has that number instead, and needs no cell for it. Without approval this
+ * version is left out, and no later one of the same goal must be approved.
+ * NULL when memory ran out, when a client keeps goals of its own here, or
+ * while the service is not idle, as it must be in all of the states. */
+typedef bool (*CettaDelayVersionChoice)(void *context, size_t index, CettaDelayGoal *version,
                                         uint32_t first, uint32_t last);
 CettaDelayService *cetta_delay_service_project(const CettaDelayService *service,
-                                               const uint32_t *marks, uint32_t count,
+                                               const CettaDelayMark *marks, uint32_t count,
                                                CettaDelayVersionChoice choose, void *context);
 /* The memory in use. */
 size_t cetta_delay_service_bytes(const CettaDelayService *service);

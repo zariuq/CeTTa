@@ -3503,6 +3503,20 @@ static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,
     return index->postings[id].slots[next];
 }
 
+static inline CettaCount head_posting_left(const CettaSpaceHeadIndex *index,
+                                           uint32_t id, CettaCount next) {
+    return id == HEAD_NONE || next >= index->postings[id].len
+        ? 0u : index->postings[id].len - next;
+}
+
+CettaCount space_head_index_left(const CettaSpaceHeadCursor *cursor) {
+    const CettaSpaceHeadIndex *index = cursor->index;
+    return !index ? 0u
+        : head_posting_left(index, cursor->keyed, cursor->keyed_next) +
+          head_posting_left(index, cursor->open, cursor->open_next) +
+          head_posting_left(index, HEAD_EVERY, cursor->every_next);
+}
+
 void space_head_index_skip_checked_scalars(CettaSpaceHeadCursor *cursor) {
     if (cursor->keyed == HEAD_NONE) return;
     cursor->keyed_next = cursor->index->postings[cursor->keyed].scalar_prefix;

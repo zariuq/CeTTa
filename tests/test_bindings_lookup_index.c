@@ -3294,9 +3294,66 @@ static void *frame_storage_pool_worker_fn(void *raw) {
     }
     cetta_bindings_frame_storage_pool_leave();
     arena_free(&local);
-    bindings_thread_cache_free();
+    /* The others leave what they keep to the end of the thread. */
+    if (arg->worker_index % 2u)
+        bindings_thread_cache_free();
     arg->ok = ok;
     return NULL;
+}
+
+/* LEN images with a frame each, all alive at once. */
+static bool frame_images_open(Arena *arena, Bindings *images, uint32_t len) {
+    const VarId ids[3] = {
+        var_id_from_base(1u), var_id_from_base(2u), var_id_from_base(3u)};
+    bool ok = true;
+    for (uint32_t i = 0u; i < len; i++) {
+        CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+        bindings_init(&images[i]);
+        ok = ok && cetta_frame_identity_acquire(&epoch) &&
+            bindings_register_contextual_frame(&images[i], ids, 3u, epoch) &&
+            bindings_add_id(&images[i], var_epoch_id(ids[0], epoch),
+                            SYMBOL_ID_NONE, atom_int(arena, (int64_t)i));
+        if (!cetta_frame_identity_is_none(epoch))
+            cetta_frame_identity_release(epoch);
+    }
+    return ok;
+}
+
+static void frame_images_close(Bindings *images, uint32_t len) {
+    for (uint32_t i = 0u; i < len; i++)
+        bindings_free(&images[i]);
+}
+
+static void test_frame_storage_pool_ends(Arena *arena) {
+    enum { MANY = 1500 };
+    Bindings *images = calloc(MANY, sizeof(*images));
+    CHECK(images, "images of the test");
+    if (!images)
+        return;
+    bool ok = true;
+    (void)cetta_bindings_frame_storage_pool_drain();
+    CHECK(cetta_bindings_frame_storage_pool_drain() == 0u,
+          "a thread that returned everything keeps nothing");
+
+    cetta_bindings_frame_storage_pool_enter();
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    size_t inside = cetta_bindings_frame_storage_pool_drain();
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    cetta_bindings_frame_storage_pool_leave();
+    size_t after = cetta_bindings_frame_storage_pool_drain();
+    CHECK(ok && inside > MANY && after > 0u && after < MANY / 4u,
+          "after the outermost evaluation only a small stock stays");
+    CHECK(cetta_bindings_frame_storage_pool_drain() == 0u,
+          "and drain returns that as well");
+
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    cetta_bindings_frame_storage_pool_rest();
+    CHECK(ok && cetta_bindings_frame_storage_pool_drain() == after,
+          "the end of a request leaves the same stock");
+    free(images);
 }
 
 static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
@@ -3308,7 +3365,7 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
     for (uint32_t i = 0u; i < 72u; i++)
         wide_ids[i] = var_id_from_base(UINT64_C(1) + i);
 
-    /* Outside an evaluation scope: immediate free, zero leak under ASan/LSan. */
+    /* A caller can use and release a frame outside an evaluation scope. */
     CettaFrameIdentity outside_epoch = CETTA_FRAME_IDENTITY_NONE;
     bool outside_ok = cetta_frame_identity_acquire(&outside_epoch);
     if (outside_ok) {
@@ -3320,7 +3377,7 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
         bindings_free(&b);
         cetta_frame_identity_release(outside_epoch);
     }
-    CHECK(outside_ok, "frame storage outside evaluation scope frees cleanly without pooling");
+    CHECK(outside_ok, "frame registration and release work outside an evaluation scope");
 
     /* Nested evaluation scope: growth across every size class (4->8->16->32->64->72),
      * schema merge, rollback, zero stale values on reuse, and bounded burst cap. */
@@ -3382,8 +3439,8 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
     free(burst);
     free(burst_eps);
     cetta_bindings_frame_storage_pool_leave(); /* inner leave */
-    cetta_bindings_frame_storage_pool_leave(); /* outermost leave drains all */
-    CHECK(burst_ok, "bounded slab pool survives burst overflow and drains at outermost leave");
+    cetta_bindings_frame_storage_pool_leave(); /* outermost leave */
+    CHECK(burst_ok, "bounded slab pool survives burst overflow at outermost leave");
 
     /* Multithreaded isolation: 4 workers concurrently using thread-local pools. */
     pthread_t workers[4];
@@ -7510,6 +7567,7 @@ int main(void) {
 
     test_epoch_fold_outer_single_var_negative_controls(&arena);
     test_frame_storage_pool_scope_freshness_and_threads(&arena);
+    test_frame_storage_pool_ends(&arena);
     test_cost3_carrier_summary_and_bloom(&arena);
     test_frame_escape_occurs_check_controls(&arena);
 

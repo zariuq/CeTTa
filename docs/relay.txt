@@ -140,8 +140,10 @@ A missing record leaves the bag unchanged. The machine checks the
 reachable equations before editing and never repeats a published edit
 to recover a later answer. Metered queries, redirected operations and
 edits requiring lexical scope still use the ordinary evaluator.
-CETTA_RELAY_PURE=0 disables pure preparation in Relay.
+CETTA_RELAY_PURE=0 disables the shared pure register path in Relay.
 CETTA_PREPARED_PURE_REFERENCE=1 also disables shared search entry.
+Automatic scalar equation entry has a separate switch. For comparison
+with the source evaluator set CETTA_PREPARED_PURE_NATIVE=0 as well.
 
 Run a relation backwards by supplying the result.
 
@@ -8525,9 +8527,18 @@ names. Replacing an equation can remove the opportunity entirely.
 A failed word guard restarts that call in the ordinary evaluator and
 suppresses further attempts in that evaluation of the same theory.
 
-This optimization is for unrestricted value queries only. In particular
-a paused search, a limited episode or competing branches cannot rely
-on an unchanged number of steps. Work interfaces retain ordinary steps.
+An unrestricted depth-first query can use a closed, deterministic
+calculation inside collapse, case, superpose and work:once. The next
+alternative waits for the selected branch. The caller still collects
+each occurrence, chooses the arm and decides when to stop. For example,
+the following two calls keep both copies of the answer.
+
+    !(reflect (collapse (amb (total 100 0) (total 100 0))))
+
+A fair search can give another branch a turn between two instructions.
+Work interfaces, step counts, limited episodes, suspended alternatives
+and live readers retain ordinary steps. An explicit method also keeps
+its own rules for observing execution statistics.
 CETTA_PREPARED_PURE_NATIVE=0 disables automatic compilation; eager
 attempts it immediately. Neither setting changes the explicit request
 method:prepare. CETTA_PREPARED_PURE_DEBUG=1 reports automatic routes

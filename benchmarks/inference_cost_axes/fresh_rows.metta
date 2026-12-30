@@ -1,0 +1,15 @@
+; A closed input produces one fresh cell per element. The two uses inside
+; an item must agree. Cells in separate items and calls must stay distinct.
+(= (new-cell) $v)
+(= (decorate $xs) (decorate-tail $xs))
+(= (decorate-tail $xs)
+   (if (== $xs ()) ()
+       (let* (($head (car-atom $xs))
+              ($tail (cdr-atom $xs))
+              ($v (new-cell)))
+         (cons-atom (item $head $v $v) (decorate-tail $tail)))))
+!(let* (($a (decorate (quote (red blue green))))
+        ($b (decorate (quote (red blue green))))
+        ($c (decorate (quote (red blue green))))
+        ($d (decorate (quote (red blue green)))))
+    (rows $a $b $c $d))

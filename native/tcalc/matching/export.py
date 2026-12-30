@@ -6,23 +6,24 @@ from pathlib import Path
 import re
 import subprocess
 
+here=Path(__file__).resolve().parent
+repo=here.parent
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--out",type=Path,required=True)
 parser.add_argument("--cetta",default="cetta")
+parser.add_argument("--tisa",type=Path,default=repo.parents[1]/"runtime/tisa")
 parser.add_argument("--component",choices=["unify","emit"],default="unify")
 args=parser.parse_args()
-here=Path(__file__).resolve().parent
-repo=here.parent
 out=args.out.resolve()
 out.mkdir(parents=True,exist_ok=True)
 stem="native_"+args.component
 symbol="nm_"+args.component
 program=out/(stem+"_prog.txt")
-subprocess.run([args.cetta,"--no-results",str(here/(args.component+".metta")),str(program),
-    str(out/(stem+".notes"))],check=True,cwd=repo)
+subprocess.run([args.cetta,"--lang","petta","--no-results",str(here/(args.component+".metta")),str(program),
+    str(out/(stem+".notes"))],check=True)
 image=out/(stem+".hol")
-subprocess.run([str(repo/"tisa/text/build/tisarun"),"--image",str(image),stem,str(program)],
-    check=True,cwd=repo,stdout=subprocess.DEVNULL)
+subprocess.run([str(args.tisa),"--image",str(image),stem,str(program)],
+    check=True,stdout=subprocess.DEVNULL)
 encoded=re.findall(r'"([0-9a-f]{64,})"',image.read_text())
 assert len(encoded)==1
 data=bytes.fromhex(encoded[0])

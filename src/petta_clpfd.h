@@ -2,12 +2,13 @@
 #define CETTA_PETTA_CLPFD_H
 
 #include "atom.h"
+#include "delay_service.h"
 #include "symbol.h"
 
 #include <stdbool.h>
 
 /*
- * PeTTa's integer constraints, natively.  metta.pl defines
+ * PeTTa's integer constraints.  metta.pl defines
  *
  *   (#+ A B) ... (#max A B)   as  R #= A op B   (op: + - * div // mod min max)
  *   (#< A B) (#> A B) (#= A B) (#\= A B)
@@ -15,100 +16,44 @@
  *                                 the constraint cannot hold
  *
  * over SWI's CLP(FD); a program may also post A rel B itself through
- * translatePredicate.  CeTTa decides these constraints as equations and
- * inequations over the integers:
- *
- *   Each side is an integer, an unbound variable, or an operation over
- *   such sides.  With every variable's value substituted, the constraint
- *   is linear when every product has a known factor and every div, //,
- *   mod, min and max has known operands (those are computed; a zero
- *   divisor makes the constraint false).  A linear constraint is
- *   L - R = c1*x1 + ... + cn*xn + k compared with 0, like terms gathered:
- *
- *     no unknown      the comparison of k with 0 decides it;
- *     one unknown     an equation c*x + k = 0 is solved: x = -k/c when c
- *                     divides k (unification modulo the abelian group of
- *                     the integers, which is unitary), and has no solution
- *                     otherwise; an inequation x != -k/c holds outright
- *                     when c does not divide k;
- *     otherwise       the constraint is residual.
- *
- *   A constraint that is not linear and has an unknown is residual.  A
- *   residual constraint is delayed on its variables and decided again
- *   whenever one of them is bound; an answer that still carries it shows
- *   the variables unbound.
- *
- * SWI additionally narrows the domains of residual variables, so where
- * several constraints together, or one non-linear constraint alone, leave
- * a variable a single value, SWI binds it and CeTTa keeps the constraints
- * residual until the variable is bound.  A side that is neither an integer
- * nor a variable raises SWI's domain_error(clpfd_expression, Side).
+ * translatePredicate.  They are laws of the branch's delay service
+ * (integer_laws.h).  Here is how PeTTa writes them, and how what waits is
+ * written for a copy, an answer or a Prolog goal and is taken in again: as
+ * the goals X in 1..3 and 2*Y #= X, with their variables.
  */
-
-typedef enum {
-    PETTA_CLPFD_EQ = 0,  /* #=  */
-    PETTA_CLPFD_NE,      /* #\= */
-    PETTA_CLPFD_LT,      /* #<  */
-    PETTA_CLPFD_GT,      /* #>  */
-    PETTA_CLPFD_LE,      /* #=< */
-    PETTA_CLPFD_GE,      /* #>= */
-} PettaClpfdRelation;
-
-typedef enum {
-    PETTA_CLPFD_FAILS = 0,
-    PETTA_CLPFD_RAISES,
-    PETTA_CLPFD_HOLDS,
-    PETTA_CLPFD_BINDS,
-    PETTA_CLPFD_RESIDUAL,
-} PettaClpfdKind;
-
-typedef struct {
-    PettaClpfdKind kind;
-    /* RAISES: the error. */
-    Atom *error;
-    /* BINDS: the one unknown and its value. */
-    Atom *variable;
-    Atom *value;
-    /* RESIDUAL: the constraint as delayed, a Prolog goal term. */
-    Atom *goal;
-} PettaClpfdDecision;
 
 /* The operation of PeTTa's integer function `head` (#+ ... #max): its
  * CLP(FD) operator ("+", "div", ...). */
 bool petta_clpfd_function(SymbolId head, const char **op);
 /* The relation of PeTTa's reified comparison `head` (#< #> #= #\=). */
-bool petta_clpfd_reified(SymbolId head, PettaClpfdRelation *relation);
+bool petta_clpfd_reified(SymbolId head, CettaRelation *relation);
+/* Name(A, B) as PeTTa reads SWI's terms: a compound, never a list. */
+Atom *petta_clpfd_compound(Arena *arena, const char *name, Atom *a, Atom *b);
 
-/* Result #= A op B, as the Prolog goal metta.pl posts. */
-Atom *petta_clpfd_function_goal(Arena *arena, const char *op, Atom *a,
-                                Atom *b, Atom *result);
-/* A rel B, as a Prolog goal. */
-Atom *petta_clpfd_relation_goal(Arena *arena, PettaClpfdRelation relation,
-                                Atom *a, Atom *b);
+/* A two-place #=, #\=, #<, #>, #=< or #>= goal, as a Prolog compound or as
+ * written, with or without the module clpfd in front. */
+bool petta_clpfd_relation_goal(Atom *goal, CettaRelation *relation, Atom **left, Atom **right);
+/* Such a relation or X in Range: a goal that the service takes in. */
+bool petta_clpfd_is_constraint(Atom *goal);
 
-/* Whether `goal` is a CLP(FD) relation this layer decides: a two-place
- * #=, #\=, #<, #>, #=< or #>= goal, as a Prolog compound or as written. */
-bool petta_clpfd_is_relation_goal(Atom *goal);
-
-/* Optional projection of a linear residual. The sum of the terms and
- * the constant is compared with zero using the original relation. Only
- * distinct variables with nonzero coefficients occur. A client asking
- * only for the decision need not allocate the projection. */
+/* Who takes part: the service of a branch, the mark of this change, and where
+ * terms and new variables come from. */
 typedef struct {
-    Atom *coefficient;
-    Atom *variable;
-} CettaIntegerSummand;
-
-typedef struct {
-    CettaIntegerSummand *terms;
-    Atom *constant;
-    uint32_t count;
-} CettaIntegerLinear;
-
-bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out,
-                        CettaIntegerLinear *residual);
-/* Only for a successfully posted relation after substitution. A value
- * outside its domain refutes this candidate. Arithmetic faults still raise. */
-bool petta_clpfd_recheck(Arena *arena, Atom *goal, PettaClpfdDecision *out);
+    CettaDelayService *service;
+    CettaDelayMark mark;
+    Arena *arena;
+    Atom *(*fresh)(void *context);
+    void *context;
+} PettaClpfdTurn;
+CettaSettled petta_clpfd_post(const PettaClpfdTurn *, CettaRelation, Atom *left, Atom *right,
+                              Atom **culprit);
+/* A goal for which petta_clpfd_is_constraint holds. Its variables have been
+ * replaced by their values. */
+CettaSettled petta_clpfd_take(const PettaClpfdTurn *, Atom *goal, Atom **culprit);
+/* What a cell or a law of the service says, as such a goal. NULL: no memory. */
+Atom *petta_clpfd_statement(Arena *arena, const CettaDelayService *service, const CettaDelayGoal *goal);
+/* SWI's error for a constraint that cannot be read, or that outgrows the
+ * memory; NULL when it only has no solution. */
+Atom *petta_clpfd_error(Arena *arena, CettaSettled said, Atom *culprit);
 
 #endif

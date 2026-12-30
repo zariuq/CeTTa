@@ -1,0 +1,15 @@
+(jars 7)
+(now plums pears quinces)
+(pears nuts)
+(now (nuts) () (plums))
+()
+(now ((jars 7) (some-place shelf)) ((some-place cellar)))
+(now ((jars 7)))
+(now figs (figs (starts-with shelf)) ((starts-with a)))
+(now (figs))
+(now dates dates limes limes)
+done
+((jar 200) (jar 250) (jar 300))
+124750
+last
+124750

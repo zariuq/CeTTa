@@ -224,6 +224,21 @@ CettaGsltQueryEffect __wrap_space_query_static_effect_for_head(Space *space,
     return result;
 }
 
+CettaGsltQueryEffect __real_space_preparation_effect(Space *, SymbolId, unsigned, bool *);
+CettaGsltQueryEffect __wrap_space_preparation_effect(Space *space, SymbolId head,
+        unsigned forms, bool *defined) {
+    if (head != refusal_effect_head)
+        return __real_space_preparation_effect(space, head, forms, defined);
+    refusal_effect_calls++;
+    if (refusal_effect_mode == 1u) {
+        *defined = false;
+        return CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD;
+    }
+    CettaGsltQueryEffect result = __real_space_preparation_effect(space, head, forms, defined);
+    refusal_effect_after(space, result, *defined);
+    return result;
+}
+
 static SymbolId alias_test_head = SYMBOL_ID_NONE;
 static CettaCallOutcome alias_test_result;
 static bool alias_test_admitted;
@@ -3561,7 +3576,7 @@ static unsigned uncertified_compile_refusal_controls(void) {
         atom_eq(result.term, atom_int(&source, 10)));
     checks++;
     assert(petta_eval_machine_prepared_refused(&context, &space, refusal_compile_head,
-        1u, PREPARED_PURE_ENTRY_INQUIRY));
+        1u, PREPARED_PURE_ENTRY_INQUIRY, 1u));
     uint64_t epoch = context.prepared_pure_cache.backoff_epoch;
     refusal_add_equation(&space, &source, "(= (retry-new-authority) 17)");
     /* The common caller itself must refresh a stale pause. */
@@ -3572,14 +3587,25 @@ static unsigned uncertified_compile_refusal_controls(void) {
         atom_eq(result.term, atom_int(&source, 10)) &&
         context.prepared_pure_cache.backoff_epoch != epoch);
     petta_eval_machine_context_release(&context);
-    PreparedPureBackoffSlot first = {0}, capped = {.refusals = 16u};
-    prepared_pure_backoff_refused(&first);
-    assert(first.refusals == 1u && first.skip == 0u);
-    prepared_pure_backoff_refused(&capped);
-    assert(capped.refusals == 17u && capped.skip == 65535u);
-    prepared_pure_backoff_refused(&capped);
-    assert(capped.refusals == 17u && capped.skip == 65535u);
-    checks += 6u;
+    /* Count skipped attempts through the scheduler. Compilation backs
+     * off to one attempt in 65536, input-dependent execution to one in
+     * 256. Both retry the first refusal immediately. */
+    PreparedPureBackoffSlot compiling = {0};
+    CettaPreparedRetry running = {0};
+    const unsigned gaps[] = {0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023,
+        2047, 4095, 8191, 16383, 32767, 65535, 65535};
+    for (size_t i = 0u; i < sizeof(gaps) / sizeof(*gaps); ++i) {
+        prepared_pure_backoff_refused(&compiling);
+        cetta_prepared_retry_refused(&running, CETTA_PREPARED_RETRY_EXECUTE);
+        for (unsigned j = 0u; j < gaps[i]; ++j) {
+            assert(cetta_prepared_retry_skip(&compiling.retry, 1u));
+            if (j < 255u)
+                assert(cetta_prepared_retry_skip(&running, 1u));
+        }
+        assert(!cetta_prepared_retry_skip(&compiling.retry, 1u));
+        assert(!cetta_prepared_retry_skip(&running, 1u));
+        checks += 2u;
+    }
     refusal_compile_head = SYMBOL_ID_NONE;
     space_free(&space);
     term_universe_free(&universe);
@@ -6827,7 +6853,7 @@ static unsigned oem_callee_owner_controls(void) {
     assert(program);
     CettaOpenEquationRuntime runtime = {.context = &probe,
         .execute_pure_relation = oem_callee_owner_execute,
-        .pure_relation_declined = petta_eval_machine_prepared_pure_call_declined};
+        .pure_relation_declined = petta_eval_open_pure_relation_declined};
     unsigned checks = 0u;
     for (unsigned repeat = 0u; repeat < 2u; repeat++) {
         Arena answers;
@@ -11386,8 +11412,8 @@ static unsigned retry_demand_controls(void) {
     prepared_pure_backoff_refused(scalar);
     assert(!prepared_pure_backoff_slot(&cache, head, 1u, CETTA_LANGUAGE_PETTA,
         CETTA_GSLT_PURE_CALL_EAGER, true, NULL, true, false, false));
-    assert(prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, scalar));
-    assert(!prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, scalar));
+    assert(prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, scalar, 1u));
+    assert(!prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, scalar, 1u));
     PreparedPureBackoffSlot *answers = prepared_pure_backoff_slot(&cache,
         head, 1u, CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER,
         true, NULL, true, false, true);
@@ -11396,9 +11422,10 @@ static unsigned retry_demand_controls(void) {
     prepared_pure_backoff_refused(answers);
     scalar = prepared_pure_backoff_slot(&cache, head, 1u, CETTA_LANGUAGE_PETTA,
         CETTA_GSLT_PURE_CALL_EAGER, false, NULL, true, false, false);
-    assert(!scalar || scalar->skip == 0u);
-    assert(prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, answers));
-    assert(!prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, answers));
+    assert(!prepared_pure_backoff_take_pause(&cache, &space,
+        CETTA_LANGUAGE_PETTA, scalar, 1u));
+    assert(prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, answers, 1u));
+    assert(!prepared_pure_backoff_take_pause(&cache, &space, CETTA_LANGUAGE_PETTA, answers, 1u));
     prepared_pure_program_cache_free(&cache);
     space_free(&space);
     eval_set_library_context(prior);

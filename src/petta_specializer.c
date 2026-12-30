@@ -124,6 +124,8 @@ typedef enum {
     PETTA_RELATION_RELEVANCE_IRRELEVANT,
     PETTA_RELATION_RELEVANCE_POSSIBLE,
     PETTA_RELATION_RELEVANCE_CERTAIN,
+    /* A first call inspected only its arguments. The next may inspect the relation. */
+    PETTA_RELATION_RELEVANCE_ASKED,
 } PettaRelationRelevance;
 
 typedef struct {
@@ -1219,6 +1221,8 @@ static size_t petta_relation_relevance_cache_index(
 static void petta_relation_relevance_cache_touch(size_t bank, size_t way) {
     unsigned ranks = g_petta_relation_relevance_recency[bank];
     unsigned before = (ranks >> (2u * way)) & 3u;
+    if (before == 3u)
+        return;
     unsigned after = 0u;
     for (size_t index = 0u;
          index < PETTA_RELATION_RELEVANCE_CACHE_WAYS; index++) {
@@ -1237,7 +1241,7 @@ static bool petta_relation_relevance_cache_matches(
            petta_relevance_program_eq(slot->program, program);
 }
 
-static bool petta_relation_relevance_cache_lookup(
+static bool petta_relation_relevance_cache_read(
     PettaRelevanceProgram program, SymbolId source,
     PettaRelationRelevance *relevance) {
     if (relevance)
@@ -1262,11 +1266,23 @@ static bool petta_relation_relevance_cache_lookup(
     return false;
 }
 
+static bool petta_relation_relevance_cache_lookup(
+    PettaRelevanceProgram program, SymbolId source,
+    PettaRelationRelevance *relevance) {
+    if (!petta_relation_relevance_cache_read(program, source, relevance))
+        return false;
+    if (*relevance != PETTA_RELATION_RELEVANCE_ASKED)
+        return true;
+    *relevance = PETTA_RELATION_RELEVANCE_UNKNOWN;
+    return false;
+}
+
 static void petta_relation_relevance_cache_store(
     PettaRelevanceProgram program, SymbolId source,
     PettaRelationRelevance relevance) {
     if (!program.space || source == SYMBOL_ID_NONE || !g_symbols ||
-        (relevance != PETTA_RELATION_RELEVANCE_IRRELEVANT &&
+        (relevance != PETTA_RELATION_RELEVANCE_ASKED &&
+         relevance != PETTA_RELATION_RELEVANCE_IRRELEVANT &&
          relevance != PETTA_RELATION_RELEVANCE_POSSIBLE &&
          relevance != PETTA_RELATION_RELEVANCE_CERTAIN)) {
         return;
@@ -1970,12 +1986,19 @@ petta_relation_specialization_relevance(
  * invalidated during the computation is reported, never cached.
  */
 static bool petta_specializer_relation_factor(
-        Space *space, SymbolId source,
+        Space *space, SymbolId source, bool defer_first,
         PettaRelationRelevance *relevance) {
-    *relevance = PETTA_RELATION_RELEVANCE_UNKNOWN;
-    if (petta_relation_relevance_cache_lookup(
-            petta_relevance_program(space), source, relevance))
+    /* The same read answers whether we have asked before and whether
+     * the relation is already classified. The first call over values
+     * can often decide from its arguments alone. */
+    PettaRelevanceProgram program = petta_relevance_program(space);
+    if (petta_relation_relevance_cache_read(program, source, relevance)) {
+        if (*relevance != PETTA_RELATION_RELEVANCE_ASKED)
+            return true;
+    } else if (defer_first) {
+        petta_relation_relevance_cache_store(program, source, PETTA_RELATION_RELEVANCE_ASKED);
         return true;
+    }
     PettaSpecializerContext context = {
         .space = space,
         .semantic_cache = petta_semantic_cache_prepare(space),
@@ -2461,7 +2484,7 @@ petta_specializer_query_execution_admission_core(
     bool relation_cached = false;
     if (petta_specializer_relation_prefilter_enabled()) {
         if (!petta_specializer_relation_factor(
-                space, source, &cached_relation))
+                space, source, false, &cached_relation))
             return PETTA_SPECIALIZER_RELATION_INVALIDATED;
         relation_cached =
             cached_relation != PETTA_RELATION_RELEVANCE_UNKNOWN;
@@ -2603,7 +2626,7 @@ petta_specializer_query_value_execution_admission(
     bool relation_cached = false;
     if (petta_specializer_relation_prefilter_enabled()) {
         if (!petta_specializer_relation_factor(
-                space, source, &relation_relevance))
+                space, source, true, &relation_relevance))
             return PETTA_SPECIALIZER_RELATION_INVALIDATED;
         relation_cached =
             relation_relevance != PETTA_RELATION_RELEVANCE_UNKNOWN;
@@ -3738,20 +3761,34 @@ static Atom *petta_rewrite_specialized_body(
  * patterns and lambda parameters are data and stay as they are; a let's
  * pattern is translated as an expression, so its dispatches are kept too.
  */
-static bool petta_specializer_var_selected(
-    const Atom *atom, const VarId *selected, size_t selected_len) {
-    if (!atom || atom->kind != ATOM_VAR)
+typedef struct {
+    VarId name;
+    bool direct;
+} PettaSelectedHead;
+
+/* An equation known to be safe now can change while an operand runs.
+ * Keep the dispatch in the derived body wherever that is possible. Its
+ * live plan can still prove that today's operands leave the program alone. */
+static bool petta_specializer_preserve_dispatch(
+    const Atom *call, const PettaSelectedHead *selected, size_t selected_len) {
+    if (!call || call->kind != ATOM_EXPR || !call->expr.len ||
+        call->expr.elems[0]->kind != ATOM_VAR)
         return false;
-    for (size_t index = 0u; index < selected_len; index++) {
-        if (var_id_eq(selected[index], atom->var_id))
-            return true;
+    VarId name = call->expr.elems[0]->var_id;
+    for (size_t index = 0u; index < selected_len; ++index) {
+        if (!var_id_eq(selected[index].name, name)) continue;
+        if (!selected[index].direct) return true;
+        for (CettaExprIndex i = 1u; i < call->expr.len; ++i) {
+            const Atom *arg = call->expr.elems[i];
+            if (arg->kind == ATOM_EXPR && arg->expr.len) return true;
+        }
     }
     return false;
 }
 
 static Atom *petta_specializer_keep_dispatches(
     PettaSpecializerContext *context, Atom *atom,
-    const VarId *selected, size_t selected_len, uint32_t depth) {
+    const PettaSelectedHead *selected, size_t selected_len, uint32_t depth) {
     if (!context || !atom || depth > 2048u) {
         if (context)
             context->capacity = true;
@@ -3872,7 +3909,7 @@ static Atom *petta_specializer_keep_dispatches(
          * reduce (reduce (f $x)), which tries to reduce the result value. */
         if (form == PETTA_FORM_REDUCE && len == 2u && index == 1u &&
             child->kind == ATOM_EXPR && child->expr.len > 0u &&
-            petta_specializer_var_selected(child->expr.elems[0], selected, selected_len) &&
+            petta_specializer_preserve_dispatch(child, selected, selected_len) &&
             elements[index]->kind == ATOM_EXPR && elements[index]->expr.len == 2u &&
             atom_is_symbol_id(elements[index]->expr.elems[0], g_builtin_syms.reduce)) {
             elements[index] = elements[index]->expr.elems[1];
@@ -3889,7 +3926,7 @@ static Atom *petta_specializer_keep_dispatches(
         context->capacity = true;
         return NULL;
     }
-    if (!petta_specializer_var_selected(head, selected, selected_len))
+    if (!petta_specializer_preserve_dispatch(atom, selected, selected_len))
         return kept;
     Atom *dispatch = atom_expr2(
         &context->scratch,
@@ -4372,8 +4409,12 @@ static bool petta_materialize_lifted(
         }
         Bindings selected;
         bindings_init(&selected);
-        VarId *selected_ids = arena_alloc(
-            &context->scratch, sizeof(*selected_ids) * shapes->len);
+        PettaSelectedHead *selected_heads = arena_alloc(
+            &context->scratch, sizeof(*selected_heads) * shapes->len);
+        if (shapes->len && !selected_heads) {
+            context->capacity = true;
+            ok = false;
+        }
         size_t selected_len = 0u;
         for (size_t at = 0u; ok && at < shapes->len; at++) {
             Atom *formal = lhs->expr.elems[shapes->items[at].path[0]];
@@ -4383,12 +4424,12 @@ static bool petta_materialize_lifted(
             /* A closure is never called directly: each application stays
              * the dispatch it was (petta_specializer_keep_dispatches). */
             if (ok)
-                selected_ids[selected_len++] = formal->var_id;
+                selected_heads[selected_len++] = (PettaSelectedHead){formal->var_id, false};
         }
         Atom *kept_rhs = ok
             ? petta_specializer_keep_dispatches(
                   context, source_equation->expr.elems[2],
-                  selected_ids, selected_len, 0u)
+                  selected_heads, selected_len, 0u)
             : NULL;
         Atom *selected_rhs = kept_rhs
             ? bindings_apply_if_vars(&selected, &context->scratch, kept_rhs)
@@ -4460,22 +4501,22 @@ static bool petta_materialize_specialization(
                 return false;
             }
         }
-        VarId *selected_ids = candidates->len
+        PettaSelectedHead *selected_heads = candidates->len
             ? arena_alloc(&context->scratch,
-                          sizeof(*selected_ids) * candidates->len)
+                          sizeof(*selected_heads) * candidates->len)
             : NULL;
+        if (candidates->len && !selected_heads) context->capacity = true;
         size_t selected_len = 0u;
         for (size_t binding_index = 0u;
-             selected_ids && binding_index < candidates->len;
+             selected_heads && binding_index < candidates->len;
              binding_index++) {
             Atom *formal = petta_atom_at_path(
                 lhs, candidates->items[binding_index].path,
                 candidates->items[binding_index].path_len);
-            if (formal && formal->kind == ATOM_VAR &&
-                !petta_specializer_calls_directly(
-                    context, record,
-                    candidates->items[binding_index].value))
-                selected_ids[selected_len++] = formal->var_id;
+            if (formal && formal->kind == ATOM_VAR)
+                selected_heads[selected_len++] = (PettaSelectedHead){
+                    formal->var_id, petta_specializer_calls_directly(
+                        context, record, candidates->items[binding_index].value)};
         }
         if (context->capacity) {
             bindings_free(&selected);
@@ -4483,7 +4524,7 @@ static bool petta_materialize_specialization(
         }
         Atom *kept_rhs = petta_specializer_keep_dispatches(
             context, source_equation->expr.elems[2],
-            selected_ids, selected_len, 0u);
+            selected_heads, selected_len, 0u);
         /* The head keeps its parameters, so a call binds each selected one
          * to the value it passes, however that value is spelled; the body
          * holds the selected term, as the reference's specialized clause

@@ -975,7 +975,9 @@ static bool read_equation(TmText *text, Atom *source) {
                          .scalar_pattern = scalar_pattern(left),
                          .local = text->relay && tm_local_pattern(left) &&
                              abt_scope_check(&text->signature->binders, 0, left)};
-    if (!text->relay || !rule->scalar_pattern || left->expr.len < 2 ||
+    /* A bijection is a property of the equation. The caller separately
+     * decides whether the current demand supplies values for its slots. */
+    if (!rule->scalar_pattern || left->expr.len < 2 ||
         left->expr.len - 1 != bindings_frame_schema_len(schema)) return true;
     size_t bytes = (left->expr.len - 1) * sizeof(uint32_t);
     uint32_t *slots = arena_alloc(&text->arena, bytes);

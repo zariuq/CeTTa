@@ -374,7 +374,64 @@ static void deep_case(void) {
     free(tags);
 }
 
+/* Fail after visiting one leaf, then reuse the same storage. Sparse
+ * selections and a dense reverse traversal both return source order. */
+typedef struct { unsigned children; } PartialRead;
+
+static bool fail_second_child(void *raw, uint32_t coordinate,
+                              CettaCodeTreeObservation *observation) {
+    PartialRead *read = raw;
+    *observation = (CettaCodeTreeObservation){.all_tags = true, .include_free = true};
+    return coordinate == 0u || ++read->children != 2u;
+}
+
+static void repeated_selections(void) {
+    enum { N = 64 };
+    uint32_t coordinates[N][2];
+    const uint32_t *patterns[N];
+    for (uint32_t i = 0u; i < N; ++i) {
+        coordinates[i][0] = N - i;
+        coordinates[i][1] = 9u;
+        patterns[i] = coordinates[i];
+    }
+    CettaCodeTree *tree = cetta_code_tree_build(2u, patterns, N);
+    CettaCodeTreeCursor *cursor = cetta_code_tree_cursor_new(tree);
+    CHECK(tree && cursor, "reusable sparse selection");
+    if (!tree || !cursor) goto done;
+    uint32_t tags[] = {1u, N, 17u};
+    CettaCodeTreeObservation obs[] = {
+        {.tags = tags, .count = 3u}, {.all_tags = true}};
+    PolicyObservation policy = {obs, UINT32_MAX};
+    PartialRead partial = {0};
+    const uint32_t *out = NULL;
+    uint32_t count = 0u;
+    allocation_budget = 0u;
+    CHECK(!cetta_code_tree_select_observed(tree, cursor, fail_second_child,
+        &partial, &out, &count, NULL) && partial.children == 2u && !out && !count,
+        "an interruption after a leaf publishes nothing");
+    CHECK(cetta_code_tree_select_observed(tree, cursor, observe_policy,
+        &policy, &out, &count, NULL) && count == 3u &&
+        out[0] == 0u && out[1] == N - 17u && out[2] == N - 1u,
+        "a cancelled selection leaves no marks");
+    obs[0].all_tags = true;
+    CHECK(cetta_code_tree_select_observed(tree, cursor, observe_policy,
+        &policy, &out, &count, NULL) && count == N,
+        "a dense traversal after a sparse one needs no allocation");
+    for (uint32_t i = 0u; i < count; ++i)
+        CHECK(out[i] == i, "reverse traversal restores occurrence order");
+    obs[0].all_tags = false;
+    obs[0].count = 1u;
+    CHECK(cetta_code_tree_select_observed(tree, cursor, observe_policy,
+        &policy, &out, &count, NULL) && count == 1u && out[0] == N - 1u,
+        "a sparse traversal after a dense one sees only its key");
+    allocation_budget = SIZE_MAX;
+done:
+    cetta_code_tree_cursor_free(cursor);
+    cetta_code_tree_free(tree);
+}
+
 int main(void) {
+    repeated_selections();
     insertion_failures();
     policy_cases();
     deep_case();
