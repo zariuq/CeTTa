@@ -32189,7 +32189,7 @@ static bool petta_machine_view_occurrences(
         SpaceEntry now;
         if (!space_entry_open(space, &now))
             return false;
-        bool read = space_entry_candidates(&now, pattern, out, out_len);
+        bool read = space_entry_candidates_in(&now, pattern, &machine->heap, out, out_len);
         space_entry_close(&now);
         return read;
     }
@@ -32332,8 +32332,8 @@ static bool petta_machine_start_match_choice_policy_resolved(
             binding_set_free(&binding_snapshot);
             return false;
         }
-        atom_snapshot_mode = space_entry_candidates(
-            read_at, entry_pattern, &snapshot, &snapshot_len);
+        atom_snapshot_mode = space_entry_candidates_in(
+            read_at, entry_pattern, &machine->heap, &snapshot, &snapshot_len);
         if (!atom_snapshot_mode) {
             binding_set_free(&binding_snapshot);
             machine->terminal = true;

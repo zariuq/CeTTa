@@ -4784,12 +4784,18 @@ bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
         for (CettaIndex i = 0u; !failed && i < count; i++) {
             if (indices && indices[i] < first)
                 continue;
-            Atom *atom = composed ? space_view_get_at64(space, indices[i])
-                                  : space_match_candidate_at64(space, indices[i]);
-            if (!atom)
-                continue;
-            AtomId id = term_universe_lookup_atom_id(candidates.universe,
-                                                     atom);
+            /* Decoding an opaque row just to recover its ID would keep
+             * it after rollback. A composed view has its own numbering. */
+            AtomId id = !composed && candidates.universe == space->native.universe
+                ? space_match_candidate_atom_id_at64(space, indices[i])
+                : CETTA_ATOM_ID_NONE;
+            if (id == CETTA_ATOM_ID_NONE) {
+                Atom *atom = composed ? space_view_get_at64(space, indices[i])
+                                      : space_match_candidate_at64(space, indices[i]);
+                if (!atom)
+                    continue;
+                id = term_universe_lookup_atom_id(candidates.universe, atom);
+            }
             if (id == CETTA_ATOM_ID_NONE) {
                 /* An occurrence the journal cannot name. */
                 failed = true;
@@ -4829,6 +4835,11 @@ bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
 
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len) {
+    return space_entry_candidates_in(entry, pattern, NULL, out, out_len);
+}
+
+bool space_entry_candidates_in(const SpaceEntry *entry, Atom *pattern,
+                               Arena *reader, Atom ***out, CettaCount *out_len) {
     *out = NULL;
     *out_len = 0u;
     const TermUniverse *universe = NULL;
@@ -4840,7 +4851,14 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
     Atom **atoms = len ? malloc((size_t)len * sizeof(*atoms)) : NULL;
     bool ok = atoms || !len;
     for (CettaCount i = 0u; ok && i < len; i++) {
-        Atom *atom = term_universe_get_atom(universe, ids[i]);
+        Atom *atom = reader ? term_universe_scoped_atom(universe, reader, ids[i])
+                            : term_universe_get_atom(universe, ids[i]);
+        if (!atom && reader) {
+            free(atoms);
+            free(ids);
+            *out_len = 0u;
+            return false;
+        }
         if (atom)
             atoms[(*out_len)++] = atom;
     }
@@ -28468,11 +28486,19 @@ Atom *space_get_at(const Space *s, uint32_t idx) {
 }
 
 Atom *space_view_at64(const Space *s, CettaIndex idx, Arena *dst) {
-    if (s && dst && s->native.universe && !space_has_overlay_base(s) &&
+    if (s && dst && s->native.universe &&
         space_dense_facts(s) == 0u &&
         (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
          s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         CETTA_SCOPED_SPACE_OBSERVE(read, s);
+        /* Read an inherited occurrence where it lives. The base can
+         * have its own decorations, dense rows or storage engine. */
+        if (space_has_overlay_base(s) && idx < space_overlay_visible_base_count(s)) {
+            CettaIndex raw;
+            space_layer_read(s);
+            return space_overlay_visible_base_raw_index(s, idx, &raw)
+                ? space_view_at64(s->overlay_base, raw, dst) : NULL;
+        }
         AtomId id = space_get_atom_id_at64(s, idx);
         if (__builtin_expect(s->native.decorations != NULL, 0)) {
             Atom *decorated = space_decorated_copy(s, idx, id, dst);

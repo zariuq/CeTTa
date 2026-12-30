@@ -2543,6 +2543,10 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
+/* Keep any opaque images in the reader's arena for the life of its
+ * snapshot, including after a subsequent removal from the space. */
+bool space_entry_candidates_in(const SpaceEntry *entry, Atom *pattern,
+                               Arena *reader, Atom ***out, CettaCount *out_len);
 /* The same by their ids in UNIVERSE.  The first HELD are those it holds now, and the
  * others have been removed since. */
 bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
