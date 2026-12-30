@@ -3141,6 +3141,9 @@ void registry_release_names(void);
 bool registry_take_given_name(Registry *r);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
+/* Whether a binding is spelled as the space NAME would be, &space(N).  A name
+ * just drawn is no symbol yet, so its text is asked for and not a number. */
+bool registry_generated_space_name_taken(Registry *r, CettaGeneratedName name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);
 /* Both key graph and value are independently owned until registry disposal. */
 bool registry_bind_snapshot_name(Registry *r, const AtomDeepCopySession *snapshot,
