@@ -6210,6 +6210,7 @@ petta_next_slice:
                 write_results(output_spool, &errors, lang->id, profile);
                 result_set_free(&errors);
                 stop_document_sequence = error_answer_ended = true;
+                i++;
                 break;
             }
             result_set_free(&errors);
