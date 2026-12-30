@@ -303,7 +303,12 @@ def check_equation_instances(binary, work, evaluate):
     pair = evaluate("two-scopes", laws, f'(query open ("A") {atom})\n(query ok ("A"))')
     assert [s for s in pair if s.startswith("(queried ")] == [
         "(queried open answered)", "(queried ok incomplete)"], pair
-    pending = evaluate("no-inhabitant", laws, closed)
+    # In a closed signature no constructor returns V and the caller
+    # supplied no V. The open reading cannot settle that same question.
+    assert laws.count("(object-signature)") == 1
+    refused = evaluate("no-inhabitant", laws, closed)
+    assert refused[-1].startswith("(proof refused "), refused
+    pending = evaluate("open-domain", laws.replace("(object-signature)", ""), closed)
     assert pending[-1].startswith("(proof unfinished "), pending
 
     # A name hidden in an intermediate endpoint is subject to the same
