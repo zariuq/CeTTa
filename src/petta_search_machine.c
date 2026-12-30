@@ -23343,6 +23343,13 @@ static bool petta_table_choice_begin_generator(
         return false;
     }
     PettaMachine *generator = cetta_malloc(sizeof(*generator));
+    /* The call's arguments are values: one that looks like a call, as quoted
+     * code does, is not evaluated here. */
+    PettaPlanNode *values = generator_query->kind == ATOM_EXPR
+        ? cetta_value_invocation_plan(round_arena, generator_query->expr.len,
+                                      PETTA_PLAN_STATIC_CALL, false) : NULL;
+    if (values)
+        values->contains_call = true;
     Bindings empty;
     bindings_init(&empty);
     PettaMachineHost generator_host = machine->host;
@@ -23351,7 +23358,7 @@ static bool petta_table_choice_begin_generator(
     generator_host.export_variables = NULL;
     if (!petta_machine_init_internal(
             generator, machine->space, round_arena,
-            generator_query, NULL,
+            generator_query, values,
             &empty, &generator_host, false, false,
             machine->table_shared,
             petta_match_decision_tree_repository_enabled()
