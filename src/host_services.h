@@ -12,6 +12,7 @@ typedef struct {
     bool (*flush)(void *, unsigned channel);
     bool (*poll)(void *);
     void (*foreign)(void *, bool entering);
+    bool keeps_process;
 } CettaHostServices;
 typedef struct {
     void *context;
@@ -36,6 +37,9 @@ typedef struct {
 } CettaHostOutput;
 
 void cetta_host_scope_enter(CettaHostScope *, const CettaHostServices *);
+/* The directory, the environment, the descriptors 0 to 2 and the signals belong to the
+ * whole process. True if this one is another program's, which has not let us change them. */
+bool cetta_host_keeps_process(void) __attribute__((weak));
 void cetta_host_scope_leave(CettaHostScope *);
 void cetta_host_fail(CettaHostFailure);
 CettaHostFailure cetta_host_failure(void);

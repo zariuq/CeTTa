@@ -10,8 +10,8 @@
 
 /* The program is looked up from the caller's directory, not from the one that
  * it is to run in. */
-process_create(Program, Arguments, Options) :-
-    must_be(list, Options),
+process_create(Program, Arguments, Options0) :-
+    '$options'(Options0, Options),
     (   select_option(cwd(Place), Options, Others)
     ->  absolute_file_name(Place, Directory, []),
         ( exists_directory(Directory) -> true ; existence_error(directory, Place) ),

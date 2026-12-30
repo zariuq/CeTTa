@@ -10,7 +10,10 @@ open_resource(Name, Stream) :- open_resource(Name, Stream, []).
 /* The third argument is a list of options for open/4. Anything else is the stream: the
  * second argument was once the class of the resource. */
 open_resource(Name, Stream, Options) :-
-    (   is_list(Options) -> opened(Name, Stream, Options) ; opened(Name, Options, [])   ).
+    (   is_list(Options) -> opened(Name, Stream, Options)
+    ;   is_dict(Options) -> '$options'(Options, List), opened(Name, Stream, List)
+    ;   opened(Name, Options, [])
+    ).
 
 opened(Module:Name, Stream, Options) :-
     (   ( current_resource(Module:Name, File) ; current_resource(user:Name, File) )

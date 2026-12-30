@@ -146,6 +146,10 @@ bool pl_refused(Pl *p, Name operation, Name type, Atom *file) {
     errno = why;
     return !(tells && !strcmp(tells, "false")) && told(p, operation, type, file);
 }
+bool pl_may_change_process(Pl *p, Name operation, Name type, Atom *culprit) {
+    return !p->guest || pl_atom_permission(p, operation, type, culprit) ||
+           pl_because(p, "the process belongs to a program that does not allow it");
+}
 /* The text of an argument that names a file. */
 static Name path_of(Pl *p, Atom *x) {
     Name path = pl_system_text(p, x, PL_TEXT_LIST, "string");
@@ -213,7 +217,7 @@ static bool extension(Pl *p, const PlCall *call) {
         if (!gives(p, ext, dot ? dot + 1 : ""))
             return false;
     } else {
-        Name end = pl_system_text(p, ext, allow, NULL);
+        Name end = cetta_term_is_nil(pl_value(p, ext), p->lists) ? "[]" : pl_system_text(p, ext, allow, NULL);
         if (!end || (dot ? strcmp(dot + 1, end + (*end == '.')) : *end))
             return false;
     }
@@ -325,7 +329,8 @@ static bool change_one(Pl *p, const PlCall *call) {
         [ENTER_DIRECTORY] = {"chdir", "directory"}};
     unsigned what = call->signature->variant;
     Name path = path_of(p, call->args[0]);
-    if (!path)
+    if (!path || (what == ENTER_DIRECTORY &&
+                  !pl_may_change_process(p, "chdir", "directory", call->args[0])))
         return false;
     int failed = what == DELETE_FILE        ? remove(path)
                  : what == DELETE_DIRECTORY ? rmdir(path)
@@ -580,7 +585,7 @@ static bool set_environment(Pl *p, const PlCall *call) {
     bool set = call->signature->arity == 2;
     Name name = pl_system_text(p, call->args[0], allow, "string");
     Name value = name && set ? pl_system_text(p, call->args[1], allow, "string") : name;
-    if (!value)
+    if (!value || !pl_may_change_process(p, set ? "setenv" : "unsetenv", "variable", call->args[0]))
         return false;
     return !(set ? setenv(name, value, 1) : unsetenv(name)) || pl_because(p, strerror(errno));
 }
@@ -613,6 +618,7 @@ const PlSignature pl_file_operations[] = {
     {"delete_directory", 1, PL_COMMAND, .holds = change_one, .variant = DELETE_DIRECTORY},
     {"make_directory", 1, PL_COMMAND, .holds = change_one, .variant = MAKE_DIRECTORY},
     {"rename_file", 2, PL_COMMAND, .holds = two_files, .variant = RENAME},
+    {"win_rename_file", 2, PL_COMMAND, .holds = two_files, .variant = RENAME},
     {"same_file", 2, PL_COMMAND, .holds = two_files},
     {"size_file", 2, PL_PAUSES, .holds = file_fact, .variant = SIZE},
     {"time_file", 2, PL_PAUSES, .holds = file_fact},

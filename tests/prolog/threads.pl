@@ -295,4 +295,27 @@ law(( setup_call_cleanup(process_create(path(sleep),['1'],[process(P)]),
             (catch(process_kill(P),_,true),catch(process_wait(P,_),_,true))) ),
     Result,[killed(15)]).
 
+% Nobody asks a detached thread how it ended. It tells that itself, unless it succeeded.
+:- multifile user:message_hook/3.
+:- dynamic user:message_hook/3.
+user:message_hook(abnormal_thread_completion(Goal,How),Kind,_) :- event(died(Kind,Goal,How)).
+detached(G) :- thread_create(G,_,[detached(true),at_exit(event(end))]), receive(end).
+died(G,M) :- detached(G), receive(died(Kind,Goal,How)), M = [Kind,Goal,How].
+law(died(fail,M),M,[[warning,fail,fail]]).
+law(died(throw(oops),M),M,[[warning,throw(oops),exception(oops)]]).
+law(died(elsewhere:throw(oops),M),M,[[warning,elsewhere:throw(oops),exception(oops)]]).
+law((detached(true),detached(member(_,[1,2])),\+thread_peek_message(main,died(_,_,_))),x,[x]).
+law((worker(fail,A),worker(throw(oops),B),\+thread_peek_message(main,died(_,_,_))),A-B,[false-exception(oops)]).
+
+% Its messages have its name.
+message_of(Thread,Text) :-
+    tmp_file_stream(text,File,S), close(S),
+    thread_create((open(File,write,Out),set_stream(Out,alias(user_error)),
+                   print_message(warning,format("m",[])),close(Out)),T,[alias(Thread)]),
+    thread_join(T), setup_call_cleanup(open(File,read,In),read_string(In,_,Text),close(In)), delete_file(File).
+law(message_of(named_thread,X),X,["Warning: [Thread named_thread] m\n"]).
+law((current_prolog_flag(message_context,Old),
+     setup_call_cleanup(set_prolog_flag(message_context,[]),message_of(named_thread,X),
+                        set_prolog_flag(message_context,Old))),X,["Warning: m\n"]).
+
 :- initialization((check_laws(threads),halt),main).

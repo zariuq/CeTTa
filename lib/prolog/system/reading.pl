@@ -36,7 +36,9 @@ read_clause(Stream, Clause, Options) :-
 given(Option, Value) :- nonvar(Option), Option = given(Value).
 
 readable(Stream) :-
-    catch(line_count(Stream, _), error(Formal, _), wrong(Formal)),
+    catch(line_count(Stream, _), error(Formal0, _),
+          ( ( Formal0 = domain_error(stream, X) -> Formal = domain_error(stream_or_alias, X) ; Formal = Formal0 ),
+            wrong(Formal) )),
     (   stream_property(Stream, input) -> true
     ;   throw(error(permission_error(read, stream, Stream),
                     context(system:read_clause/3, 'requested stream has wrong mode')))

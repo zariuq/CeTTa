@@ -1,7 +1,7 @@
 /* The texts of a program: which are loaded and how that came about, and the
  * goals that wait for its start. */
 :- module(system_sources,
-          [source_file/1, source_file_property/2, unload_file/1, compiling/0, initialize/0,
+          [source_file/1, source_file_property/2, unload_file/1, initialize/0,
            '$time_source_file'/3, '$load_context_module'/3, '$init_goal'/3]).
 :- autoload(library(lists)).
 
@@ -60,9 +60,6 @@ unload_file(Spec) :-
     ;   named(Spec, File), '$source_file'(File, _) -> '$unload_file'(File)
     ;   true
     ).
-
-/* No text is ever compiled into a file of another kind. */
-compiling :- fail.
 
 /* '$init_goals'(-Goals) has all goals of initialization/1,2 as init(When, Goal,
  * Where). Those for the program run here. */

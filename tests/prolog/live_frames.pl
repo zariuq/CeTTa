@@ -71,4 +71,18 @@ law((prolog_current_frame(F), prolog_frame_attribute(F,argument(bad),_)), no,
     raises(type_error(integer,bad))).
 law((prolog_current_frame(F), prolog_frame_attribute(F,argument(50000),_)), no, []).
 
+% A call before a final true/0 is not the last one, so the clause's frame stays.
+keeps(X) :- below(Y), true, X = Y.
+below(Y) :- asked(Y), true.
+asked(Y) :- prolog_current_frame(F), ( prolog_frame_attribute(F, parent_goal, below(_)) -> Y = there ; Y = gone ).
+above(X) :- asked_above(X), true.
+asked_above(X) :- prolog_current_frame(F), ( prolog_frame_attribute(F, parent_goal, above(Y)), var(Y) -> X = there ; X = gone ).
+law(keeps(X), X, [there]).
+law(above(X), X, [there]).
+% A module that does not have the predicate stands for the one that asks.
+seen_from(M, X) :- in_frame(M, X), true.
+in_frame(M, X) :- prolog_current_frame(F), ( prolog_frame_attribute(F, parent_goal, M:seen_from(_, _)) -> X = there ; X = gone ).
+law(( member(M, [user, no_such_module, lists]), seen_from(M, X) ), M-X, [user-there, no_such_module-there, lists-there]).
+law(( prolog_current_frame(F), prolog_frame_attribute(F, parent_goal, never_called(_)) ), x, []).
+
 :- initialization(( check_laws(live_frames), halt )).

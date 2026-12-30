@@ -83,7 +83,7 @@ static Mutex *named(Pl *p, SymbolId id) {
 }
 static Mutex *register_mutex(Pl *p, SymbolId alias) {
     if (!alias)
-        pl_resource_creation(p);
+        pl_resource_creation(p, PL_MUTEX_BLOB);
     if (!p->mutexes) {
         p->mutexes = calloc(1, sizeof(MutexSet));
         if (!p->mutexes)

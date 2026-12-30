@@ -52304,6 +52304,13 @@ $(EMBED_MODULE_TEST): tests/test_embedding_modules.c $(EMBED_OBJ) $(EMBED_RUNTIM
 test-embedding-modules: $(EMBED_MODULE_TEST)
 	./$(EMBED_MODULE_TEST)
 
+EMBED_PROCESS_TEST = runtime/test_embedding_process-$(EMBED_TAG)
+$(EMBED_PROCESS_TEST): tests/test_embedding_process.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$@" $< $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+.PHONY: test-embedding-process
+test-embedding-process: $(EMBED_PROCESS_TEST)
+	./$(EMBED_PROCESS_TEST)
+
 .PHONY: test-embedding-module-mutants
 test-embedding-module-mutants: $(EMBED_MODULE_TEST)
 	python3 tests/support/check_embedding_context_mutants.py --cc='$(CC)' \

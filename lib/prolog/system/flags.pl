@@ -90,7 +90,7 @@ flag_named(Key, Predicate, Flag) :-
 current_flag(Key) :-
     (   var(Key) -> '$current_flag'(Key)
     ;   compound(Key) -> functor(Key, Name, Arity), functor(General, Name, Arity), known(General)
-    ;   ( atom(Key) ; Key == [] ; integer(Key) ) -> known(Key)
+    ;   ( atom(Key) ; Key == [] ; integer(Key), abs(Key) < 1<<63 ) -> known(Key)
     ;   wrong(type_error(key, Key), current_flag/1)
     ).
 known(Key) :- '$current_flag'(Key0), Key0 =@= Key, !.

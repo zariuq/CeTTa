@@ -1,5 +1,5 @@
 :- module(dcg_high_order, [sequence//2, sequence//3, sequence//5, optional//2, foreach//2, foreach//3]).
-:- autoload(library(lists)).
+:- autoload(library(ordsets), [ord_intersection/3]).
 :- meta_predicate
     sequence(3, ?, ?, ?), sequence(3, //, ?, ?, ?), sequence(//, 3, //, //, ?, ?, ?),
     optional(//, //, ?, ?), foreach(0, //, ?, ?), foreach(0, //, //, ?, ?).
@@ -24,13 +24,17 @@ sequence(Element, Separator, List) -->
 sequence(Start, Element, Separator, End, List) -->
     Start, sequence(Element, Separator, List), End, !.
 
-optional(Match, Default) --> ( Match -> [] ; Default ).
+optional(Match, Default) --> ( Match -> [] ; Default, [] ).
 
-/* Element for each solution of Generator, with Separator between two. */
+/* Element for each solution of Generator, with Separator between two. The variables that they share with
+ * Generator are replaced, in a separator by the solution before it; the others are the same everywhere. */
 foreach(Generator, Element) --> foreach(Generator, Element, []).
 foreach(Generator, Element, Separator) -->
-    { findall(Element, Generator, Elements) }, each(Elements, Separator).
-each([], _) --> [].
-each([Element|Elements], Separator) --> Element, each_next(Elements, Separator).
-each_next([], _) --> [].
-each_next([Element|Elements], Separator) --> Separator, Element, each_next(Elements, Separator).
+    { term_variables(Generator, Inner), term_variables(Element-Separator, Outer),
+      sort(Inner, A), sort(Outer, B), ord_intersection(A, B, Shared),
+      findall(Shared, Generator, Instances) },
+    each(Instances, Shared, Element-Separator).
+each([], _, _) --> [].
+each([Instance|Instances], Shared, Pair) -->
+    { copy_term_nat(Shared, Pair, Instance, Element-Separator) }, call_dcg(Element),
+    ( { Instances == [] } -> [] ; call_dcg(Separator), each(Instances, Shared, Pair) ).

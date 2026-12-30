@@ -105,4 +105,15 @@ law((nested(20000, _, A), nested(20000, z, B), partial_compare(O, A, B)), O, [un
 law((shared(200, a, A), shared(200, a, B), partial_compare(O, x(A,1), x(B,_))), O, [undecided(1,_)]).
 law((shared(200, p(_), A), shared(200, p(_), B), partial_compare(O, A, B)), O, [undecided(_,_)]).
 
+% A hash of a finite term takes time in proportion to its parts, and a shared part counts once.
+shared(0, a) :- !.
+shared(N, f(X, X)) :- M is N-1, shared(M, X).
+unshared(0, a) :- !.
+unshared(N, f(X, Y)) :- M is N-1, unshared(M, X), unshared(M, Y).
+law(( shared(12, X), unshared(12, Y), variant_sha1(X, H1), variant_sha1(Y, H2), ( H1 == H2 -> R = same ; R = other ) ), R, [same]).
+law(( member(X-Y, [f(A, B)-f(B, A), f(A, A)-f(A, B), "a"-a, 1-1.0, 0.0-(-0.0), []-'[]', 1r3-2r6, [1,2]-[1,2|_], k(f(A, B), A)-k(f(B, A), B)]),
+      variant_sha1(X, H1), variant_sha1(Y, H2), ( H1 == H2 -> R = same ; R = other ) ), R,
+    [same, other, other, other, other, other, same, other, same]).
+law(( numlist(1, 200000, L), variant_sha1(L, H), atom_length(H, N) ), N, [40]).
+
 :- initialization(( check_laws(graphs), halt )).

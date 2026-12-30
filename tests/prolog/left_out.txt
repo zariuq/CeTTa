@@ -1,0 +1,47 @@
+% Names of SWI-Prolog's core that the swi profile does not have, by the reason.
+% A line gives a kind and names. A library without a predicate stands for all
+% its exports. coverage.py reads this file.
+
+# Imitations of other Prolog systems, and a library that clpfd replaces
+library clp/bounds dialect/bim dialect/commons dialect/ifprolog dialect/sicstus dialect/sicstus4 dialect/yap
+library dialect/xsb/basics dialect/xsb/consult dialect/xsb/curr_sym dialect/xsb/error_handler
+library dialect/xsb/gensym dialect/xsb/intern dialect/xsb/lists dialect/xsb/machine dialect/xsb/ordsets
+library dialect/xsb/setof dialect/xsb/standard dialect/xsb/storage dialect/xsb/string
+library dialect/xsb/thread dialect/xsb/timed_call
+
+# Tools for developing and installing SWI-Prolog itself
+library check_installation edit explain git hotfix prolog_autoload prolog_config prolog_coverage
+library prolog_deps prolog_history prolog_jiti prolog_locale prolog_pack prolog_qlfmake
+library qsave system tty vm www_browser lynx/format lynx/html_style lynx/html_text
+
+# Zip archives and libraries in C
+library qpforeign shlib zip
+builtin call_shared_object_function,2 close_shared_object,1 open_shared_object,2 open_shared_object,3
+builtin use_foreign_library,1 use_foreign_library,2
+builtin zip_clone,2 zip_close_,2 zip_file_info_,3 zip_lock,1 zip_open_stream,3 zip_unlock,1
+builtin zipper_goto,2 zipper_open_current,3 zipper_open_new_file_in_zip,4
+flag open_shared_object unload_foreign_libraries
+
+# Facts about SWI-Prolog's own build
+flag abi_version build_type c_cc c_cflags c_cxx c_ldflags c_libplso c_libs cmake_build_type compiled_at
+flag executable_format gmp_version libswipl malloc resource_database
+
+# Settings of its collectors and indexes, which change no answer
+flag ci_max_lookahead ci_max_var_fraction ci_min_clauses ci_min_speedup ci_min_speedup_ratio
+flag gc_code gc_generational table_compile_threshold
+
+# Noticeable: an open stream that nothing refers to is never closed or reported, as by default there
+flag agc_close_streams
+
+# Noticeable: all completed tables stay and current_table/2 shows them, as by default there
+flag table_drop_intermediate
+
+# Noticeable: arguments of meta-calls never become predicates of their own, as by default there
+flag compile_meta_arguments
+
+# Noticeable: every search for a file looks again. There a result can be up to ten seconds old
+flag file_search_cache_time
+
+# Settings of its virtual machine, its debugger's display and its own tests
+flag debug_term_position debugger_goal_links mitigate_spectre portable_vmi
+flag query_debug_settings shift_check validate_api vmi_builtin

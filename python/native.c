@@ -145,6 +145,16 @@ static PyObject *engine_new(PyObject *module, PyObject *args) {
     Py_DECREF(roots);
     return handle;
 }
+static PyObject *allow_process_changes(PyObject *module, PyObject *args) {
+    PyObject *object;
+    int allow;
+    if (!PyArg_ParseTuple(args, "Op", &object, &allow)) return NULL;
+    cetta_engine_t *engine = python_handle_pointer(object, engine_capsule);
+    if (!engine) return NULL;
+    cetta_status_t status = cetta_embed_engine_allow_process_changes(engine, allow);
+    if (status != CETTA_OK) return status_error(module, status);
+    Py_RETURN_NONE;
+}
 static PyObject *engine_close(PyObject *module, PyObject *object) {
     (void)module;
     cetta_engine_t *engine = python_handle_pointer(object, engine_capsule);
@@ -752,6 +762,7 @@ static PyMethodDef methods[] = {
     {"query_cancel", query_cancel, METH_O, NULL},
     {"query_close", query_close, METH_O, NULL},
     {"engine", engine_new, METH_VARARGS, NULL},
+    {"allow_process_changes", allow_process_changes, METH_VARARGS, NULL},
     {"close", engine_close, METH_O, NULL},
     {"parse", parse, METH_VARARGS, NULL},
     {"scalar", scalar, METH_VARARGS, NULL},

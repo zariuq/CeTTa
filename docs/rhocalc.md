@@ -229,6 +229,17 @@ produce byte-identical output at any thread count
 (`examples/rho/cost/parallel_settlement.mrho`, checked sequentially and
 threaded by `make test-rho-examples`).
 
+An executor worker already holds a place in its parent's schedule.
+Nested strict rho runs use the local reducer. Nested cost waves process
+their candidates on the calling worker and retain the same claims, fuel
+account and commit checks. Their temporary terms stay live until commit
+or abandonment. A new wave can reuse that storage only after the previous
+wave ends. Spent fuel remains spent.
+
+The worker limit applies to this executor tree. Independent invocations
+and external processes have their own owners. A bound on active workers
+alone gives no bound on the memory retained by waiting computations.
+
 Causal receipts are an **optional observer** on this path: a state-only
 run and a receipt-observed run consume identical resources and reach the
 same residual, and the emitted event order of an observed run is a

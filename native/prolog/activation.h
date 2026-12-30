@@ -2,6 +2,7 @@
 #define CETTA_PROLOG_ACTIVATION_H
 
 #include <stdatomic.h>
+#include "host_services.h"
 #include "internal.h"
 #include "term_constructors.h"
 #include "term_unify.h"
@@ -388,9 +389,28 @@ static inline uint64_t pl_waiting_signals(const Pl *p) {
     return (atomic_load_explicit(&pl_arrived, memory_order_relaxed) | p->run.injected) &
            p->heeded & ~p->run.postponed;
 }
-bool pl_atomic_context(Pl *, const Goal *);
+/* A cleanup, the setup before it and the goal of sig_atomic/1 are done before a signal
+ * is looked at. */
+static inline bool pl_signals_wait(const PlControl *r) {
+    return r->finishing || r->nesting.atomic || r->enclosed;
+}
 Goal *pl_look_at_signals(Pl *, Goal *);
 int pl_signal_number(const Atom *);
+Atom *pl_message_language(Pl *);
+
+/* The profiler. A call has a place, unless its predicate has called itself. */
+uint64_t pl_profile_call(Pl *, Name module, Name name, unsigned arity);
+void pl_profile_leave(Pl *, uint64_t place, bool success);
+void pl_profile_retry(Pl *, uint64_t place);
+void pl_profile_at(Pl *, uint64_t place);
+/* Another query or thread has the session. */
+void pl_profile_switch(Pl *);
+/* The thread on whose behalf this runs, or NULL for the main one. An engine belongs to
+ * whoever asked it. */
+const struct PlTask *pl_running_thread(const Pl *);
+/* Whether an interrupt from outside leads to the debugger. */
+bool pl_debugs_interrupt(const Pl *);
+void pl_debug_interrupt(Pl *, bool);
 struct pollfd;
 int pl_wait(Pl *, struct pollfd *, size_t, double seconds);
 int pl_wait_io(Pl *, struct pollfd *, size_t, double until);
@@ -437,6 +457,26 @@ bool pl_marks_residue(const PlWaited *);
 size_t pl_delay_bytes(const Delays *);
 Atom *pl_copy_waiting(Pl *, Atom *, bool duplicate);
 Atom *pl_with_waiting(Pl *, Atom *term, Atom *known);
+Atom *pl_waits_of_branch(Pl *, Atom *term);
+/* What waited in an earlier state: the goals that have CHANGED since, as they
+ * were, by their variables, and otherwise what waits now. */
+typedef struct {
+    VarId var;
+    size_t goal;
+    Atom *value;
+    const VarId *vars;
+    uint32_t count;
+} PlPastWait;
+typedef struct {
+    WakeMark mark;
+    PlPastWait *changed;
+    size_t count, room;
+    PlMap taken;
+} PlPast;
+void pl_look_back(Pl *, PlPast *, WakeMark mark);
+bool pl_ever_awaited(const Pl *, const PlPast *, const Atom *v);
+bool pl_next_past_wait(Pl *, PlPast *, const Atom *v, PlPastWait *);
+bool pl_is_attribution(const Atom *);
 
 Atom *pl_without_waiting(Pl *, Atom *pair, Atom **list);
 Atom *pl_residual_goals(Pl *, Atom *, bool *detached);
@@ -588,6 +628,9 @@ bool pl_host_ready(Pl *, PlHostRequest *);
  * same fields move with the branch at each change of execution. */
 #define PL_FLAG_OPTIONS(X)                                                                        \
     X(local_flags) X(private_settings) X(type_check) X(unicode_atoms) X(text_flags)              \
+    X(write_attributes) X(unknown_option) X(dotted_atoms) X(variable_functors) X(table_defaults)  \
+    X(needs_order) X(large_ratios_float) X(ratio_room) X(heartbeat) X(pairs_refused)               \
+    X(prompts_here)                                                                                \
     X(debug) X(trace) X(iso) X(cycles) X(conversion) X(autoloads) X(gc_thread)                      \
     X(max_integer_size) X(prefer_rationals) X(agc_margin)                                         \
     X(rounding) X(special_floats) X(short_escapes) X(normalize_hook) X(no_quasi_quotations)
@@ -621,8 +664,8 @@ typedef struct PlTask {
     PlResourceRef *reference;
     SymbolId alias;
     Name thread_class;
-    double started, cpu, entered, collecting;
-    uint64_t collections, freed, left;
+    double started, cpu, entered, collecting, joined_cpu;
+    uint64_t collections, freed, left, steps, joined_steps;
     int64_t last_wall, last_runtime;
     uint64_t id;
     struct PlJob *job;
@@ -690,7 +733,7 @@ static inline bool pl_is_snapshot(const Atom *a) {
 }
 static inline bool pl_is_opaque(const Atom *a) {
     return pl_is_reference(a) || pl_is_stream(a) || pl_is_mailbox(a) || pl_is_task(a) ||
-           pl_is_mutex(a) || pl_is_table_handle(a) || pl_is_snapshot(a);
+           pl_is_mutex(a) || pl_is_table_handle(a) || pl_is_snapshot(a) || pl_is_library_handle(a);
 }
 static inline bool pl_is_int64(const Atom *v) {
     return v->kind == ATOM_GROUNDED && v->ground.gkind == GV_INT;
@@ -756,6 +799,8 @@ bool pl_argument_text(Pl *, Atom *, unsigned allow, Name type, CettaText *);
 bool pl_text_octets(Pl *, CettaText, const uint8_t **bytes, size_t *len);
 /* The system refuses an operation on this file, for the reason in errno. */
 bool pl_refused(Pl *, Name operation, Name type, Atom *file);
+/* Whether an operation may change what the whole process shares, or else an error. */
+bool pl_may_change_process(Pl *, Name operation, Name type, Atom *culprit);
 /* The same as the system takes it, in the scratch space with a zero at its end.
  * A text with the character U+0000 has no such form. */
 Name pl_system_text(Pl *, Atom *, unsigned allow, Name type);
@@ -786,6 +831,8 @@ PlListPart pl_next_item(Pl *, PlListWalk *, Atom **item);
 PlListPart pl_list_end(Pl *, PlListWalk *);
 /* The value of the next option in a list. NULL at the end, or with an error. */
 Atom *pl_next_option(Pl *, PlListWalk *, Atom **option, Name *);
+bool pl_takes_options(Name, unsigned arity);
+Atom *pl_unknown_options(Pl *, Name, unsigned arity, Atom *const *args);
 bool pl_apply_term(Pl *, Name, unsigned, Op, Atom *const *);
 Term *pl_fault_culprit(Pl *, Atom *);
 bool pl_atom_type(Pl *, Name type, Atom *culprit);

@@ -10,7 +10,8 @@
 simple_text(X, S) :- '$text'(X, 1, string, S).
 any_text(X, S) :- '$text'(X, 3, string, S).
 
-term_string(Term, String, Options) :-
+term_string(Term, String, Options0) :-
+    '$options'(Options0, Options),
     ( var(String) ->
       ( option(quoted(_), Options) -> Write = Options ; Write = [quoted(true)|Options] ),
       with_output_to(string(String), write_term(Term, Write))
@@ -39,7 +40,7 @@ output_text(Out, Codes) :-
     ; Out = codes(Cs, Tail) -> append(Codes, Tail, Cs)
     ; Out = chars(Cs) -> atom_codes(A, Codes), atom_chars(A, Cs)
     ; Out = chars(Cs, Tail) -> atom_codes(A, Codes), atom_chars(A, Bs), append(Bs, Tail, Cs)
-    ; is_stream(Out) -> string_codes(S, Codes), write(Out, S)
+    ; ( is_stream(Out) ; atom(Out) ) -> string_codes(S, Codes), write(Out, S)
     ; type_error(output, Out) ).
 
 % The bytes of the text in an encoding.
@@ -108,7 +109,9 @@ continued(N, [B|Bs], C0, C, Rest) :-
 % In a pattern * stands for any text, ? for one character, [a-z_] for one of a set, {a,b} for one of
 % several patterns, and \\ takes the next character as it is.
 wildcard_match(Pattern, Text) :- wildcard_match(Pattern, Text, []).
-wildcard_match(Pattern, Text, Options) :-
+wildcard_match(Pattern, Text, Options0) :-
+    '$options'(Options0, Options),
+    forall(member(Option, Options), ( functor(Option, _, 1) ; Option = (_=_) ; atom(Option) ; type_error(option, Option) )),
     any_text(Pattern, P), any_text(Text, S),
     option(case_sensitive(Case), Options, true), must_be(boolean, Case),
     string_codes(P, Ps), parts(Ps, whole, Parts, []),

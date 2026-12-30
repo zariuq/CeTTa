@@ -3,16 +3,17 @@
 :- autoload(library(lists)).
 :- autoload(library(apply)).
 :- autoload(library(error)).
+:- autoload(library(ordsets)).
 :- meta_predicate aggregate(?,^,-), aggregate(?,?,^,-), aggregate_all(?,0,-), aggregate_all(?,?,0,-),
                   foldall(2,0,+,-), foreach(0,0).
 
 % The value so far is in a global variable, one for each level of folds within folds. No list of
-% all answers is retained.
+% all answers is retained. Of several values for one answer the last one stays.
 foldall(Folder, Generate, Initial, Value) :-
     ( nb_current('$foldall', Level) -> true ; Level = 0 ),
     atom_concat('$foldall', Level, Key), Within is Level+1,
     b_setval('$foldall', Within), nb_setval(Key, Initial),
-    ( call(Generate), nb_getval(Key, Old), once(call(Folder, Old, Next)), nb_setval(Key, Next), fail
+    ( call(Generate), nb_getval(Key, Old), call(Folder, Old, Next), nb_setval(Key, Next), fail
     ; nb_getval(Key, Last) ),
     b_setval('$foldall', Level), nb_setval(Key, []), Value = Last.
 
@@ -41,9 +42,9 @@ running(min(E), min, E, X, X).
 running(max(E,W), max_of, E-W, [X-Y], max(X,Y)).
 running(min(E,W), min_of, E-W, [X-Y], min(X,Y)).
 
-% The value that one answer gives for an operation.
-value(count, x).
+% The value that one answer gives for an operation. An unbound operation becomes the first, a sum.
 value(sum(E), E).
+value(count, x).
 value(max(E), E).
 value(min(E), E).
 value(max(E,W), E-W).
@@ -52,14 +53,13 @@ value(bag(E), E).
 value(set(E), E).
 
 values(Template, Values) :-
-    ( nonvar(Template), value(Template, Values) -> true
+    ( value(Template, Values) -> true
     ; compound(Template) ->
-      compound_name_arguments(Template, _, Operations),
+      Template =.. [_|Operations],
       maplist(one_value, Operations, List), Values = values(List)
     ; one_value(Template, Values) ).
 one_value(Operation, Value) :-
-    ( var(Operation) -> instantiation_error(Operation)
-    ; value(Operation, V) -> Value = V
+    ( value(Operation, V) -> Value = V
     ; callable(Operation) -> domain_error(aggregate_template, Operation)
     ; type_error(aggregate_template, Operation) ).
 
@@ -93,34 +93,29 @@ each_value([], []).
 each_value([_-V|Pairs], [V|Vs]) :- each_value(Pairs, Vs).
 
 % The conjunction of the instances of Goal, one for each answer of the generator. Only the variables
-% that both share are instantiated anew.
+% that both share are replaced; the others are the same in all instances.
 foreach(Generator, Goal) :-
     term_variables(Generator, Inner), term_variables(Goal, Outer),
-    shared(Inner, Outer, Template), findall(Template, Generator, Instances),
-    all_hold(Instances, Template, Goal).
+    sort(Inner, A), sort(Outer, B), ord_intersection(A, B, Shared),
+    findall(Shared, Generator, Instances), all_hold(Instances, Shared, Goal).
 all_hold([], _, _).
-all_hold([Instance|Instances], Template, Goal) :-
-    term_variables(Goal, Vars), rest(Vars, Template, Others),
-    copy_term(Template-Others-Goal, Instance-Others-Copy), call(Copy),
-    all_hold(Instances, Template, Goal).
-shared([], _, []).
-shared([V|Vs], Outer, Shared) :- ( occurs(V, Outer) -> Shared = [V|Rest] ; Shared = Rest ), shared(Vs, Outer, Rest).
-rest([], _, []).
-rest([V|Vs], Taken, Rest) :- ( occurs(V, Taken) -> Rest = More ; Rest = [V|More] ), rest(Vs, Taken, More).
-occurs(V, [W|Ws]) :- ( V == W -> true ; occurs(V, Ws) ).
+all_hold([Instance|Instances], Shared, Goal) :-
+    copy_term_nat(Shared, Goal, Instance, Copy), call(Copy),
+    all_hold(Instances, Shared, Goal).
 
 % The variables that bagof/3 would group by, before those already in the list.
 free_variables(Goal, Bound, Old, Vars) :-
-    ( var(Goal) -> ( occurs(Goal, Old) -> Vars = Old ; free_of(Goal, Bound) -> Vars = [Goal|Old] ; Vars = Old )
+    ( var(Goal) -> ( absent(Old, Goal), free_of(Goal, Bound) -> Vars = [Goal|Old], var(Goal) ; Vars = Old )
     ; atomic(Goal) -> Vars = Old
     ; binds(Goal, Bound, Inner, Rest) -> free_variables(Inner, Rest, Old, Vars)
-    ; compound_name_arguments(Goal, _, Args), free_in_all(Args, Bound, Old, Vars) ).
+    ; Goal =.. [_|Args], free_in_all(Args, Bound, Old, Vars) ).
 free_in_all([], _, Vars, Vars).
-free_in_all([X|Xs], Bound, Old, Vars) :- free_variables(X, Bound, Old, New), free_in_all(Xs, Bound, New, Vars).
-free_of(V, Term) :- term_variables(Term, Vs), \+ occurs(V, Vs).
+free_in_all([X|Xs], Bound, Old, Vars) :- free_in_all(Xs, Bound, Old, New), free_variables(X, Bound, New, Vars).
+free_of(V, Term) :- term_variables(Term, Vs), absent(Vs, V).
+absent(Ws, _) :- var(Ws), !.
+absent([], _).
+absent([W|Ws], V) :- V \== W, absent(Ws, V).
 binds(\+ _, Bound, true, Bound).
 binds(V^G, Bound, G, Bound-V).
 binds(setof(T,G,S), Bound, G-S, Bound-T).
 binds(bagof(T,G,S), Bound, G-S, Bound-T).
-binds(findall(_,_,S), Bound, S, Bound).
-binds(findall(_,_,S,E), Bound, S-E, Bound).

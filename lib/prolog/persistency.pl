@@ -132,7 +132,7 @@ db_attach(Module:File, Options) :-
     ->  (   File0 == File -> retractall(db(Module, _, _)), assertz(db(Module, File, Sync))
         ;   permission_error(attach, db, File)
         )
-    ;   assertz(db(Module, File, Sync)), load(Module, File)
+    ;   load(Module, File), assertz(db(Module, File, Sync))
     ).
 db_attached(Module:File) :- db(Module, File, _).
 
@@ -148,7 +148,8 @@ without_facts(Module) :- forall(kept(Module, Fact, _), retractall(Module:Fact)).
 
 /* db_sync(:What): see that the file and the module agree. */
 db_sync(Module:What) :- ( db(Module, File, _) -> sync(What, Module, File) ; true ).
-db_sync_all(What) :- must_be(nonvar, What), forall(db(Module, _, _), db_sync(Module:What)).
+db_sync_all(What) :-
+    must_be(oneof([reload, gc, gc(_), close]), What), forall(db(Module, _, _), db_sync(Module:What)).
 
 sync(What, Module, File) :- var(What), !,
     sync(reload, Module, File), sync(gc, Module, File), sync(close, Module, File).

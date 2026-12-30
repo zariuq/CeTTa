@@ -5,9 +5,9 @@
     concurrent_maplist/2, concurrent_maplist/3, concurrent_maplist/4, first_solution/3,
     call_in_thread/2, call_in_thread/3]).
 :- autoload(library(apply), [maplist/2, maplist/3, maplist/4, maplist/5]).
-:- autoload(library(error), [must_be/2, type_error/2]).
+:- autoload(library(error), [must_be/2, is_list_or_partial_list/1]).
 :- autoload(library(lists), [same_length/2]).
-:- autoload(library(option), [option/3]).
+:- autoload(library(option), [option/2, option/3, meta_options/3]).
 :- meta_predicate
     concurrent(+, :, +), concurrent_forall(0, 0), concurrent_forall(0, 0, +), concurrent_and(0, 0),
     concurrent_and(0, 0, +), concurrent_maplist(1, +), concurrent_maplist(2, ?, ?),
@@ -16,21 +16,25 @@
 
 concurrent_and(Generate, Test) :- '$concurrent_and'(Generate, Test, []).
 concurrent_and(Generate, Test, Options) :-
-    '$concurrent_and'(Generate, Test, Options).
+    threads(Options, Threads), '$concurrent_and'(Generate, Test, Threads).
 concurrent_forall(Generate, Test) :- concurrent_forall(Generate, Test, []).
 concurrent_forall(Generate, Test, Options) :-
-    \+ '$concurrent_and'(Generate, \+ call(Test), Options).
+    threads(Options, Threads), \+ '$concurrent_and'(Generate, \+ call(Test), Threads).
+
+/* Other options are not looked at. */
+threads(Options, Threads) :-
+    ( option(threads(N), Options) -> Threads = [threads(N)] ; Threads = [] ).
 
 /* Each job is a private copy. Publish all projections together,
  * after every job has succeeded. Early replies never instantiate
  * the caller's variables while it is still dispatching other jobs. */
 concurrent(1, Module:Goals, _) :- !, all_once(Goals, Module).
 concurrent(N, Module:Goals, Options) :-
-    must_be(positive_integer, N), must_be(list(callable), Goals), must_be(list, Options),
+    must_be(positive_integer, N), must_be(list(callable), Goals),
     length(Goals, Count),
     (   Count == 0 -> true
-    ;   Limit is min(N,Count),
-        maplist(worker_option, Options),
+    ;   must_be(list, Options),
+        Limit is min(N,Count),
         functor(Answers, results, Count),
         setup_call_cleanup(message_queue_create(Q),
             workers(Limit, Options, Q, [], Module, Goals, Answers, Bindings),
@@ -41,15 +45,7 @@ concurrent(N, Module:Goals, Options) :-
 all_once([], _).
 all_once([Goal|Goals], Module) :- once(Module:Goal), all_once(Goals, Module).
 
-/* The group owns its children until join. Names and detached lifetimes
- * are incompatible with that ownership. */
-worker_option(O) :-
-    must_be(nonvar, O),
-    (   ( O = alias(_) ; O = detached(_) )
-    ->  throw(error(domain_error(concurrent_option,O),_))
-    ;   true
-    ).
-
+/* The group owns its children until join. */
 workers(0, _, Q, Free, Module, Goals, Answers, Bindings) :- !,
     length(Free, Count),
     schedule(Goals, Module, 1, Q, Free, Answers, Bindings),
@@ -115,7 +111,8 @@ concurrent_maplist(Goal, L1, L2) :-
     ;   maplist(once_with(Goal), L1, L2)
     ).
 concurrent_maplist(Goal, L1, L2, L3) :-
-    (   same_length(L1,L2), same_length(L2,L3), more_than_one(L1,N)
+    (   is_list_or_partial_list(L1), is_list_or_partial_list(L2), is_list_or_partial_list(L3),
+        same_length(L1,L2), same_length(L2,L3), more_than_one(L1,N)
     ->  maplist(application(Goal), L1, L2, L3, Goals), concurrent(N, Goals, [])
     ;   maplist(once_with(Goal), L1, L2, L3)
     ).
@@ -133,7 +130,7 @@ once_with(Goal, X, Y, Z) :- call(Goal, X, Y, Z), !.
  * that are not in X are not bound. A goal that fails or raises an error ends the search, unless on_fail
  * or on_error say that it is to continue. */
 first_solution(X, Module:Goals, Options) :-
-    must_be(list, Goals),
+    is_list_or_partial_list(Options), must_be(list, Goals), must_be(list, Options),
     option(on_fail(OnFail), Options, stop), option(on_error(OnError), Options, stop),
     maplist(solver(Module, X, OnFail, OnError, Reply), Goals, Solvers),
     once('$interleave'(Solvers, Reply)),
@@ -148,8 +145,8 @@ solver(Module, X, OnFail, OnError, Reply, Goal,
 trial(Init, Goal, Template, OnFail, OnError, Reply) :-
     catch((   maplist(call, Init), call(Goal)
           ->  copy_term(Template, Answer, Conditions), Reply = answer(Answer, Conditions)
-          ;   OnFail == stop, Reply = failed
-          ), Error, (OnError == stop, Reply = thrown(Error))).
+          ;   \+ OnFail \= stop, Reply = failed
+          ), Error, (\+ OnError \= stop, Reply = thrown(Error))).
 
 solution(answer(Answer, Conditions), X) :- maplist(call, Conditions), X = Answer.
 solution(thrown(Error), _) :- throw(Error).
@@ -160,17 +157,15 @@ solution(thrown(Error), _) :- throw(Error).
 :- thread_local serving/1.
 
 call_in_thread(Thread, Goal) :- call_in_thread(Thread, Goal, []).
-call_in_thread(Thread, Goal, Module:Options) :-
-    must_be(nonvar, Thread),
-    thread_self(Self),
-    (   ( Thread == Self ; integer(Thread), thread_property(Self,id(Thread)) )
-    ->  once(Goal)
-    ;   term_variables(Goal, Vars),
-        setup_call_cleanup(message_queue_create(Q),
-            request(Thread, Goal, Vars, Options, Q, Result),
-            release_request(Thread, Q, Result)),
-        reply(Result, Vars, Module, Options)
-    ).
+call_in_thread(Thread, Goal, _) :- nonvar(Thread), thread_self(Thread), !, once(Goal).
+call_in_thread(Thread, Goal, Options0) :-
+    must_be(nonvar, Thread), meta_options(is_meta, Options0, Options),
+    term_variables(Goal, Vars),
+    setup_call_cleanup(message_queue_create(Q),
+        request(Thread, Goal, Vars, Options, Q, Result),
+        release_request(Thread, Q, Result)),
+    reply(Result, Vars, Options).
+is_meta(on_timeout).
 
 request(T, Goal, Vars, Options, Q, Result) :-
     '$thread_interrupt'(T, answer(Q, Goal, Vars), Q),
@@ -197,7 +192,7 @@ answer(Q, Goal, Vars) :-
 cancel(Q) :-
     ( serving(Q) -> throw(stop(Q)) ; true ).
 
-reply(value(Vars), Vars, _, _).
-reply(thrown(E), _, _, _) :- throw(E).
-reply(timeout, _, Module, Options) :-
-    option(on_timeout(Wait), Options, throw(time_limit_exceeded)), call(Module:Wait).
+reply(value(Vars), Vars, _).
+reply(thrown(E), _, _) :- throw(E).
+reply(timeout, _, Options) :-
+    option(on_timeout(Late), Options, throw(time_limit_exceeded)), call(Late).

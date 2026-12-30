@@ -492,6 +492,17 @@ bool pl_set_module(Pl *p, const PlCall *call) {
         return pl_atom_type(p, "module_property", property);
     Atom *value = pl_part(p, property, 0);
     bool class = pl_has(property, "class", 1), space = pl_has(property, "program_space", 1);
+    if (pl_has(property, "$text", 1) && pl_has(value, ":", 2)) {
+        Atom *file = pl_part(p, value, 0), *line = pl_part(p, value, 1);
+        if (file->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", file);
+        if (!pl_is_int64(line))
+            return pl_atom_type(p, "integer", line);
+        PlModule *m = pl_module(p, module);
+        m->file = pl_symbol_spelling(p, file->sym_id);
+        m->line = line->ground.ival;
+        return true;
+    }
     if (!class && !space && !pl_has(property, "base", 1))
         return pl_atom_domain(p, "module_property", property);
     if (space) {

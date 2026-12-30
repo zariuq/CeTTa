@@ -3,6 +3,7 @@
 import locale
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -44,11 +45,12 @@ def main():
         elif source:
             args.extend(["-e", source])
         r = subprocess.run(args, text=True, capture_output=True, timeout=30)
+        # These sources are not about the variables that occur once.
+        rest = re.sub(r"Warning: \S+:\d+:\n(Warning:    (Singleton|Test is always).*\n)+", "", r.stderr)
         if error:
-            ok = r.returncode == 2 and error in r.stderr
+            ok = r.returncode == 2 and error in rest
         else:
-            ok = r.returncode == 0 and bool(reported) == bool(r.stderr)
-            rest = r.stderr
+            ok = r.returncode == 0 and bool(reported) == bool(rest)
             for fault in [reported] if isinstance(reported, str) else reported or []:
                 ok = ok and fault in rest
                 rest = rest.partition(fault)[2]
@@ -243,7 +245,7 @@ def main():
     check(r"B=box(old),(phrase(change(B),[miss]);true),B==box(changed)",
           "change(_). change(B) --> {nb_setarg(1,B,changed)},[hit].")
     check("a(1), a(2)", "a(1). :- use_module(library(missing_module)). a(2).",
-          reported="existence_error(source_sink,library(missing_module))")
+          reported="source_sink `library(missing_module)' does not exist")
     check("petta_lifetimes", Path(__file__).with_name("petta_lifetimes.pl"))
     check(r"setup_call_catcher_cleanup((A=first;A=second), B=ok, Why, (C=one;C=two)),"
           r"A==first,B==ok,Why==exit,C==one,call_cleanup(true,fail)")
@@ -607,6 +609,7 @@ def main():
               r"findall(M,source_file(M:hidden(_),F),[word]),"
               r"assertz(runtime(value)),\+source_file(runtime(_),_)", main_file)
         # Whatever is wrong in a header or a declaration is left out alone.
+        unbound = "Arguments are not sufficiently instantiated"
         main_file.write_text(
             ":- module(faulty, [kept/1, 3, _, kept/(-1), kept/a, op(9999,xfx,high), kept/2,\n"
             "                   op(700,xfx,[~~>,<~~]), op(700,left,low), op(_,xfx,open)]).\n"
@@ -616,12 +619,15 @@ def main():
         check("faulty:(kept(A),kept(B,C)),A=..[~~>,a,b],B==a,C=..[<~~,b,c],"
               r"\+faulty:later(_),kept(A),module_property(faulty,exported_operators(L)),"
               "L==[op(700,xfx,[~~>,<~~])]", main_file, reported=[
-                  "type_error(predicate_indicator,3)", "instantiation_error",
-                  "domain_error(not_less_than_zero,-1)", "type_error(integer,a)",
-                  "domain_error(operator_priority,9999)", "domain_error(operator_specifier,left)",
-                  "instantiation_error", "type_error(predicate_indicator,4)",
-                  "type_error(predicate_indicator,5)", "instantiation_error",
-                  "domain_error(meta_argument_specifier,x)", "type_error(integer,b)"])
+                  "Type error: `predicate_indicator' expected, found `3'", unbound,
+                  "Domain error: `not_less_than_zero' expected, found `-1'",
+                  "Type error: `integer' expected, found `a'",
+                  "Domain error: `operator_priority' expected, found `9999'",
+                  "Domain error: `operator_specifier' expected, found `left'", unbound,
+                  "Type error: `predicate_indicator' expected, found `4'",
+                  "Type error: `predicate_indicator' expected, found `5'", unbound,
+                  "Domain error: `meta_argument_specifier' expected, found `x'",
+                  "Type error: `integer' expected, found `b'"])
         sub = Path(tmp) / "included.pl"
         sub.write_text("\n% a comment\nincluded(X) :-\n    hidden(X).\n")
         main_file.write_text("hidden(value).\n:- include('included.pl').\n")
@@ -845,7 +851,7 @@ def main():
     imports = (":- use_module(library(dialect/sicstus4/lists)).\n"
                ":- use_module(library(lists)).\n")
     for program in ("bad(.\n" + imports, imports + "bad(.\n"):
-        check("numlist(2,3,[2,3])", program, error="syntax_error",
+        check("numlist(2,3,[2,3])", program, error="Syntax error",
               output="true ;\nfalse.\n", show=True)
     # A worker has no source of its own until it starts a load. Its
     # caller is still in the same directive when the worker returns.

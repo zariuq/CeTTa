@@ -1,17 +1,18 @@
 /* Predicates under the names and with the arguments that they had in older versions of the system. Each
  * says in one line what it is called today. */
 :- module(backward_compatibility, [
-    '$apropos_match'/2, '$arch'/2, '$argv'/1, '$home'/1, '$module'/2, '$set_prompt'/1, '$sig_atomic'/1,
-    '$strip_module'/3, '$version'/1, 'C'/3, at_initialization/1, call_cleanup/3, checklist/2, concat/3,
-    concat_atom/2, concat_atom/3, convert_time/2, convert_time/8, current_module/2, displayq/1,
-    displayq/2, eval_license/0, export_list/2, feature/2, flush/0, free_variables/2, hash/1,
-    hash_term/2, index/1, merge/3, merge_set/3, proper_list/1, read_clause/1, read_clause/2,
+    '$apropos_match'/2, '$arch'/2, '$argv'/1, '$declare_module'/3, '$home'/1, '$module'/2, '$set_prompt'/1,
+    '$sig_atomic'/1, '$strip_module'/3, '$version'/1, 'C'/3, at_initialization/1, call_cleanup/3,
+    checklist/2, concat/3, concat_atom/2, concat_atom/3, convert_time/2, convert_time/8, current_module/2,
+    current_mutex/3, current_thread/2, displayq/1, displayq/2, eval_license/0, export_list/2, feature/2,
+    flush/0, free_variables/2, hash/1, hash_term/2, index/1, lock_predicate/2, merge/3, merge_set/3,
+    message_queue_size/2, proper_list/1, read_clause/1, read_clause/2,
     read_history/6, read_pending_input/3, read_variables/2, read_variables/3, set_base_module/1,
     set_feature/2, setup_and_call_cleanup/3, setup_and_call_cleanup/4, sformat/2, sformat/3, string_to_atom/2,
-    string_to_list/2, sublist/3, substring/4, sumlist/2, trie_insert_new/3, write_length/3, write_ln/1]).
+    string_to_list/2, sublist/3, substring/4, sumlist/2, thread_at_exit/1, trie_insert_new/3,
+    unlock_predicate/2, write_length/3, write_ln/1]).
 :- autoload(library(lists), [sum_list/2]).
 :- autoload(library(apply), [maplist/2]).
-:- autoload(library(ordsets), [ord_union/3]).
 :- autoload(library(error), [must_be/2]).
 :- module_transparent '$strip_module'/3.
 :- meta_predicate
@@ -51,6 +52,7 @@ read_history(Show, Help, Special, Prompt, Term, Bindings) :-
 
 /* Atoms and texts. */
 concat(A, B, Atom) :- atom_concat(A, B, Atom).
+concat_atom([A, B], Atom) :- !, atom_concat(A, B, Atom).  % also splits the atom
 concat_atom(List, Atom) :- atomic_list_concat(List, Atom).
 concat_atom(List, Separator, Atom) :- atomic_list_concat(List, Separator, Atom).
 '$apropos_match'(Part, Text) :-
@@ -64,13 +66,20 @@ proper_list(List) :- is_list(List).
 free_variables(Term, Variables) :- term_variables(Term, Variables).
 hash_term(Term, Hash) :- term_hash(Term, Hash).
 checklist(Goal, List) :- maplist(Goal, List).
-sublist(_, [], Part) :- !, Part = [].
+sublist(_, [], []) :- !.
 sublist(Goal, [Element|List], Part) :-
     ( call(Goal, Element) -> Part = [Element|Part1] ; Part = Part1 ), sublist(Goal, List, Part1).
 'C'([Head|Tail], Head, Tail).
-merge_set(A, B, Set) :- ord_union(A, B, Set).
 
-/* merge(+As, +Bs, -List): both in order, nothing is left out. */
+/* merge_set(+As, +Bs, -Set) and merge(+As, +Bs, -List): both are in order. Only merge/3 keeps an element of
+ * both twice. */
+merge_set([], Set, Set) :- !.
+merge_set(Set, [], Set) :- !.
+merge_set([A|As], [B|Bs], Set) :- compare(Order, A, B), merge_set(Order, A, As, B, Bs, Set).
+merge_set(<, A, As, B, Bs, [A|Set]) :- merge_set(As, [B|Bs], Set).
+merge_set(=, A, As, _, Bs, [A|Set]) :- merge_set(As, Bs, Set).
+merge_set(>, A, As, B, Bs, [B|Set]) :- merge_set([A|As], Bs, Set).
+
 merge([], List, List) :- !.
 merge(List, [], List) :- !.
 merge([A|As], [B|Bs], [First|List]) :-
@@ -82,6 +91,25 @@ merge([A|As], [B|Bs], [First|List]) :-
 current_module(Module, File) :- module_property(Module, file(File)).
 export_list(Module, Exports) :- module_property(Module, exports(Exports)).
 set_base_module(Module:Base) :- set_module(Module:base(Base)).
+
+'$declare_module'(Module, File, Line) :- set_module(Module:'$text'(File:Line)).
+
+/* Predicates, by name and arity in the module user. A locked one counts as a part of the system. */
+lock_predicate(Name, Arity) :- locked(Name, Arity, true).
+unlock_predicate(Name, Arity) :- locked(Name, Arity, false).
+locked(Name, Arity, Locked) :-
+    ( Name == [] -> true ; must_be(atom, Name) ),
+    functor(Head, Name, Arity), '$set_predicate_attribute'(user:Head, system, Locked).
+
+/* Threads, queues and mutexes. A mutex that nobody holds has the owner [] and the count 0. The goals of
+ * thread_at_exit/1, a built-in, run when the thread ends. */
+current_thread(Thread, Status) :-
+    catch(thread_property(Thread, status(Status)), error(existence_error(_, _), _), fail).
+message_queue_size(Queue, Size) :- message_queue_property(Queue, size(Size)).
+current_mutex(Mutex, Owner, Count) :-
+    catch(mutex_property(Mutex, status(Status)), error(existence_error(_, _), _), fail),
+    ( Status = locked(Owner0, Count0) -> true ; Owner0 = [], Count0 = 0 ),
+    Owner = Owner0, Count = Count0.
 
 /* Goals. */
 at_initialization(Goal) :- initialization(Goal, restore).

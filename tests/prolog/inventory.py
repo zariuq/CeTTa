@@ -1,19 +1,35 @@
-"""Black-box inventory of ISO 13211-1 with corrigenda 1–3.
+"""Black-box inventory of ISO 13211-1 with corrigenda 1–3 and of 13211-3.
 
-Exercise reserved predicate indicators, arithmetic values, environment
+Every numbered provision has a case in iso_core.pl or iso_grammars.pl. Exercise reserved predicate indicators, arithmetic values, environment
 and error classes independently of CeTTa's dispatch tables. See also
 https://www.complang.tuwien.ac.at/ulrich/iso-prolog/prologue
 """
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 exe = Path(sys.argv[1]).resolve()
 
-# The two uses of ;/2 share one indicator. The separate grammar standard
-# has its own inventory.
+# The subclauses that say what a text means or what a goal does. The others
+# hold definitions, the notation, the models of execution and the headings.
+provisions = {
+    "iso_core.pl": """
+        6.2.1.1-2 6.2.2 6.3.1.1-3 6.3.2 6.3.3 6.3.4.1-4 6.3.5-7
+        6.4.1 6.4.2 6.4.2.1 6.4.3-8 6.5.1-5 6.6
+        7.1.1-5 7.1.6.1 7.1.6.3-6 7.2 7.3.1-4 7.4.2.1-9 7.4.3 7.5.1-4 7.6.1-4 7.7.4-12
+        7.8.1-10 7.9.1-2 7.10.1 7.10.2.1-6 7.10.2.8-9 7.10.2.11-13 7.10.3-5 7.11.1-2 7.12.1-2
+        8.2.1-4 8.3.1-11 8.4.1-4 8.5.1-5 8.6.1 8.7.1 8.8.1-2 8.9.1-5 8.10.1-3 8.11.1-9
+        8.12.1-3 8.13.1-3 8.14.1-6 8.15.1-5 8.16.1-8 8.17.1-4 9.1.1-7 9.3.1-15 9.4.1-6""",
+    # The numbers of the edition of 2025.
+    "iso_grammars.pl": """
+        5.5.13 6.2.1 7.4.2 7.4.4 7.5.1 7.13.1-6 7.14.1-12 8.18.1.1
+        8.18.1.3a 8.18.1.3b 8.18.1.3c 8.18.1.3d 8.18.1.3e 8.18.1.3f 8.18.1.3g 8.18.1.3h""",
+}
+
+# The two uses of ;/2 share one indicator.
 indicators = {
     "7.8": "true/0 fail/0 !/0 call/1 ,/2 ;/2 ->/2 catch/3 throw/1",
     "8.2": r"=/2 unify_with_occurs_check/2 \=/2 subsumes_term/2",
@@ -74,6 +90,34 @@ def run(query, status=0):
     if p.returncode != status:
         raise AssertionError((query, p.returncode, p.stdout, p.stderr))
     return p
+
+
+def numbered(clauses):
+    for clause in clauses.split():
+        first, _, last = clause.partition("-")
+        stem, _, number = first.rpartition(".")
+        if last:
+            yield from (f"{stem}.{n}" for n in range(int(number), int(last) + 1))
+        else:
+            yield first
+
+
+def check_provisions():
+    """The programs report the provisions whose cases have run. These are all."""
+    for file, clauses in provisions.items():
+        wanted = set(numbered(clauses))
+        for profile in ("iso", "iso-strict") if file == "iso_core.pl" else ("iso",):
+            with tempfile.TemporaryDirectory() as work:
+                p = subprocess.run([exe, "--lang", "prolog", "--profile", profile,
+                                    Path(__file__).resolve().with_name(file)], input="",
+                                   cwd=work, capture_output=True, timeout=30, text=True)
+            report = re.fullmatch(r"PASS: ([1-9]\d*) cases of [^\n]+\n([^\n]+)\n", p.stdout)
+            if p.returncode or p.stderr or not report or int(report[1]) < len(wanted):
+                raise AssertionError((file, profile, p.returncode, p.stdout, p.stderr))
+            ran = set(report[2].split())
+            if ran != wanted:
+                raise AssertionError((file, "without a case", wanted - ran, "unknown", ran - wanted))
+            print(f"PASS: {report[1]} cases, all {len(wanted)} provisions of {file} in {profile}")
 
 
 def check_dispatch():
@@ -422,6 +466,7 @@ def check_environment():
     print("PASS: core flags, stream and term options, 11 error classes")
 
 
+check_provisions()
 check_dispatch()
 check_arithmetic()
 check_environment()

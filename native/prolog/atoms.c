@@ -288,6 +288,22 @@ static void visit_program(NameView *v) {
         }
     }
 }
+/* How many functors the program and the terms have that a collection has met. */
+size_t pl_functor_count(Pl *p) {
+    NameView v = {.p = p, .functors = true};
+    visit_program(&v);
+    return p->names.functor_count;
+}
+/* How many names there are for current_atom/1. Those from before the session all count. */
+size_t pl_names_in_view(const Pl *p) {
+    SymbolId end = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
+    if (!p->owns_domain || !p->names.sweeps)
+        return end - 1;
+    size_t n = p->names.first - 1 + (end - p->names.since);
+    for (SymbolId i = p->names.first; i < p->names.since; ++i)
+        n += p->names.held[i / 64] >> i % 64 & 1;
+    return n;
+}
 /* '$current_functor'(?Name, ?Arity): the same for functors. The values of global
  * variables are among the terms that the collection has met. */
 bool pl_current_functor(Pl *p, const PlCall *call) {
@@ -885,7 +901,7 @@ static inline Atom *template_symbol(Export *ctx, Name name) {
  * unchanged throughout its lifetime, including on retry. Keep an
  * open slot or cyclic equation in its original form. */
 static Atom *closed_slot(Pl *p, Atom *a) {
-    if (a && a->kind == ATOM_VAR) {
+    if (a && a->kind == ATOM_VAR && !p->names_stay) {
         const Atom *image = pl_scan_resolve(p, a);
         if (!atom_has_vars(image) && !atom_structural_has_rational(image))
             return (Atom *)image;
@@ -1323,7 +1339,7 @@ static Atom *frame_value(Pl *p, Arena *arena, Term *term, PlFrame *frame, Vars *
             pl_exhausted();
         return leaf;
     }
-    if (pl_assigns(p) && p->run.scan && arena == &p->run.scan->terms)
+    if (pl_assigns(p) && !p->names_stay && p->run.scan && arena == &p->run.scan->terms)
         return placed_term(&out, term);
     ArenaMark before = arena_mark(arena);
     unsigned remaining = 32;
@@ -1339,7 +1355,7 @@ static Atom *frame_value(Pl *p, Arena *arena, Term *term, PlFrame *frame, Vars *
     return result;
 }
 Atom *pl_frame_atom(Pl *p, Arena *arena, Term *term, PlFrame *frame) {
-    bool live = p->run.scan && arena == &p->run.scan->terms;
+    bool live = p->run.scan && arena == &p->run.scan->terms && !p->names_stay;
     if (pl_tag(term) == VARIABLE) {
         Atom *value = frame->slots[pl_variable_id(term)];
         return live ? pl_settle(p, value) : value;

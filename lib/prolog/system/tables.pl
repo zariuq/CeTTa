@@ -1,14 +1,15 @@
 :- module(system_tables, [not_exists/1, tabled_call/1, undefined/0, current_table/2,
                           radial_restraint/0, answer_count_restraint/0, '$table_tripwire'/3,
                           '$table_question'/5, '$table_substitution'/6,
-                          '$tbl_local_variant_table'/1, '$tbl_table_status'/4,
-                          '$push_tables'/4,
+                          '$tbl_local_variant_table'/1, '$tbl_table_status'/4, '$tbl_trienode'/1,
+                          '$push_tables'/1, '$join_outputs'/4,
                           '$idg_forced'/1, '$idg_mono_affects_lazy'/5,
                           abolish_table_subgoals/1, abolish_module_tables/1,
                           abolish_private_tables/0, abolish_shared_tables/0, abolish_monotonic_tables/0,
                           abolish_nonincremental_tables/0, abolish_nonincremental_tables/1]).
 :- autoload(library(lists)).
 :- autoload(library(error)).
+:- autoload(library(option), [option/3]).
 :- meta_predicate current_table(:, -), abolish_table_subgoals(:), not_exists(0).
 :- multifile prolog:tripwire/2.
 :- multifile prolog:message//1.
@@ -56,11 +57,11 @@ undefined :- tnot(undefined).
 radial_restraint :- tnot(radial_restraint).
 answer_count_restraint :- tnot(answer_count_restraint).
 tabled_call(Goal) :-
-    strip_module(Goal, _, Plain),
+    strip_module(Goal, Module, Plain),
     (   var(Plain)
     ->  throw(error(instantiation_error,context(system:tabled_call/1,_)))
     ;   callable(Plain)
-    ->  call(Goal)
+    ->  ( Module == system_tables -> call(system:Plain) ; call(Module:Plain) )
     ;   throw(error(type_error(callable,Plain),context(system:tabled_call/1,_)))
     ).
 not_exists(Goal) :-
@@ -70,20 +71,24 @@ not_exists(Goal) :-
     ).
 
 /* current_table(:Goal, -Table): the goals of the complete tables. Table is a name for one of them. */
-current_table(Spec, '$table'(Place)) :-
+current_table(Spec, Table) :-
     strip_module(Spec, Module, Goal),
+    (   var(Table) -> true ; '$handle'(Table, table, Place)   ),
     (   var(Goal)
     ->  '$tables'(_, _, Tables), member(Place-(Module:Goal), Tables)
-    ;   Goal = M:Plain, var(M)
-    ->  '$tables'(_, _, Tables), member(Place-(M:Plain), Tables)
+    ;   Goal = M:Plain
+    ->  ( var(M) -> true ; type_error(atom, M) ),
+        '$tables'(_, _, Tables), member(Place-(M:Plain), Tables)
     ;   callable(Goal), '$table_variant'(Module, Goal, Place)
-    ).
+    ),
+    '$handle'(Table, table, Place).
 
 % Read-only views of the same call and answer stores used for execution.
 % Construct the return template before unifying a row or a caller's
 % filter. A repeated variable occupies one position. A selected output
 % has a separate position after the input variables.
-'$tbl_local_variant_table'('$table_index'(local)).
+'$tbl_local_variant_table'(Index) :- '$handle'(Index, table_index, 0).
+'$tbl_trienode'('C\'trienode\''). % what a table without a selected output gives for it
 
 '$tbl_table_status'('$source'(From), dynamic, Source, Skeleton) :- !,
     copy_term(From,Source), term_variables(Source,Vars), Skeleton =.. [ret|Vars].
@@ -91,11 +96,12 @@ current_table(Spec, '$table'(Place)) :-
     table_info(Trie,M,Head,Status,_,Column),
     shape(Head,Column,Wrapper,Skeleton,_).
 
-'$idg_forced'('$table'(Place)) :- '$table_inputs'(Place,forced,true).
+'$idg_forced'(Table) :- '$handle'(Table,table,Place), '$table_inputs'(Place,forced,true).
 
 % Each edge names the source pattern and the call that consumes its
 % updates. The queued clause references retain insertion order.
-'$idg_mono_affects_lazy'('$table'(Place),'$source'(Input),Dependency,Ref,Answers) :-
+'$idg_mono_affects_lazy'(Table,'$source'(Input),Dependency,Ref,Answers) :-
+    '$handle'(Table,table,Place),
     '$table_details'(Place,M,Goal,_,_,Column),
     '$table_inputs'(Place,queued,Pending),
     nth1(I,Pending,Input-Answers), node(Place,I,Ref),
@@ -103,72 +109,85 @@ current_table(Spec, '$table'(Place)) :-
     Dependency = dependency(Input,M:Goal,Return).
 
 table_info(Trie,M,Head,Status,Count,Column) :-
-    ( var(Trie) -> instantiation_error(Trie)
-    ; Trie = '$table'(Place), integer(Place) ->
-        '$table_details'(Place,M,Head,Status,Count,Column)
+    ( '$handle'(Trie,table,Place) -> '$table_details'(Place,M,Head,Status,Count,Column)
+    ; var(Trie) -> instantiation_error(Trie)
     ; type_error(trie,Trie)
     ).
 
 shape(Head,0,Head,Skeleton,Skeleton) :- !,
-    term_variables(Head,Vars), Skeleton =.. [ret|Vars].
-shape(Head,Column,Wrapper,Skeleton,Return) :-
-    Head =.. [Name|Args], nth1(Column,Args,Output,Inputs),
-    atomic_list_concat(['$',Name,'$1'],WrapperName),
-    Wrapper =.. [WrapperName|Inputs], term_variables(Inputs,Vars),
+    question_variables(Head,Vars), Skeleton =.. [ret|Vars].
+shape(Head,Columns,Wrapper,Skeleton,Return) :-
+    '$tabling':key(user:Head,Columns,_:Wrapper,Output),
+    question_variables(Wrapper,Vars),
     Skeleton =.. [ret|Vars], append(Vars,[Output],All), Return =.. [ret|All].
 
+% Constraints belong to the question. The variables in those of a variable come right after it.
+question_variables(Term,Vars) :- term_attvars(Term,[]), !, term_variables(Term,Vars).
+question_variables(Term,Vars) :-
+    term_variables(Term,Own), empty_assoc(None), with_inner(Own,None,_,Vars,[]).
+with_inner([],Seen,Seen) --> [].
+with_inner([V|Vs],Seen0,Seen) -->
+    (   { get_assoc(V,Seen0,_) } -> { Seen1 = Seen0 }
+    ;   [V], { put_assoc(V,Seen0,true,Seen2) },
+        (   { attvar(V) } -> { get_attrs(V,As), term_variables(As,Inner) }, with_inner(Inner,Seen2,Seen1)
+        ;   { Seen1 = Seen2 }
+        )
+    ),
+    with_inner(Vs,Seen1,Seen).
+
+/* '$join_outputs'(+Modes, +Old, +New, -Joined): each output by its mode. */
+'$join_outputs'(Modes, Old, New, Joined) :-
+    Old =.. [_|Olds], New =.. [_|News], Joined =.. [_|All],
+    joined(Modes, Olds, News, All).
+joined([], [], [], []).
+joined([Mode|Modes], [Old|Olds], [New|News], [Joined|All]) :-
+    joined_by(Mode, Old, New, Joined), !,
+    joined(Modes, Olds, News, All).
+joined_by(min, Old, New, Least) :- ( New @< Old -> Least = New ; Least = Old ).
+joined_by(max, Old, New, Most) :- ( New @> Old -> Most = New ; Most = Old ).
+joined_by(first, Old, _, Old).
+joined_by(last, _, New, New).
+joined_by(sum, Old, New, Sum) :- Sum is Old+New.
+joined_by(lattice(Join), Old, New, Joined) :- call(Join, Old, New, Joined).
+joined_by(po(Better), Old, New, Best) :- ( call(Better, New, Old) -> Best = New ; Best = Old ).
+
+% An answer brings its own constraints. They replace those of the question.
 answer(Trie,Context,M:Head,Wrapper,Skeleton,Return,Body,Row) :-
-    table_info(Trie,M,Head,_,_,Column),
-    shape(Head,Column,Wrapper,Skeleton,Return),
-    Trie = '$table'(Place),
-    '$answer_condition'(Place,Head,Context,Body,Row).
+    table_info(Trie,M,Head0,_,_,Column),
+    shape(Head0,Column,Wrapper0,Skeleton0,Return0),
+    term_attvars(Head0,Vars), maplist(get_attrs,Vars,Constraints),
+    copy_term_nat(q(Head0,Wrapper0,Skeleton0,Return0,Vars,Constraints),
+                  q(Head,Wrapper,Skeleton1,Return1,Vars1,Constraints1)),
+    '$handle'(Trie,table,Place),
+    '$answer_condition'(Place,Head,Context,Body,Row),
+    maplist(inner_variables,Vars1,Constraints1),
+    Skeleton = Skeleton1, Return = Return1.
+inner_variables(Var,Constraints) :-
+    (   attvar(Var), get_attrs(Var,New), subsumes_term(Constraints,New) -> Constraints = New ; true   ).
 
-view(Trie) :- nonvar(Trie), (Trie == '$table_index'(local) ; Trie = '$table'(_)).
-entry('$table_index'(local),Key,'$table'(Place)) :-
-    '$tables'(_,_,Tables), member(Place-Key,Tables).
-entry('$table'(Place),Key,'C\'trienode\'') :-
-    answer('$table'(Place),user,_,_,Key,_,_,_).
+view(Trie) :- '$handle'(Trie,Family,_), memberchk(Family,[table,table_index]).
+entry(Trie,Key,Value) :-
+    (   '$handle'(Trie,table_index,_)
+    ->  '$tables'(_,_,Tables), member(Place-Key,Tables), '$handle'(Value,table,Place)
+    ;   '$tbl_trienode'(Value), answer(Trie,user,_,_,Key,_,_,_)
+    ).
 
-node(Place,Row,Id) :- Id is ((Place+1)<<32)+Row.
-node_key(Id,Key) :-
-    Id > 0, Place is (Id>>32)-1, Row is Id /\ 4294967295,
-    answer('$table'(Place),user,_,_,Key,_,_,Row).
+% A node is known by its table and its place there.
+node(Place,Row,Node) :- Number is ((Place+1)<<32)+Row, '$handle'(Node,node,Number).
+node_key(Node,Key) :-
+    '$handle'(Node,node,Number), Place is (Number>>32)-1, Row is Number /\ 4294967295,
+    '$handle'(Trie,table,Place), answer(Trie,user,_,_,Key,_,_,Row).
 
-% A listener is a reader, even for a lazy table. Take the old handles
-% together, before refreshing the first table can replace the others.
-% A lost input requires a full rebuild on demand and gives no event.
-'$push_tables'(Module,Name,Arity,Ref) :-
-    functor(Source,Name,Arity),
-    '$invalid_tables'(_,_,Tables),
-    findall(Depth-reader(Place,Goal,Mode),
-            ( member(Place-Goal,Tables), predicate_property(Goal,tabled(monotonic)),
-              '$table_inputs'(Place,delivery,Mode),
-              '$table_inputs'(Place,transitive,Inputs), memberchk(Module:Source,Inputs),
-              ( Mode==watched -> true
-              ; \+ predicate_property(Goal,lazy),
-                \+ (member(Dependency,Inputs),predicate_property(Dependency,lazy)) ),
-              length(Inputs,Depth)
-            ), Readers),
-    keysort(Readers,Ordered),
-    ( memberchk(_-reader(_,_,watched),Ordered)
-    -> setup_call_cleanup(trie_new(Paths),paths(Ordered,Paths,Keyed),trie_destroy(Paths)),
-       keysort(Keyed,Work),forall(member(_-Reader,Work),deliver(Reader,Ref))
-    ; forall(member(_-reader(_,Reader,_),Ordered),ignore(Reader)) ).
+% The clause Ref was added to a relation. All handles are taken before the first table is
+% refreshed, which can replace the others.
+'$push_tables'(Ref) :-
+    '$table_readers'(Ref,Readers),
+    forall(member(Reader,Readers),deliver(Reader,Ref)).
 
-% In a chain, visit a reader immediately after the answer it reads. In
-% a fork, continue down the first arm before starting the next one.
-% Entering each variant once also bounds the walk on a cycle.
-paths([],_,[]).
-paths([_-Reader|More],Paths,[Path-Reader|Rest]) :-
-    Reader=reader(Id,Goal,_),
-    '$table_inputs'(Id,direct,Inputs),
-    findall(Key,(member(Input,Inputs),trie_lookup(Paths,Input,Key)),Parents),
-    ( sort(Parents,[Prefix|_]) -> append(Prefix,[Id],Path) ; Path=[Id] ),
-    trie_insert(Paths,Goal,Path),paths(More,Paths,Rest).
-
-deliver(reader(Old,M:Head,Mode),Ref) :-
+deliver(reader(_,Goal,ordinary),_) :- ignore(Goal).
+deliver(reader(Old,M:Head,watched),Ref) :-
     ( '$table_variant'(M,Head,Old) -> \+ \+ ignore(M:Head) ; true ),
-    ( Mode==watched, '$table_variant'(M,Head,Now)
+    ( '$table_variant'(M,Head,Now)
     -> catch(notify(Old,Now,M,Head),Ball,(ignore('$take_out'(Ref)),throw(Ball)))
     ; true ).
 
@@ -179,17 +198,31 @@ notify(Old,Now,M,Head) :-
 
 /* All tables whose goal unifies with this one, also those of more general goals. */
 abolish_table_subgoals(Spec) :-
+    strip_module(Spec, _, Goal), nonvar(Goal), Goal = Module:Plain, var(Module), !,
+    forall(( '$tables'(_, _, Tables), member(Place-(_:Plain), Tables) ), '$abolish_table'(Place)).
+abolish_table_subgoals(Spec) :-
     strip_module(Spec, Module, Goal),
     ( callable(Goal) -> functor(Goal, Name, Arity) ; type_error(callable, Module:Goal) ),
+    ( predicate_property(Module:Goal, imported_from(Home)) -> true ; Home = Module ),
     '$tables'(Name, Arity, Tables),
-    forall(( member(Place-Found, Tables), Found = Module:Goal ), '$abolish_table'(Place)).
+    forall(( member(Place-Found, Tables), Found = Home:Goal ), '$abolish_table'(Place)).
 
 abolish_module_tables(Module) :- must_be(atom, Module), abolish_those(Module, true).
 abolish_shared_tables :- abolish_those(_, shared).
 abolish_private_tables :- abolish_those(_, private).
 abolish_monotonic_tables :- abolish_those(_, monotonic).
-abolish_nonincremental_tables :- abolish_those(_, nonincremental).
-abolish_nonincremental_tables(Options) :- must_be(list, Options), abolish_those(_, nonincremental).
+abolish_nonincremental_tables :- abolish_nonincremental_tables([]).
+abolish_nonincremental_tables(Options) :-
+    ( var(Options) -> Action = error
+    ; Options = on_incomplete(Action) -> true
+    ; '$options'(Options, List), option(on_incomplete(Action), List, error)
+    ),
+    (   Action = skip -> true
+    ;   '$growing_tables'(_, _, [Place-_|_])
+    ->  '$handle'(Table, table, Place), throw(error(permission_error(abolish, incomplete_table, Table), _))
+    ;   true
+    ),
+    abolish_those(_, nonincremental).
 
 abolish_those(Module, Kind) :-
     '$tables'(_, _, Tables),

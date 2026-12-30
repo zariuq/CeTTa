@@ -302,12 +302,15 @@ void pl_collect_resources(Pl *p, bool cleanup) {
     }
     if (p->mutexes)
         pl_collect_mutexes(p);
+    if (p->handles)
+        pl_collect_handles(p);
     p->collecting_resources = false;
 }
 
 /* Backtracking can discard handles without growing the term stack.
  * Revisit old handles after as many creations as the last survivors. */
-void pl_resource_creation(Pl *p) {
+void pl_resource_creation(Pl *p, PlBlobType type) {
+    pl_count_blob(p, type, 1);
     if (!p->resource_credit)
         pl_collect_resources(p, true);
     else
@@ -410,7 +413,7 @@ static bool create(Pl *p, const PlCall *call) {
             return pl_atom_type(p, "message_queue", name);
         alias = name;
     }
-    pl_resource_creation(p);
+    pl_resource_creation(p, PL_QUEUE_BLOB);
     if (alias && (pl_queue_name(p, alias) || pl_thread(p, alias, false) || pl_task(p, alias, false)))
         return pl_atom_permission(p, "create", "message_queue", alias);
     Atom *out = alias ? alias : pl_opaque_atom(p, &p->run.scan->terms, &queue_type,

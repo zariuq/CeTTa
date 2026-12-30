@@ -209,3 +209,11 @@ test-dedukti-source: $(BIN)
 test-all: test-dedukti-reader-growth
 test-dedukti-reader-growth: $(BIN)
 	@python3 -B tests/dedukti/check_reader_growth.py "$(abspath $(BIN))"
+
+# A Prolog program finds theorems. The kernels of HOL Light, Dedukti and Lean judge its proofs in the same process.
+.PHONY: test-prolog-theorems
+test-all: test-prolog-theorems
+test-prolog-theorems: $(foreach name,dedukti lean,$(PROOF_CHECKER_DIR)/$(name).tcalc $(PROOF_CHECKER_DIR)/$(name).reader)
+	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/prolog/theorems.metta) || \
+		{ printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
+	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of a Prolog program's theorems before three kernels"

@@ -14,11 +14,17 @@ predsort(Order, List, Sorted) :-
 
 predsort(0, _, List, List, []) :- !.
 predsort(1, _, [X|List], List, [X]) :- !.
+predsort(2, Order, [X,Y|List], List, Sorted) :- !,
+    call(Order, Delta, X, Y), !, pair(Delta, X, Y, Sorted).
 predsort(N, Order, List0, List, Sorted) :-
     Half is N//2, Rest is N-Half,
     predsort(Half, Order, List0, List1, Left),
     predsort(Rest, Order, List1, List, Right),
     merge_by(Left, Right, Order, Sorted).
+
+pair(<, X, Y, [X,Y]).
+pair(>, X, Y, [Y,X]).
+pair(=, X, _, [X]).
 
 merge_by([], Right, _, Right) :- !.
 merge_by(Left, [], _, Left) :- !.
@@ -31,7 +37,6 @@ merge_by(=, X, Left, _, Right, Order, Sorted) :- merge_by([X|Left], Right, Order
 
 /* Texts that the locale does not distinguish keep their order. */
 locale_sort(List, Sorted) :-
-    must_be(list, List),
     keys(List, Pairs), keysort(Pairs, SortedPairs), pairs_values(SortedPairs, Sorted).
 keys([], []).
 keys([Text|Texts], [Key-Text|Pairs]) :- collation_key(Text, Key), keys(Texts, Pairs).

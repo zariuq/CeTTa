@@ -175,5 +175,20 @@ assign :-
     assertz((put(T, V) :- Assign)),
     forall(late(G, X, L), assertz(law(G, X, L))).
 
+% The empty list is no atom, and no predicate has it as its name.
+law(call([]), x, raises(existence_error(procedure, []/0))).
+law(call([], a), x, raises(existence_error(procedure, []/1))).
+law(call('[]'), x, raises(existence_error(procedure, '[]'/0))).
+law((true, []), x, raises(type_error(callable, (true, [])))).
+law((fail, \+ []), x, raises(type_error(callable, (fail, \+ [])))).
+law(assertz((s(1) :- [])), x, raises(type_error(callable, []))).
+law(findall(x, [], _), x, raises(existence_error(procedure, []/0))).
+% Where an unknown procedure only fails, these do.
+silent(G) :- setup_call_cleanup(set_prolog_flag(quiet:unknown, fail), \+ quiet:G, set_prolog_flag(quiet:unknown, error)).
+law(silent(call([])), x, [x]).
+law(silent(call([], a)), x, [x]).
+law(silent(no_such_goal), x, [x]).
+law(catch(silent(call(:, a, b)), error(existence_error(procedure, _), _), true), x, [x]).
+
 :- initialization(( check_laws('goals inside goals'), assign,
                     check_laws('the same while terms change'), halt )).

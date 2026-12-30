@@ -20,6 +20,8 @@
  * black(Left, Key, Value, Right). No red node has a red child, and every
  * path to an e passes the same number of black nodes. */
 
+:- det((rb_new/1, ord_list_to_rbtree/2, rb_insert/4, rb_visit/2, rb_visit_range/4, rb_keys/2, rb_size/2,
+        rb_clone/3)).
 rb_new(t(e)).
 rb_empty(t(e)).
 
@@ -40,7 +42,7 @@ build(0, _, List, List, e) :- !.
 build(Size, Level, List, Rest, Node) :-
     Before is (Size-1)//2, After is Size-1-Before, Next is Level-1,
     build(Before, Next, List, [Pair|List1], Left),
-    ( nonvar(Pair), Pair = Key-Value -> true ; must_be(pair, Pair) ),
+    ( Pair = Key-Value -> true ; type_error(pair, Pair) ),
     build(After, Next, List1, Rest, Right),
     ( Level =:= 0 -> Node = red(Left, Key, Value, Right) ; Node = black(Left, Key, Value, Right) ).
 

@@ -180,13 +180,17 @@ def check_outcome(run, outcome):
             raise AssertionError(("diagnostic",) + where)
     elif outcome == "false":
         warned = run.form in ("directive", "source_query")
-        if bool(re.fullmatch(r".*: warning: directive failed\n", err)) != warned:
+        said = (r"Warning: \S+:\d+:\nWarning:    Goal \(directive\) failed: user:.*\n" if run.profile == "swi"
+                else r".*: warning: directive failed\n")
+        if bool(re.fullmatch(said, err)) != warned:
             raise AssertionError(("failure diagnostic",) + where)
     else:
         kind, value = outcome
         term = f"uncaught({value})" if kind == "throw" else f"error({value},"
-        if run.form == "repl" and run.profile == "swi":
-            term = "" # it says what the error means
+        if run.profile == "swi" and run.form not in ("query", "once"):
+            # The loader and the prompt say what the error means.
+            term = (f"Unknown message: {value}" if kind == "throw" else
+                    "Arguments are not sufficiently instantiated")
         if not err.startswith("ERROR: ") or term not in err:
             raise AssertionError(("exception",) + where)
 
@@ -276,10 +280,14 @@ def check_entry_errors(cetta, work):
                                           text=True, timeout=30, env=dict(os.environ, PATH=""))
                     message = rename(proc.stderr[proc.stderr.find("ERROR: "):])
                     seen[form, before] = (proc.returncode, proc.stdout, message)
-            status, output, message = seen["query", ""]
-            if len(set(seen.values())) != 1 or status != 2 or output or \
-                    not message.startswith(f"ERROR: error({error},"):
-                raise AssertionError(("entry error", profile, goal, seen))
+            # In the SWI profile the loader says what the error means.
+            means = ("Arguments are not sufficiently instantiated" if error == "instantiation_error"
+                     else "Type error: `callable' expected, found `")
+            for (form, _), (status, output, message) in seen.items():
+                said = (means in message if profile == "swi" and form != "query" else
+                        message == seen["query", ""][2] and message.startswith(f"ERROR: error({error},"))
+                if status != 2 or output or not said:
+                    raise AssertionError(("entry error", profile, goal, form, seen))
             checks += 1
     return checks
 
@@ -516,7 +524,8 @@ def check_order(cetta, swipl, work):
         return checks + 1
     for profile in ("iso", "swi"):
         proc = run_order(cetta, profile, {"late.pl": READER_LATE}, "true", work)
-        if proc.returncode != 2 or "late.pl:2:5: ERROR: error(syntax_error(" not in proc.stderr:
+        said = "Syntax error" if profile == "swi" else "ERROR: error(syntax_error("
+        if proc.returncode != 2 or f"late.pl:2:5: {said}" not in proc.stderr:
             raise AssertionError(("late reader setting", profile, proc.returncode, proc.stderr))
         checks += 1
     return checks

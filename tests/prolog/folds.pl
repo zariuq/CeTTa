@@ -288,6 +288,10 @@ law(foldall([A, B]>>( B is A * 10 + X ), n(X), 0, S), S, [123]).
 law(foldall([A, [X|A]]>>true, none(X), [], S), S, [[]]).
 law(foldall(collected(X), n(X), [], S), X-S, [_-[3, 2, 1]]).
 law(foldall(collected(X), n(X), [], [_, _, F]), F, [1]).
+% Each value for an answer replaces the one before it, so the last one stays.
+more_or_less(X, A, B) :- ( B is A+X ; B is A-X ).
+law(foldall(more_or_less(X), member(X, [1,2,3]), 0, S), S, [-6]).
+law(foldall(more_or_less(X), member(X, []), 7, S), S, [7]).
 law(noted(foldall([A, B]>>( note(X), B is A + X ), member(X, [1, 2, x, 3]), 0, _), O, L), O-L,
     [type_error(evaluable, x/0)-[1, 2, x]]).
 law(noted(foldall([A, B]>>( note(X), X < 3, B = A ), n(X), 0, _), O, L), O-L, [yes-[1, 2, 3]]).

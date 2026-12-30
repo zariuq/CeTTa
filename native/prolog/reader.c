@@ -333,7 +333,6 @@ void pl_operators(Pl *p) {
                 {200, "xfy", "^"},
                 {200, "fy", "+ - \\"}};
     if (p->profile == CETTA_PROFILE_PROLOG_SWI) {
-        standard(p, 1105, "xfy", "|");
         standard(p, 1050, "xfy", "*->");
         standard(p, 1150, "fx", "meta_predicate");
         standard(p, 1150, "fx", "thread_local");
@@ -357,6 +356,7 @@ void pl_operators(Pl *p) {
         standard(p, 1150, "fx", "thread_initialization");
     }
     if (!p->strict) {
+        standard(p, 1105, "xfy", "|");
         standard(p, 1150, "fx", "dynamic");
         standard(p, 1150, "fx", "discontiguous");
         standard(p, 1150, "fx", "multifile");
@@ -411,6 +411,9 @@ typedef struct {
     Term **attribute_end, *labels;
     Term *last_quote, *content;
     Term *place, **note;
+    Name pending; /* the next token, which was read together with a number */
+    int pending_kind;
+    Spot pending_at;
     Spot first, token, ended; /* the term, the token, and the end of the one before it */
     Spot blank;               /* the last layout that is no space */
     Spot clash;               /* the end of the operator before the one that CLASHES */
@@ -792,6 +795,31 @@ static void digits(Reader *r, int base) {
             put(r, take(r));
     while (next_group(r, base));
 }
+static bool follows_operand(const Reader *r, Name name) {
+    return lookup(r, name, PL_INFIX) || lookup(r, name, PL_POSTFIX);
+}
+/* In ISO the text 1e9 is an integer and a name. In a term the iso profile reads
+ * a float unless that name is an operator that can follow. The buffer holds the
+ * integer, which has WHOLE bytes and ends at BEHIND, and the exponent. The name
+ * goes on as any word does. What the number leaves of it is the next token. */
+static bool word_is_exponent(Reader *r, size_t whole, Spot behind) {
+    size_t taken = r->len;
+    Spot end = spot(r);
+    while (pl_word_class(ahead(r)))
+        put_character(r, take(r));
+    bool longer = r->len > taken;
+    put(r, 0);
+    Name word = intern(r->p, r->buf + whole);
+    bool operator = follows_operand(r, word);
+    if (operator || longer) {
+        r->pending = operator ? word : intern(r->p, r->buf + taken);
+        r->pending_at = operator ? behind : end;
+        const char *first = r->pending;
+        r->pending_kind = pl_char_class(r->p, pl_code(&first)) == CHAR_CAPITAL ? VAR_NAME : NAME;
+    }
+    r->len = operator ? whole : taken;
+    return !operator;
+}
 static void number(Reader *r) {
     int base = 10;
     bool fp = false;
@@ -867,12 +895,18 @@ static void number(Reader *r) {
     if (fp || (!r->p->strict && base == 10)) {
         if (peek(r, 0) == 'e' || peek(r, 0) == 'E') {
             unsigned start = (peek(r, 1) == '-' || peek(r, 1) == '+') ? 2 : 1;
-            if (digit(peek(r, start)) < 10) {
+            bool word = !fp && !pl_swi(r->p) && r->vars && !r->recovering && peek(r, 0) == 'e';
+            if (digit(peek(r, start)) < 10 &&
+                !(word && start == 2 && follows_operand(r, intern(r->p, "e")))) {
+                size_t whole = r->len;
+                Spot behind = spot(r);
                 fp = true;
                 for (unsigned i = 0; i < start; i++)
                     put(r, take(r));
                 while (digit(peek(r, 0)) < 10)
                     put(r, take(r));
+                if (word && start == 1)
+                    fp = word_is_exponent(r, whole, behind);
             }
         }
     }
@@ -1068,6 +1102,19 @@ static void quotation_text(Reader *r) {
     }
 }
 
+/* With the flag allow_dot_in_atom a dot between two parts of an atom belongs to it. */
+static bool word_goes_on(Reader *r) {
+    if (pl_word_class(ahead(r)))
+        return true;
+    int next = r->p->dotted_atoms && r->kind == NAME && peek(r, 0) == '.' ? peek(r, 1) : EOF;
+    return next >= 0 && next < PL_WRONG && pl_word_class(pl_char_class(r->p, next));
+}
+/* With the flag allow_variable_name_as_functor the name of a variable is a functor
+ * directly before a parenthesis. */
+static void name_functor(Reader *r) {
+    if (r->kind == VAR_NAME && r->p->variable_functors && peek(r, 0) == '(')
+        r->kind = NAME;
+}
 /* The token that begins here. */
 static void scan(Reader *r) {
     int c = peek(r, 0);
@@ -1101,12 +1148,13 @@ static void scan(Reader *r) {
             return;
         }
         put_character(r, take(r));
-        while ((first == CHAR_CAPITAL || first == CHAR_LETTER) && pl_word_class(ahead(r)))
+        while ((first == CHAR_CAPITAL || first == CHAR_LETTER) && word_goes_on(r))
             put_character(r, take(r));
         put(r, 0);
         if (!r->recovering)
             r->text = first == CHAR_CAPITAL || first == CHAR_LETTER
                           ? word_name(r) : intern(r->p, r->buf);
+        name_functor(r);
         return;
     }
     bool mapped_quote = (c == 39 || c == '"' || c == '`') && look(r, 0) != c;
@@ -1129,8 +1177,9 @@ static void scan(Reader *r) {
         if (r->syntax.var_prefix ? c == r->syntax.var_prefix : pl_variable_start(c))
             r->kind = VAR_NAME;
         put(r, c);
-        while (pl_word_class(ahead(r)))
+        while (word_goes_on(r))
             put_character(r, take(r));
+        name_functor(r);
     } else if (c == '\'' || c == '"' ||
                (c == '`' && pl_swi(r->p) && strcmp(form(r, c), "symbol_char"))) {
         /* In atom mode double quotes have the same syntactic roles as
@@ -1166,6 +1215,18 @@ static void advance(Reader *r) {
     r->text = NULL;
     if (r->p->error)
         return;
+    if (r->pending) {
+        r->kind = r->pending_kind;
+        r->text = r->pending;
+        r->pending = NULL;
+        r->ended = r->token = r->pending_at;
+        r->gap = false;
+        r->len = 0;
+        for (Name c = r->text; *c; ++c)
+            put(r, (unsigned char)*c);
+        put(r, 0);
+        return;
+    }
     skip(r);
     if (!r->p->error)
         scan(r);
@@ -1247,7 +1308,8 @@ static Term *read_numeric(Reader *r, bool negative) {
         Term *t = r->number;
         if (!negative)
             return t;
-        return pl_tag(t) == INTEGER ? integer(r->p, -pl_i64(t)) : real(r->p, -pl_f64(t));
+        return pl_tag(t) == INTEGER ? integer(r->p, -pl_i64(t))
+                                    : real(r->p, pl_signed(r->p, -pl_f64(t)));
     }
     if (r->kind == MIN_MAG && negative)
         return integer(r->p, INT64_MIN);

@@ -6,7 +6,7 @@
 enum {
     RECORD = 0x62, GROUND = 0x10, ONLY_INT = 4, ONLY_ATOM = 8,
     VAR = 1, WIDE_INT = 3, SMALL_INT = 4, STRING = 6, PAIR = 8, NIL = 9,
-    LATIN = 11, WIDE = 12, STRUCT = 13, DOUBLE = 14, BACK = 17, BIG = 18
+    LATIN = 11, WIDE = 12, STRUCT = 13, DOUBLE = 14, BACK = 17, BIG = 18, RATIO = 19
 };
 
 typedef struct {
@@ -58,39 +58,66 @@ static size_t text(Bytes *b, Name s, bool string) {
     return string ? 3 + n / 8 : 0;
 }
 
-/* Signed byte count followed by the unsigned, big-endian magnitude. */
+/* The number of bytes of X, signed as X is. */
+static size_t put_length(Bytes *b, const CettaBigInteger *x) {
+    uint64_t bits = 0;
+    bool ok = cetta_big_bit_length(x, &bits);
+    size_t n = (bits + 7) / 8;
+    if (!ok || !n || n > INT32_MAX)
+        return 0;
+    uint32_t length = cetta_big_sign(x) < 0 ? 0u - (uint32_t)n : (uint32_t)n;
+    for (unsigned i = 4; i; --i)
+        put(b, length >> (8 * (i - 1)));
+    return n;
+}
+/* These bytes without the sign, the highest one first. */
+static bool put_magnitude(Bytes *b, CettaBigInteger *x, size_t n) {
+    size_t first = b->size;
+    for (size_t i = 0; i < n; ++i)
+        put(b, 0);
+#if CETTA_BUILD_WITH_GMP
+    mpz_export(b->data + first, NULL, 1, 1, 1, 0, x->z);
+    return true;
+#else
+    bool ok = cetta_big_abs(x, x);
+    for (size_t i = n; ok && i; --i) {
+        b->data[first + i - 1] = cetta_big_mod_u64(x, 256);
+        ok = cetta_big_fdiv_2exp(x, x, 8);
+    }
+    return ok;
+#endif
+}
 static size_t large(Bytes *b, Term *v) {
     CettaBigInteger x;
     cetta_big_init(&x);
     bool ok = pl_tag(v) == INTEGER ? cetta_big_set_i64(&x, pl_i64(v))
                                    : cetta_big_set_atom(&x, pl_leaf_atom(v));
-    uint64_t bits = 0;
-    ok = ok && cetta_big_bit_length(&x, &bits);
-    size_t n = (bits + 7) / 8;
-    if (!ok || !n || n > INT32_MAX) {
-        cetta_big_free(&x);
-        pl_exhausted();
-    }
-    uint32_t length = cetta_big_sign(&x) < 0 ? 0u - (uint32_t)n : (uint32_t)n;
     put(b, BIG);
-    for (unsigned i = 4; i; --i)
-        put(b, length >> (8 * (i - 1)));
-    size_t first = b->size;
-    for (size_t i = 0; i < n; ++i)
-        put(b, 0);
-#if CETTA_BUILD_WITH_GMP
-    mpz_export(b->data + first, NULL, 1, 1, 1, 0, x.z);
-#else
-    ok = cetta_big_abs(&x, &x);
-    for (size_t i = n; ok && i; --i) {
-        b->data[first + i - 1] = cetta_big_mod_u64(&x, 256);
-        ok = cetta_big_fdiv_2exp(&x, &x, 8);
-    }
-#endif
+    size_t n = ok ? put_length(b, &x) : 0;
+    ok = n && put_magnitude(b, &x, n);
     cetta_big_free(&x);
     if (!ok)
         pl_exhausted();
     return 3 + (n + 7) / 8;
+}
+/* Both lengths, and then both numbers. */
+static size_t ratio(Pl *p, Bytes *b, Term *v) {
+    char *text = pl_raw(&p->scratch, strlen(atom_rational_cstr(pl_leaf_atom(v))) + 1);
+    strcpy(text, atom_rational_cstr(pl_leaf_atom(v)));
+    char *below = strchr(text, '/');
+    *below++ = '\0';
+    CettaBigInteger x, y;
+    cetta_big_init(&x);
+    cetta_big_init(&y);
+    bool ok = cetta_big_set_text(&x, text) && cetta_big_set_text(&y, below);
+    put(b, RATIO);
+    size_t n = ok ? put_length(b, &x) : 0, m = n ? put_length(b, &y) : 0;
+    ok = m && put_magnitude(b, &x, n) && put_magnitude(b, &y, m);
+    cetta_big_free(&x);
+    cetta_big_free(&y);
+    if (!ok)
+        pl_exhausted();
+    return 4 + (n + 7) / 8 + (m + 7) / 8;
 }
 static bool encode(Pl *p, Term *root, Bytes *header, Bytes *code) {
     if (pl_tag(root) == INTEGER) {
@@ -134,6 +161,9 @@ static bool encode(Pl *p, Term *root, Bytes *header, Bytes *code) {
             /* fall through */
         case PL_BIGINT:
             words += large(code, t);
+            break;
+        case PL_FRACTION:
+            words += ratio(p, code, t);
             break;
         case REAL: {
             uint64_t bits;
@@ -244,13 +274,16 @@ static Term *small_number(Pl *p, RecordInput *r) {
         x = (x << 8) | octet(r);
     return integer(p, (int64_t)x);
 }
-static Term *big_number(Pl *p, RecordInput *r, size_t *words) {
+static uint32_t get_length(RecordInput *r, bool *negative) {
     uint32_t raw = 0;
     for (unsigned i = 0; i < 4; ++i)
         raw = (raw << 8) | octet(r);
-    bool negative = raw > INT32_MAX;
-    uint32_t n = negative ? 0u - raw : raw;
-    if (!n || n > INT32_MAX || n > r->left)
+    *negative = raw > INT32_MAX;
+    uint32_t n = *negative ? 0u - raw : raw;
+    return n > INT32_MAX || n > r->left ? 0 : n;
+}
+static Atom *get_magnitude(Pl *p, RecordInput *r, uint32_t n, bool negative, Arena *pool) {
+    if (!n)
         return NULL;
     Bytes b = {0};
     for (uint32_t i = 0; i < n && !r->bad; ++i)
@@ -276,10 +309,42 @@ static Term *big_number(Pl *p, RecordInput *r, size_t *words) {
     pl_drop(b.data);
     if (negative)
         ok = ok && cetta_big_neg(&x, &x);
-    Atom *value = ok ? cetta_big_atom(p->heap, &x) : NULL;
+    Atom *value = ok ? cetta_big_atom(pool, &x) : NULL;
     cetta_big_free(&x);
+    if (!value)
+        pl_exhausted();
+    return value;
+}
+static Term *big_number(Pl *p, RecordInput *r, size_t *words) {
+    bool negative;
+    uint32_t n = get_length(r, &negative);
+    Atom *value = get_magnitude(p, r, n, negative, p->heap);
     *words += 3 + ((size_t)n + 7) / 8;
-    return pl_owned_leaf(p, value);
+    return value ? pl_owned_leaf(p, value) : NULL;
+}
+static Term *fraction(Pl *p, RecordInput *r, size_t *words) {
+    bool negative, wrong;
+    uint32_t n = get_length(r, &negative), m = get_length(r, &wrong);
+    const Atom *parts[2] = {m ? get_magnitude(p, r, n, negative, &p->scratch) : NULL};
+    parts[1] = parts[0] && !wrong ? get_magnitude(p, r, m, false, &p->scratch) : NULL;
+    if (!parts[1])
+        return NULL;
+    PlText text = {0};
+    for (unsigned i = 0; i < 2; ++i) {
+        char small[24];
+        bool fits = parts[i]->ground.gkind == GV_INT;
+        if (fits)
+            snprintf(small, sizeof(small), "%" PRId64, parts[i]->ground.ival);
+        Name digits = fits ? small : atom_bigint_cstr(parts[i]);
+        if (i)
+            pl_put(&text, "/", 1);
+        pl_put(&text, digits, strlen(digits));
+    }
+    pl_put(&text, "", 1);
+    Term *t = pl_fraction(p, text.bytes, false);
+    pl_drop(text.bytes);
+    *words += 4 + ((size_t)n + 7) / 8 + ((size_t)m + 7) / 8;
+    return pl_tag(t) == PL_FRACTION ? t : NULL;
 }
 static Term *read_text(Pl *p, RecordInput *r, unsigned tag, size_t *words) {
     bool string = tag == STRING;
@@ -392,6 +457,7 @@ static Term *decode(Pl *p, RecordInput *r) {
         }
         case NIL: t = nil(p); break;
         case BIG: t = big_number(p, r, &words); break;
+        case RATIO: t = fraction(p, r, &words); break;
         case SMALL_INT:
         case WIDE_INT:
             t = small_number(p, r);

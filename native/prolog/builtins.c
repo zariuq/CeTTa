@@ -18,6 +18,11 @@ static bool halt(Pl *p, const PlCall *call) {
 bool pl_end(Pl *p, const PlCall *call) {
     return p->ends = halt(p, call);
 }
+/* '$ending': from now on the ball of halt/1 ends the thread that gets it, and no more. */
+bool pl_ending(Pl *p, const PlCall *call) {
+    (void)call;
+    return p->ending = true;
+}
 /* An imported predicate stays where it is defined. Only the import ends. */
 static bool abolish(Pl *p, const PlCall *call) {
     Pred *pred = pl_indicated(p, NULL, call->args[0], false);
@@ -165,12 +170,23 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"writeq", 1},
                                          {"write_canonical", 1},
                                          {"nl", 0, PL_COMMAND, .holds = pl_new_line},
-                                         {"op", 3, PL_COMMAND, .holds = declare_operators}};
+                                         {"op", 3, PL_COMMAND, .holds = declare_operators},
+                                         {"phrase", 2},
+                                         {"phrase", 3}};
 enum { ISO_PREDICATES = sizeof(predicates) / sizeof(*predicates) };
 /* WG17 resolution A1 (2024). These introduce directives and rules.
  * A program cannot define them, but neither is a callable built-in. */
-static const PlSignature syntax[] = {{":-", 1}, {":-", 2}};
+static const PlSignature syntax[] = {{":-", 1}, {":-", 2}, {"-->", 2}};
 enum { ISO_NAMES = ISO_PREDICATES + sizeof(syntax) / sizeof(*syntax) };
+/* The last of each table belong to the grammars of ISO/IEC TS 13211-3.
+ * The strict profile keeps to the first part of the standard. */
+enum { GRAMMAR_PREDICATES = 2, GRAMMAR_SYNTAX = 1 };
+static uint32_t predicate_count(const Pl *p) {
+    return ISO_PREDICATES - (p->strict ? GRAMMAR_PREDICATES : 0);
+}
+static uint32_t name_count(const Pl *p) {
+    return ISO_NAMES - (p->strict ? GRAMMAR_SYNTAX : 0);
+}
 
 /* Character, code, number and atom relations require no program lookup
  * or access to streams. Use the same signatures for recognition before a
@@ -215,9 +231,9 @@ static void enter(Pl *p, const PlSignature *s, uint32_t otherwise, uint32_t flag
 void pl_enter_builtins(Pl *p) {
     bool swi = pl_swi(p);
     const PlSignature *s;
-    for (uint32_t i = 0; i < ISO_PREDICATES; ++i)
+    for (uint32_t i = 0; i < predicate_count(p); ++i)
         enter(p, &predicates[i], i + 1, swi ? 0 : FLAGGED);
-    for (uint32_t i = ISO_PREDICATES + 1; !swi && i <= ISO_NAMES; ++i)
+    for (uint32_t i = ISO_PREDICATES + 1; !swi && i <= name_count(p); ++i)
         enter(p, numbered(i), i | NO_BUILTIN, FLAGGED);
     for (uint32_t i = 0; swi && (s = pl_swi_next(&i));)
         enter(p, s, i, 0);
@@ -261,8 +277,8 @@ PlOperation pl_operation(Pl *p, Name name, unsigned arity) {
  * the other. AT is 0 at first. */
 bool pl_next_builtin(Pl *p, uint32_t *at, Name *name, unsigned *arity) {
     for (;;) {
-        bool iso = *at < ISO_PREDICATES;
-        if (*at == ISO_PREDICATES)
+        bool iso = *at < predicate_count(p);
+        if (*at == predicate_count(p))
             *at = 0;
         const PlSignature *s = iso ? &predicates[(*at)++] : pl_swi(p) ? pl_swi_next(at) : NULL;
         if (!s)
@@ -274,13 +290,14 @@ bool pl_next_builtin(Pl *p, uint32_t *at, Name *name, unsigned *arity) {
             return true;
     }
 }
-/* The predicate Name/Arity, or in SWI-Prolog's profile Name//Arity, both after
- * modules. NULL without an error means that there is none. */
-Atom *pl_read_indicator(Pl *p, Atom *x, Name *module, Name *name, unsigned *arity) {
+/* The predicate Name/Arity, or if NONTERMINALS can be named Name//Arity. NULL
+ * without an error means that there is none. */
+static Atom *read_indicator(Pl *p, Atom *x, bool nonterminals, Name *module, Name *name,
+                            unsigned *arity) {
     x = pl_swi(p) ? pl_unqualified(p, x, "atom", module) : pl_value(p, x);
     if (!x)
         return NULL;
-    unsigned extra = pl_swi(p) && pl_has(x, "//", 2) ? 2 : 0;
+    unsigned extra = nonterminals && pl_has(x, "//", 2) ? 2 : 0;
     if (!extra && !pl_has(x, "/", 2)) {
         pl_atom_type(p, "predicate_indicator", x);
         return NULL;
@@ -305,11 +322,16 @@ Atom *pl_read_indicator(Pl *p, Atom *x, Name *module, Name *name, unsigned *arit
     *arity = (unsigned)count + extra;
     return x;
 }
-/* The entry of the module, which without CREATE can be an import. */
+/* In SWI-Prolog's profile modules and Name//Arity stand wherever Name/Arity does. */
+Atom *pl_read_indicator(Pl *p, Atom *x, Name *module, Name *name, unsigned *arity) {
+    return read_indicator(p, x, pl_swi(p), module, name, arity);
+}
+/* The entry of the module, which without CREATE can be an import. In ISO the
+ * directives, which create one, also take Name//Arity (13211-3, 6.2.1.1). */
 Pred *pl_indicated(Pl *p, Name module, Atom *x, bool create) {
     Name name;
     unsigned arity;
-    if (!(x = pl_read_indicator(p, x, &module, &name, &arity)))
+    if (!(x = read_indicator(p, x, pl_swi(p) || (create && !p->strict), &module, &name, &arity)))
         return NULL;
     if (!create && !pl_procedure_arity(p, arity))
         return NULL;
@@ -456,13 +478,15 @@ bool pl_define_operators(Pl *p, Name module, Atom *const *args) {
     Atom *priority = pl_value(p, args[0]), *type = pl_value(p, args[1]);
     Atom *names = pl_of_module(p, args[2], &module);
     int64_t height;
+    if (type->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (type->kind != ATOM_SYMBOL && !(pl_swi(p) && cetta_term_is_nil(type, p->lists)))
+        return pl_atom_type(p, "atom", type);
     if (!pl_int_argument(p, priority, &height))
         return false;
     /* A module can have what it inherits again, once it has something else. */
     if (height < (pl_swi(p) && module ? -1 : 0) || height > 1200)
         return pl_atom_domain(p, "operator_priority", priority);
-    if (type->kind == ATOM_VAR)
-        return pl_instantiation(p);
     Name spec;
     if (!pl_specifier(p, type, &spec))
         return false;

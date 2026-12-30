@@ -528,9 +528,11 @@ unit_test(Module, Name, test(Name, File, Line, Options, Body)) :-
     clause(Module:'unit test'(Name, Line, Options, Body), true, Ref),
     clause_property(Ref, file(File)).
 
+/* What was counted and recorded is all that stays of a unit and of a test: no bindings, and no
+ * conditions of an answer that is not settled. */
 run_units([], _, _).
 run_units([run(Unit, Module, Options, Tests, N, Blocked)|Units], K0, Total) :-
-    run_unit(Unit, Module, Options, Tests, N, Blocked, K0, Total),
+    \+ \+ run_unit(Unit, Module, Options, Tests, N, Blocked, K0, Total),
     K is K0+N,
     run_units(Units, K, Total).
 
@@ -563,7 +565,7 @@ differences([Key-N0|Before], [Key-N1|After], [Key-N|Differences]) :-
 run_each([], _, _, _, _, _).
 run_each([Test|Tests], Unit, Module, Options, K0, Total) :-
     K is K0+1,
-    run_test(Test, Unit, Module, Options, K, Total),
+    \+ \+ run_test(Test, Unit, Module, Options, K, Total),
     run_each(Tests, Unit, Module, Options, K, Total).
 
 run_test(Test, Unit, Module, UnitOptions, K, Total) :-

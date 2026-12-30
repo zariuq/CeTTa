@@ -8,7 +8,7 @@
 
 watched(Name) :-
     memberchk(Name,[top,mid,leaf,tail_goal,choose,first,miss,inner,outer,throw,
-                    handler,wrong,protect,cleanup,again,earlier,late,bad]).
+                    handler,wrong,protect,cleanup,again,earlier,late,bad,open_ball,joined,app]).
 
 kind(redo(0),clause) :- !.
 kind(redo(N),branch) :- integer(N), !.
@@ -50,6 +50,10 @@ earlier(a).
 earlier(b).
 late :- earlier(_), inner.
 bad :- X is 1/0, X=1.
+open_ball :- throw(ball(_,_)).
+app([],L,L).
+app([X|Xs],L,[X|Ys]) :- app(Xs,L,Ys).
+joined(L) :- app([1,2],[z],L).
 
 run(Goal,Setup,Answers,Hits) :-
     '$visible'(V,V),'$leash'(L,L),
@@ -110,5 +114,14 @@ law(run(again,assertz(reply(again,exception(ball),mark)),L,H),L-H,
               call-again,exit-again]]).
 law(run(bad,assertz(relocate),threw(error(evaluation_error(zero_divisor),_)),H),H,
     [[call-bad,error(evaluation_error)-bad]]).
+
+% Each recursive call has its ports, and the output survives a collection at any of them.
+law(run(joined(_),visible([-all,+call]),[joined(X)],H),X-H,
+    [[1,2,z]-[call-joined,call-app,call-app,call-app]]).
+law(run(joined(_),(visible([-all,+unify,+exit]),assertz(relocate)),[joined(X)],H),X-H,
+    [[1,2,z]-[unify-joined,unify-app,unify-app,unify-app,exit-app,exit-app,exit-app,exit-joined]]).
+% A ball keeps its variables when a hook collects at the ports that it passes.
+law((run(catch(open_ball,B,true),assertz(relocate),[catch(_,ball(X,Y),_)],H),X\==Y,var(B)),H,
+    [[call-open_ball,call-throw,exception(ball(_,_))-throw,exception(ball(_,_))-open_ball]]).
 
 :- initialization((check_laws(trace_ports),halt),main).

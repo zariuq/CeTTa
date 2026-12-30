@@ -98,4 +98,8 @@ law(( assertz((goal_expansion(where, in(M)) :- prolog_load_context(module, M))),
     [in(user), h1:in(h1), h1:(in(h1), h2:in(h2), in(h1)), (h1:in(h1);in(user)),
      findall(x, h1:in(h1), _), h1:findall(x, in(h1), _), bagof(x, _^h1:in(user), _)]).
 
+% A value that is taken from a dict is no function.
+half_of(D, X) :- X is twice(D.a) / 4 + D.b.
+law(( half_of(_{a:4, b:1}, X), Y is X ), Y, [3]).
+
 :- initialization(( check_laws(arithmetic_functions), halt )).
