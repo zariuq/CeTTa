@@ -1933,7 +1933,7 @@ def check_shared_image(binary: Path, work: Path) -> None:
              (gslt:one-step-image $steps))))
         ($bad $bad)))))
 !(let* (($profile (gslt:stage-profile 28000 presentation))
-        ((Ok $stage) (gslt:compile-probe-stage (stage {json.dumps(str(source))} "Src") LNil))
+        ((Ok $stage) (gslt:compile-inference-stage (stage {json.dumps(str(source))} "Src") LNil))
         ((Ok $tip $moves) (modal:route $stage {route} LNil (gslt:route-profile $profile)))
         ((StageProgram $_ $_ $start) $stage)
         ((StageProgram $_ $_ $end) $tip))
