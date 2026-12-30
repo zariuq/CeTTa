@@ -14,6 +14,14 @@ from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 
 
+def compile_judgments(binary, source):
+    """Emit the judgment declarations consumed by query and derive.
+
+    The space compiler emits goal transforms with a different interface.
+    """
+    return run(binary, "--oslf", "--transform", source)
+
+
 def compile_source(binary, source, work):
     program = work / (source.stem + ".tcalc")
     compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"

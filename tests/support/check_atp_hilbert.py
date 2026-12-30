@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
 from check_authored_judgments import query
-from guest_derivations import compile_source, forms
+from guest_derivations import compile_judgments, forms
 from check_contextual_gslt import run
 
 # P2 targets from ngeiswei/chaining, experimental/backward-via-forward.
@@ -63,7 +63,7 @@ def main(binary, long_run):
     base = ROOT / "examples/atp"
     with tempfile.TemporaryDirectory(prefix="atp-p2-") as directory:
         work = Path(directory)
-        theory = compile_source(binary, base/"Hilbert.module", work)
+        theory = compile_judgments(binary, base/"Hilbert.module")
         driver = work/"p2.metta"
         lines = [f'!(import! &self {json.dumps(str(base/"nil_chainer.metta"))})']
         lines.extend(["!(bind! &plans (new-space))", "!(bind! &lemmas (new-space set))",

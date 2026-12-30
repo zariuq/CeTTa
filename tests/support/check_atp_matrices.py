@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
 from check_authored_judgments import query
-from guest_derivations import compile_source, display, forms
+from guest_derivations import compile_judgments, display, forms
 from check_contextual_gslt import run
 
 BASE = ROOT / "examples/atp"
@@ -160,7 +160,7 @@ def main():
     binary = args.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="atp-matrix-") as directory:
         work = Path(directory)
-        theory = compile_source(binary, BASE / "Matrix.module", work)
+        theory = compile_judgments(binary, BASE / "Matrix.module")
         offline(binary, work, theory)
         if args.tptp:
             library = args.tptp.resolve()
