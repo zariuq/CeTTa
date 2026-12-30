@@ -808,21 +808,23 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->prime_interpretation = prime_interpretation_selection_new(language_id,
         cetta_language_uses_rust_he_compat_semantics(language_id, profile),
         language_id == CETTA_LANGUAGE_PRIME && !(profile && profile->quote_as_written));
-    int mutex_error = pthread_mutex_init(&ctx->named_mutexes_init_lock, NULL);
-    ctx->named_mutexes_init_lock_ready = mutex_error == 0;
+    int refused = ctx->prime_interpretation ? 0 : errno;
+    int error = pthread_mutex_init(&ctx->named_mutexes_init_lock, NULL);
+    ctx->named_mutexes_init_lock_ready = error == 0;
+    if (!refused) refused = error;
     ctx->named_mutexes = NULL;
-    int error = pthread_mutex_init(&ctx->nik_runtime_mutex, NULL);
+    error = pthread_mutex_init(&ctx->nik_runtime_mutex, NULL);
     ctx->nik_runtime_mutex_ready = error == 0;
-    if (!mutex_error) mutex_error = error;
+    if (!refused) refused = error;
     ctx->nik_runtime = NULL;
     error = pthread_mutex_init(&ctx->parser_cache_mutex, NULL);
     ctx->parser_cache_mutex_ready = error == 0;
-    if (!mutex_error) mutex_error = error;
+    if (!refused) refused = error;
     ctx->parser_cache = NULL;
     ctx->fixed_source_plan_anchor = 0;
     term_universe_init(&ctx->term_universe);
     ctx->owned_term_domain = NULL;
-    if (mutex_error) { errno = mutex_error; return false; }
+    if (refused) { errno = refused; return false; }
     ctx->active_mask = profile &&
         ((language_id == CETTA_LANGUAGE_HE &&
           profile->id == CETTA_PROFILE_HE_EXTENDED) ||
