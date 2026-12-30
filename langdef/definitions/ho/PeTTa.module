@@ -203,9 +203,16 @@ Module PeTTa {
       CutForm . |- W ⊢ cut :: () gives c. p ↦ c = true. later {q. commit q} p;
       Commits . | W ⊢ p ⇒ commit q |- W ⊢ p ⇓ W ⊢ commit q or fail;
       NewCommit . |- W ⊢ new x. commit ?P[x] → commit new x. ?P[x];
-      -- A scope forwards exceptions unless it installed a handler. On
-      -- recovery the caller's bindings are restored, but effects remain.
-      ScopeOf . |- W ⊢ scope {p} → try {p} recover {m. raise m};
+      -- A scope consumes a cut and forwards a raised error with the
+      -- choices left in the call. A call through a value can resume them.
+      NewScope . |- W ⊢ new x. scope {?P[x]} → scope {new x. ?P[x]};
+      AtCut . | W ⊢ p ⇓ V ⊢ commit q or o |- W ⊢ scope {p} ⟹ V ⊢ scope {q};
+      AtOut . | W ⊢ p ⇓ V ⊢ out q or o |- W ⊢ scope {p} ⟹ V ⊢ q | scope {o};
+      AtFail . | W ⊢ p ⇓ V ⊢ fail or o |- W ⊢ scope {p} ⟹ V ⊢ fail;
+      AtStop . | W ⊢ p ⇓ V ⊢ stop or o |- W ⊢ scope {p} ⟹ V ⊢ stop;
+      AtRaise . | W ⊢ p ⇓ V ⊢ raise n or o |- W ⊢ scope {p} ⟹ V ⊢ raise n | scope {o};
+      -- An explicit catch drops the alternatives of the protected goal.
+      -- Recovery restores the caller's bindings and keeps the effects.
       NewTrap . |- W ⊢ new x. try {?P[x]} recover {m. ?H[x,m]} → try {new x. ?P[x]} recover {m. new x. ?H[x,m]};
       ScopeCut . | W ⊢ p ⇓ V ⊢ commit q or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ try {q} recover {m. ?h[m]};
       ScopeOut . | W ⊢ p ⇓ V ⊢ out q or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ q | try {o} recover {m. ?h[m]};
@@ -215,7 +222,7 @@ Module PeTTa {
       Raised . | W ⊢ p ⇒ raise m |- W ⊢ p ⇓ W ⊢ raise m or fail;
       NewRaise . |- W ⊢ new x. raise ?E[x] → raise all x. ?E[x];
       AllRaise . | W ⊢ p ⇓ V ⊢ raise n or o, V ⊢ e ⇒ stop |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ raise n;
-      AllDiscard . | W ⊢ p ⇓ V ⊢ raise n or o, V ⊢ e ⇒ fail |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ fail;
+      AllDiscard . | W ⊢ p ⇓ V ⊢ raise n or o, V ⊢ e ⇒ fail |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ r <- all M of {o} error e. ?h[r];
       -- A cut in a case key prunes the Empty alternative even if the
       -- rest of the key fails. A cut inside a pattern stays local.
       AllCommit . | W ⊢ p ⇓ V ⊢ commit q or o |- W ⊢ r <- all M of {p} error e. ?h[r]
