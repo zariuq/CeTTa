@@ -6,12 +6,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "examples/atp"
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
-from guest_derivations import compile_source, display, forms, invoke
+from guest_derivations import compile_judgments, display, forms, invoke
 
 INPUTS = [
     ("problems/superposition_unit", "kbo negative"),
@@ -166,6 +165,5 @@ if __name__ == "__main__":
     parser.add_argument("--tptp", type=Path, help="also replay the held-out CNF problems")
     args = parser.parse_args()
     binary = args.binary.resolve()
-    with tempfile.TemporaryDirectory(prefix="cetta-superposition-") as directory:
-        theory = compile_source(binary, BASE / "Superposition.module", Path(directory))
-        run(binary, theory, args.tptp.resolve() if args.tptp else None)
+    theory = compile_judgments(binary, BASE / "Superposition.module")
+    run(binary, theory, args.tptp.resolve() if args.tptp else None)
