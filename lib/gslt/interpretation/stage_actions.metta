@@ -101,9 +101,16 @@
               ($other (StageError $other)))))
            (Exhausted 0)))
 
-; Formation is an inverse walk over the actual telescope, never
-; generation of one arbitrary inhabitant of a sort.
-(= (stage:formed $lang (gvalue $items $_ $_1 $_2 $_3) $sort $value $profile)
+; Check applications before reduction can erase an ill-formed argument.
+; Ordinary constructors need only an inverse walk over the telescope.
+(= (stage:formed $lang $page $sort $value $profile)
+   (if (gslt:redex-in $value)
+       (case (gslt:inference-program $lang $page LNil)
+         (((Compiled $_ $_1 $program)
+           (gslt:run-written-goal $program (canonical $sort $value) $profile))
+          ($bad $bad)))
+       (stage:constructor $lang $page $sort $value $profile)))
+(= (stage:constructor $lang (gvalue $items $_ $_1 $_2 $_3) $sort $value $profile)
    (let* (($carriers (formation:carriers $lang $sort))
           ((Compiled $_4 $_5 $forms) (formation:program $lang $items $carriers))
           ($fixed (and (== $carriers LNil)
@@ -264,6 +271,7 @@
    (case (gslt:run-stage-goal $program (canonical $sort $value) (gslt:route-profile $profile))
      ((((canonical-value $term) (canonical checked (work $_))) (Ok $term))
       (((canonical invalid (work $_2))) (gslt:invalid "the endpoint is not formed at its stage" $value))
+      (((canonical refused (work $_4))) (gslt:invalid "the endpoint is not formed at its stage" $value))
       ($_3 (TransportPending stage-point ($sort $value))))))
 
 

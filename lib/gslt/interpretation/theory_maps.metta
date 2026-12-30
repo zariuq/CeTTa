@@ -640,17 +640,29 @@
                         (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
                          ($_ $miss))))))))))
 
+; A contraction can ask a judgment that, several premises later,
+; compares an input with a fixed term or relies on an absence. Such a
+; step on a fresh name alone is insufficient for an open rule image.
+(= (mapping:depends-on-guards LNil) False)
+(= (mapping:depends-on-guards (LCons (dinference $_ $_1 $ps $_2) $rest))
+   (if (and (== (gslt:image-apartness $ps) LNil) (== (condition:absences $ps) LNil))
+       (mapping:depends-on-guards $rest) True))
+(= (mapping:rule-program indexed $text $_ $_1 $_2) $text)
+(= (mapping:rule-program tree $text $lang $target $rules)
+   (if (mapping:depends-on-guards $rules) (GuardedPage $text $lang $target) $text))
+
 (= (gslt:realize-map $strength
       (MapProblem $format $map $source-program $source-language $source $source-readings $source-families
         $structural $source-formations $language $target $text $targets $readings $families
         $target-lang $target-rules $target-laws $prefix $comparison $profile))
    (let* (($mode (if (== $strength steps) steps paths))
+          ($rules (mapping:rule-program $format $text $language $target $targets))
           ($env (ObserverEnv $mode $map $language $target $readings $targets $profile))
           ($compared (classes:with-receivers $mode $comparison $map $structural $language))
           ($first (gslt:length $targets)))
-     (case (gslt:equation-images $mode $map $structural $source-formations $language $text $compared $profile)
+     (case (gslt:equation-images $mode $map $structural $source-formations $language $rules $compared $profile)
        (((Ok $laws)
-         (case (gslt:rewrite-images $strength $map $source-language $language $text $compared $profile)
+         (case (gslt:rewrite-images $strength $map $source-language $language $rules $compared $profile)
            (((Ok $rewrites)
              (case (if (== $format indexed)
                        (receipt:images $text $env $source $target-lang (gslt:append $target-rules $target-laws) $families $prefix)

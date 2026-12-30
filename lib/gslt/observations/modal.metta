@@ -287,8 +287,11 @@
            (gslt:invalid "expected a closed modal query and receipt" ground)
            (case (gslt:stage-work $work)
              (((Ok $n $reading)
-               (let $profile (gslt:stage-profile $n $reading)
-                 (case (gslt:probe-point (gslt:given-data $endpoint) $library $profile)
+               ; Counting needs every derivation, including two proofs
+               ; of the same edge. Select that reader on replay too.
+               (let* (($profile (gslt:stage-profile $n $reading))
+                      ($format (case (gslt:as-data $mode) (((weighted $_ $_1 $_2) indexed) ($other points)))))
+                 (case (gslt:probe-point-in $format (gslt:given-data $endpoint) $library $profile)
                    (((Ok (StagePoint (StageProgram $stage $source $program) (Object $s) $x))
                      (case (modal:formula (StageProgram $stage $source $program) $profile $formula)
                        (((Ok $code)

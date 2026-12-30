@@ -135,7 +135,7 @@
    (case $plan
      (((Translation $parts $widths)
        (if (and (== $op ~>) (not (== (movement:directed $parts) 1)))
-           (TransportPending proper-step-image $s)
+           (TransportPending proper-step-image ($x $y (movement:directed $parts)))
            (let* (($word (movement:emit (movement:prefix $target) $op $parts))
                   ($raw (route:vertices $map $vertices)))
              (case (gslt:normalize-equation-term $raw 0 $profile)

@@ -270,7 +270,7 @@ def main():
     assert offer_beh == "(not-yet 1)", offer_beh
     assert offer_cov == "(not-yet 1)", offer_cov
     assert offer_check_forged.startswith('(gslt:invalid "a non-monotone observation requires a fixed map or a certified preserving family"'), offer_check_forged
-    assert offer_reach.startswith("(found ") and '(rewrite "Break" ' in offer_reach, offer_reach
+    assert offer_reach.startswith("(found ") and '(1 "Break")' in offer_reach, offer_reach
     assert seq_adv.startswith('(gslt:invalid "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv
     assert seq_adv_check_forged.startswith('(gslt:invalid "expected a behavior map of points or constructors" (grow "Split"))'), seq_adv_check_forged
     assert seq_split_on.startswith('(gslt:invalid "the map splits a behavior class"'), seq_split_on

@@ -22,18 +22,26 @@
 
 (= (gslt:stage-reading $stage $library)
    (gslt:stage-reading-in tree $stage $library))
-(= (gslt:stage-reading-in $format $stage $library)
+; A literal carrier can have infinitely many values. Its declaration
+; contains the recognizer for a supplied value and the enumeration
+; that reports an open frontier for an unbounded sort.
+(= (gslt:stage-reader points (gvalue $items $_ $_1 $_2 $_3))
+   (if (== (gslt:literal-carriers $items) LNil) tree indexed))
+(= (gslt:stage-reader tree $_) tree)
+(= (gslt:stage-reader indexed $_) indexed)
+(= (gslt:stage-reading-in $reader $stage $library)
    (case (gslt:stage-specification $stage)
      (((Ok $file $name $relations)
        (case (gslt:map-reading $file $name $library)
          (((MapReading (MapTheory $lang $named) $scope)
-           (case (gslt:stage-source $format $lang $named)
-             (((Compiled $rules $frames $source)
-               (case (gslt:relation-environment (gslt:stage-program $format $source $lang $named) $relations)
-                 (((Ok $linked) (Ok (StageProgram $stage (Presented $source $lang $named) $linked) $scope))
-                  ((gslt:bad $reason $detail) (gslt:invalid $reason $detail))
-                  ($problem $problem))))
-              ($bad $bad))))
+           (let $format (gslt:stage-reader $reader $named)
+             (case (gslt:stage-source $format $lang $named)
+               (((Compiled $rules $frames $source)
+                 (case (gslt:relation-environment (gslt:stage-program $format $source $lang $named) $relations)
+                   (((Ok $linked) (Ok (StageProgram $stage (Presented $source $lang $named) $linked) $scope))
+                    ((gslt:bad $reason $detail) (gslt:invalid $reason $detail))
+                    ($problem $problem))))
+                ($bad $bad)))))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -75,16 +83,22 @@
             (none (TransportPending stage-point ($stage $sort)))))))
       (((canonical invalid (work $w)))
        (gslt:invalid "the endpoint is not formed at its stage" (at $stage $sort $value)))
+      (((canonical refused (work $w)))
+       (gslt:invalid "the endpoint is not formed at its stage" (at $stage $sort $value)))
       ($other $other))))
 
 (= (gslt:probe-point $endpoint $library $profile)
-   (case (gslt:point-reading $endpoint $library $profile)
+   (gslt:probe-point-in tree $endpoint $library $profile))
+(= (gslt:probe-point-in $format $endpoint $library $profile)
+   (case (gslt:point-reading-in $format $endpoint $library $profile)
      (((Ok $point $_) (Ok $point)) ($bad $bad))))
 
 (= (gslt:point-reading $endpoint $library $profile)
+   (gslt:point-reading-in tree $endpoint $library $profile))
+(= (gslt:point-reading-in $format $endpoint $library $profile)
    (case $endpoint
      (((at $stage $sort $term)
-       (case (gslt:stage-reading $stage $library)
+       (case (gslt:stage-reading-in $format $stage $library)
          (((Ok $program $scope)
            (case (gslt:form-probe-point $program $sort $term $profile)
              (((Ok $point) (Ok $point $scope)) ($bad $bad))))
@@ -325,12 +339,29 @@
 (= (gslt:checked-probe-action $source $dest $written $library $profile)
    (gslt:checked-probe-action-in paths $source $dest $written $library $profile))
 
-; A query about one step strengthens every sort. A provider names
-; just the relation its evidence uses.
+; A map can itself supply a derivation with numbered premises. Verify
+; those positions in the declared source and target of this arrow.
+(= (gslt:indexed-images LNil) False)
+(= (gslt:indexed-images (LCons $row $rest))
+   (case $row
+     ((($_ (by $_1 $proof)) (if (gslt:map-section derivation $proof) True (gslt:indexed-images $rest)))
+      ($other (gslt:indexed-images $rest)))))
+(= (gslt:indexed-arrow $written)
+   (case $written
+     (((interpret $_ $_1 $_2 $rules)
+       (if (gslt:map-section rewrites $rules) (gslt:indexed-images (gslt:receipt-fields rewrites $rules)) False))
+      ($other False))))
 (= (gslt:checked-probe-action-in $mode (StageProgram $stage (Presented $source $lang $named) $program)
                                 $dest $written $library $profile)
    (let $indexed (== (get-type $program) String)
-     (gslt:checked-stage-action $mode $stage $source $indexed $dest $written $library $profile)))
+     (if (and (not $indexed) (gslt:indexed-arrow $written))
+         (case (gslt:compile-inference-stage $stage $library)
+           (((Ok (StageProgram $_ (Presented $before $_1 $_2) $_3))
+             (gslt:checked-stage-action $mode $stage $before True $dest $written $library $profile))
+            ($bad $bad)))
+         (gslt:checked-stage-action $mode $stage $source $indexed $dest $written $library $profile))))
+; A query about one step strengthens every sort. A provider names
+; just the relation its evidence uses.
 (= (gslt:checked-stage-action $mode $stage $source $indexed $dest $written $library $profile)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
      (((Pair (Ok $file $from $relations) (Ok $target-file $to $target-relations))

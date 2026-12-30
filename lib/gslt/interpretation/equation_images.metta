@@ -679,15 +679,36 @@
      (gslt:derive-under $program $label $open $claim $profile)))
 
 (= (mapping:body-text $program)
-   (case $program (((IndexedPage $text $_) $text) ($raw $raw))))
+   (case $program (((IndexedPage $text $_) $text) ((GuardedPage $text $_ $_1) $text) ($raw $raw))))
+
+; Keep the actual Transform word for concrete transport. For an open
+; guarded rule the declaration checker must also establish the same
+; judgment under arbitrary substitution of the source parameters.
+(= (mapping:universal $lang $page $label (schematic $params $ps) $claim $profile $result)
+   (case $result
+     (((Ok $proof)
+       (if (== (gslt:receipt-fields parameters $params) LNil) $result
+           (case (gslt:inference-program $lang $page LNil)
+             (((Compiled $_ $_1 $text)
+               (case (receipt:derive-under $text $label (schematic $params $ps) $claim $profile)
+                 (((Ok $_2) $result) ($miss (TransportPending rule-image $label)))))
+              ($bad $bad)))))
+      ($miss $miss))))
 
 (= (gslt:replay-under $program $label $open $claim $profile)
    (case $program
      (((IndexedPage $_ $text) (receipt:replay-under $text $label $open $claim $profile))
+      ((GuardedPage $text $lang $page)
+       (let (prove $s $x $op $y $_w) $claim
+         (mapping:universal $lang $page $label $open (prove $s $x $op $y) $profile
+           (mapping:replay-under $text $label $open $claim $profile))))
       ($body (mapping:replay-under $body $label $open $claim $profile)))))
 (= (gslt:derive-under $program $label $open $claim $profile)
    (case $program
      (((IndexedPage $_ $text) (receipt:derive-under $text $label $open $claim $profile))
+      ((GuardedPage $text $lang $page)
+       (mapping:universal $lang $page $label $open $claim $profile
+         (mapping:derive-under $text $label $open $claim $profile)))
       ($body (mapping:derive-under $body $label $open $claim $profile)))))
 
 ; A schematic derivation uses the usual path program, with temporary
