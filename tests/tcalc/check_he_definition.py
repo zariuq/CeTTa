@@ -402,11 +402,11 @@ def import_controls(cetta, work, program, prelude, budget):
 !(get-atoms &self)""")
     simple = write("direct", '!(import! &m leaf)\n! &m\n!(match &m (value $x) $x)')
     for premise in ("ModuleBody", "ModuleName"):
-        if not check.missing_observation(cetta, program, prelude, simple, budget, premise):
-            sys.exit(f"FAIL: imported code ran without {premise}")
+        if error := check.absence_error(cetta, program, prelude, simple, budget, premise):
+            sys.exit(f"FAIL: {simple.name} without {premise}: {error}")
     illegal = write("invalid", '!(import! &self "leaf.metta")')
-    if not check.has_no_answer(cetta, program, prelude, illegal, budget):
-        sys.exit("FAIL: a path was given the meaning of an HE module name")
+    if error := check.absence_error(cetta, program, prelude, illegal, budget):
+        sys.exit(f"FAIL: a path as an HE module name: {error}")
     return [simple, links]
 
 
