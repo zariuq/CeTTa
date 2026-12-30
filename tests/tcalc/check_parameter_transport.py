@@ -63,7 +63,7 @@ SOURCE = f"""Module Parameters {{
 
 TRANSFER = """
 (= (trial:table $a $b)
-   (gslt:check-transform-map-in steps (trial:stage-of $a) (trial:stage-of $b) LNil
+   (gslt:check-inference-map (trial:stage-of $a) (trial:stage-of $b) LNil
      (if (== $b "Rename") (interpret (sorts ("V" "W")) (operators) (judgments))
                          (interpret (sorts) (operators) (judgments))) "budget=32000"))
 (= (trial:carry $a $b $x $op $y)
@@ -170,7 +170,7 @@ def result_parameters(binary, work):
     driver = work / "results.metta"
     driver.write_text("\n".join([
         f'!(import! &self {json.dumps(str(root / "lib/tcalc_gslt_ind.metta"))})',
-        f"""(= (res:map $a $b $ops) (gslt:check-transform-map ({source} $a) ({source} $b) LNil
+        f"""(= (res:map $a $b $ops) (gslt:check-inference-map ({source} $a) ({source} $b) LNil
      (interpret (sorts) $ops (judgments)) "budget=32000"))
 (= (res:carry $m $y)
    (case $m

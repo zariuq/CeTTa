@@ -76,9 +76,9 @@ def check_judgment_images(module, batch):
                  for q, p in zip(questions[-2:], source[-2:], strict=True)]
     commands.append(transport("Other", names, questions[0], source[0]))
     plain, equation, guarded, step, box, wrong = batch("move_calls", commands)
-    assert '"Same"' in display(plain) and '"Finish"' in display(plain), plain
-    assert '"Permitted"' in display(equation) and '(parents 1)' in display(equation), equation
-    assert '"Execute"' in display(guarded) and '(parents 1)' in display(guarded), guarded
+    assert '"reading.equality.reverse.0.Same"' in display(plain) and '"Finish"' in display(plain), plain
+    assert '(1 "reading.equality.forward.0.Permitted") (0 "Here")' in display(equation), equation
+    assert '(0 "Execute") (0 "Here")' in display(guarded), guarded
     assert step[:3] == ("modal", "pending", "proper-step-image") and step[-1][-1] == "0", step
     assert box[:2] == ("modal", "yes") and box[-1] == ("coverage", "LNil"), box
     assert wrong[0] == "gslt:invalid" and wrong[-1] == '"Go"', wrong
@@ -121,10 +121,11 @@ def check_judgment_images(module, batch):
     checks = []
     for t, p in zip(terms, images, strict=True):
         assert p[:2] == ("modal", "yes"), p
-        assert display(p).count('(binding @') == t.count('"Scope"'), p
+        assert display(p).count('"Under"') == t.count('"Scope"'), p
+        assert '(0 "RunIt") (0 "Accept")' in display(p), p
         target = Query(f'(at (stage {file} "To") "V" {t})', "(dia top)")
         good = target.replay(p, 28000)
-        wrong = good.replace('(binding @0 "V")', '(binding @0 "T")', 1)
+        wrong = good.replace('(prove "V"', '(prove "T"', 1)
         assert wrong != good, good
         checks.extend([good, wrong])
     results = batch("under-replay", checks)
@@ -162,7 +163,7 @@ def check_presentation_maps(module, batch):
         for index in ("^0", "^1"):
             for answer in ("A", "B"):
                 atom = f'("BiApp" ("BiLam" (lam (lam {index}))) ("A") ("B"))'
-                commands.append(f'!(let (Compiled 1 0 $program) (gslt:compile-transform {file} "{name}" LNil) '
+                commands.append(f'!(let (Compiled 1 0 $program) (gslt:compile-inferences {file} "{name}" LNil) '
                                 f'(gslt:run-stage-goal $program (prove "T" {atom} ~> ("{answer}")) "budget=18000"))')
     rows = batch("multi-spellings", commands)
     assert [r[-1][1] for r in rows] == ["refused", "proved", "proved", "refused"] * 3, rows
@@ -461,11 +462,13 @@ def main():
 
     under = result["binder"]
     target = queries["binder"][2]
-    assert '(w. ^1)' in display(under) and '(at 0 0)' in display(under)
+    scope = r'(1 "compatible.in.\"Scope\".0")'
+    through_binder = scope + ' (1 "compatible.arrow")'
+    assert '(w. ^1)' in display(under) and through_binder in display(under), under
     invalid = batch("invalid", [
         target.replay(replace_one(under, "w. ^1", "w. ^0")),
         target.replay(replace_one(under, "(w. ^1)", "(sm:probe)")),
-        target.replay(replace_one(under, "(at 0 0)", "(at 0)")),
+        target.replay(replace_one(under, through_binder, scope)),
         move("again", replace_one(source["again"], '"Again"', '"Missing"')),
         move("two", source["branch"]),
     ])

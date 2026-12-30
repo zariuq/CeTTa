@@ -207,7 +207,10 @@
 (= (stage:reading $profile)
    (case $profile
      (((ListedProfile $_ $list) (gslt:internal-reading (presented $list)))
-      ($text (if (str:ends-with $text "internal=equational") equational presentation)))))
+      ($text
+       (let $axes (str:split "," (str:join "," (str:split ";" $text)))
+         (if (gslt:member "internal=equational" (gslt:tuple-list $axes))
+             equational presentation))))))
 (= (stage:using $source $lang $page $profile)
    (case (stage:reading $profile)
      (((gslt:bad $why $bad) (gslt:invalid $why $bad))

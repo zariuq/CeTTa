@@ -21,7 +21,23 @@ FRAMES = "tests/tcalc/observation_frames.module"
 CONDITIONS = "tests/tcalc/family_conditions.module"
 KEPT = "tests/tcalc/kept_laws.module"
 IMPORT = '!(import! &self "lib/tcalc_gslt_family.metta")'
-IDENTITY = '(Ok (prove "Nat" ("Zero") ~>* ("Zero") (witness)))'
+
+
+def firings(*sites):
+    events = []
+    for site in sites:
+        index, label = site if isinstance(site, tuple) else (0, site)
+        events.append(f'({index} {json.dumps(label)})')
+    return " ".join(events)
+
+
+def recorded(*sites):
+    """Include entry and acceptance, even for the path with no moves."""
+    path = (*sites, "stage.enter") if sites else ()
+    return f'(recorded (steps {firings("stage.enter", *path, "stage.accept")}))'
+
+
+IDENTITY = f'(Ok (prove "Nat" ("Zero") ~>* ("Zero") {recorded()}))'
 
 
 def guest_judgments(binary, work):
@@ -49,8 +65,8 @@ def guest_judgments(binary, work):
     text = "\n".join(lines) + "\n"
     (work / "judgment-names.metta").write_text(text)
     expected = ['("hostCall" ("A") ("B"))',
-                '(Ok (sequent 1 (arguments @4) arguments '
-                '(context (hypothesis 0 0 (arguments @4) arguments) (binding @4 "Nat"))))']
+                '(Ok (sequent (context (binding @4 "Nat")) '
+                '(assumptions ("eval" @4)) ("capture" @4)))']
     expected.extend(f'(confirmed "{name}" ((arguments ("A") ("B")) arguments))' for name in names)
     for dialect in ("he", "petta"):
         proc = subprocess.run([binary, "--lang", dialect, "-e", text], cwd=ROOT,
@@ -89,13 +105,12 @@ def equivalent_routes(binary, work):
     rows = both_dialects(binary, work, "equivalent-routes", "tests/tcalc/equivalent_routes.module",
                          "Routes", names, 18000)
     path, meeting, joined, first, second, both, mixed, unused = rows
-    assert path == meeting == ('(Ok (prove "Term" ("Go") ~>* ("A") (witness '
-                               '(prove "Term" ("Go") ~> ("A") (witness '
-                               '(rewrite "Begin" (at) ("A")))))))'), rows
-    conversion = ('(prove "Term" ("A") ~>* ("B") (witness (prove "Term" ("A") = ("B") '
-                  '(witness (forward "Same" (at) ("B"))))))')
+    step = recorded("stage.move", (1, "Begin"))
+    assert path == meeting == f'(Ok (prove "Term" ("Go") ~>* ("A") {step}))', rows
+    change = recorded((2, "stage.exchange"), "reading.equality.forward.0.Same")
+    conversion = f'(prove "Term" ("A") ~>* ("B") {change})'
     assert joined == f"(Ok (together {path[4:-1]} {conversion}))", joined
-    assert first == '(Ok (marked (arguments ("A")) arguments))', first
+    assert first == '(Ok (marked (arguments ("A")) (context)))', first
     assert second == both == mixed == unused == "(not-yet 1)", rows
 
 
@@ -104,9 +119,8 @@ def argument_positions(binary, work):
     moved, stayed = both_dialects(binary, work, "argument-positions",
                                   "tests/tcalc/argument_positions.module", "Turn",
                                   ("moved", "stayed"), 12000)
-    assert moved == ('(Ok (prove "Term" ("Flip" ("B") ("A")) ~>* ("Flip" ("B") ("B")) '
-                     '(witness (prove "Term" ("Flip" ("B") ("A")) ~> ("Flip" ("B") ("B")) '
-                     '(witness (rewrite "Go" (at 1) ("Flip" ("B") ("B"))))))))'), moved
+    step = recorded("stage.move", "Second", "Go")
+    assert moved == f'(Ok (prove "Term" ("Flip" ("B") ("A")) ~>* ("Flip" ("B") ("B")) {step}))', moved
     assert stayed == "(not-yet 1)", stayed
 
 
@@ -141,14 +155,16 @@ def observation_frames(binary, work):
              "modal", "closedRegion", "openRegion")
     rows = both_dialects(binary, work, "frame-choices", FRAMES, "Test", names)
     mixed, closed, isolated, same, different, modal, region, short = rows
-    assert mixed == ('(Ok (together (canStep (arguments ("Off") ("On")) arguments) '
-                     '(observed declared step "T" ("Off") ("On") (witness (rewrite "Start" (at) ("On")))) '
-                     '(observed compatible step "T" ("Watch" ("Off")) ("Watch" ("On")) '
-                     '(witness (rewrite "Start" (at 0) ("Watch" ("On"))))) '
-                     '(prove "T" ("Off") ~>* ("On") (witness (prove "T" ("Off") ~> ("On") '
-                     '(witness (rewrite "Start" (at) ("On"))))))))'), mixed
+    step = recorded("stage.once", "Start")
+    inside = recorded("stage.once", "compatible.enter", (1, 'compatible.in."Watch".0'),
+                      "compatible.root", "Start")
+    path = recorded("stage.move", "Start")
+    assert mixed == ('(Ok (together (canStep (arguments ("Off") ("On")) (context)) '
+                     f'(observed declared step "T" ("Off") ("On") {step}) '
+                     f'(observed compatible step "T" ("Watch" ("Off")) ("Watch" ("On")) {inside}) '
+                     f'(prove "T" ("Off") ~>* ("On") {path})))'), mixed
     assert same.startswith('(Ok (observed declared behavior "T" '), same
-    assert modal.startswith("(Ok (modal yes (question compatible ") and "(at 0)" in modal, modal
+    assert modal.startswith("(Ok (modal yes (question compatible ") and inside in modal, modal
     assert region.startswith("(Ok (closed-region compatible ") and region.count("(at-image ") == 2, region
     assert closed == isolated == different == short == "(not-yet 1)", rows
 
@@ -218,9 +234,13 @@ def run(binary, work):
     connected, missing = queries("binding-equations", [
         ask("tests/tcalc/binding_equations.module", "Bind", name, unit=24000)
         for name in ("connected", "missing")])
-    assert connected == ('(Ok (prove "Term" ("Wrap" (x. ("A"))) ~>* ("Box" (y. ("A"))) '
-                         '(witness (prove "Term" ("Wrap" (lam ("A"))) = ("Box" (lam ("A"))) '
-                         '(witness (forward "Bodies" (at) ("Box" (lam ("A")))))))))'), connected
+    change = (2, "stage.exchange")
+    bodies = recorded(change, 'reading.equality.in."Wrap".0', "reading.equality.arrow",
+                      "reading.equality.forward.0.Contents", "stage.enter",
+                      change, (1, "reading.equality.forward.0.Bodies"), "stage.enter",
+                      change, 'reading.equality.in."Box".0', "reading.equality.arrow",
+                      "reading.equality.reverse.0.Contents")
+    assert connected == f'(Ok (prove "Term" ("Wrap" (x. ("A"))) ~>* ("Box" (y. ("A"))) {bodies}))', connected
     assert missing == "(not-yet 1)", missing
 
     too_soon, joined, refined, image, later, meeting, premise, erased, proper = queries("indexed", [
@@ -237,16 +257,15 @@ def run(binary, work):
     assert too_soon == proper == "(not-yet 1)", (too_soon, proper)
     assert joined == refined == image == meeting == erased == IDENTITY
     assert "(stage-at 1009 " in later and "(stage-at 1010 " in later, later
-    assert premise.startswith("(Ok (sequent ") and "(hypothesis 0 0 (arguments @4)" in premise, premise
+    assert premise == '(Ok (sequent (context (binding @4 "Nat")) (assumptions ("nat" @4)) ("ok" @4)))', premise
 
     # No common receiver yet. At the next rank both the path and the
     # sequent have to be answered in one activation with the same slot.
     early, late = queries("joint-origins", [
         ask(INDEXED, "Chain", "togetherAtOne", rank) for rank in (0, 1)])
     assert early == "(not-yet 1)", early
-    assert late == ('(Ok (together (prove "Nat" ("Zero") ~>* ("Zero") (witness)) '
-                    '(sequent 1 (arguments @0) arguments (context '
-                    '(hypothesis 0 0 (arguments @0) arguments) (binding @0 "Nat")))))'), late
+    assert late == (f'(Ok (together {IDENTITY[4:-1]} '
+                    '(sequent (context (binding @0 "Nat")) (assumptions ("nat" @0)) (ok @0))))'), late
 
     # A missing entry cannot terminate search or shift a later generator.
     # An unselected branch can refer to an otherwise unavailable sample.
@@ -257,7 +276,7 @@ def run(binary, work):
         ask(SPARSE, "F", "branch", 1),
         f'(gslt:family-sample "{SPARSE}" "F" "join" 1)'])
     assert gap == "(not-yet 3)", gap
-    assert joined == arrow == unused == '(Ok (prove "T" ("X") ~>* ("X") (witness)))', (
+    assert joined == arrow == unused == f'(Ok (prove "T" ("X") ~>* ("X") {recorded()}))', (
         joined, arrow, unused)
     assert '(gslt:bad "expected a variadic family record" 0)' in diagnostic, diagnostic
 
@@ -277,29 +296,30 @@ def run(binary, work):
     destinations = queries("composed", [
         ask(COMPOSED, "Compare", name, int(name == "chosen"))
         for name in ("single", "transported", "common", "more", "local", "chosen", "indirect")])
-    assert destinations == [f'(Ok (prove "T" ("{x}") ~>* ("{x}") (witness)))'
+    assert destinations == [f'(Ok (prove "T" ("{x}") ~>* ("{x}") {recorded()}))'
                             for x in "YZZZZZZ"], destinations
 
     submitted, completed, absent, together = queries("shorten", [
         ask(SHORTEN, "Shorten", what) for what in ("submit", "run", "erased", "whole")])
-    assert submitted == '(Ok (prove "State" ("Queued") ~>* ("Queued") (witness)))', submitted
-    action = '(witness (rewrite "Run" (at) ("Done")))'
+    assert submitted == f'(Ok (prove "State" ("Queued") ~>* ("Queued") {recorded()}))', submitted
+    action = recorded("stage.once", "Run")
     assert completed == f'(Ok (observed declared step "State" ("Queued") ("Done") {action}))', completed
     assert absent == "(not-yet 1)", absent
-    assert together == ('(Ok (prove "State" ("Queued") ~>* ("Done") '
-                        f'(witness (prove "State" ("Queued") ~> ("Done") {action}))))'), together
+    path = recorded("stage.move", "Run")
+    assert together == f'(Ok (prove "State" ("Queued") ~>* ("Done") {path}))', together
 
     source, moved, target = queries("modal", [
         ask(INDEXED, "Erase", what) for what in ("local", "changed", "negative")])
-    assert source.startswith("(Ok (modal yes ") and '(rewrite "Reduce" ' in source, source
+    assert source.startswith("(Ok (modal yes ") and recorded("stage.once", "Reduce") in source, source
     assert moved == "(not-yet 1)", moved
     assert target.startswith("(Ok (modal no ") and "(coverage LNil)" in target, target
 
     before, lost, other = queries("tables", [
         ask(ROWS, "Permissions", what) for what in ("before", "after", "alternative")])
-    assert before.startswith("(Ok (prove ") and '(fact "Allowed" (sorts "T") (tuple ("A")))' in before
+    granted = recorded("stage.move", "Pass", "reading.supply")
+    assert before == f'(Ok (prove "T" ("Ask" ("A")) ~>* ("A") {granted}))', before
     assert lost == "(not-yet 1)", lost
-    assert other.startswith("(Ok (prove ") and '(fact "Allowed" (sorts "T") (tuple ("B")))' in other
+    assert other == f'(Ok (prove "T" ("Ask" ("B")) ~>* ("B") {granted}))', other
     [receipt] = queries("table-offer", [
         f'(gslt:search-family "{ROWS}" "Permissions" "before" LNil (rounds 0 0 18000))'])
     assert receipt.startswith("(found "), receipt
@@ -363,8 +383,8 @@ def run(binary, work):
     # an absolute path. The provider belongs to the external stage.
     linked, ticket = queries("linked", [ask(ROOT / LINKED, "Linked", q, unit=150000)
                                          for q in ("stepHere", "ticket")])
-    assert linked.startswith('(Ok (prove "Nat" ("Alias") ~>* ("Zero")') and '(rewrite "Reduce"' in linked
-    assert ticket == '(Ok (finish (arguments ("Request" ("Seed") ("Seed")) ("Done" ("Seed") ("Seed"))) arguments))'
+    assert linked == f'(Ok (prove "Nat" ("Alias") ~>* ("Zero") {recorded("stage.move", "Reduce")}))', linked
+    assert ticket == '(Ok (finish (arguments ("Request" ("Seed") ("Seed")) ("Done" ("Seed") ("Seed"))) (context)))'
     no_grant = change(LINKED, "no-grant", ',"D",tickets)', ',"D")')
     # This copy lives in a separate directory, so supply its relative inputs.
     for dependency in (INDEXED, VISITS):
@@ -471,13 +491,16 @@ def run(binary, work):
     for (name, (_, why)), got in zip(lost.items(), queries("lost", checks), strict=True):
         assert why in got and not got.startswith("(Ok "), (name, got)
     [visit] = queries("visit", [ask(work / "condition-deeper.module", "Visits", "visit", unit=150000)])
-    assert visit.startswith('(Ok (prove "Term" ') and visit.count('(rewrite "Release" (at ') == 2, visit
+    assert visit.startswith('(Ok (prove "Term" ') and visit.count('(0 "Release")') == 2, visit
+    for i, side in enumerate(("Left", "Right")):
+        assert firings("Below", "Below", "Below", (i, side), "Release") in visit, visit
 
     # The submitted answer and the independent query must refer to the same stage.
     [receipt] = queries("receipt", [
         f'(gslt:search-family "{INDEXED}" "Pair" "open" LNil (rounds 0 0 12000))'])
-    assert receipt.startswith("(found ") and "(hypothesis 0 0" in receipt, receipt
-    forged = receipt.replace("(hypothesis 0 0", "(hypothesis 1 0", 1)
+    hypothesis = '(v. (v. ("proof:FromNat" v)))'
+    assert receipt.startswith("(found ") and receipt.count(hypothesis) == 1, receipt
+    forged = receipt.replace(hypothesis, '(u. (v. ("proof:FromNat" u)))')
     good, bad, different = queries("replay", [
         f'(gslt:check-family "{INDEXED}" "{family}" "{question}" {proof} LNil 15000)'
         for family, question, proof in [("Pair", "open", receipt), ("Pair", "open", forged),
@@ -498,9 +521,12 @@ def run(binary, work):
     assert early == late == "true", (early, late)
     assert direct == checked == reindexed and direct.startswith("(Ok (together (prove "), direct
     assert "(finish " in direct
-    for i in range(2):
-        for action in ('forward "Wake"', 'rewrite "Admit"', 'rewrite "Release"'):
-            assert f"({action} (at 0 0 0 0 {i})" in checked, (i, action)
+    under = ('reading.equality.in."Under".0', "reading.equality.arrow")
+    for i, side in enumerate(("First", "Second")):
+        place = (i, f'reading.equality.in."Pair".{i}')
+        assert firings(*under, *under, place, (2, "reading.equality.forward.0.Wake")) in checked, checked
+        for action in ("Admit", "Release"):
+            assert firings("Inside", "Inside", (i, side), action) in checked, (i, action)
     [before] = queries("before", [ask(VISITS, "Visits", "before", unit=150000)])
     assert before == "(not-yet 1)", before
 

@@ -1118,7 +1118,7 @@
        (((Pair (Ok $before) (Ok $after))
          (case $before
            (((StageActions $_0 $_1 $_2 $_3)
-             (gslt:map-result (movement:send $map $laws $rules $before $after $claim $profile)))
+             (gslt:map-result (movement:send $map $laws $rules $proofs $before $after $claim $profile)))
             ($program
              (let $action (TheoryMapWitnesses (MapSource $map $program $inferences $boundary
                              (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))

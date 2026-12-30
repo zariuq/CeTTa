@@ -46,13 +46,14 @@
 ; rule, preserving the recorded choices of all outer positions.
 (= (movement:contract $map $rules $prefix $index $mode $outer LNil)
    (Ok (LCons (Segment $index $mode (gslt:reverse $outer)) LNil)))
-(= (movement:contract $map (Projection $from $to $rules $laws)
+(= (movement:contract $map (Projection $from $to $rules $laws $proofs)
                            $prefix $index $mode $outer (LCons ($i $name) $rest))
-   (let* (($action (Projection $from $to $rules $laws))
+   (let* (($action (Projection $from $to $rules $laws $proofs))
           ($entry (event:class $from $name)))
-     (case (event:lookup $rules $laws $entry)
+     (case (event:lookup $from $rules $laws $entry)
+       ; A closed image needs no premise from the already replayed source.
        (((some (RuleImage $_ $_1 $claim))
-         (event:here $action $outer $entry $rest))
+         (event:here $action $outer $entry LNil))
         ((some (ConditionalImage $_ $_1 $_2 $claim))
          (event:here $action $outer $entry $rest))
         ((some (GuardedImage $_ $other $_1 $_2))
@@ -62,7 +63,8 @@
                         (gslt:format "{}{}{}.{}" $eq $direction $n $other)))
                      ($site $other)))
            (Ok (LCons (Segment $index $mode
-             (gslt:append (gslt:reverse $outer) (LCons ($i $target) (route:steps $map $rest)))) LNil))))
+             (gslt:append (gslt:reverse $outer)
+               (LCons ($i $target) (event:premises $map $from $to $proofs $rest)))) LNil))))
         ($_9 (movement:contract $map $action $prefix $index $mode
                        (LCons ($i (gslt:stage-rule $map rewrite $name)) $outer) $rest))))))
 
@@ -99,6 +101,17 @@
        (if (== $x $y) (movement:same-labels $xs $ys) False))
       ($_ False))))
 
+; Two distinct actions can acquire the same result after a quotient.
+; Try the receiver's choice numbers with the original labels. This is
+; only a suggestion for replay, including when both choices become zero.
+(= (movement:renumber $src $dst)
+   (case (Pair $src $dst)
+     (((Pair LNil LNil) (some LNil))
+      ((Pair (LCons ($_ $site) $xs) (LCons ($i $_1) $ys))
+       (case (movement:renumber $xs $ys)
+         (((some $tail) (some (LCons ($i $site) $tail))) (none none))))
+      ($other none))))
+
 (= (movement:verify $frames $target (prove $s $x $op $y) $anchors $widths $word $profile)
    (let* (($proof (recorded (gslt:tagged steps $word)))
           ($goal (prove $s $x $op $y)))
@@ -123,9 +136,16 @@
                (if (or (movement:same-labels $word $altered)
                        (== (event:public $table $word) (event:public $table $altered)))
                    (movement:verify $frames $target $goal $anchors $widths $altered $profile)
-                   (TransportPending path-order $goal)))))
+                   (case (movement:renumber $word $altered)
+                     (((some $plan)
+                       (case (movement:verify $frames $target $goal $anchors $widths $plan $profile)
+                         (((Transported $p) (Transported $p))
+                          ($miss (TransportPending path-order $goal)))))
+                      (none (TransportPending path-order $goal))))))))
           ((($_4 absent (work $_5)))
-           (gslt:invalid "the target does not replay the image of the computation" $goal))
+           (case $goal
+             (((prove $_6 $_7 ~> $_8) (TransportPending missing-step-image $goal))
+              ($other (gslt:invalid "the target does not replay the image of the computation" $goal)))))
           ($_2 (TransportPending path-image $goal)))))
       ($other $other))))
 (= (movement:directed LNil) 0)
@@ -147,12 +167,13 @@
                    (movement:receive $frames $target $goal $points $widths $word $profile)))
                 ($bad $bad))))))
       ($other $other))))
-(= (movement:send $map $laws $rules $source $target $request $profile)
-   (case $request
-     (((compatible $claim)
-       (movement:project compatible $map $laws $rules $source $target $claim $profile))
-      ($plain (movement:project declared $map $laws $rules $source $target $plain $profile)))))
-(= (movement:project $frames $map $laws $rules $source $target $claim $profile)
+(= (movement:send $map $laws $rules $proofs $source $target $request $profile)
+   (let $action (Projection (event:table $source) (event:table $target) $rules $laws $proofs)
+     (case $request
+       (((compatible $claim)
+         (movement:project compatible $map $action $source $target $claim $profile))
+        ($plain (movement:project declared $map $action $source $target $plain $profile))))))
+(= (movement:project $frames $map $action $source $target $claim $profile)
    (case $claim
      (((prove $s $x $op $y (recorded $steps))
        (let* (($goal (prove $s $x $op $y))
@@ -162,7 +183,7 @@
              (case (movement:segments (movement:prefix $source) $receipt)
                (((Ok $parts)
                  (movement:finish $frames $map $target $vertices $goal
-                    (movement:translate $map (Projection (event:table $source) (event:table $target) $rules $laws) (movement:prefix $target) $parts) $profile))
+                    (movement:translate $map $action (movement:prefix $target) $parts) $profile))
                 ($bad $bad))))
             ($bad $bad)))))
       ($other (gslt:invalid "a computation needs a recorded path" $other)))))

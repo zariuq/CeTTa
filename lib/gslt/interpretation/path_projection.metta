@@ -26,7 +26,9 @@
    (if (str:starts-with $label $hyp) (Use (event:coordinate $hyp $label))
    (if (str:starts-with $label $reader)
        (let $word (event:drop $label $reader)
-         (if (or (gslt:member $word (gslt:tuple-list ("Return" "equality.stay" "equality.class")))
+         (if (or (gslt:member $word (gslt:tuple-list
+                    ("Return" "equality.enter" "equality.within" "equality.across"
+                     "equality.through" "equality.stay" "equality.class")))
                  (or (str:starts-with $word "sort.") (or (str:starts-with $word "literal.")
                                                        (str:starts-with $word "walk."))))
              none (Site $label)))
@@ -108,13 +110,41 @@
 (= (event:flatten LNil) LNil)
 (= (event:flatten (LCons $xs $rest)) (gslt:append (event:inline $xs) (event:flatten $rest)))
 
-(= (event:lookup $rules $laws (Site $name)) (gslt:find-rule-image $name $rules))
-(= (event:lookup $rules $laws (Law $_ $_2 $_3 $name)) (gslt:find-rule-image $name $laws))
-(= (event:lookup $rules $laws none) none)
+; focus-cases emits the declaration name for its first reading, then
+; the private prefix, occurrence number and name for each later one.
+(= (event:selector (Events $sites $reader $_ $_1 $_2) $name)
+   (if (str:starts-with $name $reader)
+       (let* (($word (event:drop $name $reader)) ($sep (str:find-index "." $word)))
+         (if (> $sep 0)
+             (let* (($n (str:char-slice $word 0 $sep))
+                    ($id (str:byte-slice $word (+ $sep 1) (str:byte-length $word))))
+               (if (and (str:is-all-in digit $n) (gslt:member $id $sites))
+                   (occurrence (parse $n) $id) $name))
+             $name))
+       (occurrence 0 $name)))
+(= (event:lookup $from $rules $laws (Site $name))
+   (classes:use (event:selector $from $name) $rules))
+(= (event:lookup $from $rules $laws (Law $_ $_2 $n $name))
+   (classes:use (occurrence (parse $n) $name) $laws))
+(= (event:lookup $from $rules $laws none) none)
 (= (event:back (Law $_ $dir $_2 $_3)) (== $dir "reverse."))
 (= (event:back (Site $_)) False)
-(= (event:rename (Events $_ $src $_2 $_3 $_4) (Events $_5 $dst $_6 $_7 $_8) $name)
-   (if (== $name (str:concat $src "supply")) (str:concat $dst "supply") $name))
+; Use the checked declaration map for premise names, including under
+; a binder. The receiving stage still replays the entire word.
+(= (event:rename (Events $_ $src $_2 $_3 $_4) (Events $_5 $dst $_6 $_7 $_8) $proofs $name)
+   (if (== $name (str:concat $src "supply")) (str:concat $dst "supply")
+       (case (gslt:lookup-type $proofs $name)
+         (((some (Renamed $label $_9)) $label)
+          ($other $name)))))
+
+(= (event:premises $map $from $to $proofs LNil) LNil)
+(= (event:premises $map $from $to $proofs (LCons $site $rest))
+   (let* ((($i $fields) (decons-atom $site))
+          (($label $member) (decons-atom $fields))
+          ($name (event:rename $from $to $proofs $label))
+          ($target (if (== $name $label) (gslt:stage-rule $map rewrite $label) $name)))
+     (LCons (cons-atom $i (cons-atom $target $member))
+            (event:premises $map $from $to $proofs $rest))))
 
 ; Prefix traversal of the supplied premise proofs. An unlabelled
 ; administration step cannot fill a hypothesis slot.
@@ -129,9 +159,9 @@
           ($other $other))))
       ($bad $bad))))
 
-(= (event:template (Projection $from $to $rules $laws) $entry $events $grades
+(= (event:template (Projection $from $to $rules $laws $proofs) $entry $events $grades
                     (prove $_ $_1 $_2 $_3 (recorded $steps)))
-   (case (event:arguments (Projection $from $to $rules $laws) $grades $events)
+   (case (event:arguments (Projection $from $to $rules $laws $proofs) $grades $events)
      (((Args $actual $tail)
        (case (movement:segments (movement:header (recorded $steps)) (recorded $steps))
          (((Ok $plans)
@@ -165,9 +195,9 @@
            (event:path $action (LCons $regular $events))
            (event:contract $action $regular $events))))))
 
-(= (event:contract (Projection $from $to $rules $laws) $entry $events)
-   (let $action (Projection $from $to $rules $laws)
-     (case (event:lookup $rules $laws $entry)
+(= (event:contract (Projection $from $to $rules $laws $proofs) $entry $events)
+   (let $action (Projection $from $to $rules $laws $proofs)
+     (case (event:lookup $from $rules $laws $entry)
        (((some (RuleImage $_ $_1 $claim)) (event:template $action $entry $events LNil $claim))
         ((some (ConditionalImage $_ $_1 $grades $claim)) (event:template $action $entry $events $grades $claim))
         ((some (GuardedImage $_ $name $grades $_2))
@@ -177,10 +207,10 @@
             ($bad $bad))))
         ($plain
          (case $entry
-           (((Site $x) (Instance (LCons (Segment 0 "move" (LCons (0 (event:rename $from $to $x)) LNil)) LNil) $events))
+           (((Site $x) (Instance (LCons (Segment 0 "move" (LCons (0 (event:rename $from $to $proofs $x)) LNil)) LNil) $events))
             ($other (TransportPending image-site $entry)))))))))
-(= (event:here (Projection $from $to $rules $laws) $ctx $entry $rest)
-   (case (event:instantiate (Projection $from $to $rules $laws) $entry (event:classes $from $rest))
+(= (event:here (Projection $from $to $rules $laws $proofs) $ctx $entry $rest)
+   (case (event:instantiate (Projection $from $to $rules $laws $proofs) $entry (event:classes $from $rest))
      (((Instance $parts LNil) (Ok (movement:lift (gslt:reverse $ctx) $parts)))
       ((Instance $_ $unused) (TransportPending unassigned-image-uses $unused))
       ($bad $bad))))

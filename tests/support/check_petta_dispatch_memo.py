@@ -35,8 +35,10 @@ def run(cetta, program, memo, timeout):
                CETTA_VALUE_FIXTURE_DIR=FIXTURES.name)
     env.setdefault("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", TRANSITIONS)
     try:
+        # A program may print bytes that are no text.
         result = subprocess.run([cetta, "--lang", "petta", program],
-                                capture_output=True, text=True, env=env,
+                                capture_output=True, text=True,
+                                errors="surrogateescape", env=env,
                                 timeout=timeout)
     except subprocess.TimeoutExpired:
         return None

@@ -5603,6 +5603,10 @@ static bool petta_program_refresh_callability(
         return true;
     const PettaSpaceDefinitions **tables = program->space_len
         ? cetta_malloc(program->space_len * sizeof(*tables)) : NULL;
+    if (program->space_len && !tables) {
+        program->callability_cache_valid = false;
+        return false;
+    }
     size_t len = 0u;
     program->callability_aliased = false;
     for (size_t index = 0u; index < program->space_len; index++) {

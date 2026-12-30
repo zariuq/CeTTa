@@ -5,6 +5,7 @@
 #include "prime_semantics.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -6799,8 +6800,10 @@ CettaPrimeInterpretationSelection *prime_interpretation_selection_new(
         CettaLanguageId language, bool he_compat, bool seal) {
     CettaPrimeInterpretationSelection *selection = calloc(1u, sizeof(*selection));
     if (!selection) return NULL;
-    if (pthread_mutex_init(&selection->mutex, NULL) != 0) {
+    int error = pthread_mutex_init(&selection->mutex, NULL);
+    if (error) {
         free(selection);
+        errno = error;
         return NULL;
     }
     selection->current = prime_interpretation_new(prime_scope_profile_default(), seal, 0u, language, he_compat);

@@ -831,8 +831,9 @@ def run_law1_persort_and_gaps(binary: Path, work: Path, full: bool, strict_xfail
         f'!(import! &self {json.dumps(str(LIB_MODAL))})',
         '(= (id:m) (interpret (sorts) (operators) (judgments)))',
         f'(= (cond:proves $n) (let (Ok (StageProgram $_ $_ $q)) (gslt:compile-probe-stage (stage {cf} $n) LNil) '
-        f'(let $r (gslt:run-stage-goal $q (prove "Ans" ("Check" ("B")) ~>* ("Done")) "internal=equational,budget=60000") '
-        f'(let $first (car-atom $r) (if (== (car-atom $first) proof) $first proved)))))',
+        '(let $r (gslt:run-stage-goal $q (prove "Ans" ("Check" ("B")) ~>* ("Done")) "internal=equational,budget=60000") '
+        '(case $r ((((recorded $steps) (proof proved (work $_))) proved) '
+        '(((proof absent (work $_))) absent) ($other $other))))))',
     ]
     for ename, _, _ in psg_exts:
         st, dt = ("S", "D") if ename == "Base" else (f"S_{ename}", f"D_{ename}")
@@ -881,7 +882,7 @@ def run_law1_persort_and_gaps(binary: Path, work: Path, full: bool, strict_xfail
         res.failures.append(f"law1 reg_groupcong_step_to_path_lifting failed: {grp_v[:180]}")
 
     # Cond.module semantic counterexample + named negative
-    if got.get("cond:src") == "proved" and got.get("cond:tgt", "").startswith("(proof refused "):
+    if got.get("cond:src") == "proved" and got.get("cond:tgt") == "absent":
         res.carried += 1
     else:
         res.failures.append(f"law1 Cond.module semantic counterexample unexpected: src={got.get('cond:src')} tgt={got.get('cond:tgt')}")

@@ -39,9 +39,10 @@ def run(binary, path, normalize, profile, bounded):
     else:
         env.pop("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", None)
     try:
+        # A program may print bytes that are no text.
         r = subprocess.run([binary, *profile, '--lang', 'petta', path],
-                           capture_output=True, text=True, timeout=TIMEOUT,
-                           env=env)
+                           capture_output=True, text=True,
+                           errors='surrogateescape', timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return None
     return r.returncode, r.stdout, r.stderr
