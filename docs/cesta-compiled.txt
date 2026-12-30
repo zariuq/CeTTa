@@ -1,0 +1,211 @@
+Cesta's generated lexical stage
+===============================
+
+Build and use
+
+    make cesta
+    make cesta-compiled
+    cesta/build/compiled/cesta module-grammar cesta/grammar/TheoryModule.cf cesta/grammar/GNU.module CGNU
+
+The first target builds cesta/build/cesta with a C compiler and GNU Make.
+It also works inside a separate source export of cesta/. The second builds
+an additional compiler on x86-64 System V ELF. Its construction uses CeTTa.
+The resulting executable contains the scanner and the frozen grammars. It
+runs without a CeTTa process, an interpreter or a writable code mapping.
+The host C compiler still generates machine code for the surrounding C.
+
+CESTA_LEX_REPORT=1 writes one diagnostic per executed input slice, including
+the image, bytes, work, token count and source of the recognition tables.
+CESTA_LEX_WORKERS=N requests up to N independent slices for batch input.
+The default is serial. On parallel runs trace lines can arrive in worker
+order. Results and the first diagnostic for the input remain in source order.
+
+    make test-cesta-compiled
+    make test-cesta-self-parse
+    make bench-cesta-compiled
+
+The first target compares the three regenerated grammars and their combined
+language data. It also checks the Fire protocol, the two ownership examples,
+and the executable lexical laws. It then asks the new compiler to read the
+two programs that define lexical selection. Three readers must agree on each
+tree. Recompiling the Cesta tree must reproduce the Transform program, t-ISA
+term, assembly and entry contract byte for byte. The second target compares
+the trees of all C sources in the compiler input list. The benchmark driver
+is benchmarks/cesta/lexical.metta.
+
+Stages
+
+    RegionWords.module --> frozen SyntaxGSLT parser
+       scan.words      --> scoped Transform program
+                            | unique specialization
+                            v
+                         closed kernel
+                            | register and region lowering
+                            v
+                          t-ISA ---> admitted native image
+                            |                  |
+                      reference runs       Cesta bootstrap
+                                               |
+    C language definitions --------------------+
+                                               v
+                               C11.cf, CGNU.cf, CPPGNU.cf
+                                               |
+                                        Cesta driver
+
+langdef/tcalc/RegionWords.module is an ordinary grammar. The standard
+compile_grammar tool prepares its parser. The reference route through
+gslt:compile-texts derives the trees from characters. In a session with
+these rules, (tcalc:read-words SESSION TEXT) asks for just the words.
+A successful answer lists (Word SPELLING FIRST END) and (Token NAME FIRST
+END). The offsets are bytes in the original UTF-8 string and END is
+exclusive. NoText and NoWord report the first invalid byte. An unfinished
+derivation reports NoAnswer.
+
+The two lexer sources in native/gslt/lexical share the same recognition
+machine. The compiled Cesta driver uses scan.words, which selects one token
+by maximal length and then declaration order. It honors whitespace and
+ordered comment openers before ordinary terminals. It applies the spelling
+map and then contextual pairs using the previous symbol before contextual
+replacement. The general Unicode words judgment uses its own declared
+policy. Comparisons between the two use a common grammar and input domain.
+
+choices.words observes one byte position in one lexical mode. The caller
+selects a machine for the active mode and decodes each surviving definition
+by its own tag. The farthest match of each definition survives. Candidates
+arrive in decreasing endpoint order and then declaration order. Only the
+first new candidate at an endpoint requests that successor. This can
+preserve a name and a shorter keyword even when the ordinary parser would
+reject the single winning token. This contract follows the lexical
+selection of PraTTaIL in F1R3FLY-io/mettail-rust, revision dd3bc6cb93.
+
+Region programs
+
+    read word source;
+    write word output[1];
+    def increment(x) { x = x + 1; }
+    run {
+        local x = source[0];
+        increment(x);
+        output[0] = x;
+        return x;
+    }
+
+Regions have byte, u32 or word elements, read or write authority, and an
+optional minimum element count. A write region is exclusive. A size query
+returns the number of whole elements. Indices count elements and every
+access must fit. Arithmetic uses unsigned 64-bit words with modular add,
+subtract and multiply. Comparisons yield zero or one.
+
+A definition can refer to earlier definitions. Transform applies the
+body to its arguments by capture-avoiding substitution. An assignment
+requires a place. A local binds a new place in the rest of the block.
+Recursion in an executing kernel uses a priced loop. Admission checks
+the register and capability conditions. Excess register pressure or an
+unfinished, ambiguous or ill-formed specialization refuses compilation.
+
+    repeat 1 {
+        if i == size source { leave; } else { i = i + 1; }
+    } pause { output[0] = i; return 1; }
+
+A paid entry debits the price before executing the body. Fall-through
+repeats. Leave at a lexical tail exits that loop. An unpaid entry runs
+the pause arm without charging a step. Kernels choose what to save for
+resumption. The scanner preserves its current position, last acceptance,
+pending comment or rollback, contextual symbol and output cursor.
+
+The instruction tables in native/tcalc/tisa/Instructions.data declare
+operation and operand shapes, control fields, register demands, costs and
+hardware alternatives. To update the checked-in C projection, run
+
+    cesta/build/cesta tables header native/tcalc/tisa/Instructions.data -o native/tcalc/tisa/tisa_rows.h
+    make test-tisa-funded
+
+The byte layout used for existing linked components is stable. New region
+programs request compact emission. Adjacent addressing and loading can use
+one effective address when the load overwrites its pointer. A loop over a
+read-only byte region with the exact paid increment and sentinel guards
+can inspect sixteen bytes with SSE2. Both the remaining input and the
+allowance must cover the trial. It advances and charges only the clear
+prefix, leaving the sentinel and the two exit continuations to scalar code.
+
+Using the compiler independently
+
+    make gslt-lexical
+
+This builds runtime/words/libgslt_lexical.a. Its API is in
+native/gslt/lexical/lexical.h. Link it with Cesta's base and grammar
+support, POSIX threads and section garbage collection on the target.
+The Cesta adapter is separate from the archive so it never interposes on
+a client that already has a lexer. The native tests also load the same
+t-ISA text into the development interpreter for differential execution.
+
+The input to gslt_byte_machine is the regular-span program used by the
+SyntaxGSLT parser implementation. The supported alphabet is bytes 0 to 255,
+including zero. A wider alphabet, empty token or EOF-dependent acceptance
+requires another policy and is rejected at this boundary. Cesta obtains an
+ordered NFA from its declarations. Both the bootstrap and the regular-span
+compiler see that same family. Literal definitions precede regular tokens.
+
+ce_lex_plan prepares a fresh machine. ce_lex_compiled first looks for a
+frozen recognition table. State numbers follow the ordered token roots,
+ends and successor ports, so host argument evaluation order has no effect.
+Reuse requires exact structural agreement. Symbol IDs, trivia, spellings
+and contextual rules are supplied by the current grammar. When a new
+language needs new tables the same generated kernel consumes them.
+
+Preparation partitions bytes with identical transitions. Frozen tables
+also identify states whose complete ordered observations and successor
+classes agree. An independent test walks each fresh and frozen machine
+in lockstep for all 256 possible input bytes. A renamed or renumbered
+state can preserve a table. Changing an edge or the order of distinguishable
+token definitions invalidates it.
+
+During rollback, a match can fail beyond a previously accepted endpoint.
+Scanning a long suffix again for every candidate token can take quadratic
+work. The machine records failed state-position pairs only on the suffix
+strictly after the last acceptance. It needs columns only for states meeting
+cycles in the nonaccepting graph reachable after acceptance. Between such
+states a failed path has bounded length for a fixed grammar. A bounded
+overrun grammar needs no failure table.
+
+A run borrows its lexical plan and source. ce_lex_begin takes the storage
+capacity. Expose successive immutable prefixes with ce_lex_resume. The
+closed prefix can end before the allocation ends. An open prefix can
+require more input even if it currently ends in an accepting state.
+ce_lex_grow checks the entire exposed prefix before replacing the buffer.
+Keep the old allocation alive until growth succeeds. Failure preserves
+the old continuation. The token table remains private until completion.
+Always call ce_lex_end. On success release the array with ce_tokens_free
+and keep the source alive through the last spelling use. The retained
+borrow contracts are in cesta/ownership/cesta.h.ownership.
+
+A batch split requires a window of two bytes that no token can traverse.
+Every possible earlier comment opener must be completely closed on the
+left. This includes raw openers inside strings and can conservatively rule
+out a split. Contextual pairs currently choose the serial route. A worker
+receives its exact slice. Assembly preserves source offsets, token order,
+and the first error even on inputs whose tokenization fails. Parallel
+work totals can differ from serial totals. Budgeted cursors stay serial.
+
+Mathematical background
+
+MeTTapedia's Computability.RegularLanguages.Lexical modules cover marked
+automata, ordered and per-definition selection, memoization, chunking,
+safe cuts and observable quotients. The connection to generated grammar
+inferences is GSLT.Compilation.Correctness.ReadingTexts.FiniteReading.
+Machines.TIsa.RegionWordsCorrectness and RegionWordsOptimizations cover
+scoped compilation, memory effects and paid prefixes. Machines.CMemory's
+Retained modules develop lifetime and composition laws. These theorems
+concern mathematical semantics. Native correctness checks compare programs,
+outputs, refusals, pauses and changed declarations outside Lean.
+
+Further reading
+
+Thomas Reps, “Maximal-Munch” Tokenization in Linear Time, TOPLAS 1998.
+Angela W. Li, Yudi Yang and Konstantinos Mamouras, Static Analysis for
+Efficient Streaming Tokenization, ASPLOS 2026.
+Ulya Trofimovich, RE2C, Software Impacts 2020.
+Nicklas Nidhögg, Certified Split Points for Parallel Lexing and Certified
+Split Windows for Parallel Lexing, arXiv 2608.03473 and 2608.09761.
+The split test here preserves byte spans and lexical refusal positions
+and never assumes complete tokenizability.

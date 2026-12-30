@@ -19,6 +19,19 @@ typedef struct { size_t root; unsigned long long first, count; } Range;
 typedef struct Function Function;
 typedef struct Callback Callback;
 typedef struct { CeType *type; CeMember *data, *length; bool write; unsigned family; unsigned long long stride; } View;
+/* The owner and the loans it keeps have distinct identities. Each entry
+   denotes a real shared loan, or the unknown dependencies of a borrowed
+   input of the function being checked. Entries are immutable across forks. */
+typedef struct Retained {
+    size_t loan, input;
+    const struct Retained *next;
+} Retained;
+enum { RETAIN_BORROW = 1, RETAIN_INHERIT = 2, RETAIN_REGION = 4 };
+typedef struct {
+    const CeAtom *declaration;
+    unsigned char *origins;  /* parameter and field-part indices */
+} Retention;
+typedef enum { REGION_NONE, REGION_ALLOCATE, REGION_MARK, REGION_REWIND, REGION_PREFIX } RegionOperation;
 typedef struct {
     size_t id, parent; Range range; bool write, live; unsigned family; size_t scope;
     const CeTree *site;   /* source expression that created a derived borrow */
@@ -32,6 +45,16 @@ typedef struct {
     /* For the plan, whose loops give back their loans in the old order: every
        round makes the loan anew, or some path to here has already done so. */
     bool moving, displaced;
+    const Retained *retained;
+    bool dormant;   /* a retained loan on an edge proving its owner null */
+    /* A counted array of records with shared fields. All reads below
+       the array, including through a copied element, depend on this root. */
+    CeType *rows;
+    /* A region product lives below its lender with a distinct byte range.
+       The fresh loan identity orders marks and allocations in this path. */
+    RegionOperation product;
+    Range region;
+    CeType *region_type;
 } Loan;
 typedef struct {
     Range range; size_t via; bool exact, null, nullable;
@@ -49,8 +72,9 @@ typedef struct {
 } Variable;
 /* counted: the field is null or starts one complete buffer of plain-data
  * elements, which (count NAME) counts (see COUNTED BUFFERS in the interface). */
-typedef struct { CeText name; CeType *type; bool write, is_static, nullable, counted, opaque, pointee; unsigned family;
-                 Callback *callback; CeText count; unsigned long long count_scale; } FieldSpec;
+typedef struct { CeText name; CeType *type; bool write, is_static, nullable, counted, opaque, pointee, retained_rows; unsigned family;
+                 Callback *callback; CeText count; unsigned long long count_scale;
+                 unsigned long long member_offset, count_offset, count_width; } FieldSpec;
 typedef struct { CeType *type; FieldSpec *fields; size_t len; } RecordSpec;
 /* counted: owners of one object share it, and each holds a share of its own. */
 typedef struct { CeType *type; unsigned family; bool counted; } Capability;
@@ -91,6 +115,7 @@ typedef struct {
     const CeAtom *source_path;
     const CeAtom *site;
     bool preserve, update;
+    Retention retention;
 } FieldPost;
 typedef struct { size_t parameter; FieldSpec *field; } FieldTake;
 /* The frame rule on a record parameter's own storage: the byte ranges of its
@@ -106,6 +131,11 @@ struct Function {
     bool checked, foreign, unchecked, variadic_read;
     int result_from; const CeAtom *result_path;
     bool result_static, result_nullable; unsigned result_family;
+    Retention retention;
+    bool related;
+    RegionOperation region;
+    size_t arena_parameter, mark_parameter;
+    bool *preserved_regions;
     int *modes, *stores; unsigned *families;
     const CeAtom **store_paths;
     bool *nullable;
@@ -232,6 +262,7 @@ typedef struct {
     Convention *conventions; size_t nconventions;
     size_t objects;   /* the last number given to a loan of a counted object */
     bool renames;     /* a plan passes shares through the call that renames them */
+    bool related;     /* retained owners, region products or retained rows */
     CeText expected_abi;
     FieldIdentity *field_ids; size_t next_field;
     FILE *plan; bool recorded;   /* a plan is wanted, also while a survey prints none */
@@ -270,6 +301,9 @@ static inline bool field_posted(const Function *f, size_t part) {
     for (size_t i = 0; i < f->nposts; ++i)
         if (f->posts[i].part == part) return true;
     return false;
+}
+static inline bool initializes_record(const Function *f, size_t i) {
+    return f->initializes[i] && f->record_posts && f->record_posts[i];
 }
 static inline bool head(const CeAtom *a, const char *word) {
     return a && a->kind == CE_ATOM_LIST && a->len &&
@@ -335,6 +369,7 @@ static inline bool names_object(const State *s, Reference r) {
     return l && l->counted;
 }
 static inline bool ancestor(Ownership *o, size_t parent, const Loan *child) {
+    if (child->dormant) return false;
     size_t next = child->parent;
     while (next != SIZE_MAX) {
         if (next == parent) return true;
@@ -422,6 +457,7 @@ bool ce_own_find_field_part(const Function *f, size_t parameter, int through,
 bool ce_own_resolve_field_part(Ownership *o, Function *f, size_t parameter,
                                const CeAtom *path, bool allow_pointer, size_t *part_out);
 bool ce_own_resolve_post_origin(Ownership *o, Function *f, FieldPost *post);
+bool ce_own_resolve_retention(Ownership *o, Function *f);
 bool ce_own_complete_record_result(Ownership *o, Function *f, CeType *type, unsigned long long offset);
 bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec);
 unsigned char ce_own_result_is(const CeAtom *word);

@@ -204,6 +204,33 @@ bool ce_own_plain_elements(Ownership *o, const CeType *element) {
         !ce_own_view(o,element) && !ce_own_capability(o,element) && !ce_own_contains_capability(o,element,0);
 }
 
+/* A reference-bearing row can be traversed as a single frozen extent
+   only when every pointer it exposes is a declared shared borrow. There
+   is no per-index proof of exclusive access or transfer of authority. */
+static bool shared_elements(Ownership *o, const CeType *type, unsigned depth) {
+    if (!type || depth > 64 || !ce_type_complete(type) ||
+        (type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))) return false;
+    if (type->kind == CE_T_ARRAY)
+        return type->length > 0 && shared_elements(o,type->base,depth+1);
+    if (ce_own_plain_elements(o,type)) return true;
+    View *view = ce_own_view(o,type);
+    if (view) return !view->family && !view->write;
+    if (type->kind != CE_T_STRUCT || !ce_own_record_spec(o,type)) return false;
+    CeRecord *layout = type->tag->record;
+    for (size_t i = 0; i < layout->nmembers; ++i) {
+        CeMember *member = &layout->members[i];
+        if (member->bitfield || member->anonymous) return false;
+        if (!pointer(member->type)) {
+            if (!shared_elements(o,member->type,depth+1)) return false;
+            continue;
+        }
+        FieldSpec *field = ce_own_field_spec(o,type,member->name);
+        if (!field || field->write || field->family || field->opaque || field->callback ||
+            field->is_static || !ce_own_plain_elements(o,member->type->base)) return false;
+    }
+    return true;
+}
+
 CeEntity *ce_own_typedef_named(Ownership *o, CeText name) {
     for (size_t j = 0; j < o->sema->nentities; ++j) {
         CeEntity *e = o->sema->entities[j];
@@ -597,7 +624,7 @@ static bool check(Ownership *o, const CeTree *tree) {
             FieldSpec *f = &r->fields[j]; *f = (FieldSpec){.name=part->items[1]->text};
             for (size_t k = 0; k < type->tag->record->nmembers; ++k) {
                 CeMember *m = &type->tag->record->members[k];
-                if (same(m->name,f->name)) f->type = m->type;
+                if (same(m->name,f->name)) { f->type = m->type; f->member_offset = m->offset; }
             }
             if (!pointer(f->type)) return ce_own_malformed(o,part,"field contract must name a pointer member");
             for (size_t k = 0; k < j; ++k) if (same(f->name,r->fields[k].name))
@@ -644,13 +671,16 @@ static bool check(Ownership *o, const CeTree *tree) {
             } else if (part->len == 4) {   /* (count FIELD): a counted buffer */
                 const CeAtom *count = part->items[3];
                 size_t scale = 1;
+                bool rows = head(count,"count") && count->len == 3 && symbol(count->items[2],"retained");
                 if (!head(count,"count") || (count->len != 2 && count->len != 3) ||
                     count->items[1]->kind != CE_ATOM_SYMBOL ||
-                    (count->len == 3 && (!ce_own_natural(count->items[2],&scale) || !scale)))
+                    (count->len == 3 && !rows && (!ce_own_natural(count->items[2],&scale) || !scale)))
                     return ce_own_malformed(o,count,"a buffer field names its extent as (count FIELD [positive-scale])");
                 if (f->is_static || f->opaque || ce_own_view(o,f->type))
                     return ce_own_malformed(o,count,"a counted buffer is a borrowed or owning pointer field");
-                if (!ce_own_plain_elements(o,f->type->base))
+                if (rows && !f->family)
+                    return ce_own_malformed(o,count,"a retained record array requires an owning field");
+                if (!rows && !ce_own_plain_elements(o,f->type->base))
                     return ce_own_malformed(o,count,"counted buffer elements must be plain data without references");
                 const CeMember *counter = NULL;
                 for (size_t k = 0; k < type->tag->record->nmembers; ++k)
@@ -659,6 +689,9 @@ static bool check(Ownership *o, const CeTree *tree) {
                 if (!counter || counter->bitfield || !ce_type_integer(counter->type) || pointer(counter->type))
                     return ce_own_malformed(o,count,"a buffer's count must be an integer member of the same record");
                 f->counted = true; f->count = count->items[1]->text; f->count_scale = scale;
+                f->retained_rows = rows;
+                f->count_offset = counter->offset;
+                f->count_width = ce_type_size(o->sema,counter->type);
             }
         }
         for (size_t k = 0; k < type->tag->record->nmembers; ++k) {
@@ -670,6 +703,15 @@ static bool check(Ownership *o, const CeTree *tree) {
                 if (v->family) return ce_own_malformed(o,spec,"owning nested views need an allocation-result contract");
                 r->fields[r->len++] = (FieldSpec){.name=m->name,.type=m->type,.write=v->write};
             }
+        }
+    }
+    for (size_t i = 0; i < o->nrecords; ++i) {
+        RecordSpec *record = &o->records[i];
+        for (size_t k = 0; k < record->len; ++k) if (record->fields[k].retained_rows) {
+            CeType *row = record->fields[k].type->base;
+            if (!ce_own_reference_record(row,0) || !shared_elements(o,row,0))
+                return ce_own_malformed(o,o->declaration,"retained array elements require declared records with only shared borrowed fields");
+            o->related = true;
         }
     }
     for (size_t i = 0; i < o->sema->nentities; ++i) {
@@ -976,6 +1018,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         }
         for (size_t j = 0; j < f->nresults; ++j)
             if (!ce_own_resolve_post_origin(o,f,&f->results[j])) return false;
+        if (!ce_own_resolve_retention(o,f)) return false;
         if (f->nresults && !ce_own_complete_record_result(o,f,
             f->pointer_results ? f->entity->type->base->base : f->entity->type->base,0)) return false;
         for (size_t j = 0; f->record_posts && j < f->entity->type->nparameters; ++j) if (f->record_posts[j]) {
@@ -1039,7 +1082,8 @@ static bool check(Ownership *o, const CeTree *tree) {
         interfaces |= o->callbacks[i].prototype != NULL;
         closed_callbacks |= o->callbacks[i].prototype == NULL;
     }
-    if (o->plan) fprintf(o->plan,"(Ownership \"cesta-ownership/%u\"\n",interfaces ? 7u : post_test ? 6u : o->ncallbacks ? 5u : whole_units ? 4u : 3u);
+    if (o->plan) fprintf(o->plan,"(Ownership \"cesta-ownership/%u\"\n",o->related ? 8u :
+        interfaces ? 7u : post_test ? 6u : o->ncallbacks ? 5u : whole_units ? 4u : 3u);
     if (!ce_own_abi_record(o)) return false;
     if (o->plan && closed_callbacks) {
         fputs(" (callbacks",o->plan);
@@ -1068,7 +1112,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         Function *f = &o->functions[i];
         if ((f->implied || f->imported) && !f->named) continue;   /* a header may hold many more than the unit uses */
         if ((f->unchecked || f->implied) && ce_own_reference_type(o,f->entity->type->base) && !f->result_static &&
-            f->result_from < 0 && !f->result_family) continue;  /* no checked call can use it */
+            f->result_from < 0 && !f->result_family && !f->region) continue;  /* no checked call can use it */
         fprintf(o->plan," (foreign %.*s",(int)f->name.len,f->name.data);
         if (!ce_own_write_signature(o,o->plan,f)) return false;
         fputs(" (obligation ",o->plan);

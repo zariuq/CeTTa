@@ -4,35 +4,10 @@
  * styles; only literals, lists and tuples are spelled differently.
  */
 #include "tisa_print.h"
+#include "tisa_shapes.h"
 
 #include <inttypes.h>
-
-static const char *type_name(TcIsaValType t) {
-    switch (t) {
-    case TISA_TYPE_U64:  return "TyU64";
-    case TISA_TYPE_U32Z: return "TyU32Z";
-    case TISA_TYPE_I32S: return "TyI32S";
-    case TISA_TYPE_BOOL: return "TyBool";
-    case TISA_TYPE_PTR:  return "TyPtr";
-    default:             return NULL;
-    }
-}
-
-static const char *binop_name(uint8_t op) {
-    static const char *names[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo",
-                                  "BinSAddChk", "BinSSubChk"};
-    return op < 8 ? names[op] : NULL;
-}
-
-static const char *shift_name(uint8_t op) {
-    static const char *names[] = {"ShiftLeft", "ShiftRightU", "ShiftRightS"};
-    return op < 3 ? names[op] : NULL;
-}
-
-static const char *cond_name(uint8_t c) {
-    static const char *names[] = {"CondEq", "CondNe", "CondUlt", "CondUle", "CondSlt", "CondSle"};
-    return c < 6 ? names[c] : NULL;
-}
+#include <stdlib.h>
 
 static void word(FILE *f, TcIsaTextStyle style, uint64_t w) {
     if (style == TISA_TEXT_HOL) fprintf(f, "(word %" PRIu64 ")", w);
@@ -47,105 +22,85 @@ static void integer(FILE *f, TcIsaTextStyle style, int64_t k) {
 }
 
 static bool instr(FILE *f, TcIsaTextStyle style, const TcIsaInstr *i) {
-    const char *t = type_name(i->ty);
-    switch (i->op) {
-    case TISA_OP_IMM:
-        if (!t) return false;
-        fprintf(f, "(TImm %s %u ", t, i->dst); word(f, style, i->imm64); fputc(')', f);
-        return true;
-    case TISA_OP_MOV:
-        if (!t) return false;
-        fprintf(f, "(TMov %s %u %u)", t, i->dst, i->src1);
-        return true;
-    case TISA_OP_BIN:
-        if (!t || !binop_name(i->subop)) return false;
-        if ((i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK) &&
-            i->ty != TISA_TYPE_U64) return false;
-        fprintf(f, "(TBin %s %s %u %u %u)", binop_name(i->subop), t, i->dst, i->src1, i->src2);
-        return true;
-    case TISA_OP_SHIFT:
-        if (!t || !shift_name(i->subop)) return false;
-        fprintf(f, "(TShift %s %s %u %u %u)", shift_name(i->subop), t, i->dst, i->src1, i->bit_width);
-        return true;
-    case TISA_OP_EXTRACT:
-        if (!t) return false;
-        fprintf(f, "(TExtract %s %u %u %u %u)", t, i->dst, i->src1, i->scale_lg2, i->bit_width);
-        return true;
-    case TISA_OP_CMP:
-        if (!t || !cond_name(i->subop)) return false;
-        fprintf(f, "(TCmp %s %s %u %u ", cond_name(i->subop), t, i->dst, i->src1);
-        if (i->bit_width) { fputs("(OpImm ", f); word(f, style, i->imm64); fputs("))", f); }
-        else fprintf(f, "(OpReg %u))", i->src2);
-        return true;
-    case TISA_OP_SELECT:
-        if (!t) return false;
-        fprintf(f, "(TSelect %s %u %u %u %u)", t, i->dst, i->src3, i->src1, i->src2);
-        return true;
-    case TISA_OP_ADDR:
-        fprintf(f, "(TAddr %u %u %u ", i->region_id, i->dst, i->src1);
-        if (i->src2 == 0xFFu) fputs("NONE", f); else fprintf(f, "(SOME %u)", i->src2);
-        fprintf(f, " %u ", i->scale_lg2); integer(f, style, i->disp32); fputc(')', f);
-        return true;
-    case TISA_OP_LOAD:
-        if (!t) return false;
-        if (i->region_id == TISA_REGION_FRAME) {
-            if (i->disp32 < 0) return false;
-            fprintf(f, "(TLoadFrame %s %u %u)", t, i->dst, (unsigned)i->disp32 / 8u);
-            return true;
+    const TcIsaForm *form = tisa_form(i);
+    if (!form) return false;
+    fprintf(f, "(%s", form->name);
+    for (size_t n = 0; form->slots[n] != TISA_SLOT_END; ++n) {
+        const char *name;
+        fputc(' ', f);
+        switch (form->slots[n]) {
+        case TISA_SLOT_TYPE:
+            if (!(name = tisa_type_name(i->ty))) return false;
+            fputs(name, f);
+            break;
+        case TISA_SLOT_BIN:
+            if (i->subop >= TISA_NUM_BINS || (tisa_bin_checked(i->subop) && i->ty != TISA_TYPE_U64))
+                return false;
+            fputs(tisa_bin_names[i->subop], f);
+            break;
+        case TISA_SLOT_SHIFT:
+            if (i->subop >= TISA_LEN(tisa_shifts)) return false;
+            fputs(tisa_shifts[i->subop], f);
+            break;
+        case TISA_SLOT_CMP:
+            if (i->subop >= TISA_LEN(tisa_comparisons)) return false;
+            fputs(tisa_comparisons[i->subop], f);
+            break;
+        case TISA_SLOT_DST:    fprintf(f, "%u", i->dst); break;
+        case TISA_SLOT_SRC1:   fprintf(f, "%u", i->src1); break;
+        case TISA_SLOT_SRC2:   fprintf(f, "%u", i->src2); break;
+        case TISA_SLOT_SRC3:   fprintf(f, "%u", i->src3); break;
+        case TISA_SLOT_WIDTH:  fprintf(f, "%u", i->subop); break;
+        case TISA_SLOT_REGION: fprintf(f, "%u", i->region_id); break;
+        case TISA_SLOT_LSB:
+        case TISA_SLOT_SCALE:  fprintf(f, "%u", i->scale_lg2); break;
+        case TISA_SLOT_BITS:
+        case TISA_SLOT_AMOUNT: fprintf(f, "%u", i->bit_width); break;
+        case TISA_SLOT_DISP:   integer(f, style, i->disp32); break;
+        case TISA_SLOT_WORD:   word(f, style, i->imm64); break;
+        case TISA_SLOT_INDEX:
+            if (i->src2 == UINT8_MAX) fputs("NONE", f);
+            else fprintf(f, "(SOME %u)", i->src2);
+            break;
+        case TISA_SLOT_OPERAND:
+            if (i->bit_width) { fputs("(OpImm ", f); word(f, style, i->imm64); fputc(')', f); }
+            else fprintf(f, "(OpReg %u)", i->src2);
+            break;
+        case TISA_SLOT_FRAME:
+            if (i->disp32 < 0 || i->disp32 % 8) return false;
+            fprintf(f, "%u", (unsigned)i->disp32 / 8u);
+            break;
+        case TISA_SLOT_END: return false;
         }
-        fprintf(f, "(TLoad %s %u %u %u %u ", t, i->subop, i->region_id, i->dst, i->src1);
-        integer(f, style, i->disp32); fputc(')', f);
-        return true;
-    case TISA_OP_STORE:
-        fprintf(f, "(TStore %u %u %u ", i->subop, i->region_id, i->src1);
-        integer(f, style, i->disp32); fprintf(f, " %u)", i->src2);
-        return true;
     }
-    return false;
+    return fputc(')', f) != EOF;
 }
 
 bool tisa_print_stmt(FILE *f, TcIsaTextStyle style, const TcIsaStmt *s) {
-    if (!s) { fputs("TSkip", f); return true; }
-    switch (s->kind) {
-    case TISA_CTRL_INSTR:
-        fputs("(TInstr ", f);
-        if (!instr(f, style, &s->u.instr)) return false;
-        fputc(')', f);
-        return true;
-    case TISA_CTRL_SEQ:
-        fputs("(TSeq ", f);
-        if (!tisa_print_stmt(f, style, s->u.seq.first)) return false;
+    if (!s) return fputs("TSkip", f) >= 0;
+    if ((unsigned)s->kind >= TISA_LEN(tisa_controls)) return false;
+    const TcIsaControl *ctrl = &tisa_controls[s->kind];
+    if (ctrl->parts[0] == TISA_PART_END) return fputs(ctrl->name, f) >= 0;
+    fprintf(f, "(%s", ctrl->name);
+    for (size_t k = 0; ctrl->parts[k] != TISA_PART_END; ++k) {
+        const TcIsaPartInfo *part = &tisa_parts[ctrl->parts[k]];
+        const void *field = (const unsigned char *)s + part->offset;
         fputc(' ', f);
-        if (!tisa_print_stmt(f, style, s->u.seq.second)) return false;
-        fputc(')', f);
-        return true;
-    case TISA_CTRL_IF:
-        fprintf(f, "(TIf %u ", s->u.if_cond.cond_reg);
-        if (!tisa_print_stmt(f, style, s->u.if_cond.then_branch)) return false;
-        fputc(' ', f);
-        if (!tisa_print_stmt(f, style, s->u.if_cond.else_branch)) return false;
-        fputc(')', f);
-        return true;
-    case TISA_CTRL_COUNT_LOOP:
-        fprintf(f, "(TCountLoop %u %u %u ", s->u.count_loop.idx_reg, s->u.count_loop.bound_reg,
-                s->u.count_loop.max_iters);
-        if (!tisa_print_stmt(f, style, s->u.count_loop.body)) return false;
-        fputc(')', f);
-        return true;
-    case TISA_CTRL_EARLY_EXIT_LOOP:
-        fprintf(f, "(TEarlyLoop %u %u %u %u ", s->u.early_exit_loop.idx_reg, s->u.early_exit_loop.bound_reg,
-                s->u.early_exit_loop.cont_reg, s->u.early_exit_loop.max_iters);
-        if (!tisa_print_stmt(f, style, s->u.early_exit_loop.body)) return false;
-        fputc(')', f);
-        return true;
-    case TISA_CTRL_RETURN:
-        fprintf(f, "(TReturn %u %u)", (unsigned)s->u.ret.outcome, s->u.ret.ret_reg);
-        return true;
-    case TISA_CTRL_FUND:
-        fprintf(f, "(TFund %u)", s->u.fund.units);
-        return true;
+        switch (part->format) {
+        case TISA_FORMAT_INSTR:
+            if (!instr(f, style, field)) return false;
+            break;
+        case TISA_FORMAT_CHILD:
+            if (!tisa_print_stmt(f, style, *(const TcIsaStmt *const *)field)) return false;
+            break;
+        case TISA_FORMAT_REG: fprintf(f, "%u", *(const uint8_t *)field); break;
+        case TISA_FORMAT_CAP:
+        case TISA_FORMAT_PRICE: fprintf(f, "%" PRIu32, *(const uint32_t *)field); break;
+        case TISA_FORMAT_OUTCOME: fprintf(f, "%u", (unsigned)*(const TcIsaOutcome *)field); break;
+        case TISA_FORMAT_END: return false;
+        }
     }
-    return false;
+    return fputc(')', f) != EOF;
 }
 
 bool tisa_print_program(FILE *f, TcIsaTextStyle style, const TcIsaProgram *p) {
@@ -160,7 +115,7 @@ bool tisa_print_program(FILE *f, TcIsaTextStyle style, const TcIsaProgram *p) {
     bool first = true;
     for (uint8_t r = 1; r < TISA_NUM_VREGS; ++r) {
         if (!(p->init_reg_mask & (1u << r))) continue;
-        const char *t = type_name(p->init_reg_types[r]);
+        const char *t = tisa_type_name(p->init_reg_types[r]);
         if (!t) return false;
         if (!first) fputs(hol ? "; " : " ", f);
         first = false;
@@ -172,67 +127,78 @@ bool tisa_print_program(FILE *f, TcIsaTextStyle style, const TcIsaProgram *p) {
     return true;
 }
 
-/* Every statement with its path, for spans found by statement. */
+/* A shared subtree can occur at two different paths. The emitter visits
+ * the non-sequence statements in preorder, visiting a hoisted copy at the
+ * same source indices as its checked copy. */
 typedef struct { const TcIsaStmt *s; char path[256]; } StmtPath;
-static void stmt_paths(const TcIsaStmt *s, const char *path, StmtPath *out, size_t *k, size_t cap) {
-    if (!s) return;
-    if (*k < cap) { out[*k].s = s; snprintf(out[*k].path, sizeof out[*k].path, "%s", path); }
-    ++*k;
-    char child[256];
-    #define CHILD(n) (snprintf(child, sizeof child, "%s%s%d", path, *path ? "." : "", (n)), child)
-    switch (s->kind) {
-    case TISA_CTRL_SEQ:
-        stmt_paths(s->u.seq.first, CHILD(0), out, k, cap);
-        stmt_paths(s->u.seq.second, CHILD(1), out, k, cap);
-        return;
-    case TISA_CTRL_IF:
-        stmt_paths(s->u.if_cond.then_branch, CHILD(1), out, k, cap);
-        stmt_paths(s->u.if_cond.else_branch, CHILD(2), out, k, cap);
-        return;
-    case TISA_CTRL_COUNT_LOOP: case TISA_CTRL_EARLY_EXIT_LOOP:
-        stmt_paths(s->kind == TISA_CTRL_COUNT_LOOP ? s->u.count_loop.body : s->u.early_exit_loop.body,
-                   CHILD(0), out, k, cap);
-        return;
-    default: return;
+typedef struct { StmtPath *rows; size_t len, cap; } Paths;
+static bool stmt_paths(const TcIsaStmt *s, const char *path, Paths *out) {
+    if (!s) return true;
+    if ((unsigned)s->kind >= TISA_LEN(tisa_controls)) return false;
+    if (s->kind != TISA_CTRL_SEQ) {
+        if (out->len == out->cap) {
+            size_t cap = out->cap ? out->cap * 2 : 32;
+            if (cap <= out->cap || cap > SIZE_MAX / sizeof(StmtPath)) return false;
+            StmtPath *rows = realloc(out->rows, cap * sizeof(*rows));
+            if (!rows) return false;
+            out->rows = rows;
+            out->cap = cap;
+        }
+        StmtPath *row = &out->rows[out->len++];
+        row->s = s;
+        snprintf(row->path, sizeof row->path, "%s", path);
     }
-    #undef CHILD
+    const TcIsaControl *ctrl = &tisa_controls[s->kind];
+    for (size_t field = 0; field < TISA_LEN(ctrl->parts); ++field) {
+        const TcIsaPartInfo *part = &tisa_parts[ctrl->parts[field]];
+        if (part->format != TISA_FORMAT_CHILD) continue;
+        const void *slot = (const unsigned char *)s + part->offset;
+        const TcIsaStmt *next = *(const TcIsaStmt *const *)slot;
+        if (!next) continue;
+        char child[256];
+        int length = snprintf(child, sizeof child, "%s%s%u", path, *path ? "." : "", part->path);
+        if (length < 0 || (size_t)length >= sizeof child || !stmt_paths(next, child, out)) return false;
+    }
+    return true;
+}
+
+static bool index_paths(const TcIsaProgram *p, const TcIsaX86 *code, Paths *paths) {
+    if (!stmt_paths(p->root,"",paths)) return false;
+    for (size_t k=0;k<code->nspans;++k) {
+        const TcIsaX86Span *s=code->spans+k;
+        if (!s->occurrence) { if (s->stmt) return false; }
+        else if (s->occurrence>paths->len || paths->rows[s->occurrence-1].s!=s->stmt) return false;
+    }
+    for (size_t k=0;k<code->nloops;++k) {
+        const TcIsaX86Loop *l=code->loops+k;
+        if (!l->occurrence || l->occurrence>paths->len || paths->rows[l->occurrence-1].s!=l->loop) return false;
+    }
+    return true;
 }
 
 size_t tisa_span_paths(const TcIsaProgram *p, const TcIsaX86 *code, char (*paths)[256]) {
-    static StmtPath table[8192];
-    size_t n = 0;
-    stmt_paths(p->root, "", table, &n, 8192);
-    if (n > 8192) return 0;
-    for (size_t k = 0; k < code->nspans; k++) {
-        if (!code->spans[k].stmt) { snprintf(paths[k], 256, "-"); continue; }
-        size_t j = 0;
-        while (j < n && table[j].s != code->spans[k].stmt) ++j;
-        if (j == n) return 0;
-        snprintf(paths[k], 256, "%s", table[j].path);
+    Paths table={0};
+    bool ok=index_paths(p,code,&table);
+    for (size_t k = 0; ok && k < code->nspans; k++) {
+        uint32_t i=code->spans[k].occurrence;
+        snprintf(paths[k], 256, "%s", i ? table.rows[i-1].path : "-");
     }
-    return code->nspans;
+    free(table.rows);
+    return ok ? code->nspans : 0;
 }
 
 /* Spans name their statement's path, "-" for the wrapper and handlers; a span
    in a loop's copy without hoisted checks has its path prefixed by "F". */
-bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code) {
-    static StmtPath paths[8192];
-    size_t n = 0;
-    stmt_paths(p->root, "", paths, &n, 8192);
-    if (n > 8192) return false;
+static bool image_record(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code,
+                         const StmtPath *paths) {
     fprintf(f, "tisa_image \"%s\" `", name);
     if (!tisa_print_program(f, TISA_TEXT_HOL, p)) return false;
     fputs("` \"", f);
     for (size_t b = 0; b < code->len; b++) fprintf(f, "%02x", code->bytes[b]);
     fputs("\" [", f);
     for (size_t k = 0; k < code->nspans; k++) {
-        const char *path = "-";
-        if (code->spans[k].stmt) {
-            size_t j = 0;
-            while (j < n && paths[j].s != code->spans[k].stmt) ++j;
-            if (j == n) return false;
-            path = paths[j].path;
-        }
+        uint32_t i=code->spans[k].occurrence;
+        const char *path = i ? paths[i-1].path : "-";
         fprintf(f, "%s(%u,%u,\"%s\",\"%s%s\")", k ? "; " : "", code->spans[k].offset, code->spans[k].length,
                 code->spans[k].template_name, code->spans[k].fast ? "F" : "", path);
     }
@@ -246,10 +212,7 @@ bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, c
     for (size_t l = 0; l < code->nloops; ++l) {
         const TcIsaX86Loop *lp = &code->loops[l];
         if (!lp->hoisted) continue;
-        size_t j = 0;
-        while (j < n && paths[j].s != lp->loop) ++j;
-        if (j == n) return false;
-        fprintf(f, "%s(\"%s\", [", first ? "" : "; ", paths[j].path);
+        fprintf(f, "%s(\"%s\", [", first ? "" : "; ", paths[lp->occurrence-1].path);
         for (uint32_t q = 0; q < lp->nranges; ++q)
             fprintf(f, "%s(%u, %u, %u, %lld, %lld)", q ? "; " : "", lp->ranges[q].region, lp->ranges[q].base,
                     lp->ranges[q].k, (long long)lp->ranges[q].lo, (long long)lp->ranges[q].hi);
@@ -258,4 +221,11 @@ bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, c
     }
     fputs("];;\n", f);
     return true;
+}
+
+bool tisa_print_image_record(FILE *f, const char *name, const TcIsaProgram *p, const TcIsaX86 *code) {
+    Paths paths={0};
+    bool ok=index_paths(p,code,&paths) && image_record(f,name,p,code,paths.rows);
+    free(paths.rows);
+    return ok;
 }

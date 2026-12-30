@@ -514,6 +514,114 @@ every reference field of the owned pointee. A null outer result owns no nested
 fields; a nonnull result must establish every listed field, including each
 owning authority, before publication.
 
+BORROWS RETAINED BY AN OWNER
+
+  (function prepare (returns-own programs)
+    (retains (borrow 0) (borrow 1 form body)))
+  (function duplicate (returns-own programs) (retains (inherits 0)))
+
+An allocation can have its own release authority and still need storage
+provided by its caller. The first declaration lets the result keep shared
+loans of input 0 and the referent named by the nested field of input 1.
+Writing, moving or releasing the borrowed storage while the dependent
+object lives fails the ordinary loan check. Reads remain possible. A
+release or a consuming call ends the dependency when no other holder
+keeps it. A known-null result has no such dependency on its null edge.
+
+A field path selects an existing reference part of the interface. It can
+include constant array indices and can cross an explicitly declared
+pointee. A whole record passed by value lends its nonstatic referents.
+A pointer to a record also lends its storage. The origin of a copied
+shared pointer remains the underlying storage, even if an intermediate
+record or local goes out of scope. An origin cannot be an owner consumed
+by the same call. Counted shares need their own share discipline.
+
+Borrowing a program keeps that program alive, so all of its own borrows
+remain in force transitively. Inheriting from a program instead copies
+its retained loans into an independent owner. The original owner can be
+released while the copy still protects the inputs. A move transfers the
+same set of loans. When a call takes owners and hands back owners, any
+of those results might be one of the inputs. Each result conservatively
+keeps the union of the handed-off dependencies, in addition to its
+declared origins. This also applies to owned record fields. The provider
+of a foreign operation must keep no other escaping aliases.
+
+A checked definition may return fewer dependencies than the declaration
+allows. Publishing an owner with a local or different input dependency
+is refused. The same check applies to owners nested in returned records,
+allocated records and output fields.
+
+  (function package
+    (returns-record ((prepared program)
+      (owns programs (retains (borrow 0) (borrow 1))))))
+
+FROZEN ARRAYS OF BORROWED RECORDS
+
+The reusable scanner interface is ownership/cesta.h.ownership. Place it
+beside cesta.h in the client's include directory to apply the following
+contracts and the corresponding ce_dfa_lex contract. The native compiler
+itself can still be bootstrapped without an ownership interface.
+
+  (record CeText (field data (borrow read nullable) (count len)))
+  (record CeToken)
+  (record CeTokens (field data (owns tokens nullable) (count len retained)))
+  (foreign ce_lex (opaque 0) (initializes 2)
+    (stores-record 2 ((data) (owns tokens (retains (borrow 1 data)))))
+    (obligation "Initializes the complete output on every return.
+      The array owns its rows and the spelling slices borrow the source bytes."))
+  (foreign ce_tokens_free (takes-record 0)
+    (obligation "Consumes the array, including an empty one, and keeps no spelling."))
+
+The retained qualifier on a count admits an owning array whose declared
+row types contain only shared borrows. Ordinary counted arrays still
+require plain elements. Selecting or copying a nested reference borrows
+the whole frozen array. A changed row, an independent length update or
+an early release while a copy remains in use is refused. Numeric bounds
+and the validity of the provider's slices remain explicit obligations.
+
+Combining unconditional initializes with a complete stores-record of
+owning fields makes a fresh output. The destination may be uninitialized,
+known empty or already consumed. A second initialization over a live
+owner is refused. A checked wrapper must forward the complete destination
+to a matching initializer before reading it and on every returning path.
+Without initializes, ordinary stores-record takes its declared input
+fields as well as establishing the output.
+
+ARENA ALLOCATIONS AND CHECKPOINTS
+
+  (foreign save_expr (returns-in 0)
+    (obligation "Appends a fresh object and preserves the earlier prefix."))
+  (foreign checkpoint (returns-mark 0)
+    (obligation "Returns a stable read-only mark for this arena."))
+  (foreign rewind_to (rewind 0 1)
+    (obligation "Preserves every allocation up to the supplied mark."))
+  (function compile_saved (returns-own programs) (retains (in 0) (borrow 2)))
+
+These native operations receive a precise writable arena handle, either
+a plain object or a typed unique capability. Distinct handles denote
+independent regions under the provider contract. A returns-in result
+points to one fresh plain object and may additionally be declared nullable.
+Every allocation and mark gets an identity ordered along the current path.
+A mark can be shared. Rewinding accepts a live mark from the same arena
+and refuses any later allocation or mark still needed by the program.
+An ordinary exclusive use of the arena can invalidate everything and
+therefore requires that no such product remain live.
+
+The last declaration lets a checked function put a copy in arena 0,
+retain that allocation in its result and also keep the revision of input
+2 live. Its code must preserve the arena's earlier allocations. The caller
+sees a dependency on the prefix at return. It can make later allocations
+and rewind to a later checkpoint while the compiled program is live.
+Rewinding past its saved copy fails until the program is released. The
+checker never inserts a runtime mark, allocation, test or deallocation.
+
+The new relations travel in callable signatures, including across units.
+Plans using them have format cesta-ownership/8. Earlier plan formats remain
+unchanged. A reader for an older format must reject these new plans if it
+cannot interpret their lifetime relations. The native controls in
+tests/ownership_retained.metta exercise the real lexer and a separate
+prepared-program fixture. They make no kernel admission claim.
+
 Three contracts make native representation boundaries explicit:
 
   (function relay (opaque 0))

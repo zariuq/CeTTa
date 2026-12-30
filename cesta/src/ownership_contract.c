@@ -284,6 +284,131 @@ unsigned char ce_own_result_is(const CeAtom *word) {
     return symbol(word,"object") ? CE_IS_OBJECT : symbol(word,"uncounted") ? CE_IS_UNCOUNTED : 0;
 }
 
+/* Resolve a declaration after the ordinary field contracts and handoffs.
+   The same indices feed the body checker and the portable signature. */
+static bool arena_input(Ownership *o, const Function *f, size_t i) {
+    const CeType *type = f->entity->type->parameters[i];
+    Capability *handle = pointer(type) ? ce_own_capability(o,type->base) : NULL;
+    return pointer(type) && !read_only(type) && !f->nullable[i] && !f->families[i] &&
+        f->stores[i] == -1 && !f->initializes[i] && !f->buffers[i] && !f->elements[i] &&
+        !f->opaques[i] && !f->contexts[i] && !f->shallow[i] &&
+        (ce_own_plain_elements(o,type->base) ||
+         (handle && !handle->counted && ce_type_complete(type->base) && ce_type_size(o->sema,type->base)));
+}
+
+static bool retain_source(Ownership *o, Function *f, Retention *r, size_t input,
+                          unsigned char mode, const CeAtom *site) {
+    const CeType *ft = f->entity->type;
+    size_t n = ft->nparameters;
+    const FieldPart *part = input < n ? NULL : &f->fields[input-n];
+    CeType *type = part ? part->field->type : ft->parameters[input];
+    if (part && initializes_record(f,part->parameter))
+        return ce_own_malformed(o,site,"retained borrow cannot name a field of an uninitialized output");
+    if ((mode == RETAIN_BORROW && (part ? part->owning : f->families[input] != 0)) ||
+        (!part && input == 0 && f->release_family))
+        return ce_own_malformed(o,site,"retained borrow cannot name a consumed owner");
+    if (ce_own_counted(o,type))
+        return ce_own_malformed(o,site,"a counted share needs a share of its own to survive the call");
+    if (part ? part->field->callback != NULL : f->callbacks[input] || f->reallocates[input] ||
+        f->initializes[input] || f->stores[input] != -1)
+        return ce_own_malformed(o,site,"retained origin must name a borrowed input, not a callback or output");
+    if (!ce_own_reference_type(o,type) || (pointer(type) && type->base->kind == CE_T_FUNCTION))
+        return ce_own_malformed(o,site,"retained origin must be a pointer, view or declared reference field");
+    r->origins[input] |= mode;
+    return true;
+}
+
+static bool resolve_retention(Ownership *o, Function *f, Retention *r, CeType *owner) {
+    const CeAtom *spec = r->declaration;
+    if (!spec) return true;
+    if (!head(spec,"retains") || spec->len < 2)
+        return ce_own_malformed(o,spec,"retains requires at least one borrowed origin");
+    if (ce_own_counted(o,owner))
+        return ce_own_malformed(o,spec,"retains requires a unique owner, not a counted share");
+    CeType *ft = f->entity->type;
+    size_t n = ft->nparameters, count = n + f->nfields;
+    r->origins = ce_alloc(o->arena,count ? count : 1);
+    memset(r->origins,0,count);
+    for (size_t j = 1; j < spec->len; ++j) {
+        const CeAtom *item = spec->items[j];
+        unsigned char mode = head(item,"borrow") ? RETAIN_BORROW : head(item,"inherits") ? RETAIN_INHERIT :
+                             head(item,"in") ? RETAIN_REGION : 0;
+        size_t i;
+        if (!mode || item->len < 2 || !ce_own_natural(item->items[1],&i) || i >= n)
+            return ce_own_malformed(o,item,"retains expects (borrow INPUT [FIELD ...]), (inherits INPUT [FIELD ...]) or (in ARENA)");
+        for (size_t k = 1; k < j; ++k)
+            if (ce_atom_equal(item,spec->items[k]))
+                return ce_own_malformed(o,item,"duplicate retained origin");
+        if (mode == RETAIN_REGION) {
+            if (item->len != 2 || !arena_input(o,f,i))
+                return ce_own_malformed(o,item,"a retained allocation needs one writable arena handle");
+            if (!f->preserved_regions) {
+                f->preserved_regions = ce_alloc(o->arena,n*sizeof(*f->preserved_regions));
+                memset(f->preserved_regions,0,n*sizeof(*f->preserved_regions));
+            }
+            f->preserved_regions[i] = true;
+            r->origins[i] |= mode;
+            continue;
+        }
+        size_t part = SIZE_MAX;
+        if (item->len > 2) {
+            CeAtom path = {.kind=CE_ATOM_LIST,.items=item->items+2,.len=item->len-2,.offset=item->offset};
+            if (!ce_own_resolve_field_part(o,f,i,&path,true,&part)) return false;
+            if (!retain_source(o,f,r,n+part,mode,item)) return false;
+        } else if (ce_own_reference_type(o,ft->parameters[i])) {
+            if (!retain_source(o,f,r,i,mode,item)) return false;
+        } else if (!ce_own_record_spec(o,ft->parameters[i]) || mode != RETAIN_BORROW) {
+            return ce_own_malformed(o,item,"retained origin requires a pointer, view or reference record");
+        }
+        /* A pointer to a record keeps its storage and the parts it can
+           reach. A record passed by value lends only the referents. */
+        if (mode == RETAIN_BORROW) {
+            bool found = part != SIZE_MAX || ce_own_reference_type(o,ft->parameters[i]);
+            for (size_t k = 0; k < f->nfields; ++k) {
+                if (f->fields[k].parameter != i || k == part) continue;
+                if (part != SIZE_MAX) {
+                    int parent = f->fields[k].through;
+                    while (parent >= 0 && (size_t)parent != part) parent = f->fields[parent].through;
+                    if (parent < 0) continue;
+                }
+                if (f->fields[k].field->is_static) continue;
+                if (!retain_source(o,f,r,n+k,mode,item)) return false;
+                found = true;
+            }
+            if (!found) return ce_own_malformed(o,item,"record contains no retained origin");
+        }
+    }
+    o->related = f->related = true;
+    return true;
+}
+
+bool ce_own_resolve_retention(Ownership *o, Function *f) {
+    const CeType *ft = f->entity->type;
+    for (size_t i = 0; i < ft->nparameters; ++i) {
+        if (!f->initializes[i] || !ce_own_record_spec(o,ft->parameters[i]->base)) continue;
+        if (!initializes_record(f,i) || f->initializes[i] != 1 || f->families[i] || f->nullable[i] ||
+            f->takes_records[i] || f->updates_records[i] || f->stores[i] != -1)
+            return ce_own_malformed(o,f->spec,"initializing a reference record requires a complete unconditional stores-record output");
+        for (size_t k = 0; k < f->nfields; ++k)
+            if (f->fields[k].parameter == i && f->fields[k].through >= 0)
+                return ce_own_malformed(o,f->spec,"an uninitialized output cannot lend a pointee's fields");
+        for (size_t k = 0; k < f->nposts; ++k)
+            if (f->posts[k].parameter == i && f->posts[k].source != -3)
+                return ce_own_malformed(o,f->spec,"an initialized owner record requires owning postconditions");
+        o->related = f->related = true;
+    }
+    if (!resolve_retention(o,f,&f->retention,f->entity->type->base)) return false;
+    for (size_t i = 0; i < f->nfields; ++i)
+        if (f->fields[i].field->retained_rows) f->related = true;
+    for (size_t i = 0; i < f->nresults + f->nposts; ++i) {
+        FieldPost *p = i < f->nresults ? &f->results[i] : &f->posts[i-f->nresults];
+        if (p->field->retained_rows && p->source == -3 && !p->retention.declaration)
+            return ce_own_malformed(o,p->site ? p->site : f->spec,"an owned array of borrowed records must declare the origins it retains");
+        if (!resolve_retention(o,f,&p->retention,p->field->type)) return false;
+    }
+    return true;
+}
+
 bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
     f->spec = spec;
     for (size_t i = 2; i < spec->len; ++i) {
@@ -310,7 +435,25 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
                 return ce_own_malformed(o,part,"variadic-read requires one variadic function contract");
             f->variadic_read = true;
         }
-        else if (head(part,"returns-static") && (part->len == 1 || (part->len == 2 && symbol(part->items[1],"nullable")))) {
+        else if (head(part,"retains")) {
+            if (f->retention.declaration)
+                return ce_own_malformed(o,part,"duplicate retains clause for one owner");
+            f->retention.declaration = part;
+        } else if (head(part,"returns-in") || head(part,"returns-mark") || head(part,"rewind")) {
+            RegionOperation operation = head(part,"returns-in") ? REGION_ALLOCATE :
+                head(part,"returns-mark") ? REGION_MARK : REGION_REWIND;
+            bool optional = operation == REGION_ALLOCATE && part->len == 3 && symbol(part->items[2],"nullable");
+            if (f->region || !f->foreign || part->len != (operation == REGION_REWIND || optional ? 3u : 2u) ||
+                !ce_own_natural(part->items[1],&f->arena_parameter) ||
+                f->arena_parameter >= f->entity->type->nparameters)
+                return ce_own_malformed(o,part,"a region operation requires one foreign contract and its arena parameter");
+            if (operation == REGION_REWIND &&
+                (!ce_own_natural(part->items[2],&f->mark_parameter) || f->mark_parameter >= f->entity->type->nparameters))
+                return ce_own_malformed(o,part,"rewind requires the arena and its mark");
+            f->region = operation;
+            if (optional) f->result_nullable = true;
+            o->related = f->related = true;
+        } else if (head(part,"returns-static") && (part->len == 1 || (part->len == 2 && symbol(part->items[1],"nullable")))) {
             if (!pointer(f->entity->type->base) || f->result_static || f->result_from >= 0 || f->result_family)
                 return ce_own_malformed(o,part,"duplicate, conflicting or non-pointer result contract");
             f->result_static = true; f->result_nullable = part->len == 2;
@@ -450,14 +593,14 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
                 return ce_own_malformed(o,part,"duplicate or conflicting function-pointer contract");
             f->reallocates[index] = ce_own_family(o,part->items[2]->text);
         } else if (head(part,"initializes") && (part->len == 2 || part->len == 3)) {
-            /* An output: the object the parameter points to is plain data the
-               callee writes before it returns (always, or when it returns a
-               value other than 0), so a caller may lend uninitialized storage. */
+            /* An output written before return. A reference record additionally
+               requires complete field postconditions, resolved below. */
             size_t index;
             if (!ce_own_natural(part->items[1],&index) || index >= f->entity->type->nparameters ||
                 !pointer(f->entity->type->parameters[index]) || read_only(f->entity->type->parameters[index]) ||
                 pointer(f->entity->type->parameters[index]->base) ||
-                !ce_own_plain_elements(o,f->entity->type->parameters[index]->base))
+                (!ce_own_plain_elements(o,f->entity->type->parameters[index]->base) &&
+                 !ce_own_record_spec(o,f->entity->type->parameters[index]->base)))
                 return ce_own_malformed(o,part,"initializes requires a parameter that points to writable plain data");
             if (part->len == 3 && !(part->items[2]->kind == CE_ATOM_SYMBOL && ce_is(part->items[2]->text,"when-true")))
                 return ce_own_malformed(o,part,"initializes takes when-true or nothing after the index");
@@ -608,7 +751,8 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
                 const CeAtom *origin = entry->items[1];
                 int source = -2; const CeAtom *source_path = NULL;
                 if (head(origin,"owns")) {
-                    if (!field->family || origin->len != 2 || origin->items[1]->kind != CE_ATOM_SYMBOL ||
+                    if (!field->family || (origin->len != 2 && !(origin->len == 3 && head(origin->items[2],"retains"))) ||
+                        origin->items[1]->kind != CE_ATOM_SYMBOL ||
                         field->family != ce_own_family(o,origin->items[1]->text))
                         return ce_own_malformed(o,origin,"owned record postcondition requires its field's allocation family");
                     source = -3;
@@ -629,6 +773,10 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
                     }
                 }
                 if (!append_field_post(o,f,entry,parameter,field,offset,entry->items[0],source,source_path,false)) return false;
+                if (source == -3 && origin->len == 3) {
+                    FieldPost *post = returned ? &f->results[f->nresults-1] : &f->posts[f->nposts-1];
+                    post->retention.declaration = origin->items[2];
+                }
             }
         } else if ((head(part,"stores-field") && part->len == 4) ||
                    (head(part,"preserves-field") && part->len == 3) ||
@@ -686,6 +834,23 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
         } else return ce_own_malformed(o,part,"unknown or malformed function ownership contract");
     }
     if (f->foreign && !f->obligation.len) return ce_own_malformed(o,spec,"foreign function requires a named obligation");
+    if (f->retention.declaration && !f->result_family)
+        return ce_own_malformed(o,f->retention.declaration,"retains requires an owned result");
+    if (f->region) {
+        CeType *ft = f->entity->type;
+        size_t a = f->arena_parameter, m = f->mark_parameter;
+        if (f->result_family || f->result_from >= 0 || f->result_static || !arena_input(o,f,a))
+            return ce_own_malformed(o,spec,"a region operation needs one writable arena handle and its own result contract");
+        if (f->region == REGION_REWIND) {
+            if (m == a || !ce_type_void(ft->base) || !read_only(ft->parameters[m]) || f->nullable[m] ||
+                f->families[m] || f->buffers[m] || f->elements[m] || f->initializes[m] ||
+                !ce_own_plain_elements(o,ft->parameters[m]->base))
+                return ce_own_malformed(o,spec,"rewind requires a distinct nonnull read-only mark and returns void");
+        } else if (!pointer(ft->base) || !ce_own_plain_elements(o,ft->base->base) ||
+                   (f->region == REGION_MARK && !read_only(ft->base))) {
+            return ce_own_malformed(o,spec,"a region result must point to a complete plain object, read-only for a mark");
+        }
+    }
     if (f->pointer_results && (!f->result_family || !pointer(f->entity->type->base) ||
         !ce_own_record_spec(o,f->entity->type->base->base)))
         return ce_own_malformed(o,spec,"returns-pointee accompanies returns-own for the same declared record pointer");
@@ -722,7 +887,7 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
     /* An unchecked definition may leave its pointer result without an origin;
        a checked call that receives that result is then refused. */
     if (ce_own_reference_type(o,f->entity->type->base) && !f->result_static && f->result_from < 0 && !f->result_family &&
-        !f->unchecked)
+        !f->unchecked && !f->region)
         return ce_own_malformed(o,spec,"pointer return requires a lifetime origin");
     if (ce_own_view(o,f->entity->type->base) && f->result_nullable)
         return ce_own_malformed(o,spec,"view results carry an exact extent; optional values require a variant contract");
@@ -869,6 +1034,63 @@ static int plan_source(const Function *f, int source) {
 static bool optional_share(Ownership *o, const CeType *type, bool nullable, bool portable) {
     return nullable || (!portable && ce_own_counted(o,type));
 }
+
+static void write_retention(FILE *out, const Function *f, const FieldPost *p) {
+    const Retention *r = p ? &p->retention : &f->retention;
+    if (!r->origins) return;
+    size_t n = f->entity->type->nparameters;
+    fputs(" (retains ",out);
+    if (!p) fputs("result",out);
+    else if (p->parameter == SIZE_MAX) fprintf(out,"(field %llu)",p->offset);
+    else fprintf(out,"(output %zu)",ce_own_plan_index(f,n+p->part));
+    for (size_t i = 0; i < n+f->nfields; ++i) {
+        if (r->origins[i] & RETAIN_BORROW) fprintf(out," (borrow %zu)",ce_own_plan_index(f,i));
+        if (r->origins[i] & RETAIN_INHERIT) fprintf(out," (inherits %zu)",ce_own_plan_index(f,i));
+        if (r->origins[i] & RETAIN_REGION) fprintf(out," (in %zu)",ce_own_plan_index(f,i));
+    }
+    fputc(')',out);
+}
+
+/* The C layout alone does not say which pointer is nullable or which
+   integer counts its elements. Record this information recursively, in
+   member order, so separately compiled readers agree on each row. */
+static void write_count(FILE *out, const FieldSpec *field) {
+    if (field->counted) fprintf(out," (count %llu %llu %llu)",
+        field->count_offset,field->count_width,field->count_scale);
+}
+
+static void write_row(Ownership *o, FILE *out, CeType *type) {
+    if (type->kind == CE_T_ARRAY) {
+        fprintf(out," (array %lld",type->length);
+        write_row(o,out,type->base);
+        fputc(')',out);
+        return;
+    }
+    View *view = ce_own_view(o,type);
+    if (view) {
+        fprintf(out," (view %llu %llu %llu)",view->data->offset,view->length->offset,view->stride);
+        return;
+    }
+    CeRecord *layout = type->tag->record;
+    for (size_t i = 0; i < layout->nmembers; ++i) {
+        CeMember *member = &layout->members[i];
+        if (!ce_own_reference_record(member->type,0)) continue;
+        fprintf(out," (slot %llu",member->offset);
+        if (pointer(member->type)) {
+            FieldSpec *field = ce_own_field_spec(o,type,member->name);
+            fputs(field->nullable ? " nullable" : " nonnull",out);
+            write_count(out,field);
+        } else write_row(o,out,member->type);
+        fputc(')',out);
+    }
+}
+
+static void write_rows(Ownership *o, FILE *out, const FieldSpec *field) {
+    write_count(out,field);
+    write_row(o,out,field->type->base);
+    fputc(')',out);
+}
+
 bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, bool portable) {
     CeType *ft = f->entity->type;
     fputs(" (signature (parameters",destination);
@@ -917,7 +1139,8 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
     }
     for (size_t i = 0; i < f->nfields; ++i) {
         FieldPart *part = &f->fields[i];
-        if (part->field->is_static && part->field->callback && portable) {
+        if (initializes_record(f,part->parameter)) fputs(" (output)",destination);
+        else if (part->field->is_static && part->field->callback && portable) {
             fputs(" (callback ",destination); ce_own_abi_text(destination,part->field->callback->name);
             fprintf(destination," %s)",part->field->nullable ? "nullable" : "nonnull");
         }
@@ -931,7 +1154,7 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
             fprintf(destination," (viewed %s)",part->writing ? "write" : "read");
         else if (part->owning) {
             fprintf(destination," (%s %llu ",optional_share(o,part->field->type,part->field->nullable,portable) ?
-                "optional-owned" : "owned",ce_type_size(o->sema,part->field->type->base));
+                "optional-owned" : "owned",part->field->retained_rows ? 1ULL : ce_type_size(o->sema,part->field->type->base));
             family_out(o,destination,part->field->family,portable); fputc(')',destination);
         }
         else fprintf(destination," (%s %llu %s)",part->field->nullable ? "optional-borrowed" : "borrowed",
@@ -947,6 +1170,9 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
                 !portable ? "" : f->result_unshared ? " unshared" : f->result_is == CE_IS_OBJECT ? " object" :
                 f->result_is ? " uncounted" : "");
     }
+    else if (f->region) fprintf(destination,"%s %zu %s",
+        f->region == REGION_MARK ? "mark" : "in",ce_own_plan_index(f,f->arena_parameter),
+        f->result_nullable ? "nullable" : "nonnull");
     else if (f->result_static) fprintf(destination,"static %s",f->result_nullable ? "nullable" : "nonnull");
     else if (f->result_from >= 0) {
         size_t input; Range result;
@@ -1018,6 +1244,31 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
         }
         fputc(')',destination);
     }
+    if (f->related) {
+        fputs(" (lifetimes",destination);
+        if (f->region == REGION_ALLOCATE || f->region == REGION_MARK)
+            fprintf(destination," (preserves-prefix %zu)",ce_own_plan_index(f,f->arena_parameter));
+        for (size_t i = 0; i < ft->nparameters; ++i)
+            if (initializes_record(f,i)) fprintf(destination," (initializes %zu)",ce_own_plan_index(f,i));
+        write_retention(destination,f,NULL);
+        for (size_t i = 0; i < f->nfields; ++i)
+            if (f->fields[i].field->retained_rows) {
+                fprintf(destination," (rows %zu",ce_own_plan_index(f,ft->nparameters+i));
+                write_rows(o,destination,f->fields[i].field);
+            }
+        for (size_t i = 0; i < f->nposts; ++i) write_retention(destination,f,&f->posts[i]);
+        for (size_t i = 0; i < f->nresults; ++i) {
+            if (f->results[i].field->retained_rows) {
+                fprintf(destination," (result-rows %llu",f->results[i].offset);
+                write_rows(o,destination,f->results[i].field);
+            }
+            write_retention(destination,f,&f->results[i]);
+        }
+        if (f->region == REGION_REWIND)
+            fprintf(destination," (rewind %zu %zu)",ce_own_plan_index(f,f->arena_parameter),
+                    ce_own_plan_index(f,f->mark_parameter));
+        fputc(')',destination);
+    }
     fputc(')',destination);
     return true;
 }
@@ -1063,7 +1314,7 @@ static void finish_body_arena(Ownership *o, Function *f, CeArena *body, CeArena 
 /* A function whose interface only this unit's checked calls use: internal,
  * with a body, and no callback's implementation or callable interface. */
 static bool frameable(Ownership *o, const Function *f) {
-    if (!f->checked || f->foreign || f->unchecked || f->interface_callable ||
+    if (!f->checked || f->foreign || f->unchecked || f->interface_callable || f->related ||
         f->entity->linkage != CE_LINKAGE_INTERNAL) return false;
     for (size_t i = 0; i < f->entity->type->nparameters; ++i)
         if (f->contexts[i] || f->callbacks[i]) return false;

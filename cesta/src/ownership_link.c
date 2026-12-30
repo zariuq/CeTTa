@@ -462,7 +462,7 @@ static void jit_collect_refs(Ownership *o, const CeTree *t, bool *edges) {
 }
 
 static bool jit_has_alloc_or_owner(const Function *f) {
-    if (f->result_family || f->release_family || f->reallocate_family ||
+    if (f->region || f->result_family || f->release_family || f->reallocate_family ||
         f->ntakes || f->nupdate_pointees) return true;
     size_t np = f->entity->type->nparameters;
     for (size_t p = 0; p < np; ++p)

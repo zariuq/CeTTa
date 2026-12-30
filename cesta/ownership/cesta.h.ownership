@@ -1,0 +1,12 @@
+(cesta ownership-interface/1
+  (record CeText (field data (borrow read nullable) (count len)))
+  (record CeToken)
+  (record CeTokens (field data (owns tokens nullable) (count len retained)))
+  (foreign ce_lex (opaque 0) (initializes 2)
+    (stores-record 2 ((data) (owns tokens (retains (borrow 1 data)))))
+    (obligation "Initializes the complete output including failure. The owned token array holds spelling slices of the source."))
+  (foreign ce_dfa_lex (opaque 0) (opaque 1) (initializes 3)
+    (stores-record 3 ((data) (owns tokens (retains (borrow 2 data)))))
+    (obligation "Uses the supplied lexer for this grammar. Initializes the complete output including failure and borrows spellings from the source."))
+  (foreign ce_tokens_free (takes-record 0)
+    (obligation "Consumes the array, including the empty result, and keeps no spelling.")))

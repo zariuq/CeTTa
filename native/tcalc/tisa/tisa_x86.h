@@ -19,6 +19,7 @@ typedef struct {
     const char      *template_name;    /* the template these bytes instantiate */
     const TcIsaStmt *stmt;             /* the statement realized; NULL for the wrapper and handlers */
     bool             fast;             /* in a loop's copy without its entry-decided checks */
+    uint32_t         occurrence;       /* one-based preorder among non-SEQ nodes, zero for the wrapper */
 } TcIsaX86Span;
 
 /* What became of one loop: whether its checks were decided at its entry
@@ -34,6 +35,7 @@ typedef struct {
      * pointer base + k*x + c, for every c in [lo, hi], lies in its region
      * (base is a register, or 0xFE for the region's own base). */
     uint32_t         nranges;
+    uint32_t         occurrence;       /* same lexical numbering as spans */
     struct { uint8_t region, base; uint32_t k; int64_t lo, hi; } ranges[16];
 } TcIsaX86Loop;
 
@@ -46,6 +48,10 @@ typedef struct {
 
 /* Emits an admitted program. False, with a reason in err, if it is not. */
 bool tisa_x86_emit(const TcIsaProgram *prog, TcIsaX86 *out, char *err, size_t cap);
+
+/* Use shorter fields and element-count tests where possible. The regular
+ * entry point preserves the byte layout of previously linked images. */
+bool tisa_x86_emit_compact(const TcIsaProgram *prog, TcIsaX86 *out, char *err, size_t cap);
 
 /* Maps the image executable (written, then made read-only and executable). */
 bool tisa_x86_load(TcIsaX86 *x, char *err, size_t cap);

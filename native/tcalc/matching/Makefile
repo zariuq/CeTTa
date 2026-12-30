@@ -115,7 +115,7 @@ check:
 	$(MAKE) DEVELOPMENT_REFERENCE=1 BUILD="$(abspath $(BUILD))/reference-checks" check
 endif
 
-$(OBJECTS): ../tisa/tisa.h ../tisa/tisa_ref.h ../tisa/tisa_x86.h ../tisa/tisa_print.h ../tisa/text/tisa_load.h
+$(OBJECTS): ../tisa/tisa.h ../tisa/tisa_rows.h ../tisa/tisa_shapes.h ../tisa/tisa_ref.h ../tisa/tisa_x86.h ../tisa/tisa_print.h ../tisa/text/tisa_load.h
 
 # Optional host client. CETTA names a checkout containing native/tcalc;
 # the standalone matching library has no CeTTa build dependency.

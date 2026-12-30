@@ -1,0 +1,11 @@
+-- Two nested applications. Expansion must avoid capturing the outer x.
+read word values;
+write word output;
+def increment(value) { value = value + 1; }
+def twice(value) { local x = 1; increment(value); value = value + x; }
+run {
+  local x = values[0];
+  twice(x);
+  output[0] = x;
+  return x;
+}

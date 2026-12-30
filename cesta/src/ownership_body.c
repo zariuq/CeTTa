@@ -92,8 +92,19 @@ static bool reference_storage(Ownership *o, Range range) {
 static bool suspended(Ownership *o, size_t root);
 #define SUSPENDED "the buffer's storage was released or moved: store its fresh storage before reaching it"
 
+/* A move gives the same allocation a new holder. Follow loans to that
+   holder, stopping at a fresh region product's own allocation boundary. */
+static Loan *origin_loan(Ownership *o, size_t via) {
+    Loan *root = loan(o,via);
+    while (root && root->parent != SIZE_MAX && !root->product) root = loan(o,root->parent);
+    return root;
+}
+
+static bool same_range(Range a, Range b) { return within(a,b) && within(b,a); }
+
 /* RANGE may be reached through the loan VIA now; the plan records no event. */
-static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
+typedef enum { ORDINARY_ACCESS, PRESERVE_REGION, INITIALIZE_RECORD } AccessKind;
+static bool reach(Ownership *o, const CeTree *site, size_t via, Range range, bool writing, AccessKind mode) {
     Loan *l = loan(o,via);
     if (!l || !within(l->range,range)) {
         if (o->diag && !o->diag->present) {
@@ -107,6 +118,36 @@ static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range,
         return ce_own_fail(o,site,
             "access has no live loan covering allocation range %zu:%llu+%llu through %zu",
             range.root,range.first,range.count,via);
+    }
+    const Function *f = o->function;
+    if (f->related && f->originals)
+        for (size_t i = 0; i < f->nparameters; ++i) {
+            if (!initializes_record(f,i) || apart(f->originals[i].range,range) ||
+                o->state.variables[f->parameters[i]->id-1].object_written) continue;
+            if (mode != INITIALIZE_RECORD || !same_range(f->originals[i].range,range))
+                return ce_own_fail(o,site,"record output is reached before complete initialization");
+        }
+    if (writing && o->related) {
+        Loan *origin = origin_loan(o,via);
+        if (origin && origin->rows)
+            return ce_own_fail(o,site,"a retained record array and its borrowed fields are read-only");
+        for (const StoredField *s = o->state.fields; s; s = s->next) {
+            const FieldSpec *spec = s->spec;
+            if (!s->active || !spec->retained_rows || s->storage.root != range.root ||
+                !s->value.initialized || s->value.moved || s->value.reference.null) continue;
+            Range count = {range.root,s->storage.first - spec->member_offset + spec->count_offset,spec->count_width};
+            if (!apart(count,range) && !within(range,s->storage))
+                return ce_own_fail(o,site,"a retained array's length cannot be changed independently of its owner");
+        }
+        if (mode != PRESERVE_REGION && f->preserved_regions && f->originals)
+            for (size_t i = 0; i < f->nparameters; ++i)
+                if (f->preserved_regions[i] && !apart(f->originals[i].range,range))
+                    return ce_own_fail(o,site,"a retained allocation requires preserving the arena's earlier allocations");
+        if (mode != PRESERVE_REGION) for (size_t i = 0; i < o->state.nloans; ++i) {
+            const Loan *product = &o->state.loans[i];
+            if (product->live && product->product && !apart(product->region,range))
+                return ce_own_fail(o,site,"exclusive access would invalidate a live region allocation or mark");
+        }
     }
     if (suspended(o,range.root)) {
         if (o->diag && !o->diag->present) {
@@ -135,7 +176,7 @@ static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range,
     }
     for (size_t i = 0; i < o->state.nloans; ++i) {
         Loan *other = &o->state.loans[i];
-        if (!other->live || other->id == via || apart(range,other->range) || ancestor(o,other->id,l)) continue;
+        if (!other->live || other->dormant || other->id == via || apart(range,other->range) || ancestor(o,other->id,l)) continue;
         if (writing || other->write) {
             if (o->diag && !o->diag->present) {
                 const CePPOrigin *access_origin = site ? ce_pp_origin(o->pp,site->offset) : NULL;
@@ -169,6 +210,9 @@ static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range,
         }
     }
     return true;
+}
+static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
+    return reach(o,site,via,range,writing,ORDINARY_ACCESS);
 }
 
 /* The footprint of the framed parameter, of the function being checked, whose
@@ -220,8 +264,8 @@ static bool plan_range(Ownership *o, const CeTree *site, size_t *via, Range *ran
     return ce_own_fail(o,site,"a reach outside the derived footprint of its parameter");
 }
 
-static bool access(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
-    if (!reachable(o,site,via,range,writing)) return false;
+static bool access_as(Ownership *o, const CeTree *site, size_t via, Range range, bool writing, AccessKind mode) {
+    if (!reach(o,site,via,range,writing,mode)) return false;
     touch(o,range,writing);
     if (o->plan) {
         if (!plan_range(o,site,&via,&range)) return false;
@@ -229,6 +273,9 @@ static bool access(Ownership *o, const CeTree *site, size_t via, Range range, bo
         fprintf(o->plan," %s)\n",writing ? "write" : "read");
     }
     return true;
+}
+static bool access(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
+    return access_as(o,site,via,range,writing,ORDINARY_ACCESS);
 }
 static bool drop_fields(Ownership *, const CeTree *, size_t);
 static size_t root(Ownership *o, unsigned long long count, bool write, const char *origin, unsigned brand) {
@@ -286,6 +333,10 @@ static void note_heap_buffer(Ownership *o, size_t root) {
 }
 static bool buffer_root(Ownership *o, size_t root) {
     if (buffer_root_in(o->function,root) || heap_buffer(o,root)) return true;
+    if (o->related) for (size_t i = 0; i < o->state.nloans; ++i) {
+        Loan *l = &o->state.loans[i];
+        if (l->live && l->rows && l->range.root == root) return true;
+    }
     for (StoredField *s = o->state.fields; s; s = s->next)
         if (s->active && s->spec->counted && s->value.initialized && !s->value.moved &&
             !s->value.reference.null && s->value.reference.range.root == root) return true;
@@ -316,15 +367,15 @@ static bool whole_range(Ownership *o, Range range) {
 /* The elements of a counted buffer hold no references, so reaching one
  * borrows nothing but the buffer itself. */
 
-static bool borrow(Ownership *o, const CeTree *site, Reference source, bool write, size_t *id) {
+static bool borrow_as(Ownership *o, const CeTree *site, Reference source, bool write, size_t *id, AccessKind mode) {
     if (source.null) { *id = SIZE_MAX; return true; }
-    if (!access(o,site,source.via,source.range,write)) return false;
+    if (!access_as(o,site,source.via,source.range,write,mode)) return false;
     /* Copying a shared reference preserves the referent's lifetime, rather
      * than making the new copy depend on the storage of an earlier copy. A
      * counted object can outlive what it was read from, so it is its own
      * referent. */
     Loan *parent = loan(o,source.via);
-    while (!write && parent && !parent->write && !parent->counted && parent->parent != SIZE_MAX) {
+    while (!write && parent && !parent->write && !parent->counted && !parent->product && parent->parent != SIZE_MAX) {
         source.via = parent->parent;
         parent = loan(o,source.via);
     }
@@ -339,6 +390,105 @@ static bool borrow(Ownership *o, const CeTree *site, Reference source, bool writ
     }
     return true;
 }
+static bool borrow(Ownership *o, const CeTree *site, Reference source, bool write, size_t *id) {
+    return borrow_as(o,site,source,write,id,ORDINARY_ACCESS);
+}
+
+/* A region allocation is a child of the arena's authority for lifetime
+   purposes, but has its own bytes. It is not a loan of the arena header.
+   The checker may forget the product when no client can reach it. This
+   does not free storage or change the runtime arena's current position. */
+static void sweep_products(Ownership *o, size_t parent) {
+    if (!o->related) return;
+    State *s = &o->state;
+    for (size_t n = s->nloans; n > 0; --n) {
+        Loan *p = &s->loans[n-1];
+        if (!p->live || !p->product || (parent != SIZE_MAX && !ancestor(o,parent,p))) continue;
+        bool held = false;
+        for (size_t j = 0; !held && j < s->nloans; ++j)
+            held = s->loans[j].live && !s->loans[j].dormant && s->loans[j].parent == p->id;
+        for (size_t j = 0; !held && j < s->npending; ++j)
+            held = s->pending[j].via == p->id;
+        if (held) continue;
+        p->live = false;
+        if (o->plan) fprintf(o->plan," (end %zu)\n",p->id);
+    }
+}
+
+static bool region_input(Ownership *o, const CeTree *site, Reference arena, CeType *type) {
+    unsigned long long bytes = ce_type_size(o->sema,type);
+    if (!arena.exact || arena.null || arena.nullable || !arena.range.root ||
+        arena.range.count != bytes || whole_range(o,arena.range))
+        return ce_own_fail(o,site,"a region operation requires the precise arena object");
+    for (size_t i = 0; i < o->state.nloans; ++i) {
+        const Loan *p = &o->state.loans[i];
+        if (!p->live || !p->product || apart(p->region,arena.range)) continue;
+        if (!same_range(p->region,arena.range) || !ce_type_compatible(o->sema,type,p->region_type))
+            return ce_own_fail(o,site,"a region operation overlaps a different arena");
+    }
+    const Function *f = o->function;
+    if (f->preserved_regions)
+        for (size_t i = 0; i < f->nparameters; ++i) {
+            if (!f->preserved_regions[i] || apart(f->originals[i].range,arena.range)) continue;
+            if (!same_range(f->originals[i].range,arena.range) ||
+                !ce_type_compatible(o->sema,type,f->parameters[i]->type->base))
+                return ce_own_fail(o,site,"a region operation overlaps an arena whose earlier allocations must survive");
+        }
+    return true;
+}
+
+static bool region_rewind(Ownership *o, const CeTree *site, const Function *f, const Reference *args) {
+    Reference arena = args[f->arena_parameter];
+    Reference token = args[f->mark_parameter];
+    Loan *mark = origin_loan(o,token.via);
+    if (!mark || mark->product != REGION_MARK || !token.exact ||
+        !same_range(mark->range,token.range) || !same_range(mark->region,arena.range))
+        return ce_own_fail(o,site,"rewind needs a live mark from the same arena");
+    /* Identities are fresh along each path. The relative order of every
+       pair of surviving products is unchanged by a move or a branch. */
+    for (size_t i = 0; i < o->state.nloans; ++i) {
+        Loan *p = &o->state.loans[i];
+        if (!p->live || !p->product || apart(p->region,arena.range)) continue;
+        if (p->id > mark->id)
+            return ce_own_fail(o,site,"rewind would invalidate a live allocation or mark made after the checkpoint");
+    }
+    if (o->plan) {
+        if (!plan_range(o,site,&arena.via,&arena.range)) return false;
+        fprintf(o->plan," (rewind %zu %zu)\n",arena.via,mark->id);
+    }
+    return true;
+}
+
+static bool region_result(Ownership *o, const CeTree *site, const Function *f, Reference arena, size_t i,
+                          RegionOperation kind, Reference *out) {
+    /* A returned owner can depend on several allocations from this call.
+       Summarize them at the new end of the prefix. All the caller's
+       earlier marks precede it, and every later mark preserves it. */
+    bool prefix = kind == REGION_PREFIX;
+    CeType *type = f->entity->type;
+    unsigned long long bytes = prefix ? 1 : ce_type_size(o->sema,type->base->base);
+    size_t id = o->state.next++;
+    bool write = !prefix && !read_only(type->base);
+    append_loan(o,(Loan){.id=id,.parent=arena.via,.range={id,0,bytes},.write=write,.live=true,
+                         .scope=o->state.scope,.site=site,.product=kind,.region=arena.range,
+                         .region_type=type->parameters[i]->base});
+    if (o->plan) {
+        if (!plan_range(o,site,&arena.via,&arena.range)) return false;
+        fprintf(o->plan," (%s %zu %zu ",prefix ? "prefix" : kind == REGION_MARK ? "mark" : "allocate-in",id,arena.via);
+        range_plan(o->plan,arena.range);
+        fprintf(o->plan," %llu %s)\n",bytes,write ? "write" : "read");
+    }
+    *out = (Reference){.range={id,0,bytes},.via=id,.exact=true,.nullable=!prefix && f->result_nullable};
+    return true;
+}
+static bool end(Ownership *o, const CeTree *site, size_t id);
+
+static bool end_retained(Ownership *o, const CeTree *site, const Retained *list) {
+    for (const Retained *p = list; p; p = p->next)
+        if (p->loan != SIZE_MAX && !end(o,site,p->loan)) return false;
+    return true;
+}
+
 static bool end(Ownership *o, const CeTree *site, size_t id) {
     if (id == 0) return ce_own_fail(o,site,"the immutable static lifetime cannot be ended");
     Loan *l = loan(o,id);
@@ -348,9 +498,11 @@ static bool end(Ownership *o, const CeTree *site, size_t id) {
         if (!drop_fields(o,site,root_id)) return false;
         l = loan(o,id);
     }
+    sweep_products(o,id);
     for (size_t i = 0; i < o->state.nloans; ++i)
         if (o->state.loans[i].live && ancestor(o,id,&o->state.loans[i]))
             return ce_own_fail(o,site,"loan outlives the reference or allocation it borrows");
+    if (!end_retained(o,site,l->retained)) return false;
     l->live = false;
     if (o->plan) {
         Footprint *fp = framed_root(o,id,NULL);   /* a framed parameter ends as its parts */
@@ -359,6 +511,131 @@ static bool end(Ownership *o, const CeTree *site, size_t id) {
     }
     return true;
 }
+
+/* Every input handed to a callee stays borrowed until that call ends.
+   Any owner leaving the call can be the one passed in, including inside
+   a returned record. Keep the union of their dependencies on each such
+   output. A non-escaping consumer discharges them when it returns. */
+typedef struct Handoff {
+    const Retained *list;
+    struct Handoff *next;
+} Handoff;
+
+static void handoff(Ownership *o, Loan *l, Handoff **transfers) {
+    if (l->retained) {
+        Handoff *node = ce_alloc(o->arena,sizeof(*node));
+        *node = (Handoff){l->retained,*transfers}; *transfers = node;
+    }
+    l->live = false;
+}
+
+static bool retain_loan(Ownership *o, const CeTree *site, size_t holder, Reference source, size_t input) {
+    Loan *owner = loan(o,holder);
+    if (!owner || !owner->family || owner->counted)
+        return ce_own_fail(o,site,"retained dependencies require a unique live owner");
+    size_t id = SIZE_MAX;
+    if (input == SIZE_MAX) {
+        if (source.null || !source.range.root) return true;
+        if (source.range.root == owner->range.root)
+            return ce_own_fail(o,site,"an owner cannot retain a borrow of itself");
+        Loan *l = loan(o,source.via);
+        if (!l || l->counted) return ce_own_fail(o,site,"retained borrow requires a live, non-counted origin");
+        for (const Retained *p = owner->retained; p; p = p->next) {
+            Loan *old = p->loan == SIZE_MAX ? NULL : loan(o,p->loan);
+            if (old && within(old->range,source.range)) return true;
+        }
+        if (!borrow(o,site,source,false,&id)) return false;
+        owner = loan(o,holder);  /* borrow may have grown the loan table */
+        if (o->plan) fprintf(o->plan," (retain %zu %zu)\n",holder,id);
+    } else {
+        for (const Retained *p = owner->retained; p; p = p->next) if (p->input == input) return true;
+        if (o->plan) fprintf(o->plan," (inherit %zu %zu)\n",holder,ce_own_plan_index(o->function,input));
+    }
+    Retained *entry = ce_alloc(o->arena,sizeof(*entry));
+    *entry = (Retained){id,input,owner->retained};
+    owner->retained = entry;
+    return true;
+}
+
+static bool copy_retained(Ownership *o, const CeTree *site, size_t holder, const Retained *list) {
+    for (const Retained *p = list; p; p = p->next) {
+        Reference source = {0};
+        if (p->loan != SIZE_MAX) {
+            Loan *l = loan(o,p->loan);
+            if (!l) return ce_own_fail(o,site,"retained origin has already ended");
+            if (l->dormant) continue;
+            source = (Reference){.range=l->range,.via=l->id};
+        }
+        if (!retain_loan(o,site,holder,source,p->input)) return false;
+    }
+    return true;
+}
+
+static bool inherit_input(Ownership *o, const CeTree *site, size_t holder, Reference source) {
+    if (source.null || !source.range.root) return true;
+    Loan *lender = origin_loan(o,source.via);
+    if (!lender) return ce_own_fail(o,site,"inherited dependencies need a live origin");
+    if (lender->family) return copy_retained(o,site,holder,lender->retained);
+    /* A function accepting a borrowed object need not see its owner's
+       lifetime parameters. Preserve this dependency symbolically until
+       the checked function returns to a caller that knows them. */
+    const Function *f = o->function;
+    for (size_t i = 0; i < f->nparameters+f->nfields; ++i)
+        if (f->originals[i].range.root == source.range.root)
+            return retain_loan(o,site,holder,(Reference){0},i);
+    return true;
+}
+
+static bool attach_retained(Ownership *o, const CeTree *site, Function *callee,
+                            const Retention *r, size_t holder, const Reference *arguments,
+                            const Reference *fields, const Handoff *transfers) {
+    for (const Handoff *h = transfers; h; h = h->next)
+        if (!copy_retained(o,site,holder,h->list)) return false;
+    if (!r->origins) return true;
+    size_t n = callee->entity->type->nparameters;
+    for (size_t i = 0; i < n+callee->nfields; ++i) if (r->origins[i]) {
+        Reference source = i < n ? arguments[i] : fields[i-n];
+        if ((r->origins[i] & RETAIN_BORROW) && !retain_loan(o,site,holder,source,SIZE_MAX)) return false;
+        /* Consumed inputs already contributed their dependencies through
+           the handoff above. Their former holder is no longer live. */
+        bool consumed = i < n ? callee->families[i] != 0 : callee->fields[i-n].owning;
+        if ((r->origins[i] & RETAIN_INHERIT) && !consumed && !inherit_input(o,site,holder,source)) return false;
+        if (r->origins[i] & RETAIN_REGION) {
+            Reference retained;
+            if (!region_result(o,site,callee,source,i,REGION_PREFIX,&retained)) return false;
+            if (!retain_loan(o,site,holder,retained,SIZE_MAX)) return false;
+        }
+    }
+    return true;
+}
+
+/* A checked body may depend on fewer inputs than its declaration allows.
+   A local, a different parameter or a wider footprint may not escape. */
+static bool publish_owner(Ownership *o, const CeTree *site, Loan *owner, const Retention *declared) {
+    const Function *f = o->function;
+    for (const Retained *p = owner->retained; p; p = p->next) {
+        bool allowed = false;
+        if (p->input != SIZE_MAX) {
+            allowed = declared->origins && declared->origins[p->input];
+        } else {
+            Loan *kept = loan(o,p->loan);
+            Loan *source = kept ? origin_loan(o,kept->id) : NULL;
+            for (size_t i = 0; kept && !allowed && declared->origins && i < f->nparameters+f->nfields; ++i) {
+                Range origin = f->originals[i].range;
+                bool allocated = source && (source->product == REGION_ALLOCATE || source->product == REGION_PREFIX);
+                if (declared->origins[i] & RETAIN_BORROW)
+                    allowed = within(origin,kept->range) || (allocated && within(origin,source->region));
+                if ((declared->origins[i] & RETAIN_REGION) && allocated && same_range(origin,source->region))
+                    allowed = true;
+            }
+        }
+        if (!allowed) return ce_own_fail(o,site,"owned result escapes its declared retained borrow origins");
+    }
+    if (!end_retained(o,site,owner->retained)) return false;
+    owner->live = false;
+    return true;
+}
+
 static State clone(Ownership *o) {
     State result = o->state;
     result.variables = ce_alloc(o->arena,o->sema->nentities*sizeof(*result.variables));
@@ -405,6 +682,20 @@ static bool same_reference_origin(Reference a, Reference b) {
     return !a.null && !b.null && !a.family && !b.family && a.authority == b.authority &&
         a.range.root == b.range.root && a.range.first == b.range.first &&
         a.range.count == b.range.count && a.target == b.target && a.callback == b.callback;
+}
+static bool same_dependencies(const State *a, const Loan *x, const State *b, const Loan *y) {
+    if (x->rows != y->rows || x->product != y->product) return false;
+    if (x->product && (x->site != y->site || x->parent != y->parent ||
+        x->region_type != y->region_type || !same_range(x->region,y->region))) return false;
+    const Retained *p = x->retained, *q = y->retained;
+    for (; p && q; p = p->next, q = q->next) {
+        if (p->loan != q->loan || p->input != q->input) return false;
+        if (p->loan == SIZE_MAX) continue;
+        const Loan *left = loan_in(a,p->loan), *right = loan_in(b,q->loan);
+        if (!left || !right || left->parent != right->parent ||
+            !same_range(left->range,right->range)) return false;
+    }
+    return !p && !q;
 }
 /* The state after two paths meet. FIRST and SECOND say how the plan reaches
    the meeting; VA and VB are the values, if any, that an expression has on
@@ -475,7 +766,12 @@ static bool join_paths(Ownership *o, const CeTree *site, State a, Path first, St
     for (size_t i = 0; i < a.nloans; ++i) if (a.loans[i].live) {
         bool found = false;
         for (size_t j = 0; j < b.nloans; ++j) if (b.loans[j].live &&
-            a.loans[i].id == b.loans[j].id) { found = true; break; }
+            a.loans[i].id == b.loans[j].id) {
+            if (o->related && !same_dependencies(&a,&a.loans[i],&b,&b.loans[j]))
+                return ce_own_fail(o,site,"branches or loop backedges disagree on retained dependencies");
+            a.loans[i].dormant &= b.loans[j].dormant;
+            found = true; break;
+        }
         if (!found) return ce_own_fail(o,site,"branches or loop backedges disagree on live loans");
     }
     for (size_t i = 0; i < b.nloans; ++i) if (b.loans[i].live) {
@@ -553,7 +849,9 @@ static bool discharge_null_owners(Ownership *o, const CeTree *site, State *arm, 
                 if (o->state.loans[j].live && ancestor(o,via,&o->state.loans[j]))
                     ok = ce_own_fail(o,site,"loan outlives the reference or allocation it borrows");
             if (!ok) break;
-            record = loan(o,via); record->live = false;
+            record = loan(o,via);
+            if (!(ok = end_retained(o,site,record->retained))) break;
+            record->live = false;
             if (o->plan) fprintf(o->plan," (end %zu)\n",via);
         }
         if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",via,family);
@@ -789,6 +1087,8 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
            exclusively, as its whole. */
         Reference w = stored->value.reference;
         Loan *fresh = loan(o,source.via);
+        if (fresh && fresh->retained)
+            return ce_own_fail(o,site,"a buffer replacement cannot discard retained borrows");
         if (!fresh || fresh->family != source.family)
             return ce_own_fail(o,site,"replacement storage needs its own release authority");
         for (size_t i = 0; i < o->state.nloans; ++i)
@@ -805,7 +1105,12 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
     }
     if (stored) {
         FieldSpec *spec = stored->spec;
-        if (spec->family && spec->counted && spec->nullable && source.null && !source.family &&
+        if (spec->retained_rows && !source.null) {
+            Loan *lender = origin_loan(o,source.via);
+            if (!lender || !lender->rows || !ce_type_similar(spec->type->base,lender->rows))
+                return ce_own_fail(o,site,"a retained record array requires a matching owner with checked origins");
+        }
+        if (spec->family && spec->counted && !spec->retained_rows && spec->nullable && source.null && !source.family &&
             (!v->initialized || v->moved)) {
             unsigned long long extent = ce_type_size(o->sema,spec->type->base);
             if (!extent) return ce_own_fail(o,site,"nullable owning buffer needs a complete element type");
@@ -943,6 +1248,10 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
             if (o->plan) fprintf(o->plan," (move %zu %zu)\n",source.via,moved.id);
             source.via = moved.id;
             previous->moved = true; previous->reference.family = 0;
+        }
+        if (!source.owner) {
+            Loan *fresh = loan(o,source.via);
+            if (fresh && fresh->retained) fresh->scope = v->scope;
         }
         source.owner = e->id;
     } else if (source.via != 0 || ce_own_view(o,e->type)) {
@@ -1150,6 +1459,7 @@ static size_t owned_root(Ownership *o, const CeTree *site, CeType *type, unsigne
 
 static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                         const Place *result_place, Function *f, size_t callee_guard) {
+    Handoff *transfers = NULL;
     size_t suspensions_before = o->state.nsuspensions;   /* a reallocation's own, linked to its result */
     const CeTree *args = t->children[1];
     const CeTree *list = kind(o,args) == CE_K_Arguments ? args->children[0] : NULL;
@@ -1239,11 +1549,13 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             pointer(parameter) && ce_type_similar(at->type,parameter) &&
             !ce_own_view(o,object_type) &&
             f->stores[i] == -1 && !f->families[i] && !f->callbacks[i] && !f->reallocates[i];
+        bool typed_capability = opaque && !opaque->counted && pointer(parameter) &&
+            ce_own_capability(o,parameter->base) == opaque;
         if (opaque_root(o,refs[i].range.root) &&
             (i >= ft->nparameters || !(f->opaques[i] || typed_foreign_opaque)))
             return ce_own_fail(o,arg,"opaque native handle must retain its typed boundary at the next call");
         if (ce_type_record(object_type) && ce_own_reference_record(object_type,0) && !ce_own_record_spec(o,object_type) &&
-            (pointer(at->type) || !ce_own_view(o,object_type)) && !typed_foreign_opaque &&
+            (pointer(at->type) || !ce_own_view(o,object_type)) && !typed_foreign_opaque && !typed_capability &&
             !(i < ft->nparameters && f->opaques[i]))
             return ce_own_fail(o,arg,"reference-bearing record pointers need field effects at %.*s argument %zu; pass a declared view by value",
                 (int)f->name.len,f->name.data,i);
@@ -1279,6 +1591,17 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             }
             Range slot = {header.range.root,header.range.first+part->offset,ce_type_size(o->sema,part->field->type)};
             StoredField *cell = call_cell(o,arg,part->field,slot,f,j);
+            if (initializes_record(f,i)) {
+                /* The callee writes every owning field before returning.
+                   Nothing currently owned may be silently overwritten. */
+                field_refs[j] = (Reference){.null=true,.via=SIZE_MAX};
+                if (cell->value.initialized && !cell->value.moved) {
+                    if (!cell->value.reference.null)
+                        return ce_own_fail(o,arg,"initializing this output would overwrite a live owner");
+                    field_refs[j] = cell->value.reference;
+                }
+                continue;
+            }
             if (!cell->value.initialized || cell->value.moved)
                 return ce_own_fail(o,arg,"call reads an uninitialized or moved record field: %.*s",
                     (int)part->field->name.len,part->field->name.data);
@@ -1332,6 +1655,9 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
         if (i == 0 && f->release_family) {
             Reference r = refs[i];
             if (r.null && !r.family) continue;   /* a plain null releases nothing */
+            Loan *source = loan(o,r.via);
+            if (f->reallocate_family && source && (source->retained || source->rows))
+                return ce_own_fail(o,arg,"cannot reallocate an owner with retained borrows");
             StoredField *cell = owning_buffer_cell(o,r);
             bool replaces = cell && (f->reallocate_family ||
                 (cell->part >= 0 && o->function && (size_t)cell->part < o->function->nfields &&
@@ -1385,7 +1711,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             for (size_t j = 0; j < o->state.nloans; ++j)
                 if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
                     return ce_own_fail(o,arg,"cannot transfer an owner while it is borrowed");
-            l->live = false;
+            handoff(o,l,&transfers);
             if (o->plan) fprintf(o->plan," (handoff %zu %u)\n",r.via,r.family);
             if (r.owner) { Variable *v = binding_id(o,r.owner); v->moved = true; v->reference.family = 0; }
             continue;
@@ -1407,11 +1733,17 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             }
             continue;
         }
-        if (!borrow(o,arg,refs[i],write,&loans[i])) return false;
+        bool preserving = (f->region && i == f->arena_parameter) ||
+                          (i < ft->nparameters && f->preserved_regions && f->preserved_regions[i]);
+        if (preserving && !region_input(o,arg,refs[i],ft->parameters[i]->base)) return false;
+        AccessKind mode = preserving ? PRESERVE_REGION :
+            i < ft->nparameters && initializes_record(f,i) ? INITIALIZE_RECORD : ORDINARY_ACCESS;
+        if (!borrow_as(o,arg,refs[i],write,&loans[i],mode)) return false;
     }
     for (size_t i = 0; i < f->nfields; ++i) {
         if (o->surveying && f->kept && !f->kept[i]) continue;
         FieldPart *part = &f->fields[i]; Reference r = field_refs[i];
+        if (initializes_record(f,part->parameter) && !r.family) continue;
         if (r.null && r.family && !part->owning && part->field->counted && field_posted(f,i)) {
             r.null = false;
             r.nullable = true;
@@ -1432,7 +1764,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 (int)part->field->name.len,part->field->name.data);
         /* The callee receives a counted buffer as a whole input, which is a
            loan and never null. */
-        if (part->field->counted && !part->owning && r.null && !field_posted(f,i))
+        if (part->field->counted && !part->field->retained_rows && !part->owning && r.null && !field_posted(f,i))
             return ce_own_fail(o,t,"a counted buffer passed in a record must exist; field %.*s is null here",
                 (int)part->field->name.len,part->field->name.data);
         if (r.null) {
@@ -1463,7 +1795,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             for (size_t j = 0; j < o->state.nloans; ++j)
                 if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
                     return ce_own_fail(o,t,"cannot transfer a record field while borrowed");
-            l->live = false;
+            handoff(o,l,&transfers);
             if (o->plan) fprintf(o->plan," (handoff %zu %u)\n",r.via,r.family);
             Variable *owner = binding_id(o,r.owner);
             if (owner) { owner->moved = true; owner->reference.family = 0; }
@@ -1478,6 +1810,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             if (!borrow(o,t,r,true,&global_loans[nglobals++])) return false;
         }
     }
+    if (f->region == REGION_REWIND && !region_rewind(o,t,f,refs)) return false;
     if (o->plan) {
         fprintf(o->plan," (invoke %.*s (arguments",(int)f->name.len,f->name.data);
         for (size_t i = 0; i < ft->nparameters; ++i)
@@ -1485,7 +1818,8 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             else call_argument_plan(o,f,list->children[i],refs[i],loans[i],i);
         for (size_t i = 0; i < f->nfields; ++i) {
             FieldPart *part = &f->fields[i]; Reference r = field_refs[i];
-            if (r.null) fputs(" (null)",o->plan);
+            if (initializes_record(f,part->parameter)) fputs(" (output)",o->plan);
+            else if (r.null) fputs(" (null)",o->plan);
             else if (part->owning) fprintf(o->plan," (owned %zu)",r.via);
             else fprintf(o->plan," (%s %zu)",r.nullable ? "maybe" : "loan",part->field->is_static ? 0 : field_loans[i]);
         }
@@ -1538,7 +1872,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
         StoredField *cell = call_cell(o,t,post->field,slot,f,post->part);
         Reference value;
         if (post->source == -3) {
-            unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+            unsigned long long extent = post->field->retained_rows ? 1 : ce_type_size(o->sema,post->field->type->base);
             if (!extent) return ce_own_fail(o,t,"owned field result needs a complete element type");
             Reference before = field_refs[post->part];
             size_t id;
@@ -1550,6 +1884,8 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 if (o->plan) fprintf(o->plan," (root %zu %llu write heap %u)\n",
                     id,extent,post->field->family);
             } else id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
+            if (!attach_retained(o,t,f,&post->retention,id,refs,field_refs,transfers)) return false;
+            if (post->field->retained_rows) loan(o,id)->rows = post->field->type->base;
             value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
                 post->field->family,0,0,NULL,NULL};
         } else {
@@ -1560,7 +1896,8 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             value.family = 0; value.owner = 0;
         }
         if (post->source != -3 && !ce_own_view(o,post->field->type)) value.exact = false;
-        value.nullable = post->field->nullable && !(post->source == -3 && post->field->counted);
+        value.nullable = post->field->nullable &&
+            !(post->source == -3 && post->field->counted && !post->field->retained_rows);
         if (post->source == -2) value.callback = post->field->callback;
         if (!pointer_binding(o,t,&cell->entity,value)) return false;
     }
@@ -1609,9 +1946,11 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             StoredField *cell = field_cell(o,t,post->field,slot);
             Reference value;
             if (post->source == -3) {
-                unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+                unsigned long long extent = post->field->retained_rows ? 1 : ce_type_size(o->sema,post->field->type->base);
                 if (!extent) return ce_own_fail(o,t,"owned record result needs a complete field target type");
                 size_t id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
+                if (!attach_retained(o,t,f,&post->retention,id,refs,field_refs,transfers)) return false;
+                if (post->field->retained_rows) loan(o,id)->rows = post->field->type->base;
                 value = (Reference){{id,0,extent},id,true,false,post->field->nullable,post->field->family,0,0,NULL,NULL};
             } else {
                 value = post->source == -2 ? static_reference(post->field->nullable) :
@@ -1619,7 +1958,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 value.family = 0; value.owner = 0;
                 if (!ce_own_view(o,post->field->type)) value.exact = false;
             }
-            value.nullable = post->field->nullable && !post->field->counted;
+            value.nullable = post->field->nullable && (!post->field->counted || post->field->retained_rows);
             if (post->source == -2) value.callback = post->field->callback;
             if (!pointer_binding(o,t,&cell->entity,value)) return false;
         }
@@ -1658,6 +1997,10 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                unless this is known null */
             if (f->reallocate_family && o->state.nsuspensions == suspensions_before + 1)
                 o->state.suspensions[suspensions_before].link = out->via;
+            if (!attach_retained(o,t,f,&f->retention,out->via,refs,field_refs,transfers)) return false;
+        }
+        else if (f->region == REGION_ALLOCATE || f->region == REGION_MARK) {
+            if (!region_result(o,t,f,refs[f->arena_parameter],f->arena_parameter,f->region,out)) return false;
         }
         else if (f->result_static) *out = static_reference(f->result_nullable);
         else if (f->result_from >= 0 && ce_own_counted(o,ft->base))
@@ -1684,9 +2027,11 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             StoredField *cell = field_cell(o,t,post->field,slot);
             Reference value;
             if (post->source == -3) {
-                unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+                unsigned long long extent = post->field->retained_rows ? 1 : ce_type_size(o->sema,post->field->type->base);
                 if (!extent) return ce_own_fail(o,t,"owned record pointer field needs a complete target type");
                 size_t id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
+                if (!attach_retained(o,t,f,&post->retention,id,refs,field_refs,transfers)) return false;
+                if (post->field->retained_rows) loan(o,id)->rows = post->field->type->base;
                 value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
                     post->field->family,0,0,NULL,NULL};
             } else {
@@ -1696,11 +2041,21 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 value.family = 0; value.owner = 0;
                 if (!ce_own_view(o,post->field->type)) value.exact = false;
             }
-            value.nullable = post->field->nullable && !post->field->counted;
+            value.nullable = post->field->nullable && (!post->field->counted || post->field->retained_rows);
             if (post->source == -2) value.callback = post->field->callback;
             if (!pointer_binding(o,t,&cell->entity,value)) return false;
         }
     }
+    for (const Handoff *h = transfers; h; h = h->next)
+        if (!end_retained(o,t,h->list)) return false;
+    /* A checked wrapper may initialize its output by forwarding the
+       complete destination to another initializer of the same type. */
+    if (f->record_posts && o->function->record_posts)
+        for (size_t i = 0; i < ft->nparameters; ++i) if (initializes_record(f,i))
+            for (size_t j = 0; j < o->function->nparameters; ++j)
+                if (initializes_record(o->function,j) && same_range(refs[i].range,o->function->originals[j].range) &&
+                    ce_type_compatible(o->sema,ft->parameters[i]->base,o->function->parameters[j]->type->base))
+                    o->state.variables[o->function->parameters[j]->id-1].object_written = true;
     reference_authority(o,out,ft->base);
     return true;
 }
@@ -1719,6 +2074,17 @@ static void null_owner(Ownership *o, Variable *v) {
     if (v->initialized && !v->moved && v->reference.family && !v->reference.null &&
         v->reference.nullable && v->reference.via != SIZE_MAX) {
         v->reference.null = true;
+        /* There is no dependent object on this edge. Keep the identities
+           so a join with a non-null edge can restore the may-depend facts. */
+        Loan *owner = loan(o,v->reference.via);
+        for (const Retained *p = owner ? owner->retained : NULL; p; p = p->next) {
+            Loan *kept = p->loan == SIZE_MAX ? NULL : loan(o,p->loan);
+            if (kept) {
+                if (!kept->dormant && o->plan)
+                    fprintf(o->plan," (empty-retention %zu %zu)\n",owner->id,kept->id);
+                kept->dormant = true;
+            }
+        }
         resume(o,SIZE_MAX,v->reference.via);   /* a failed reallocation moved nothing */
     }
 }
@@ -1848,8 +2214,26 @@ static bool initializer(Ownership *o, const CeTree *t) {
     return true;
 }
 
+/* A reference in an unknown element of a retained array can always be
+   borrowed under the lifetime of the array itself. Keep that whole range
+   even when the element is selected by a constant or copied into a local. */
+static bool retained_storage(Ownership *o, Place p) {
+    if (p.exact || !o->related) return false;
+    Loan *origin = origin_loan(o,p.via);
+    return origin && origin->rows;
+}
+
+static bool row_reference(Ownership *o, const CeTree *site, Place storage,
+                          const FieldSpec *spec, Reference *out) {
+    if (!spec || spec->write || spec->family || spec->is_static || spec->opaque || spec->callback)
+        return ce_own_fail(o,site,"an indexed retained field needs a shared borrow contract");
+    *out = (Reference){.range=storage.range,.via=storage.via,.nullable=spec->nullable};
+    return true;
+}
+
 static bool record_copy(Ownership *o, const CeTree *site, CeType *type, Place destination, Place source) {
-    if ((!destination.exact || !source.exact) && !flat_static_record(o,type))
+    bool retained = retained_storage(o,source);
+    if ((!destination.exact || (!source.exact && !retained)) && !flat_static_record(o,type))
         return ce_own_fail(o,site,"unknown record copy requires a flat static-reference row; owning/shared origins need a precise element");
     if (!access(o,site,source.via,source.range,false)) return false;
     if (!access(o,site,destination.via,destination.range,true)) return false;
@@ -1872,7 +2256,9 @@ static bool record_copy(Ownership *o, const CeTree *site, CeType *type, Place de
         if (ce_own_reference_type(o,m->type)) {
             FieldSpec *spec = ce_own_field_spec(o,type,m->name);
             Reference saved;
-            if (!source.exact) {
+            if (retained) {
+                if (!row_reference(o,site,source,spec,&saved)) return false;
+            } else if (!source.exact) {
                 Reference header = {source.range,source.via,false,false,false,0,0,0,NULL,NULL};
                 if (!static_field_summary(o,site,header,type,spec,&saved)) return false;
             } else {
@@ -2247,6 +2633,11 @@ static bool expression(Ownership *o, const CeTree *t, Reference *out) {
         if (type->type->kind == CE_T_ARRAY) *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL};
         else if (ce_own_reference_type(o,type->type)) {
             if (k == CE_K_Subscript && constant_reference(o,t,out)) return true;
+            if (retained_storage(o,p) && (k == CE_K_Member || k == CE_K_PointerMember)) {
+                CeType *base = typed(o,t->children[0])->type;
+                CeType *record = k == CE_K_PointerMember ? base->base : base;
+                return row_reference(o,t,p,ce_own_field_spec(o,record,ce_sema_name(o->sema,t->children[1])),out);
+            }
             if (!p.exact && !p.variable && k == CE_K_Member)
                 return uniform_array_reference(o,t,p,out);
             if (p.variable && p.variable->id > o->sema->nentities) {
@@ -2608,6 +2999,17 @@ static bool place(Ownership *o, const CeTree *t, Place *out) {
 }
 
 static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
+    /* Diagnose a forgotten dependent owner before its input loans end.
+       The order of parameter declarations must not obscure the leak. */
+    if (o->related) for (size_t i = 0; i < o->sema->nentities; ++i) {
+        const Variable *v = &o->state.variables[i];
+        if (!v->declared || !v->initialized || v->moved || v->scope < scope ||
+            !v->reference.family || v->reference.null) continue;
+        const Loan *holder = loan(o,v->reference.via);
+        if (holder && holder->retained)
+            return ce_own_fail(o,site,"owned allocation leaves scope without release or transfer: %.*s retains a borrow",
+                               (int)o->sema->entities[i]->name.len,o->sema->entities[i]->name.data);
+    }
     for (size_t n = o->state.nloans; n > 0; --n) {
         Loan *l = &o->state.loans[n-1];
         if (!l->live) continue;
@@ -2794,7 +3196,7 @@ static bool field_postconditions(Ownership *o, const CeTree *site) {
                 for (size_t j = 0; j < o->state.nloans; ++j)
                     if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
                         return ce_own_fail(o,site,"cannot publish an owning field while it is borrowed");
-                l->live = false;
+                if (!publish_owner(o,site,l,&post->retention)) return false;
                 if (o->plan) fprintf(o->plan," (record-give %zu %zu %u)\n",key,value.via,value.family);
             }
             cell->value.moved = true;
@@ -2866,7 +3268,7 @@ static bool return_record_at(Ownership *o, const CeTree *site, Place storage, bo
             for (size_t j = 0; j < o->state.nloans; ++j)
                 if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
                     return ce_own_fail(o,site,"cannot return an owning field while it is borrowed");
-            l->live = false;
+            if (!publish_owner(o,site,l,&post->retention)) return false;
             if (o->plan) fprintf(o->plan," (record-give %llu %zu %u)\n",post->offset,r.via,r.family);
             if (r.owner) {
                 Variable *owner = binding_id(o,r.owner);
@@ -2975,7 +3377,7 @@ static bool return_statement(Ownership *o, const CeTree *t) {
             for (size_t i = 0; i < o->state.nloans; ++i)
                 if (o->state.loans[i].live && ancestor(o,l->id,&o->state.loans[i]))
                     return ce_own_fail(o,t,"cannot return an owner while it is borrowed");
-            l->live = false;
+            if (!publish_owner(o,t,l,&f->retention)) return false;
             if (o->plan) fprintf(o->plan," (give %zu %u)\n",r.via,r.family);
             if (r.owner) { Variable *v = binding_id(o,r.owner); v->moved = true; v->reference.family = 0; }
         } else if (f->result_static) {
@@ -3101,6 +3503,7 @@ static bool block(Ownership *o, const CeTree *t) {
         else if (kind(o,item) == CE_K_BlockStatement) { if (!statement(o,item->children[0])) return false; }
         else return ce_own_fail(o,item,"unsupported block item in checked ownership body");
         if (o->state.reachable && (!end_dead_borrows(o,items,i,scope) || !ce_own_sweep_objects(o,item))) return false;
+        if (o->state.reachable) sweep_products(o,SIZE_MAX);
     }
     if (o->state.reachable && !cleanup(o,t,scope)) return false;
     o->state.scope = scope-1; return true;
@@ -3741,6 +4144,11 @@ bool ce_own_function_body(Ownership *o, Function *f) {
         StoredField *cell = interface_part_cell(o,f,i,f->body);
         if (!cell) return false;
         cell->part = (int)i;
+        if (initializes_record(f,part->parameter)) {
+            part->input = 0;
+            cell->value.parameter = true;
+            continue;
+        }
         if (part->field->is_static) {
             cell->value.reference = static_reference(part->field->nullable);
             cell->value.reference.callback = part->field->callback;
@@ -3750,14 +4158,15 @@ bool ce_own_function_body(Ownership *o, Function *f) {
                its elements are reached by the program's explicit guards. */
             bool buffer = part->field->counted && !part->owning;
             bool whole = ce_own_view(o,part->field->type) != NULL || buffer;
-            unsigned long long size = whole ? 1 : ce_type_size(o->sema,part->field->type->base);
+            unsigned long long size = whole || part->field->retained_rows ? 1 : ce_type_size(o->sema,part->field->type->base);
             if (part->field->opaque && !size) size = 1;
             if (!size) return ce_own_fail(o,f->body,"record field parameter needs a complete target type");
             size_t id = whole ? whole_root(o,part->writing) :
                 root(o,size,part->writing,part->owning ? "heap" : "input",part->owning ? part->field->family : 0);
             part->input = id;
+            if (part->field->retained_rows) loan(o,id)->rows = part->field->type->base;
             cell->value.reference = (Reference){{id,0,size},id,true,false,
-                part->field->nullable && (!part->field->counted || part->field->opaque),
+                part->field->nullable && (!part->field->counted || part->field->opaque || part->field->retained_rows),
                 part->owning ? part->field->family : 0,part->owning ? cell->entity.id : 0,0,NULL,NULL};
             unsigned counted = ce_own_counted(o,part->field->type);
             if (counted) { Loan *l = loan(o,id); l->counted = counted; l->write = false; }
@@ -3788,6 +4197,9 @@ bool ce_own_function_body(Ownership *o, Function *f) {
         return ce_own_fail(o,f->body,"a buffer's storage was released or moved and not replaced before the function ends");
     if (o->state.reachable) {
         if (!ce_type_void(f->entity->type->base)) return ce_own_fail(o,f->body,"value function may reach its end without a result");
+        for (size_t i = 0; i < f->nparameters; ++i)
+            if (initializes_record(f,i) && !o->state.variables[f->parameters[i]->id-1].object_written)
+                return ce_own_fail(o,f->body,"an output record must be initialized before the function ends");
         for (size_t i = 0; i < f->nparameters; ++i)
             if (f->stores[i] >= -2 && f->stores[i] != -1 && !o->state.variables[f->parameters[i]->id-1].output_initialized)
                 return ce_own_fail(o,f->body,"output lifetime contract must be established on every fall-through path");

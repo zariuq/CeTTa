@@ -1,0 +1,5 @@
+(function prepare (returns-own programs) (retains (in 0) (borrow 2)))
+(function forward (returns-own programs) (retains (in 0) (borrow 2)))
+(function duplicate (returns-own programs) (retains (inherits 0)))
+(function transfer (owns 0 programs) (returns-own programs))
+(function package (returns-record ((prepared program) (owns programs (retains (borrow 0) (borrow 1))))))

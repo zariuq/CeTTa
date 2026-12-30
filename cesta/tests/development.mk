@@ -21,7 +21,7 @@ METTA_OWNERSHIP = ownership_core ownership_arrays ownership_switch ownership_swi
 	ownership_nullable_loops ownership_control_flow ownership_runtime ownership_unchecked \
 	ownership_views ownership_whole_views ownership_buffers ownership_frame ownership_record_results \
 	ownership_record_values ownership_callbacks ownership_callback_interfaces ownership_interfaces \
-	ownership_link ownership_refinement ownership_abi ownership_counted
+	ownership_link ownership_refinement ownership_abi ownership_counted ownership_retained
 METTA_PROTOCOLS = protocols protocol_loops protocol_call_once protocol_certificates protocol_bound_resources
 METTA_TABLES = tables table_accessors enum_use region_admission export_counters layouts layout_edges record_visitors
 METTA_CHECKED = checked_core checked_libraries checked_spans checked_contracts checked_hints \
@@ -33,7 +33,7 @@ METTA_REGRESSION = $(METTA_FRONTEND) $(METTA_MACROS) $(METTA_OWNERSHIP) $(METTA_
 METTA_SMOKE = test_tiers source_trees pp_core source_driver driver literal_bytes unicode_names \
 	macro_prescan macro_definition_ports macro_export macro_program_export export_counters \
 	tables table_accessors enum_use layouts layout_edges protocols protocol_loops region_admission \
-	ownership_core ownership_counted checked_core checked_libraries checked_spans checked_contracts \
+	ownership_core ownership_counted ownership_retained checked_core checked_libraries checked_spans checked_contracts \
 	json_diagnostics project_check project_audit project_lock plain_c_sidecar formatting user_standalone
 .PHONY: check-metta check-metta-full check-metta-bootstrap
 check-metta: METTA_TESTS ?= $(METTA_SMOKE)

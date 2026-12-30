@@ -33572,13 +33572,15 @@ test-all: test-prepared-pure-native
 # input-state preservation on overflow, FUND receipt + exhaustion_wins,
 # v0/CHECKED admission controls, and HOL/S-expr print/load round-trips.
 TISA_REFERENCE_TEST_DEPS = \
+		native/tcalc/tisa/tisa_rows.h native/tcalc/tisa/tisa_shapes.h \
 		native/tcalc/tisa/tisa.h native/tcalc/tisa/tisa_ref.h native/tcalc/tisa/tisa_ref.c \
 		native/tcalc/tisa/tisa_x86.h native/tcalc/tisa/tisa_x86.c \
 		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
 		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c
 runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c
+runtime/test_tisa_funded-$(BUILD_OBJ_TAG): tests/test_tisa_funded.c
 runtime/test_relay_index-$(BUILD_OBJ_TAG): tests/relay/check_index_tisa.c
-runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_tisa_funded-$(BUILD_OBJ_TAG) runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
 		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
 		$(filter tests/%.c,$^) \
@@ -52803,6 +52805,7 @@ test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk
 
 # These tests use CeTTa after bootstrap. Building Cesta never needs CeTTa.
+include mk/compiled_cesta.mk
 test-cesta-metta: $(BIN)
 	+$(MAKE) -C "$(CESTA_SOURCE)" check-metta CETTA="$(abspath $(BIN))" CC="$(CESTA_BOOTSTRAP_CC)"
 endif # goals other than the two Cesta builds
