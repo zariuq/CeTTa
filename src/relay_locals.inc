@@ -136,14 +136,8 @@ static int relay_local_scope(TmMachine *m, int value, TmScope *parent,
 /* Read matching occurrences in declaration order. The program and
  * its compiled equations stay pinned for the lifetime of the owner.
  * The ordinary lexical matcher never executes a body. */
-typedef struct {
-    const TmProgram *program;
-    Atom *input;
-    size_t i, end;
-} TmPosting;
-
 static CettaNikOutcomeV1 open_posting(TmContractView *view, const TmProgram *program,
-                                      Atom *term, TmPosting *posting) {
+                                      Atom *term, SpaceRulePosting *posting) {
     TmMachine *m = view->machine;
     SymbolId head = tm_equation_head(term);
     if (cetta_relay_word_has_meaning(&program->binders, head))
@@ -155,22 +149,23 @@ static CettaNikOutcomeV1 open_posting(TmContractView *view, const TmProgram *pro
     int status = relay_local_value(m, view->branch, &read);
     if (status < 0) return CETTA_NIK_OUTCOME_INCOMPLETE;
     if (status != 1 || read != term) return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
-    posting->program = program;
+    posting->table = program;
     posting->input = term;
     tm_equation_range(program, head, &posting->i, &posting->end);
     return CETTA_NIK_OUTCOME_ESTABLISHED;
 }
 
-static CettaNikOutcomeV1 posting_next(TmMachine *m, TmPosting *posting, const TmEquation **row) {
-    const TmProgram *program = posting->program;
+static CettaNikOutcomeV1 posting_next(TmMachine *m, SpaceRulePosting *posting, const void **row) {
+    const TmProgram *program = posting->table;
     while (posting->i < posting->end) {
         if (!cetta_eval_episode_step(&m->episode, 1)) return CETTA_NIK_OUTCOME_INCOMPLETE;
-        const TmEquation *rule = program->equations[program->by_head[posting->i++].ordinal];
+        const TmEquation *rule = program->equations[program->by_head[posting->i].ordinal];
         TmScope *slots = NULL;
         int match = relay_local_scope(m, 1, NULL, rule->schema, NULL,
                                       rule->local ? rule->left : NULL, posting->input, &slots);
         if (match < 0) return CETTA_NIK_OUTCOME_INCOMPLETE;
         if (match == 2) return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
+        ++posting->i;
         if (match == 1) {
             *row = rule;
             return CETTA_NIK_OUTCOME_ESTABLISHED;
@@ -180,44 +175,118 @@ static CettaNikOutcomeV1 posting_next(TmMachine *m, TmPosting *posting, const Tm
     return CETTA_NIK_OUTCOME_ESTABLISHED;
 }
 
+/* The surrounding check can ask for both spellings of a neutral call.
+ * Retain a stopped miss only for the current instruction and program.
+ * Reopening the call still checks its scope and records the dependency. */
+typedef struct TmMissScan {
+    SpaceRulePosting posting;
+    struct TmMissScan *next;
+} TmMissScan;
+
 static CettaNikOutcomeV1 unmatched_application(void *context, Atom *term) {
     TmContractView *view = context;
-    TmPosting posting;
-    const TmEquation *row;
-    CettaNikOutcomeV1 status = open_posting(view, view->machine->program, term, &posting);
+    TmMachine *m = view->machine;
+    SpaceRulePosting posting;
+    const void *row;
+    CettaNikOutcomeV1 status = open_posting(view, m->program, term, &posting);
     if (status != CETTA_NIK_OUTCOME_ESTABLISHED) return status;
-    status = posting_next(view->machine, &posting, &row);
+    TmMissScan **slot = m->live && !atom_has_vars(term) ? &view->branch->seen->misses : NULL;
+    if (slot) {
+        while (*slot && ((*slot)->posting.table != m->program ||
+                         !atom_eq((*slot)->posting.input, term))) slot = &(*slot)->next;
+        if (*slot) posting.i = (*slot)->posting.i;
+    }
+    status = posting_next(m, &posting, &row);
+    if (slot && m->episode.completion == CETTA_EVAL_INCOMPLETE_FUEL) {
+        if (!*slot) *slot = work(m, sizeof **slot);
+        if (*slot) (*slot)->posting = posting;
+    } else if (slot && *slot && status == CETTA_NIK_OUTCOME_ESTABLISHED && !row) {
+        (*slot)->posting = posting;
+    }
     return status == CETTA_NIK_OUTCOME_ESTABLISHED && row ?
         CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT : status;
 }
 
-/* A retained success needs the same occurrences, including repeats.
- * Equality of the answers would not justify replaying effects. */
-static bool same_posting(TmContractView *view, const TmProgram *source, Atom *term,
-                         bool *matched) {
-    TmMachine *m = view->machine;
-    TmPosting old, now;
-    if (open_posting(view, source, term, &old) != CETTA_NIK_OUTCOME_ESTABLISHED ||
-        open_posting(view, m->program, term, &now) != CETTA_NIK_OUTCOME_ESTABLISHED) return false;
-    for (;;) {
-        const TmEquation *left, *right;
-        if (posting_next(m, &old, &left) != CETTA_NIK_OUTCOME_ESTABLISHED ||
-            posting_next(m, &now, &right) != CETTA_NIK_OUTCOME_ESTABLISHED ||
-            left != right) return false;
-        if (!left) return true;
-        *matched = true;
+static bool matching_rule(void *context, SpaceRulePosting *posting, const void **row) {
+    return posting_next(context, posting, row) == CETTA_NIK_OUTCOME_ESTABLISHED;
+}
+
+static bool same_publication(const void *before, const void *after) {
+    const TmEquation *old = before, *now = after;
+    return old->publication && old->publication == now->publication && old->home == now->home;
+}
+
+/* A wait may have been rearmed after an earlier successful comparison.
+ * The application still belongs to the table that originally ran it.
+ * Crossing another equation edit requires the same declaration epoch
+ * and interpretation between that origin and the rearmed wait. */
+static bool same_declaration_epoch(const TmProgram *source, const TmProgram *armed) {
+    SpaceTheoryToken old = source->token, at = armed->token;
+    return space_theory_token_cacheable(old) && old.space == at.space &&
+        old.instance_id == at.instance_id && old.base_dependency_epoch == at.base_dependency_epoch &&
+        old.declaration_revision == at.declaration_revision;
+}
+
+static bool same_origin(const TmProgram *source, const TmProgram *armed) {
+    return source == armed || (same_declaration_epoch(source, armed) &&
+                                tm_same_typing_context(source, armed));
+}
+
+/* Frontier of one branch's historical obligations. The programs stay
+ * pinned by the machine and the uses by the suspended continuation. */
+typedef struct TmReview {
+    const TmProgram *target;
+    SpaceHeadSetStamp postings;
+    const SpaceRuleUse *use;
+    enum { REVIEW_INPUTS, REVIEW_WRITTEN, REVIEW_EFFECTIVE, REVIEW_DELIVERY } phase;
+    RelayInputCursor inputs;
+    SpaceRuleComparison rows;
+    bool matched;
+} TmReview;
+
+/* During ordinary pattern matching the saved selection remains current
+ * across edits to other heads. A conversion judgment can consult further
+ * definitions, so after entering one require the exact program again. */
+static bool review_current(const TmMachine *m, const TmAwaitType *wait) {
+    const TmReview *r = wait->review;
+    return r && (r->target == m->program ||
+        (r->postings.active &&
+         space_theory_token_declarations_current(r->target->token, m->space) &&
+         wait->rules->modules == space_module_dependency_epoch(m->space) &&
+         space_theory_head_set_clock_current(m->space, wait->rules->heads,
+             r->postings.head_count, &r->postings)));
+}
+
+static bool same_posting(TmContractView *view, const TmAwaitType *wait, Atom *term) {
+    TmReview *review = wait->review;
+    SpaceRuleComparison *rows = &review->rows;
+    if (!rows->after.table) {
+        if (open_posting(view, review->use->table, term, &rows->before) != CETTA_NIK_OUTCOME_ESTABLISHED ||
+            open_posting(view, review->target, term, &rows->after) != CETTA_NIK_OUTCOME_ESTABLISHED)
+            return false;
+        bool reviewed = view->branch->seen->rules.reviewed_at == wait->source;
+        if (reviewed || same_origin(rows->before.table, wait->source)) {
+            rows->same_occurrence = same_publication;
+            space_rule_restrict_insertion(rows, tm_equation_insertion, reviewed ? wait->source : NULL);
+        }
     }
+    TmMachine *m = view->machine;
+    if (space_rule_compare(rows, matching_rule, m, &m->episode) != SPACE_RULE_SAME) return false;
+    review->matched |= rows->matched;
+    *rows = (SpaceRuleComparison){0};
+    return true;
 }
 
 /* A new arrow on a successful call also requires the result that
  * reached this particular branch. Inferring a type for the body
- * does not establish a contract for the value that came back. */
-static bool delivered_as(TmMachine *m, TmBranch *b, const SpaceRuleUse *use, Atom *type) {
+ * does not establish the type of the value that came back. */
+static bool delivered_as(TmMachine *m, TmBranch *b, const SpaceRuleUse *use, Atom *type,
+                         RelayCheckCursor **check) {
     if (tm_named(type, "Atom") || tm_named(type, "%Undefined%")) return true;
     for (const TmDelivery *r = b->seen->delivered; r; r = r->previous) {
         if (r->use != use) continue;
-        RelayJudgment j = relay_judge(m->program, &m->arena, &m->episode,
-            r->answer, type, NULL, RELAY_CONTRACT, NULL);
+        RelayJudgment j = relay_judge_contract(m->program, &m->arena, &m->episode,
+                                               r->answer, type, NULL, check);
         return !j.declaration && j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED &&
             j.normal && atom_eq(j.normal, r->answer);
     }
@@ -232,12 +301,16 @@ static bool posting_current(const TmAwaitType *wait, Space *space, SymbolId head
     return false;
 }
 
-static bool observations_current(TmMachine *m, TmBranch *b, const TmAwaitType *wait,
+static bool observations_current(TmMachine *m, TmBranch *b, TmAwaitType *wait,
                                  bool unchanged) {
     TmContractView view = {.machine = m, .branch = b};
     Atom *pending = wait->question->expr.elems[1];
     SymbolId producer = tm_equation_head(pending);
-    for (const SpaceRuleUse *use = b->seen->rules.uses; use; use = use->previous) {
+    TmReview *review = wait->review;
+    bool current = review_current(m, wait);
+    if (current) review->target = m->program;
+    const SpaceRuleUse *first = current ? review->use : b->seen->rules.uses;
+    for (const SpaceRuleUse *use = first; use; use = use->previous) {
         const TmProgram *source = use->table;
         Atom *call = use->written, *head = call->expr.elems[0];
         const TmDeclaration *now = tm_declaration(m->program, head);
@@ -247,25 +320,52 @@ static bool observations_current(TmMachine *m, TmBranch *b, const TmAwaitType *w
         if (unchanged && wait->direct_miss && use == b->seen->rules.uses &&
             call == pending && use->effective == pending) continue;
         if (!arrival && (unchanged || posting_current(wait, m->space, head->sym_id))) continue;
-        if (!cetta_eval_episode_step(&m->episode, 1)) return false;
-        if (now) {
-            Atom *effective = relay_contract_inputs(m->program, m->space, &m->arena,
-                                                    &m->episode, call);
-            if (!effective || !atom_eq(effective, use->effective)) return false;
-        } else {
-            if (tm_declaration(source, head)) return false;
-            for (CettaExprIndex i = 1; i < call->expr.len; ++i) {
-                Atom *x = call->expr.elems[i];
-                if (!cetta_eval_episode_step(&m->episode, 1) ||
-                    relay_natural_argument(m->program, &m->arena, call, i, x, NULL) != x) return false;
-            }
+        if (!current) {
+            if (!review) review = wait->review = work(m, sizeof *review);
+            if (!review) return false;
+            *review = (TmReview){.target = m->program};
+            const SpaceRuleGuard *rules = wait->rules;
+            CETTA_SCOPED_SPACE_OBSERVE(observe, m->space);
+            if (!now && rules->stamp.active &&
+                space_theory_token_matches_live_space(m->program->token, m->space))
+                space_theory_head_set_clock_capture(m->space, rules->heads,
+                    rules->stamp.head_count, rules->stamp.roles, &review->postings);
+            current = true;
         }
-        bool matched = false;
-        if (!same_posting(&view, source, call, &matched)) return false;
-        if (call != use->effective &&
-            !same_posting(&view, source, use->effective, &matched)) return false;
-        if (arrival && matched && !delivered_as(m, b, use, now->type->expr.elems[now->count+1]))
+        review->use = use;
+        if (now) review->postings.active = false;
+        if (review->phase == REVIEW_INPUTS) {
+            /* An ordinary undeclared call dispatched the exact written
+             * operands. Only the awaited name may gain an arrow and
+             * expose a constructor on a later visit. */
+            bool direct = head->sym_id != producer && call == use->effective &&
+                          !now && !tm_declaration(source, head);
+            if (!direct && !relay_contract_inputs(m->program, m->space, &m->arena,
+                                                   &m->episode, use, &review->inputs))
+                return false;
+            review->inputs = (RelayInputCursor){0};
+            review->phase = REVIEW_WRITTEN;
+        }
+        if (review->phase == REVIEW_WRITTEN) {
+            if (!same_posting(&view, wait, call)) return false;
+            review->phase = REVIEW_EFFECTIVE;
+        }
+        if (review->phase == REVIEW_EFFECTIVE) {
+            if (call != use->effective && !same_posting(&view, wait, use->effective)) return false;
+            review->phase = REVIEW_DELIVERY;
+        }
+        if (arrival && review->matched &&
+            !delivered_as(m, b, use, now->type->expr.elems[now->count+1], &review->inputs.check))
             return false;
+        review->phase = REVIEW_INPUTS;
+        review->matched = false;
+    }
+    if (current) {
+        review->use = NULL;
+        /* On a changed posting contract_current has already compared
+         * typing contexts. A change of declaration epoch ends the chain. */
+        if (!unchanged && same_declaration_epoch(wait->source, m->program))
+            space_rule_history_advance(&b->seen->rules, wait->source, m->program);
     }
     return true;
 }

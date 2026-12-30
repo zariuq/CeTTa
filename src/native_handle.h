@@ -25,11 +25,21 @@ Atom *cetta_native_handle_atom(Arena *a, const char *kind, uint64_t id);
  * all aliases early, and context teardown invalidates surviving holders.
  * The visible (NativeHandle kind id) syntax is unchanged, but an identifier
  * manufactured by arithmetic or print/reparse is not an owning reference.
- * Non-enrolled clients keep their explicit-close/context-teardown contract.
+ * Other clients still release resources by explicit close or context teardown.
  * Resource use must not race explicit close or context teardown. */
 Atom *cetta_native_handle_owned_atom(struct CettaLibraryContext *ctx, Arena *a,
                                      const char *kind, uint64_t id);
 bool cetta_native_handle_arg(Atom *arg, const char *expected_kind, uint64_t *id_out);
+
+/* A barrier for graph walks looking only for owning identifiers.
+ * Unknown facts require inspection. A positive bit still requires
+ * the registry and ownership checks, even for an intact expression. */
+static inline bool cetta_native_handle_id_absent(const Atom *term, void *unused) {
+    (void)unused;
+    return term && (term->structural_facts & (ATOM_STRUCTURAL_FACTS_VALID |
+                                              ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID))
+                       == ATOM_STRUCTURAL_FACTS_VALID;
+}
 
 bool cetta_native_handle_alloc(struct CettaLibraryContext *ctx, const char *kind,
                                void *resource, CettaNativeHandleFreeFn free_resource,

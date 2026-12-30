@@ -4,8 +4,8 @@
 The owner repeatedly circulates one token. Compare fresh issuance, a
 cooperative caller rechecking a proof before using a plain grant, and
 retaining a checked grant. Every iteration must take and replace the
-token, not replay an old proposal. The observations coincide here; after
-a declaration edit or with another caller the authority contracts differ.
+token. The observations coincide here. After a declaration edit or
+a change of caller the grants can authorize different actions.
 """
 import argparse
 from pathlib import Path

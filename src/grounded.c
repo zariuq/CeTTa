@@ -4982,7 +4982,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             return sealed_language == CETTA_LANGUAGE_PETTA
                 ? grounded_call_expr(a, head, args, nargs)
                 : grounded_incorrect_arity(a, head, args, nargs);
-        /* Two dialect contracts share this name.  HE's operator standardizes
+        /* Two dialects use this name differently. HE's operator standardizes
            free metavariables apart: every variable NOT protected by the
            binder list is renamed.  PeTTa's translator form is the exact
            complement (SWI copy_term/4): ONLY the listed variables are

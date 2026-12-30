@@ -71,6 +71,40 @@ void tm_equation_range(const TmProgram *program, SymbolId head, size_t *begin, s
     *end = equation_bound(program, head, true);
 }
 
+static size_t ordinal_bound(const TmProgram *program, size_t lo, size_t hi, size_t ordinal) {
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (program->by_head[mid].ordinal < ordinal) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+bool tm_equation_insertion(const void *previous, const void *current,
+                            size_t *begin, size_t *end) {
+    const TmProgram *before = previous, *after = current;
+    /* Each text is immutable and pinned. Equal prefixes certify both
+     * the imported texts and the old local chunks, even when the
+     * same equation was published twice. A rebuild takes the full path. */
+    if (before->own != after->own || before->text_count > after->text_count ||
+        before->signature != after->signature || before->relay != after->relay ||
+        !space_theory_token_cacheable(before->token) ||
+        before->token.space != after->token.space ||
+        before->token.instance_id != after->token.instance_id ||
+        before->token.base_dependency_epoch != after->token.base_dependency_epoch ||
+        before->token.declaration_revision != after->token.declaration_revision ||
+        memcmp(before->texts, after->texts, before->text_count * sizeof *before->texts))
+        return false;
+    /* link_texts orders local equations before imports. The extra rows
+     * therefore form a single interval within each head, which may have
+     * unchanged rows on BOTH sides. */
+    size_t linked = 0;
+    for (uint32_t i = 0; i < before->own; ++i) linked += before->texts[i]->len;
+    *begin = ordinal_bound(after, *begin, *end, before->len - linked);
+    *end = ordinal_bound(after, *begin, *end, after->len - linked);
+    return true;
+}
+
 typedef struct { CettaVarMap names; bool binder; } TmInventory;
 
 static Atom *inventory_variable(Arena *arena, Atom *variable, void *context) {
@@ -277,7 +311,7 @@ static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool rel
     return pattern;
 }
 
-/* A value crossing a contract can contain an unentered let or case.
+/* A value reaching a type check can contain an unentered let or case.
  * The variables a caller can supply are the free ones under the same
  * binding rules used to construct equation frames. */
 bool tm_lexical_inputs(Atom *term, VarId *variables, uint32_t *count) {
@@ -963,13 +997,14 @@ static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields 
     return found || strategy_error(program, strategy, "UnknownConstructor");
 }
 
-static bool read_equation(TmText *text, Atom *source) {
+static bool read_equation(TmText *text, Atom *source, uint64_t publication) {
     Atom *left = source->expr.elems[1];
     TmCode *body = tm_compile(text, source->expr.elems[2]);
     BindingsFrameSchema *schema = body ? equation_schema(source, body, text->relay) : NULL;
     if (!schema) return false;
     TmEquation *rule = &text->equations[text->len++];
-    *rule = (TmEquation){.head = tm_equation_head(left), .left = left, .body = body,
+    *rule = (TmEquation){.head = tm_equation_head(left), .publication = publication,
+                         .left = left, .body = body,
                          .schema = schema, .home = text->home,
                          .names_head = names_head(left),
                          .scalar_pattern = scalar_pattern(left),
@@ -1054,6 +1089,8 @@ static TmText *open_text(Space *space, CettaIndex first, CettaIndex end,
         Atom *owned = atom_deep_copy(&text->arena, declares ? atom : rule.equation);
         ok = owned && (declares ? declare(text, owned) :
                                   add_statement(&text->arena, &text->rules, owned));
+        if (ok && relay && !declares)
+            text->rules.last->publication = space_occurrence_number_at64(space, at.logical_index);
     }
     if (ok && space_read_token_prefix_intact(at.read)) return text;
     release_text(text);
@@ -1107,7 +1144,7 @@ static bool read_text(TmText *text, TmSignature *signature) {
         Atom *source = text->relay ?
             relay_scope(&signature->binders, a, it->atom, &text->error) : it->atom;
         if (!source && text->error) break;
-        if (!source || !read_equation(text, source)) return false;
+        if (!source || !read_equation(text, source, it->publication)) return false;
     }
     /* Sealed equation tables do not compile more query syntax. */
     release_code_index(text);

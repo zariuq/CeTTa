@@ -1,4 +1,5 @@
 #include "space_theory.h"
+#include "eval_completion.h"
 #include "rule_binding.h"
 #include "fallible_alloc.h"
 
@@ -1045,6 +1046,7 @@ void space_rule_history_add(Arena *owner, SpaceRuleHistory *history,
     }
     *item = (SpaceRuleUse){table, written, effective, history->uses};
     history->uses = item;
+    history->reviewed_at = NULL;
     ++history->count;
 }
 
@@ -1067,7 +1069,72 @@ void space_rule_history_names(const SpaceRuleHistory *history, SpaceTheoryReads 
 void space_rule_history_forget_inputs(SpaceRuleHistory *history) {
     space_rule_history_names(history, &history->fixed);
     history->uses = NULL;
+    history->reviewed_at = NULL;
     history->count = 0;
+}
+
+void space_rule_history_advance(SpaceRuleHistory *history, const void *from, const void *to) {
+    /* A caller can write between its dispatch and its first wait.
+     * Checking a different head then cannot certify the earlier call. */
+    if (!from || !history->uses) return;
+    if (history->reviewed_at != from) {
+        for (const SpaceRuleUse *it = history->uses; it; it = it->previous)
+            if (it->table != from) return;
+    }
+    history->reviewed_at = to;
+}
+
+void space_rule_restrict_insertion(SpaceRuleComparison *pair,
+        SpaceRuleInsertion insertion, const void *reviewed) {
+    SpaceRulePosting *after = &pair->after;
+    size_t start = after->i, end = after->end;
+    size_t next = start, limit = end;
+    if (!insertion(pair->before.table, after->table, &start, &end) ||
+        start < after->i || start > end || end > after->end) return;
+    /* Any new match changes the selection. Compare the insertion to
+     * an empty stream. Only a suffix of that very interval is new
+     * when the intermediate table certifies the same right edge. */
+    pair->before.i = pair->before.end;
+    after->i = start;
+    after->end = end;
+    if (reviewed && reviewed != pair->before.table &&
+        insertion(reviewed, after->table, &next, &limit) &&
+        start <= next && next <= limit && limit == end)
+        pair->confirmed_end = next;
+}
+
+SpaceRuleAgreement space_rule_compare(SpaceRuleComparison *pair,
+        SpaceRuleNext next, void *context, CettaEvalEpisode *episode) {
+    /* A caller can edit again after any pause. Advancing for free
+     * could move a denial or a write across that edit. Charge the
+     * confirmed prefix and stop at the first unpaid occurrence. */
+    if (pair->after.i < pair->confirmed_end) {
+        size_t paid = pair->confirmed_end - pair->after.i;
+        if (episode && episode->budget_limited && episode->budget_remaining < paid)
+            paid = (size_t)episode->budget_remaining;
+        if (!cetta_eval_episode_step(episode, paid)) return SPACE_RULE_UNDECIDED;
+        pair->after.i += paid;
+        if (pair->after.i < pair->confirmed_end) {
+            cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_FUEL);
+            return SPACE_RULE_UNDECIDED;
+        }
+    }
+    /* A pause on the right must retain the left occurrence, even if
+     * the two streams have different numbers of intervening misses. */
+    for (;;) {
+        if (!pair->ready) {
+            if (!next(context, &pair->before, &pair->pending)) return SPACE_RULE_UNDECIDED;
+            pair->ready = true;
+        }
+        const void *right;
+        if (!next(context, &pair->after, &right)) return SPACE_RULE_UNDECIDED;
+        if (pair->pending != right &&
+            (!pair->pending || !right || !pair->same_occurrence ||
+             !pair->same_occurrence(pair->pending, right))) return SPACE_RULE_DIFFERENT;
+        if (!right) return SPACE_RULE_SAME;
+        pair->matched = true;
+        pair->ready = false;
+    }
 }
 
 SpaceRuleGuard *space_rule_guard_capture(Arena *owner, Space *s,

@@ -7,8 +7,8 @@
  * rules document quiescence/pass-through behavior that is accounted here but
  * not gateable (disabling them would make the semantics incoherent, e.g.
  * stepping inside quote).  All ten live rule classes (including the
- * special forms, with switch and switch-minimal split per their distinct
- * upstream contracts) are table-routed and removal-tested.
+ * special forms, with switch and switch-minimal distinguished by how
+ * they evaluate their subjects) are table-routed and removal-tested.
  *
  * Provenance strings name the fine instruction-machine rules (the Lean
  * mettaHE LanguageDef) that justify each coarse rule.  The coarse/fine
@@ -103,8 +103,8 @@ static const CettaLangdefRuleDef he_small_step_rules[] = {
         .live = true,
     },
     {
-        /* Upstream contract ((: switch (-> %Undefined% Expression
-         * %Undefined%))): the scrutinee is evaluated, then matched
+        /* For (: switch (-> %Undefined% Expression %Undefined%)),
+         * the scrutinee is evaluated, then matched
          * structurally.  Split from HES_SwitchMinimal 2026-06-10 after the
          * certification effort found CeTTa conflating the two spellings
          * (oracle probe: upstream three vs CeTTa (got 1 2)). */

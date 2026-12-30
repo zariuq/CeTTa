@@ -496,6 +496,8 @@ typedef struct SpaceRuleUse {
 typedef struct {
     SpaceTheoryReads fixed;
     const SpaceRuleUse *uses;
+    /* Pinned table through which this exact group was compared. */
+    const void *reviewed_at;
     uint32_t count;
 } SpaceRuleHistory;
 
@@ -505,6 +507,49 @@ void space_rule_history_merge(Arena *owner, SpaceRuleHistory *history,
     const SpaceRuleHistory *other);
 void space_rule_history_names(const SpaceRuleHistory *history, SpaceTheoryReads *reads);
 void space_rule_history_forget_inputs(SpaceRuleHistory *history);
+/* Advance only after checking every affected selection under the
+ * same interpretation. A new group must start at its dispatch table. */
+void space_rule_history_advance(SpaceRuleHistory *history, const void *from, const void *to);
+
+/* Two ordered selections under one closed application. Both compiled
+ * tables and their occurrence identities must stay pinned. A reader
+ * advances i over examined rows and returns the next matching identity,
+ * or NULL at the end. On interruption it returns false with i at the
+ * first unexamined row. No clause body runs during the comparison. */
+typedef struct {
+    const void *table;
+    Atom *input;
+    size_t i, end;
+} SpaceRulePosting;
+
+typedef bool (*SpaceRuleNext)(void *context, SpaceRulePosting *posting, const void **identity);
+
+typedef struct {
+    SpaceRulePosting before, after;
+    const void *pending;
+    size_t confirmed_end;
+    /* A recompiled clause may have moved. If supplied, this predicate
+     * must identify the very same publication, never just equal text. */
+    bool (*same_occurrence)(const void *before, const void *after);
+    bool ready, matched;
+} SpaceRuleComparison;
+
+typedef enum {
+    SPACE_RULE_UNDECIDED, SPACE_RULE_SAME, SPACE_RULE_DIFFERENT
+} SpaceRuleAgreement;
+
+/* The reader certifies that deleting exactly this interval restores
+ * the old ordered posting, including occurrence identities. Supply a
+ * reviewed table only for this same selection. Each miss costs one
+ * source step, even when the matcher need not inspect it again. */
+typedef bool (*SpaceRuleInsertion)(const void *before, const void *after,
+    size_t *begin, size_t *end);
+void space_rule_restrict_insertion(SpaceRuleComparison *pair,
+    SpaceRuleInsertion insertion, const void *reviewed);
+
+struct CettaEvalEpisode;
+SpaceRuleAgreement space_rule_compare(SpaceRuleComparison *pair,
+    SpaceRuleNext next, void *context, struct CettaEvalEpisode *episode);
 
 /* Preserve the equation reads of a closed decision independently of
  * declarations. A caller may require the original declaration context

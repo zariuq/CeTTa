@@ -89,8 +89,10 @@ def verify_differential(
     lanes = (
         ("accel-default", {"CETTA_RELAY_PURE": "1"}),
         ("accel-bytecode", {"CETTA_RELAY_PURE": "1", "CETTA_PREPARED_PURE_NATIVE": "0"}),
-        ("canonical-flag", {"CETTA_RELAY_PURE": "0"}),
-        ("canonical-ref", {"CETTA_PREPARED_PURE_REFERENCE": "1"}),
+        # Without the reference switch the shared search machine still compiles.
+        ("canonical-flag", {"CETTA_RELAY_PURE": "0", "CETTA_PREPARED_PURE_REFERENCE": "1",
+                            "CETTA_PREPARED_PURE_NATIVE": "0"}),
+        ("canonical-ref", {"CETTA_PREPARED_PURE_REFERENCE": "1", "CETTA_PREPARED_PURE_NATIVE": "0"}),
     )
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
@@ -1340,7 +1342,7 @@ def test_fresh_constructor_fields(binary: Path) -> None:
         "[(Answer 3 33), (Answer 1 11), (Answer 1 11)]\n"
         "[" + ", ".join(f"(Seen {x} {y})" for x in (3, 1, 1) for y in (3, 1, 1)) + "]\n"
     )
-    check_shared_answers(binary, "fresh_fields", source, expected, ["3", "3", "0", "9"])
+    check_shared_answers(binary, "fresh_fields", source, expected, ["3", "3", "0", "3", "9"])
 
 
 def check_shared_answers(binary: Path, label: str, source: str, expected: str,

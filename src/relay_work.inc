@@ -98,15 +98,9 @@ static bool relay_natural(Atom *a) {
     return a->kind == ATOM_GROUNDED && a->ground.gkind == GV_INT && a->ground.ival >= 0;
 }
 
-static bool relay_names_current(TmMachine *m) {
-    for (TmNameRead *r = m->names_read; r; r = r->next)
-        if ((uintptr_t)registry_lookup_id(m->registry, r->key) != r->identity) return false;
-    return true;
-}
-
 static bool relay_reads_current(TmMachine *m) {
     return !m->retain_reads || (space_read_token_matches_live_space(m->checkpoint, m->home) &&
-        collection_current(m, &m->root) && relay_names_current(m));
+        collection_current(m, &m->root) && names_current(m, m->names_read));
 }
 
 /* Whether all that happened to a Space since then is that atoms were added
@@ -151,7 +145,7 @@ static Atom *relay_revalidate(TmMachine *parent, RelayWork *w) {
     if (relay_reads_current(m)) return atom_symbol(a, "current");
     if (m->error || w->revision >= INT64_MAX || m->space != m->home ||
         !space_theory_token_matches_live_space(m->root.program, m->home) ||
-        !relay_names_current(m)) goto invalid;
+        !names_current(m, m->names_read)) goto invalid;
     if (!space_read_token_matches_live_space(m->checkpoint, m->home) &&
         !relay_only_appended(m->home, m->checkpoint, w->modules)) goto invalid;
     for (TmRead *r = m->root.reads; r; r = r->next)
@@ -301,6 +295,26 @@ static const char *relay_page_current(TmMachine *parent, RelayWork *w) {
     return NULL;
 }
 
+/* A grant can lapse without a change of facts. Test its premise in
+ * the suspended branch's Space, independently of the last dispatch. */
+typedef struct {
+    TmMachine *machine;
+    Space *space;
+} RelaySourceVisit;
+
+static const char *relay_source_denial(const RelaySourceVisit *visit, Atom *owner, Atom *right) {
+    TmMachine *m = visit->machine;
+    RelayGrant *g = cetta_native_handle_get_owned(m->context, right, relay_grant_kind);
+    RelayWorld *world = relay_world(m, owner);
+    if (!world || !g || relay_world(m, g->owner) != world) return "unauthorized";
+    if (g->revoked) return "revoked";
+    return relay_grant_current(visit->space, g) ? NULL : "changed-theory";
+}
+
+static bool relay_source_current(void *context, Atom *owner, Atom *right) {
+    return !relay_source_denial(context, owner, right);
+}
+
 /* A change only reschedules the suspended instruction. Its caller
  * still has to re-read the source under the current authority. */
 static void relay_changed_sources(TmMachine *m) {
@@ -308,9 +322,11 @@ static void relay_changed_sources(TmMachine *m) {
     while (*at) {
         TmBranch *b = *at;
         const SpaceRuleGuard *rules = b->await_type ? b->await_type->rules : NULL;
-        if (rules ? (space_theory_token_declarations_current(rules->token, m->home) &&
+        RelaySourceVisit visit = {m, b->world ? b->world : m->home};
+        if (rules ? (names_current(m, b->seen->names) &&
+                     space_theory_token_declarations_current(rules->token, m->home) &&
                      space_rule_guard_current(rules, m->home))
-                  : !cetta_work_source_changed(b->delay)) {
+                  : !cetta_work_source_changed(b->delay, relay_source_current, &visit)) {
             at = &b->next;
             continue;
         }
@@ -551,7 +567,7 @@ static Atom *inspect_leaf(Arena *a, Atom *term, void *unused) {
 }
 
 static bool editable(const TmMachine *m, const TmBranch *b) {
-    return b->collector == &m->root && !b->provider && !b->continuation && !b->producer &&
+    return b->collector == &m->root && !b->provider && !b->step && !b->continuation && !b->producer &&
         !b->census && !b->delay && !b->residual && !b->retry_constraints && b->code;
 }
 
@@ -1120,7 +1136,7 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     *handled = false;
     if (n < 2 || xs[0]->kind != ATOM_SYMBOL) return true;
     bool epoch = n == 2 && xs[0]->sym_id == g_builtin_syms.work_source_epoch;
-    bool after = n == 3 && tm_named(xs[0], "work:after-change");
+    bool after = (n == 3 || n == 4) && tm_named(xs[0], "work:after-change");
     if (epoch || after || (n == 3 && xs[0]->sym_id == g_builtin_syms.work_source_status)) {
         *handled = true;
         if (parent->transaction || (after && (parent->read_only || branch->collector->caller))) {
@@ -1128,6 +1144,17 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
             return true;
         }
         if (atom_has_vars(call)) return suspend_read(parent, branch, call);
+        Atom *guard = n == 4 ? xs[3] : NULL;
+        if (guard) {
+            RelaySourceVisit visit = {parent, parent->space};
+            const char *why = relay_source_denial(&visit, xs[1], guard);
+            if (why) {
+                branch->value = atom_symbol(&parent->arena, why);
+                if (!branch->value) return false;
+                branch->code = NULL;
+                return true;
+            }
+        }
         RelayWorld *world = relay_world(parent, xs[1]);
         if (world && (parent->read_only || branch->collector->caller)) {
             raise_error(parent, call, "ReadOnlyCollection");
@@ -1140,7 +1167,7 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
         }
         SpaceReadToken version = space_read_token(source);
         Atom *observed = cetta_work_observe_source(&parent->arena, version, epoch ? NULL : xs[2],
-                                                   xs[1], after ? &branch->delay : NULL);
+                                                   xs[1], guard, after ? &branch->delay : NULL);
         if (!observed) return false;
         if (branch->delay) {
             suspend(parent, branch);

@@ -708,8 +708,10 @@ def sum_scores(binary, program, path, run, flags, setup):
     rows, expr, (last,), _ = claims_in(setup, text, [("factor", sum_statement())])
     verify_export(binary, program, path, text, 23)
     # Duplicate l in the right-hand join, leaving the proof unchanged.
+    # Already l = [] and r = [1] separate the two statements.
     change_occurrence(binary, program, path, text, rows, expr, last, 22, "type",
-                      [("forallE", "body")] * 2 + [("app", "arg")] * 3, change_index(0, 1))
+                      [("forallE", "body")] * 2 + [("app", "arg")] * 3, change_index(0, 1),
+                      reason="TypeMismatch")
 
     controls = (ROOT / "tests/relay/sum_scores.metta").read_text()
     bad_join = "[(Residual changed-join)]"
@@ -1020,6 +1022,28 @@ def route_transport(binary, program, path, run):
     print("PASS: generated induction, two endpoints, local cancellation, changed index and three recursive fields")
 
 
+def open_annotations(binary, program, path, run, flags, setup):
+    # Reopening each field in isolation would give the same one-variable
+    # pattern. The original binders select two different naturals.
+    source = """!(include "measure_receiver.metta")
+!(bind! &series (quote (
+  (Claim "inner" (Statement (Pi x Nat (Pi y Nat (Id Nat (Ann Nat y) y)))) End
+     (fn x (fn y (Refl y))))
+  (Claim "outer" (Statement (Pi x Nat (Pi y Nat (Id Nat (Ann Nat x) x)))) End
+     (fn x (fn y (Refl x)))))))
+!(reading:over &measure (reading:base) &series)"""
+    raw, = run(*flags, "-e", source)
+    text, = json.loads(raw)
+    def target(i):
+        point = (("lam", "Nat", 0), i)
+        return ("forallE", "Nat", ("forallE", "Nat", ((("Eq", "Nat"), point), i)))
+    claims_in(setup, text, [("inner", target(0)), ("outer", target(1))])
+    verify_export(binary, program, path, text, 24)
+    raw, = run(*flags, "-e", source.replace("(Ann Nat x)", "(Ann Nat y)"))
+    bad, = json.loads(raw)
+    verify_export(binary, program, path, bad, 23, len(bad.splitlines()))
+
+
 def transported(binary, program, path):
     """The original theory contains definitions of propositions, no proofs."""
     receiver = EXAMPLE.with_name("Measure.ndjson")
@@ -1040,6 +1064,7 @@ def transported(binary, program, path):
         if run(*flags, "rotation_lean.metta") != [f"[{reason}]"]:
             raise AssertionError(reason)
     flags = ["--relay-text", "measure", receiver]
+    open_annotations(binary, program, path, run, flags, setup)
     sum_scores(binary, program, path, run, flags, setup)
     subset_scores(binary, program, path, run, flags, setup)
     reply, = run(*flags, "rotation_lean.metta")

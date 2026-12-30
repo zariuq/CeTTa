@@ -1,0 +1,27 @@
+!(bind! &u-sp (new-space))
+!(add-atom &u-sp (quote (= (f1 zero) zero)))
+!(add-atom &u-sp (quote (= (f1 (succ $k)) $k)))
+!(add-atom &u-sp (quote (= (add-r $x (succ $m)) (succ (add-r $x $m)))))
+!(add-atom &u-sp (quote (= (add-r $a zero) $a)))
+!(add-atom &u-sp (quote (= (mul-mc (succ $n) $y) (add-r $y (mul-mc $n $y)))))
+!(add-atom &u-sp (quote (= (mul-mc zero $z) zero)))
+!(add-atom &u-sp (quote (= (alt3 $u $v zero) $u)))
+!(add-atom &u-sp (quote (= (alt3 $p $q (succ $r)) (alt3 $q $p $r))))
+
+!(bind! &u-v2 (new-space))
+!(add-atom &u-v2 (quote (= (add-r $x (succ $m)) (succ (add-r $x $m)))))
+!(add-atom &u-v2 (quote (= (add-r $a zero) (succ $a))))
+
+!(bind! &u-case (new-space))
+!(add-atom &u-case (quote (= (add-c $x $y) (case $y ((zero $x) ((succ $m) (succ (add-c $x $m))))))))
+
+!(bind! &u-mut (new-space))
+!(add-atom &u-mut (quote (= (even-mc (succ $a)) (odd-mc $a))))
+!(add-atom &u-mut (quote (= (even-mc zero) True)))
+!(add-atom &u-mut (quote (= (odd-mc zero) False)))
+!(add-atom &u-mut (quote (= (odd-mc (succ $b)) (even-mc $b))))
+
+!(bind! &u-mix (new-space))
+!(add-atom &u-mix (quote (= (even-mix zero $acc) $acc)))
+!(add-atom &u-mix (quote (= (even-mix (succ $k) $acc) (odd-mix $k (succ $acc)))))
+!(add-atom &u-mix (quote (= (odd-mix $n $acc) (case $n ((zero zero) ((succ $j) (even-mix $j (succ $acc))))))))

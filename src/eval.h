@@ -150,7 +150,7 @@ typedef struct EvalOutcome {
        answers were raised and not caught, and whether any was. */
     bool petta_raise_known;
     bool petta_raised_error;
-    /* A failed Relay contract was reported as a root answer. */
+    /* A failed Relay type check was reported as a root answer. */
     bool relay_contract_error;
     /* A host can need the map from its own scoped variables to the
      * variables in a suspended proof, even for a ground projection. */

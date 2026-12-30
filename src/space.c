@@ -5477,6 +5477,25 @@ AtomId space_occurrence_cursor_lend_kept(SpaceOccurrenceCursor *cursor,
     return space_kept_occurrences_id(cursor->kept, kept);
 }
 
+static uint64_t native_occurrence_number(const SpaceNativeStorage *storage, CettaIndex slot) {
+    if (slot >= storage->len || storage->start > storage->births.capacity ||
+        slot >= storage->births.capacity - storage->start)
+        return 0;
+    return space_birth_at(&storage->births, storage->start + slot);
+}
+
+uint64_t space_occurrence_number_at64(const Space *space, CettaIndex index) {
+    if (!space) return 0;
+    CETTA_SCOPED_SPACE_OBSERVE(transition, space);
+    if (space->source || space->overlay_base || space->module_own_view || space->renamed_view ||
+        (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
+         space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
+        index >= space->native.len - space->native.marked)
+        return 0;
+    if (space_has_marks(space)) index = space_marks_select(space, index);
+    return native_occurrence_number(&space->native, index);
+}
+
 uint64_t space_occurrence_cursor_number(const SpaceOccurrenceCursor *cursor) {
     if (!cursor || !cursor->pinned) return 0;
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor->space);
@@ -5494,13 +5513,8 @@ uint64_t space_occurrence_cursor_number(const SpaceOccurrenceCursor *cursor) {
     const SpacePinnedOccurrences *view = cursor->occurrences;
     if (!cursor->has_last || !view) return 0;
     CettaIndex i = cursor->last_occurrence;
-    if (view->space) {
-        const SpaceNativeStorage *storage = &view->space->native;
-        if (i >= storage->len || storage->start > storage->births.capacity ||
-            i >= storage->births.capacity - storage->start)
-            return 0;
-        return space_birth_at(&storage->births, storage->start + i);
-    }
+    if (view->space)
+        return native_occurrence_number(&view->space->native, i);
     if (i >= view->len) return 0;
     if (view->first_birth) return view->first_birth + i;
     return view->births ? view->births[i] : 0;
@@ -21939,6 +21953,15 @@ static bool space_contract_occurrence_mask(
         ok = ok && space_length64(replacement) == before + 1u;
     }
 
+    /* A copy built from this mask is a contraction of the existing
+     * publications. Carry their numbers with their exact positions.
+     * An arbitrary replacement has no such correspondence. */
+    bool carry_numbers = ok && s->match_backend.kind == SPACE_ENGINE_NATIVE &&
+        !s->source && !space_has_marks(s) && s->native.len == logical_len &&
+        replacement->native.start == 0 && replacement->native.len == logical_len - removed &&
+        replacement->native.births.capacity >= replacement->native.len &&
+        s->native.start <= s->native.births.capacity &&
+        logical_len <= s->native.births.capacity - s->native.start;
     CettaIndex retained_index = 0u;
     for (CettaIndex source_index = 0u;
          ok && source_index < logical_len; source_index++) {
@@ -21957,6 +21980,9 @@ static bool space_contract_occurrence_mask(
             ok = source_atom && retained_atom &&
                  atom_eq(source_atom, retained_atom);
         }
+        if (ok && carry_numbers)
+            space_births_publish(&replacement->native.births, retained_index, 1,
+                                 native_occurrence_number(&s->native, source_index));
         retained_index++;
     }
     ok = ok &&

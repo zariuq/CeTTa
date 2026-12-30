@@ -665,6 +665,8 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
             language_id == CETTA_LANGUAGE_RELAY ? CETTA_EQUATIONS_NEWEST_FIRST
                                                : CETTA_EQUATIONS_OLDEST_FIRST) : NULL;
     if (needs_occurrence_program && !ctx->petta_program) return false;
+    if (language_id == CETTA_LANGUAGE_RELAY)
+        petta_program_scope_lets(ctx->petta_program);
     if (language_id == CETTA_LANGUAGE_PETTA)
         petta_program_set_translator_host(ctx->petta_program, &(PettaTranslatorHost){
             .context = ctx, .is_rule = petta_library_is_translator_rule,

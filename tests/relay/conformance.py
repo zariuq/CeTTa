@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tmetta"))
 from check import bag
 from check_adaptive import adaptive
+from check_queens_partial import check_queens_partial
 from check_reports import reports
 from check_study_revision import revisions as study_revisions
 from check_ambient import ambient
@@ -70,9 +71,9 @@ class Relay:
         self.binary = str(Path(binary).resolve())
         self.count = 0
 
-    def execute(self, source, *args, timeout=20):
+    def execute(self, source, *args, timeout=20, cwd=None):
         return subprocess.run([self.binary, "--lang", "relay", *args, "-e", source],
-                              text=True, capture_output=True, timeout=timeout)
+                              text=True, capture_output=True, timeout=timeout, cwd=cwd)
 
     def preamble(self, source):
         """Retain declarations, equations, imports and bindings for additional questions."""
@@ -199,6 +200,341 @@ def work(r):
     r.check("!(let $s (search (amb (fail) (fail))) (take $s 1 100))",
             "(Page () complete)")
 
+
+
+def activation(r):
+    """Distinguish a missing event, a missing grant, and a different owner."""
+    root = Path(__file__).resolve().parents[2] / "examples/relay/observations"
+    wait = "(Page () waiting)"
+    done = "(Page () complete)"
+    refused = "(Page (unauthorized) complete)"
+    revoked = "(Page () (interrupted revoked))"
+    args = ("--quiet",)
+    handler = "(whenever (n. (clauses (take (print n)) (make (printed n)))))"
+    r.check((root / "print_queue.metta").read_text(),
+            wait, wait, "(Committed ((print 7)))", wait, "(Committed ((open)))",
+            "(Page ((Committed (Observed (printed 7)))) complete)", wait,
+            "(Committed ((print 9)))", "revoked", revoked,
+            f"((gate) (printed 7) {handler} (print 9))",
+            "(Page ((Committed (Observed (printed 7) (printed 9)))) complete)",
+            revoked, "cancelled", f"((gate) (printed 7) (printed 9) {handler})", args=args)
+
+    r.check((root / "reading_a_request.metta").read_text(),
+            "0", "(East 40)", "(West 44)", "(Still (scale 4) (stamp))",
+            "(Accepted (scale 4))", "0", "0", "1", args=args)
+
+    # Only the theory changes after the miss. Two simultaneous notices
+    # can also wake the same worker but must not cause two publications.
+    watching = (root / "watching_a_request.metta").read_text()
+    answer = "(Page ((Received (scale 4) (stamp))) complete)"
+    stored = "(Used (scale 4) (stamp))"
+    r.check(watching, wait, wait, "(Unspent (scale 4) (stamp))", "Work:Current",
+            answer, done, "0", "0", stored, args=args)
+    wake = watching.split("!(take &job 1 8000)")[0] + """
+!(take &job 1 8000)
+!(add-atom &events (quote (ping (scale 4) (stamp))))
+!(add-atom &events (quote (ping (scale 4) later)))
+!(remove-atom &desk (quote (= (scale $x) (* $x 11))))
+!(add-atom &desk (= (scale $x) (* $x 10)))
+!(take &job 1 (Dispatches tree 10))
+!(bind! &moved (work:transfer &job))
+!(take &moved 1 8000)
+!(take &moved 1 8000)
+!(get-atoms &events)
+!(get-atoms &done)"""
+    r.check(wake, wait, "(Page () paused)", answer, done, "(ping (scale 4) later)", stored,
+            args=args)
+
+    # A fork can spend its own copy. A second grant on the original
+    # world cannot. A shared policy read and separate credits allow both orders.
+    r.check((root / "shared_credit.metta").read_text(),
+            "((Sent east))", "((Sent west))", "(Committed ((Sent east)))", "stale", "no-match",
+            "((Policy) (Request west) (Sent east))", "unauthorized",
+            "(Committed ((Sent west)))", "((Policy) (Request east) (Sent west))",
+            "(Orders ((Policy) (Sent east) (Sent west)) ((Policy) (Sent west) (Sent east)))",
+            "(SameBag True)", "(Committed ((Sent)))", "(Committed ((Lock)))",
+            "(Committed ((Lock)))", "no-match", args=args)
+
+    # Equal contents do not let an observer of A publish in B, even
+    # when B is ready. Refuse before creating a proposal in B's history.
+    ping = "(whenever (n. (clauses (take (ping n)) (make (pong n)))))"
+    received = "(Page ((Committed (Observed (pong 7)))) complete)"
+    r.check("""!(import! &self port)
+!(bind! &a (world:recorded (quote ((go) (whenever (n. (clauses (take (ping n)) (make (pong n)))))))))
+!(bind! &b (world:recorded (world:facts &a)))
+!(bind! &fire (world:grant &b (quote (Transform ((step one)) (observe pong)))))
+!(bind! &send (world:grant &b (quote (Rule (read (go)) (ping 7)))))
+!(bind! &job (work:live (port:await &a &fire)))
+!(bind! &mark (world:history &b))
+!(take &job 1)
+!(world:propose &a &send)
+!(world:propose (Joint 2 &send) &send)
+!(world:propose &a &fire)
+!(== &mark (world:history &b))
+!(commit &send (world:propose &b &send))
+!(bind! &wrong (work:live (port:await &a &fire)))
+!(take &wrong 1)
+!(bind! &valid (work:live (port:await &b &fire)))
+!(take &valid 1)
+!(take &job 1)
+!(world:facts &a)
+!(world:facts &b)
+""", refused, "unauthorized", "unauthorized", "unauthorized", "True",
+            "(Committed ((ping 7)))", refused, received, done,
+            f"((go) {ping})", f"((go) (pong 7) {ping})", args=args)
+
+    # Revocation wakes only the guarded waiter. The unguarded source
+    # still has the same epoch. The condition follows an owner transfer.
+    r.check("""!(import! &self port)
+!(bind! &hall (world:new (quote ((go)))))
+!(bind! &fire (world:grant &hall (quote (Transform ((step one))))))
+!(bind! &worker (work:live (port:await &hall &fire)))
+!(bind! &base (work:source-epoch &hall))
+!(bind! &stays (work:live (work:after-change &hall &base)))
+!(take &worker 1)
+!(take &stays 1)
+!(bind! &next (work:transfer &worker))
+!(world:revoke &hall &fire)
+!(work:source-status &hall &base)
+!(take &next 1)
+!(take &stays 1)
+!(work:cancel &stays)
+!(take &next 1)
+!(world:facts &hall)
+""", wait, wait, "revoked", "Work:Current", "(Page (revoked) complete)", wait,
+            "cancelled", done, "((go))", args=args)
+
+    # A repeated variable imposes an equality. A standing receiver
+    # and direct readers all have to leave the red/blue pair alone.
+    r.check("""!(bind! &events (new-space))
+!(add-atom &events (pair red blue))
+!(add-atom &events (pair green green))
+!(count (reify (match &events (pair $x $y) both)))
+!(match &events (pair $x $x) (Same $x))
+!(transform &events (read (pair $x $x)) (Equal $x))
+!(bind! &p (world:new (quote ((whenever (x. (clauses (take (pair x x)) (make (same x))))) (pair red blue) (pair green green)))))
+!(bind! &f (world:grant &p (quote (Transform ((step one)) (observe same)))))
+!(let (Offers $t) (propose &f) (commit &f $t))
+!(world:facts &p)
+!(propose &f)
+""", "2", "(Same green)", "(Equal green)", "(Committed (Observed (same green)))",
+            "((pair red blue) (same green) (whenever (x. (clauses (take (pair x x)) (make (same x))))))",
+            "no-match", args=args)
+
+    # A premise can lose a transitive dependency while the facts in
+    # the watched world stand still. An unrelated equation is harmless.
+    r.check("""!(import! &self port)
+(: scale (-> Nat Nat))
+(= (scale $n) (+ $n $n))
+(: twice (-> Nat Nat))
+(= (twice $n) (scale $n))
+!(bind! &hall (world:recorded (quote ((gate)))))
+!(bind! &pass (world:grant &hall (quote (Requires (Has (Refl zero) (Id Nat (twice zero) zero)) (Rule (read (Active)) (Granted))))))
+!(bind! &before (work:source-epoch &hall))
+!(bind! &job (work:live (port:proposal &hall &pass)))
+!(take &job 1)
+!(add-atom &self (= (unrelated 4) 1))
+!(take &job 1)
+!(remove-atom &self (quote (= (scale $n) (+ $n $n))))
+!(work:source-status &hall &before)
+!(take &job 1)
+!(take &job 1)
+!(world:facts &hall)
+""", wait, wait, "Work:Current", "(Page (changed-theory) complete)", done,
+            "((gate))", args=args)
+
+    # A finite pull enters the guest. The second pull cannot replay it.
+    r.check("""!(import! &self port)
+!(bind! &hall (world:new (quote ((go) (ping 7) (whenever (n. (clauses (take (ping n)) (make (pong n)))))))))
+!(bind! &fire (world:grant &hall (quote (Transform ((step one)) (observe pong)))))
+!(bind! &worker (work:live (port:await &hall &fire)))
+!(bind! &base (work:source-epoch &hall))
+!(take &worker 1 1000000)
+!(take &worker 1 1000000)
+!(work:source-status &hall &base)
+!(take &worker 1 (Dispatches tree 512))
+!(take &worker 1)
+!(work:source-status &hall &base)
+""", received, done, "Work:Changed", done, done, "Work:Changed", args=args)
+
+
+def successor_visits(r):
+    """Cross every cut of a guarded join, including the space between commit and delivery."""
+    handler = "(whenever (x. (y. (clauses (take (L x) (R y)) (check (< (+ x y) 1)) (make (Pair x y))))))"
+    initial = f"({handler} (L 0) (R 0) (L 1) (R 1))"
+    final = f"((L 1) (Pair 0 0) (R 1) {handler})"
+    edited = f"({handler} (R 0) (L 1) (R 1) (L 2))"
+    start = f"""!(import! &self port)
+!(bind! &a (world:recorded (quote {initial})))
+!(bind! &g (world:grant &a (quote (Transform ((step one)) (observe Pair)))))
+!(bind! &edit (world:grant &a (quote (Rule (take (L 0)) (L 2)))))
+!(bind! &j (work:live (port:await &a &g)))
+"""
+    received = "(Page ((Committed (Observed (Pair 0 0)))) complete)"
+    paused, done, waiting = "(Page () paused)", "(Page () complete)", "(Page () waiting)"
+    flags = ("--quiet",)
+    # First proposal at 68, commit at 79, receipt at 80. The history
+    # includes Initial and two grants. No failed probe publishes an offer.
+    for cut in range(81):
+        sent, stored, delivered = cut >= 68, cut >= 79, cut == 80
+        before = start + f"""!(take &j 1 {cut})
+!(work:view &j)
+!(size-atom (world:history &a))
+!(bind! &k (work:transfer &j))
+!(take &j 1 8000)
+"""
+        prefix = [received if delivered else paused,
+                  f"(Frontier {int(delivered)} {int(not delivered)} 0 fifo {cut})",
+                  str(4 + sent + stored), "moved"]
+        rest = "!(take &k 1 8000) !(take &k 1 8000) !(world:facts &a)"
+        next_page = done if delivered else received
+        r.check(before + rest + " !(work:view &k) !(size-atom (world:history &a))",
+                *prefix, next_page, done, final, "(Frontier 1 0 0 fifo 80)", "6", args=flags)
+        r.check(before + "!(world:revoke &a &g) " + rest, *prefix, "revoked",
+                next_page if stored else "(Page (revoked) complete)", done,
+                final if stored else initial, args=flags)
+        # An edit before offering forces a fresh miss. After offering,
+        # the ticket is stale. After commit the old input is gone.
+        r.check(before +
+                "!(case (propose &edit) ((no-match gone) ($p (commit &edit $p)))) " + rest,
+                *prefix, "gone" if stored else "(Committed ((L 2)))",
+                next_page if stored else "(Page (stale) complete)" if sent else waiting,
+                done if sent else waiting, final if stored else edited, args=flags)
+    r.check(start + "!(take &j 1 42) !(work:cancel &j) !(take &j 1) !(world:facts &a)",
+            paused, "cancelled", "cancelled", initial, args=flags)
+    r.check(start + "!(take &j 1 0) " + "!(take &j 1 1) " * 80 + "!(world:facts &a)",
+            *([paused] * 80), received, final, args=flags)
+
+    # A direct step has the same ordered successors in one or many visits.
+    # Equal inputs have distinct occurrences but yield one successor bag.
+    state = "((await (x. (clauses (take (L x)) (make (P x))))) (L 2) (L 1) (L 2))"
+    for budget in ("", " (budget 1)", " (budget 0)"):
+        call = f'(transform:step (quote ((step one){budget})) "" (quote {state}))'
+        r.check(f"""!(bind! &j (search {call}))
+!(take &j 1 2)
+!(let (Page ($x) complete) (take &j 1 500) (== $x {call}))""",
+                paused, "True", args=flags)
+    r.check(f"""!(bind! &j (search (transform:step (quote ((step one))) "" (quote {state}))))
+!(let (Page (($_ $a $b $end)) complete) (take &j 1 500) (Both $a $b $end))""",
+            "(Both (successor (L 2) (L 2) (P 1)) (successor (L 1) (L 2) (P 2)) "
+            "(stepped (successors 2) (finished true)))", args=flags)
+    # Revocation of the proof basis while the receiver is inside
+    # its second posting must stop the scan before an offer is issued.
+    r.check(f"""!(import! &self port)
+(: scale (-> Nat Nat))
+(= (scale $n) (+ $n $n))
+(: twice (-> Nat Nat))
+(= (twice $n) (scale $n))
+!(bind! &a (world:recorded (quote {initial})))
+!(bind! &g (world:grant &a (quote (Requires (Has (Refl zero) (Id Nat (twice zero) zero))
+    (Transform ((step one)) (observe Pair))))))
+!(bind! &j (work:live (port:await &a &g)))
+!(take &j 1 43)
+!(remove-atom &self (quote (= (scale $n) (+ $n $n))))
+!(take &j 1 8000)
+!(size-atom (world:history &a))
+!(world:facts &a)""", paused, "(Page (changed-theory) complete)", "4", initial, args=flags)
+
+    # The request is already evaluated. Changing to an unrestricted
+    # pull must neither start a second scan nor run its operands again.
+    r.check(f"""!(bind! &s (new-space))
+(= (facts-once) (let $_ (add-atom &s seen) (quote {state})))
+!(bind! &j (work:live (transform:step (quote ((step one))) "" (facts-once))))
+!(take &j 1 24)
+!(let (Page (($_ $a $b $end)) complete) (take &j 1) $end)
+!(count (reify (get-atoms &s)))""", paused, "(stepped (successors 2) (finished true))", "1",
+            args=flags)
+    r.check(start + """!(bind! &rival (work:live (port:await &a &g)))
+!(take &j 1 43)
+!(take &rival 1 500)
+!(take &j 1 500)
+!(work:cancel &j)
+!(world:facts &a)""", paused, received, waiting, "cancelled", final, args=flags)
+    print("PASS: 81 Transform cuts with transfer, revocation and edit, one-unit visits and ordered offers")
+
+
+def model_pages(r):
+    root = Path(__file__).resolve().parents[2]
+    obs = root / "examples/relay/observations"
+    flags = ("--quiet",)
+    r.check((obs / "model_pages.metta").read_text(),
+            "((gate Accepted) (both-tests Accepted) (join-pages Accepted) (screen Accepted) "
+            "(gate-join Accepted) (screen-join Accepted) (screen-gate Accepted) "
+            "(refine-page Accepted) (resume-refined Accepted))", "Checked",
+            "(Resumed (row 2 (row 2 (row 4 done-page))) (SameOrder True))",
+            "(Withdraw (row 2 (row 2 done-page)) (row 2 (row 3 (row 2 done-page))))",
+            args=flags)
+
+    def at(e, w):
+        paths = ([f"(via-east {w})"] if e else []) + ([f"(via-west {e})"] if w else [])
+        return f"(At {e} {w} {e or w} ({' '.join(paths) if paths else 'off'}))"
+
+    def models(name, test):
+        evidence = [at(e, w) for w, e in product([True, False], repeat=2) if test(e, w)]
+        return f"({name} (Models ({' '.join(evidence)}) (SameBagAsFresh True)))"
+
+    source = (obs / "resuming_models.metta").read_text().replace(
+        '"model_pages.metta"', f'"{obs / "model_pages.metta"}"')
+    r.check(source, "dfs", "(Page () paused)", f"(First ({at(True, True)}))",
+            "(Rejected not-convertible (type:equal (Wiring True True True) (via-east True) (via-west True)))",
+            models("East", lambda e, w: e), models("West", lambda e, w: w),
+            "(Rejected type-mismatch (type:check (via-east True) (Wiring False True True)))",
+            models("NoEast", lambda e, w: not e),
+            "(Pending budget)", "(Absent (Sizes 1 1) 8)", "(Rejected stale)",
+            "(Absent (Sizes 1 1) 8)", models("Withdrawn", lambda e, w: True),
+            "(Rejected stale)", "(Rejected coverage)", f"(Counterexample {at(False, False)} (Found 1 4))",
+            args=flags)
+    # Check every valuation, including the four that fail the wiring law.
+    prefix = source.split("!(bind! &base")[0]
+    requests, expected = [], []
+    for rank in range(8):
+        e, w, l = (bool(rank & bit) for bit in (1, 2, 4))
+        requests.append(f"!(let $t (fm:table &sig 1 {rank}) "
+                        "(Result (car-atom (fm:check &sig &laws $t)) (explain $t)))")
+        expected.append(f"(Result Satisfies {at(e,w)})" if l == (e or w)
+                        else f"(Result Falsified (At {e} {w} {l} ()))")
+    r.check(prefix + "\n".join(requests), *expected, args=flags)
+
+    book = (obs / "phone_book.metta").read_text()
+    r.check(book, "(Empty NotFound nil)",
+            '(Two (entry alice "555-0101" (entry bob "555-0102" nil)) '
+            '(Found "555-0101") (Found "555-0102") NotFound)',
+            '(ReplacedFirst (entry alice "555-0199" (entry bob "555-0102" nil)) '
+            '(Found "555-0199") (Found "555-0102") (BobUnchanged True))',
+            "(MissingReplace True NotFound)", args=flags)
+
+    directory = (obs / "directory_laws.metta").read_text()
+    declared = "((choose Accepted) (next Accepted) (lookup Accepted) (change Accepted) (amend Accepted))"
+    r.check(directory, declared, "Checked", "Checked",
+            "(Updated (line bob 2 (line alice 3 (line alice 0 none))) (found 3))",
+            "(Other (found 2) (found 2))", "(Missing absent)", "Checked", "Rejected",
+            "(Overlap (found 1) (found 3))", args=flags)
+    # Changing a missed entry need not affect the selected lookup.
+    # It violates the independent law about disjoint selectors.
+    changed = directory.replace("(line $k $v $after)", "(line $k $new $after)")
+    r.check(changed.split("; A concrete inhabitant")[0], declared,
+            "InvalidSignature", "InvalidSignature",
+            "(Updated (line bob 3 (line alice 3 (line alice 0 none))) (found 3))",
+            "(Other (found 2) (found 3))", "(Missing absent)", args=flags)
+
+    # Work counts may vary with planning. Check both residual branches
+    # directly, including the second binder in the south reply.
+    result = r.execute((obs / "channel_workers.metta").read_text(), *flags, "--relay-text",
+                       "channels", str(root / "examples/oslf/channels.tcalc"))
+    lines = result.stdout.splitlines()
+    if result.returncode or result.stderr or len(lines) != 4:
+        raise AssertionError(result)
+    for name, line in zip(["Reference", "OneWorker", "ThreeWorkers"], lines):
+        if not (line.startswith(f"[({name} (Exploration ") and "(Finished true)" in line and
+                "(Cycle false)" in line and (name == "Reference" or "(Same True)" in line)):
+            raise AssertionError(line)
+    outcomes = [f"(outcome (allowed) (reply east (delivered a)) (reply north (deliver {taken})) "
+                f"(reply south (inner. (pair c inner))) (reply west (deliver d)) (send north {left}))"
+                for taken, left in [("another", "b"), ("b", "another")]]
+    if lines[-1] != "[(" + " ".join(outcomes) + ")]":
+        raise AssertionError(lines[-1])
+    r.count += 4
+    print("PASS: model refinement proof, all eight valuations, withdrawal, phone book and channel workers")
 
 
 def worlds(r):
@@ -1397,15 +1733,19 @@ def transforms(r):
                 expected.append(residuals(kind, xs))
         outcomes("\n".join(samples), expected)
 
-    # A queue must not interpret a child engine's refusal to run against
-    # finite source fuel as completion. Retry the pending call exactly once.
+    # The scoped step now advances under source fuel. A small cut must
+    # preserve the binder and residual bag. A large pull finishes at once.
     step = """(transform:step (quote ((step one) (native-binder lam) (rewrite pick (Par (bag (Send $n $v) (Get $n (x. (@apply $k x))) (@rest $r))) ~> (Par (bag (@apply $k $v) (@rest $r)))) )) "" (quote ((Par (bag (Get red (x. (Done x))) (Send red y) z)))))"""
-    result = r.execute(f"!(let $h (search {step}) (let $one (take $h 1 200) (pair $one (take $h 1))))")
-    if result.returncode or not result.stdout.startswith("[(pair (Page () paused) (Page (") or \
-            result.stdout.count("(successor (Par (bag z (Done y))))") != 1 or \
-            not result.stdout.rstrip().endswith(" complete))]"):
-        raise AssertionError(result)
-    r.count += 1
+    prepare = f"!(bind! &h (search {step})) "
+    deliver = ("!(let (Page (($_ $s $end)) complete) (take &h 1 200) (Result $s $end)) "
+               "!(work:view &h) !(take &h 1)")
+    answer = "(Result (successor (Par (bag z (Done y)))) (stepped (successors 1) (finished true)))"
+    for cut in range(12):
+        r.check(prepare + f"!(take &h 1 {cut}) " + deliver,
+                "(Page () paused)", answer, "(Frontier 1 0 0 fifo 12)", "(Page () complete)",
+                args=("--quiet",))
+    r.check(prepare + deliver, answer, "(Frontier 1 0 0 fifo 12)", "(Page () complete)",
+            args=("--quiet",))
 
 
 def delegated(r):
@@ -1561,9 +1901,12 @@ def presentations_io(r):
     def run(text, *args, status=0):
         # Whole examples include compilation and many proof searches.
         # Keep the short per-query deadline for parsing and printing.
-        result = (r.execute(text, *args) if "--print-syntax" in args else
-                  r.execute(text, *args, timeout=None))
-        if result.returncode != status:
+        # -e has no source path. Resolve includes beside the example just
+        # as a file run would. Two missing-module errors cannot agree.
+        result = r.execute(text, *args, cwd=root,
+                           timeout=20 if "--print-syntax" in args else None)
+        if (result.returncode != status or "module file not found" in result.stdout
+                or "ModuleParseFailed" in result.stdout):
             raise AssertionError((text[:100], args, status, result.returncode, result.stderr))
         return result.stdout
 
@@ -3791,16 +4134,27 @@ def queens(r):
                 if len({c - i for i, c in enumerate(cols)}) ==
                    len({c + i for i, c in enumerate(cols)}) == size]
 
-    solutions = legal(8)
-    if len(solutions) != 92:
-        raise AssertionError(len(solutions))
-    paired_presentations(r, root, "queens", solutions)
+    eight = legal(8)
+    if len(eight) != 92:
+        raise AssertionError(len(eight))
+    paired_presentations(r, root, "queens", eight)
     rules = r.preamble((root / "queens.metta").read_text())
     sets = (root / "observations/queens_sets.indent.metta").read_text()
+
+    def file_lines(path, syntax="sexpr"):
+        run = subprocess.run([r.binary, "--lang", "relay", "--quiet", "--syntax", syntax, path],
+                             text=True, capture_output=True, timeout=90, check=True)
+        if run.stderr:
+            raise AssertionError((path, run.stderr))
+        return run.stdout.splitlines()
+
+    # Compare each occurrence in the same observer. A set of boards would
+    # miss a changed traversal and two answers for the same placement.
+    checked = f'!(include "{root / "queens_checked.metta"}")\n'
     for n in range(9):
         source = rules + f"!(place {n} {n} nil)"
+        solutions = legal(n) if n < 8 else eight
         if n < 8:
-            solutions = legal(n)
             r.check(source, *([solutions] if solutions else []))
         scan = r.execute(source, "--quiet")
         indexed = r.execute(sets.replace("place(0, 8,", f"place(0, {n},"),
@@ -3808,6 +4162,92 @@ def queens(r):
         if scan.returncode or indexed.returncode or scan.stdout != indexed.stdout:
             raise AssertionError(("different board stream", n, scan, indexed))
         r.count += 1
+        rows = [item for line in scan.stdout.splitlines() if line != "[]"
+                for item in line[1:-1].split(", ")]
+        if Counter(rows) != Counter(solutions):
+            raise AssertionError(("board occurrences", n, rows))
+        expected = ["[" + ", ".join(f"(Solution {b} Checked)" for b in rows) + "]"] if rows else []
+        if n == 8:
+            presentations = [file_lines(root / "queens_checked.metta"),
+                             file_lines(root / "queens_checked.indent.metta", "indent")]
+        else:
+            run = r.execute(checked + f"!(checked-queens {n})", "--quiet")
+            run.check_returncode()
+            presentations = [run.stdout.splitlines()]
+        for actual in presentations:
+            if actual != expected:
+                raise AssertionError(("route or occurrence changed", n, expected[:1], actual[:1]))
+            r.count += 1
+    controls = file_lines(Path(__file__).with_name("queens_routes.metta"))
+    if controls != [
+        "[(Paths Checked Checked False)]", "[(Normal Nat zero)]", "[(Normal Nat (succ zero))]",
+        "[Rejected]", "[(Check Checked Rejected Rejected Rejected)]",
+        "[(Clashes Rejected Rejected Rejected Rejected)]", "[(Bounds (Outside 0) (Outside 2))]",
+        "[(Extension Checked Rejected)]",
+        "[(Row (Page ((cell 3 (cell 1 nil))) waiting) (Open 1) (Woken 1) (Page () complete))]",
+        "[(Row (Page ((cell 3 (cell 1 nil))) waiting) (Open 2) (Woken 2) (Page () complete))]",
+        "[(Page ((cell 3 nil)) more)]", "[(Page ((cell 1 nil)) more)]",
+        "[(Solution (cell 1 nil) Checked), (Solution (cell 1 nil) Checked)]",
+    ]:
+        raise AssertionError(("occurrence and destination controls", controls))
+    r.count += len(controls)
+    reordered = file_lines(root / "observations/queens_reordered.metta")
+    # Each new column position is q - 1. The proof goes oldest first.
+    def moved(cols):
+        steps = " ".join("(succ " * (q - 1) + "zero" + ")" * (q - 1) for q in reversed(cols))
+        return f"(BoardMove {board(cols)} (Checked ({steps})))"
+
+    if reordered != [
+        "[(Checked ((succ zero)))]", "[(Checked ((succ (succ zero))))]",
+        "[(NoCandidate (succ zero))]", "[Rejected]",
+        f"[{moved((3, 1, 4, 2))}, {moved((2, 4, 1, 3))}]",
+        "[(ChangedPrefix ((cell 1 nil)) ((cell 3 nil)))]",
+        "[(Rest (Page ((cell 3 nil) (cell 1 nil)) complete))]", "[ChangedOffers]",
+    ]:
+        raise AssertionError(("moving a proof or continuing an ordered stream", reordered))
+    r.count += len(reordered)
+
+    # One page after all outstanding guards have answered. A proof can
+    # also be rejected by the receiver before the first board is shown.
+    def page(offers):
+        boards = [f"({b} {a})" for a in offers for b in offers if abs(a - b) > 1]
+        return "[(Page (" + " ".join(boards) + ") complete)]"
+
+    pages = [page([1, 3, 5]), page([1, 5, 3]), "[(Page ((3 1)) waiting)]",
+             "[ChangedPrefix]", "[(Page ((3 1)) complete)]",
+             "[(Waiting 4 (Try 1 (1))), (Boards 2 (3 1)), (Boards 2 (1 3))]",
+             "[(Boards 2 (3 1)), (Boards 2 (1 3))]", "[8]", "[15]",
+             "[14]", "[15]", "[True]", page([1, 3]),
+             "[(Page ((1 3)) complete)]", "[ChangedPrefix]", "[(Page () waiting)]"]
+    for syntax, ending in (("sexpr", ".metta"), ("indent", ".indent.metta")):
+        actual = file_lines(root / ("queens_waiting" + ending), syntax)
+        if actual != pages:
+            raise AssertionError(("waiting guards", syntax, pages, actual))
+        r.count += len(actual)
+    frontiers = file_lines(Path(__file__).with_name("queens_frontier.metta"))
+    if frontiers != [
+        "[(Checks True True True True True)]", "[True]",
+        "[(Pending (Page () waiting) 3 3 True True)]", "[ChangedOffers]",
+        "[(Page () waiting)]", "[(Page ((3 1)) complete)]",
+        "[(Blocked (BadReply (proposal (succ (succ (succ zero))) (cell (succ zero) nil)) type-mismatch))]",
+        "[(Reasons (Page () complete) (Page () complete) False (Page () waiting) True)]",
+        "[(Page (()) complete)]", "[(Page () complete)]",
+        "[(Witness 0 True True)]", "[(Refused True type-mismatch)]", "[Conflict]",
+        "[(WaitingForOne 2 3)]", "[True]",
+        "[14]", "[ChangedReplies]", "[True]", "[(Stages 4 True True)]",
+        "[(Travel True True (Page ((3 1) (1 3) (1 3) (3 1)) complete) "
+        "(Page ((1 3) (3 1)) complete) ChangedPrefix)]",
+        "[ChangedPrefix]", "[ChangedOffers]",
+        "[(Read True (Page () complete) (Page () waiting) True)]",
+        "[(Depth True (Page ((1)) complete) (Page () waiting))]",
+        "[(Reasons False True True type-mismatch True True (Page () waiting))]",
+        "[Conflict]", "[InvalidTable]", "[InvalidDepth]", "[InvalidDepth]",
+        "[(Page () paused)]", "[(Issued complete True)]", "[(Page () complete)]",
+        "[(Refused Rejected)]", "[(Drop True True 8)]",
+    ]:
+        raise AssertionError(("frontier transport or changed guard", frontiers))
+    r.count += len(frontiers)
+    check_queens_partial(r)
     # A missing diagonal guard admits 2x2 boards, and a repeated
     # choice changes the bag even though it preserves the solution set.
     wrong = rules.replace("(== $q (- $r $d))", "False")
@@ -4046,11 +4486,11 @@ def running_annotations(r):
             "(Error True (TypeMismatch Nat))", "Rejected", "Checked", "(later)", status=1)
 
 
-def contracts(r):
+def arrow_checks(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     two = "(succ (succ zero))"
     three = f"(succ {two})"
-    r.check((root / "contracts.metta").read_text(),
+    r.check((root / "arrow_checks.metta").read_text(),
             two, three, "(succ zero)", [two, three], f"(Normal Nat {two})",
             "(Typed (Pi Nat Nat))", "(Ref plus-one zero)")
     paired_presentations(r, root, "typed_readings", "8", "(Typed Nat)",
@@ -4185,7 +4625,7 @@ def contracts(r):
         (: use (Pi f (Pi n Bool Bool) Nat))
         (= (use $f) zero)
         !(use (fn x x))
-    """, "(Error (use (Lam (idx 0))) AmbiguousArgumentContract)")
+    """, "(Error (use (Lam (idx 0))) AmbiguousArgumentConversion)")
     r.check("""
         (: use (Pi f (Pi n Nat Nat) Nat))
         (: use (Pi f (Pi n Bool Bool) Nat))
@@ -5045,7 +5485,7 @@ def inspections(r):
           "(Sigma (idx 2) (Id Nat (idx 2) (idx 2)))))))))")
     first = f"(Compared (Exposed {one}) {value} {value})"
     # The opaque reference is closed. The strict parent reports the
-    # unanswered argument contract. No free slot could wake that call.
+    # pending argument check. No free slot could wake that call.
     demand = "(type:check (rec.both Nat zero (Ref sealed)) (Sigma Nat (Id Nat zero zero)))"
     r.check(program, *["()"]*6, eq, "()",
             f"(Compared (Obstructed ({right}) {incomplete}) {value} (Answers ((Residual unknown {demand}))))",
@@ -6716,6 +7156,9 @@ def main():
     r = Relay(parser.parse_args().binary)
     functions(r)
     work(r)
+    activation(r)
+    successor_visits(r)
+    model_pages(r)
     worlds(r)
     replay(r)
     dependent(r)
@@ -6793,7 +7236,7 @@ def main():
     typed_views(r)
     communities(r)
     running_annotations(r)
-    contracts(r)
+    arrow_checks(r)
     ordinary_claims(r)
     theorem_search(r)
     induction_search(r)

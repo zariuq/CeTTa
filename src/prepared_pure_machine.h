@@ -306,6 +306,9 @@ typedef struct {
      * is a constant that the dialect's own plans hold as one value.  NULL
      * for a dialect whose plans hold none. */
     bool (*constant_is_value)(void *context, const Atom *source);
+    /* The names a let binds are variables of their own, seen only in its
+     * body, whatever else has these names (cetta_scope_let_names). */
+    bool scoped_lets;
     /* Decline a named executable occurrence whose admitted rule semantics
      * this compiler cannot realize. Checked during compilation, including
      * callees, and at runtime-created application boundaries. */

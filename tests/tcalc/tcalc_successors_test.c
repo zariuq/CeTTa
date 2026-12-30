@@ -288,7 +288,69 @@ static void joint_width(void) {
     }
 }
 
+/* Dynamic plans survive cuts between taking the first occurrence and
+ * deciding the second. The supplied state differs from the program's
+ * initial state. No later expansion of a successor belongs to this step. */
+static void probe_join(void) {
+    const char *rules = "(unrelated) (rule later (take (P 1 1)) (make (lost)))";
+    const char *facts = "(whenever (x. (y. (clauses (take (L x) (R y)) "
+                        "(check (< (+ x y) 4)) (make (P x y)))))) (L 1) (L 2) (R 1) (R 2)";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations d;
+    TcSyntaxError error;
+    TcProgram *program = tc_read_program(terms, rules, strlen(rules), &d, &error);
+    free(d.region);
+    TcProgram *state = tc_read_program(terms, facts, strlen(facts), &d, &error);
+    free(d.region);
+    check(program && state, "separate state and program");
+    if (program && state) {
+        size_t n;
+        const TcTerm *input = tc_program_atoms(state, &n);
+        TcInterpretation how = interpretation(TC_STEP_ONE, TC_STORE_MULTISET);
+        for (int pass = 0; pass < 2; ++pass) {
+            how.budget = pass ? 1000 : 1;
+            TcOutcomes *whole = tc_successors(program, &how, input, n);
+            TcExploration *s = tc_exploration_open(program, &how, true, state);
+            check(s && whole, "open a step at the supplied state");
+            if (s && whole) {
+                size_t visits = 0;
+                uint64_t previous = 0;
+                do {
+                    ++visits;
+                    bool more = tc_exploration_visit(s);
+                    const TcOutcomes *v = tc_exploration_view(s);
+                    uint64_t met = tc_outcomes_atoms_met(v);
+                    check(met >= previous && met - previous <= 1, "one candidate per probe");
+                    previous = met;
+                    if (!more) break;
+                    check(!tc_outcomes_finished(v), "no premature completion");
+                } while (visits < 200);
+                const TcOutcomes *v = tc_exploration_view(s);
+                check(visits < 200 && visits > 4, "progress inside the join");
+                check(tc_outcomes_finished(v) == tc_outcomes_finished(whole) &&
+                      tc_outcomes_work(v) == tc_outcomes_work(whole), "same guest charge");
+                size_t count = tc_outcomes_count(v);
+                check(count == (pass ? 3u : 0u) && count == tc_outcomes_count(whole),
+                      "three ordered pairs only with enough guest budget");
+                check(tc_outcomes_finished(v) == (pass != 0), "guest cutoff differs from a host pause");
+                for (size_t i = 0; i < count && i < tc_outcomes_count(whole); ++i) {
+                    size_t m, k;
+                    const TcTerm *a = tc_outcome_atoms(v, i, &m);
+                    const TcTerm *b = tc_outcome_atoms(whole, i, &k);
+                    check(m == k && !memcmp(a, b, m * sizeof *a), "same immediate successor");
+                }
+            }
+            if (s) { tc_exploration_release(s); free(s); }
+            tc_outcomes_free(whole);
+        }
+    }
+    tc_program_free(state);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
 int main(void) {
+    probe_join();
     joint_budget();
     joint_width();
     check_run_changes(true);

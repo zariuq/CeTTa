@@ -155,6 +155,31 @@
    (let* (((Written $prior $ty) (out:write $env $scope $state $A none))
           ((Written $after $b) (out:write $env (cons-atom $A $scope) $prior $body $expected)))
      (out:bind $after $tag $ty $b)))
+; Preserve an annotation as an application of the typed identity.
+; The receiver must check its type as well as its value.
+(= (out:annotate $env $scope $state $A $x)
+   (let* (((Written $s1 $type) (out:write $env $scope $state $A none))
+          ((Written $s2 $i) (out:emit $s1 "bvar" 0 none))
+          ((Written $s3 $id) (out:bind $s2 "lam" $type $i))
+          ((Written $s4 $value) (out:write $env $scope $s3 $x $A)))
+      (out:app $s4 $id $value)))
+
+; An expanded definition may occur under many unrelated binders.
+; Only a closed annotation is independent of every enclosing domain.
+(= (out:annotation $env $scope $state $term $A $x)
+   (case (let* (($cache (match $env (Annotations $table) $table))
+                 ((Contextual 0 $closed) (scope:generalize (scope:fresh $term))))
+           (Closed $cache $closed))
+     (((Closed $cache $closed)
+       (case (match $cache (Entry $closed $id) $id)
+         ((Empty
+            (let* (((Children ($_op $type $value)) (scope:view (Contextual 0 $closed)))
+                   ((Written $s $i) (out:annotate $env () $state $type $value))
+                   ($_ (add-atom $cache (quote (Entry $closed $i)))))
+              (Written $s $i)))
+          ($i (Written $state $i)))))
+      ($_ (out:annotate $env $scope $state $A $x)))))
+
 (= (out:write $env $scope $state $term $expected)
    (case (scope:view $term)
      (((Bound $i) (out:emit $state "bvar" $i none))
@@ -172,14 +197,7 @@
               (let* (((Children ($pi $A $B)) (scope:view $expected))
                      ((Leaf Pi) (scope:view $pi)))
                 (out:binder $env $scope $state "lam" $A $x $B)))
-             ; Preserve the annotation as application of the typed
-             ; identity. The receiver must check the supplied type.
-             (((Leaf Ann) ($A $x))
-               (let* (((Written $s1 $type) (out:write $env $scope $state $A none))
-                      ((Written $s2 $i) (out:emit $s1 "bvar" 0 none))
-                      ((Written $s3 $id) (out:bind $s2 "lam" $type $i))
-                      ((Written $s4 $value) (out:write $env $scope $s3 $x $A)))
-                  (out:app $s4 $id $value)))
+             (((Leaf Ann) ($A $x)) (out:annotation $env $scope $state $term $A $x))
              (((Leaf App) ($x $y))
               (out:apply $env $scope (out:write $env $scope $state $x none) ($y)))
              (((Leaf Ref) $xs)
@@ -330,6 +348,9 @@
           ($rules (map-atom $recursors $r (let $rule (out:rule $r) (add-atom $env $rule))))
           (True (== (size-atom $recursors) (size-atom $rules)))
           ($initial (out:install $names $env $state $one $links))
+          ; Start sharing only after the interpretation has been installed.
+          ($cache (new-space))
+          ($_cache (add-atom $env (Annotations $cache)))
           ($final (foldl-atom $series $initial $s $claim
                     (out:publish $env $names $s $claim))))
      (str:concat $data (out:render $final))))

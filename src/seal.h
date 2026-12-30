@@ -4,7 +4,7 @@
 /*
  * Shared opaque authority (lib_seal).
  *
- * Reference contract: docs/seal.md and the Lean
+ * The specification is in docs/seal.md and the Lean
  * model Mettapedia/Languages/MeTTa/Seal/NativeContract.lean.  The value
  * classes correspond to that model's authority constructors:
  *

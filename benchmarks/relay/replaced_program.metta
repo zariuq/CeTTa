@@ -1,0 +1,50 @@
+; Once the replacement program is known, compare keeping its
+; unaffected work with starting again. Alternate which runs first.
+!(include "../../examples/relay/observations/paired_maps.metta")
+!(import! &self system)
+!(import! &self str)
+(= (both $program $trial)
+   (let (Use $part) (instrument $program $trial)
+      (matches-map $part $trial)))
+
+(= (visit $plan)
+   (let* (($start (system:monotonic-ns))
+          ($reader (case $plan
+             (((Edit $prior $change) (request $prior $change))
+              ((Fresh $programs $tests) (learn:study $programs $tests both)))))
+          ($choice (request $reader (At (seed west))))
+          ($elapsed (- (system:monotonic-ns) $start))
+          ($price (request $reader Comparisons))
+          ($_ (request $reader Close)))
+      (Visit $elapsed $choice $price)))
+
+(= (pair $edit $fresh $new $i)
+   (let* (($reverse (== (% $i 2) 1))
+          ($a (visit (if $reverse $fresh $edit)))
+          ($b (visit (if $reverse $edit $fresh)))
+          ((Visit $cost $x $counts) (if $reverse $b $a))
+          ((Visit $full $y $_) (if $reverse $a $b)))
+     (Pair $counts (Same (and (== $x (Selected $new)) (== $x $y)))
+           (EditNs $cost) (FreshNs $full))))
+
+(= (measure $n)
+   (let* ((($east $west) &trials)
+          ($tests (cons-atom $east (map-atom (range-atom 0 $n) $_ $west)))
+          ($before (system:monotonic-ns))
+          ($initial (learn:study &programs $tests matches-map (By instrument)))
+          ((Selected $old) (request $initial (At (seed west))))
+          ($setup (system:monotonic-ns))
+          ($change (replace-east &typed-checked $old))
+          ((Replace $at $new) $change)
+          ($fresh (map-atom (range-atom 0 (size-atom &programs)) $i
+                    (if (== $i $at) $new (index-atom &programs $i))))
+          ($pairs (map-atom (range-atom 0 6) $i
+                  (pair (Edit $initial $change) (Fresh $fresh $tests) $new $i)))
+          ($_ (request $initial Close)))
+     (West $n (SetupNs (- $setup $before)) $pairs)))
+
+!(case (system:args)
+  ((() (measure 4))
+   (($arg) (let $n (str:string->number (str:concat $arg ""))
+             (if (if (learn:order $n) (> $n 0) False) (measure $n) (Usage positive-west-readings))))
+   ($_ (Usage positive-west-readings))))

@@ -51166,6 +51166,18 @@ relay-theories: all
 	@python3 -B tools/relay_guest_compiler.py
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
 
+.PHONY: test-relay-native-programs
+test-relay-native-programs: $(BIN)
+	@python3 -O -B tests/relay/check_native_programs.py --binary ./$(BIN)
+
+.PHONY: test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices
+test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices: test-relay-%: $(BIN)
+	@./$(BIN) --quiet --lang relay tests/relay/$(subst -,_,$*).metta > runtime/test-relay-$*.out 2>&1
+	@diff -u tests/relay/$(subst -,_,$*).expected runtime/test-relay-$*.out
+	@echo "PASS: relay $(subst -, ,$*)"
+
+test-relay: test-relay-native-programs test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices
+
 test-relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
 	@python3 -B tools/relay_guest_compiler.py --check
@@ -51229,6 +51241,7 @@ test-relay-theories: all
 	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_ordinary_example.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_standing_readings.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_learner_support.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)

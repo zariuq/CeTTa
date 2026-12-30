@@ -79,20 +79,21 @@ static bool available(Typing *c, Atom *name) {
 }
 
 /* The result of applying the declaration's type to exactly its spine. */
-static Atom *apply_spine(Typing *c, const Local *ctx, Atom *type, Atom *x, unsigned arity) {
+static Atom *apply_spine(Typing *c, const Local *ctx, Atom *type, Atom *x, unsigned arity,
+                         RelayCheckCursor *task) {
     if (inputs(x) != arity) return reject(c, "arity");
-    return declared_spine(c, ctx, type, x, NULL, arity);
+    return declared_spine(c, ctx, type, x, NULL, arity, task);
 }
 
 static Family *instance_at(Typing *, const Local *, Family *, Atom *);
 
-static Atom *declared_type(Typing *c, const Local *ctx, Atom *x) {
+static Atom *declared_type(Typing *c, const Local *ctx, Atom *x, RelayCheckCursor *task) {
     Atom *head = operator_name(x);
     Family *indexed = family(c, head);
     if (indexed) {
         require_levels(c, indexed->needs);
         Family *at = instance_at(c, ctx, indexed, x);
-        return at ? apply_spine(c, ctx, at->type, x, at->arity) : NULL;
+        return at ? apply_spine(c, ctx, at->type, x, at->arity, task) : NULL;
     }
     for (Family *f = c->families; f; f = f->older) {
         Constructor *k = constructor(f, head);
@@ -101,7 +102,7 @@ static Atom *declared_type(Typing *c, const Local *ctx, Atom *x) {
             Family *at = instance_at(c, ctx, f, x);
             if (!at) return NULL;
             Constructor *row = &at->constructors[k - f->constructors];
-            return apply_spine(c, ctx, row->type, x, row->arity);
+            return apply_spine(c, ctx, row->type, x, row->arity, task);
         }
     }
     return outside(c, "unknown");

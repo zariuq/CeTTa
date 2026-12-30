@@ -1,0 +1,45 @@
+; A packet carries a sequence number and a key for that exact number.
+; Try 64 31 31, 64 42 42 and 64 42 43. The third packet must be refused.
+!(import! &self system)
+!(import! &self str)
+!(import! &self numerals)
+
+(: Tag (Inductive 0 (Pi Nat (Sort 0))
+        (Constructors (keyed (Pi n Nat (Tag n))))))
+(: Packet (Inductive 0 (Sort 0)
+           (Constructors (wrap-key (Pi n Nat (Pi key (Tag n) Packet))))))
+
+(: pack (-> Atom Atom Packet))
+(= (pack $n $k)
+   (let $_ (add-atom &self sent) (wrap-key $n (keyed $k))))
+
+(= (deliver $job $fuel $visits)
+   (let $page (take $job 4 $fuel)
+     (if (and (== $page (Page () paused)) (< $visits 240))
+         (deliver $job $fuel (+ $visits 1))
+         (Answer $visits $page))))
+
+(= (trial $fuel $n $k)
+   (let* (($job (work:live (let $packet (pack $n $k)
+                             (let $_ (add-atom &self received) (Seen $packet)))))
+          ((Answer $visits $page) (deliver $job $fuel 1))
+          ((Frontier $issued $ready $waiting $order $steps) (work:view $job))
+          ($outcome (case $page
+                      (((Page ((Seen (wrap-key $index (keyed $index)))) complete) Delivered)
+                       ($_ $page))))
+          ($_ (work:cancel $job)))
+     (Delivery $n $k $fuel $visits $outcome (Steps $steps) (Issued $issued)
+          (Effects (count (reify (match &self sent yes)))
+                   (count (reify (match &self received yes)))))))
+
+(= (number $arg) (str:string->number (str:concat $arg "")))
+!(case (system:args)
+   ((() (trial 64 31 31))
+    (($budget $sequence $key)
+     (let* (($fuel (number $budget)) ($n (number $sequence)) ($k (number $key)))
+       (if (and (numerals:integer? $fuel)
+                (and (numerals:integer? $n) (numerals:integer? $k)))
+           (if (and (> $fuel 0) (and (>= $n 0) (>= $k 0))) (trial $fuel $n $k)
+               InvalidArguments)
+           InvalidArguments)))
+    ($_ (Usage budget sequence key))))

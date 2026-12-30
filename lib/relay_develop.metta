@@ -491,7 +491,7 @@
           ((Lam $t) (Pi $t) (Sigma $t) ($_ (map-atom $t $u (dev:spell $u)))))
         $t)))))
 (= (dev:tuple $h $args) (cons-atom $h $args))
-; A contract can be published after its equation. Construct its fields
+; A type can be declared after its equation. Construct its fields
 ; as data so the new unary function is never called on its own type.
 (= (dev:admit $sp $name $row)
    (let $atom (dev:tuple : (dev:pair $name $row)) (let $ok (add-atom $sp $atom) $name)))
@@ -953,7 +953,7 @@
              (case $i (((= $l $r) (dev:run-as-written $sp $log $l $r)) ($o other)))))
           ($result (reverse $log))
           ($_ (map-atom $result ($name $verdict)
-                (if (== $verdict Accepted) (dev:contract $sp $G $name) ()))))
+                (if (== $verdict Accepted) (dev:publish-arrow $sp $G $name) ()))))
      (Development $result $G $going)))
 ; The equations keep their ordinary operational reading.
 (= (dev:run-as-written $sp $log $l $r)
@@ -997,7 +997,7 @@
            (dev:scope (dev:tuple Candidate (dev:pair (dev:spell $result) (dev:spell $value)))))
           (True (== $computed $T))
           ((Equal $_T) (in $sp (type:equal $T $live $candidate)))
-          ($_record (add-atom $sig (contract $f))))
+          ($_record (add-atom $sig (quote (predeclared $f)))))
      $made))
 
 (= (dev:existing $sp $G $f)
@@ -1099,11 +1099,11 @@
 
 ; Closed functions have exactly the written arguments. A function over
 ; given parameters has additional inputs in its mathematical telescope.
-(= (dev:contract $sp $G $name)
+(= (dev:publish-arrow $sp $G $name)
    (case (dev:entry $G $name)
      (((Def () (all $x $A $B))
        (let (Dev $_ctx $sig $_eqs $_rank) $G
-         (case (match $sig (contract $name) declared)
+         (case (match $sig (predeclared $name) declared)
            ((Empty (dev:admit $sp $name (dev:spell (all $x $A $B))))
             (declared ())))))
       ($other ()))))
@@ -1111,7 +1111,7 @@
 ; signature would prevent even unrelated later questions from checking.
 (= (dev:judge $sp $log (Made $G $name $T $t))
    (let* (((Dev $_ctx $sig $_eqs $_rank) $G)
-          ($fresh (case (match $sig (contract $name) declared)
+          ($fresh (case (match $sig (predeclared $name) declared)
                     ((declared True) (Empty (dev:vacant $sp $name)))))
           ($verdict (if $fresh (dev:submit $sp $name () $T $t) (Rejected already-declared))))
      (case $verdict

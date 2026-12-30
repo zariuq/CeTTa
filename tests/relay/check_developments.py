@@ -78,7 +78,7 @@ def main():
     def numeral(n):
         return "zero" if n == 0 else f"(succ {numeral(n - 1)})"
 
-    # Keep one executable clause and the original arrow contract. The
+    # Keep one executable clause and the original arrow type. The
     # saved reference and the current body must diverge after an edit.
     def pending(name, reason):
         return f"[(({name} (Residual {reason})))]"
@@ -96,6 +96,34 @@ def main():
     existing = Path(__file__).with_name("existing_equations.metta")
     if (got := ask(existing.read_text())) != expected:
         raise AssertionError((existing.name, expected, got))
+
+    # The marker for an existing declaration is data, even when the
+    # caller has given that spelling a meaning.
+    if (got := ask("(= (predeclared $x) mistaken)\n" + existing.read_text())) != expected:
+        raise AssertionError(("predeclared collision", expected, got))
+
+    # Neither a partial nor an oversaturated call justifies unfolding
+    # a definition at a different signature.
+    arities = """
+(: plusOne (-> Nat Nat))
+(= (plusOne $a) (succ $a))
+!(type:check (fn a Nat (Refl (succ a))) (Pi a Nat (Id Nat (plusOne a) (succ a))))
+!(type:check (fn a Nat (Refl (succ a))) (Pi a Nat (Id Nat (plusOne a a) (succ a))))
+(: two (-> Nat Nat Nat))
+(= (two $a $b) $a)
+!(type:check (fn a Nat (Refl a)) (Pi a Nat (Id Nat (two a) a)))
+!(type:check (fn a Nat (Refl a)) (Pi a Nat (Id Nat (two a a) a)))
+"""
+    expected_arities = [
+        "[(Checked (Pi Nat (Id Nat (succ (idx 0)) (succ (idx 0)))))]",
+        "[(Residual equation-signature (type:check (Lam Nat (Refl (succ (idx 0)))) "
+        "(Pi Nat (Id Nat (plusOne (idx 0) (idx 0)) (succ (idx 0))))))]",
+        "[(Residual equation-signature (type:check (Lam Nat (Refl (idx 0))) "
+        "(Pi Nat (Id Nat (two (idx 0)) (idx 0)))))]",
+        "[(Checked (Pi Nat (Id Nat (idx 0) (idx 0))))]",
+    ]
+    if (got := ask(arities)) != expected_arities:
+        raise AssertionError(("declared arity", expected_arities, got))
 
     # One call may change its trailing accumulator, or have several
     # children. A repeated clause is observable even at the same value.

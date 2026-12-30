@@ -26,3 +26,8 @@
    (case $row (((Pending $code $why) (open:resume ((zero zero)) $row))
                ($done (fail)))))
 !(open:run ((zero zero)) (twins))
+; The two zeros look alike. Only the second read a reply. Revising
+; this row can retract a finished answer as well as a waiting one.
+!(open:revise ((zero (succ zero))) (open:run ((zero zero)) (twins)))
+!(open:revise ((zero zero) ((succ zero) zero)) (open:run ((zero zero)) (twins)))
+!(open:revise ((zero zero)) (open:run () (twins)))

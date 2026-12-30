@@ -496,6 +496,8 @@ struct PettaProgram {
      * when the program clock has moved since it was decided. */
     bool revalidate_plans;
     bool prepare_on_entry;
+    /* The names a let binds are variables of their own. */
+    bool scoped_lets;
     Arena plans;
     /* Plans of runtime translations (eval, a computed hyperpose branch),
      * one per distinct content, and the arena each is first built in. */
@@ -5591,6 +5593,27 @@ failed_plans:
     return NULL;
 }
 
+void petta_program_scope_lets(PettaProgram *program) {
+    if (program) program->scoped_lets = true;
+}
+
+/* The text that runs, where it is not EQUATION itself: the search machine has
+ * one place for each name of a clause, so each let brings its own names. */
+static bool petta_program_equation_text(PettaProgram *program, Atom *equation, Atom **text) {
+    *text = NULL;
+    if (!program->scoped_lets) return true;
+    ArenaMark mark = arena_mark(&program->transient_scratch);
+    Atom *scoped = cetta_scope_let_names(&program->transient_scratch, equation);
+    if (scoped && scoped != equation) *text = atom_deep_copy(&program->plans, scoped);
+    arena_reset(&program->transient_scratch, mark);
+    return scoped == equation || *text;
+}
+
+/* The text of a recorded equation that runs. */
+static Atom *petta_equation_running(const PettaProgramEquation *record) {
+    return record->translation ? record->translation->executable : record->equation;
+}
+
 void petta_program_set_translator_host(PettaProgram *program,
                                        const PettaTranslatorHost *host) {
     if (program)
@@ -6550,8 +6573,10 @@ static bool petta_program_prepare_record(PettaProgram *program,
     return true;
 }
 
+/* PLAN and the record are of the text that runs in place of ATOM, given by its
+ * identity CODE or as TEXT, and of ATOM where there is neither. */
 static bool petta_program_record_addition(
-    PettaProgram *program, Space *space, Atom *atom, AtomId code,
+    PettaProgram *program, Space *space, Atom *atom, AtomId code, Atom *text,
     const PettaPlanNode *plan, uint64_t *root) {
     CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
     PETTA_PROGRAM_SECTION(program);
@@ -6587,16 +6612,19 @@ static bool petta_program_record_addition(
     PettaProgramEquation record = {
         .equation = atom, .head = head, .prepare_on_entry = on_entry,
     };
-    if (code != CETTA_ATOM_ID_NONE) {
-        /* Closing a source lambda is a translation at this occurrence.
-         * Further rule expansion starts from the same closed syntax. */
-        Atom *closed = term_universe_get_pinned_atom(space->native.universe, code);
-        if (!closed || !petta_program_equation_view(program, closed, &lhs, &rhs, NULL))
+    if (code != CETTA_ATOM_ID_NONE &&
+        !(text = term_universe_get_pinned_atom(space->native.universe, code)))
+        return false;
+    if (text) {
+        /* Closing a source lambda, or giving a let names of its own, is a
+         * translation at this occurrence. Further rule expansion starts from
+         * the same syntax. */
+        if (!petta_program_equation_view(program, text, &lhs, &rhs, NULL))
             return false;
         PettaRuleTranslation *initial = arena_alloc(&program->plans, sizeof(*initial));
         if (!initial)
             return false;
-        *initial = (PettaRuleTranslation){.source = closed, .executable = closed};
+        *initial = (PettaRuleTranslation){.source = text, .executable = text};
         record.translation = initial;
     }
     if (!on_entry && !petta_program_prepare_record(program, &record, lhs, rhs, plan))
@@ -6623,7 +6651,7 @@ static bool petta_program_record_addition(
 
 bool petta_program_note_add(PettaProgram *program, Space *space, Atom *atom,
                             const PettaPlanNode *plan) {
-    return petta_program_record_addition(program, space, atom, CETTA_ATOM_ID_NONE, plan, NULL);
+    return petta_program_record_addition(program, space, atom, CETTA_ATOM_ID_NONE, NULL, plan, NULL);
 }
 
 static bool petta_pending_call_ready(const PettaProgram *program, Space *space,
@@ -6752,17 +6780,20 @@ static bool petta_program_space_sync_one_append(
         return false;
     bool on_entry = program->prepare_on_entry;
     const PettaPlanNode *plan = NULL;
+    Atom *text;
+    if (!petta_program_equation_text(program, atom, &text)) return false;
     if (!on_entry) {
         PettaCallabilityDomain callability = {0};
         const PettaCallabilityDomain *view = NULL;
         if (petta_program_callability_view(program, &callability, &view))
-            plan = petta_plan_build(program, view, atom);
+            plan = petta_plan_build(program, view, text ? text : atom);
         free(callability.named_heads);
         if (!plan) return false;
     }
     if (!space_read_token_matches_live_space(read, space) ||
         !space_theory_token_matches_live_space(token, space) ||
-        !petta_program_note_add(program, space, atom, plan))
+        !petta_program_record_addition(program, space, atom, CETTA_ATOM_ID_NONE,
+                                       text, plan, NULL))
         return false;
     return entry->synchronized_snapshot &&
         entry->synchronized_revision == read.revision &&
@@ -7034,7 +7065,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
                  * unprepared record. Resolve the whole callability domain,
                  * including definitions that have never been entered. */
                 Atom *lhs = NULL, *rhs = NULL;
-                Atom *code = record->translation ? record->translation->executable : record->equation;
+                Atom *code = petta_equation_running(record);
                 const PettaPlanNode *plan = petta_plan_build(program, domain, code);
                 ok = plan && petta_program_equation_view(program, code,
                         &lhs, &rhs, NULL) &&
@@ -7043,8 +7074,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
                 continue;
             }
             Atom *syntax = record->equation_template
-                ? record->equation_template->equation
-                : record->translation ? record->translation->executable : record->equation;
+                ? record->equation_template->equation : petta_equation_running(record);
             bool hold = false;
             ok = petta_plan_reads_hold(syntax, record->plan, domain, &hold);
             if (!ok)
@@ -7186,7 +7216,7 @@ bool petta_program_observe_addition(
     Atom *atom, AtomId code, const PettaPlanNode *plan, uint64_t *root) {
     *root = 0;
     if (!storage)
-        return petta_program_record_addition(program, space, atom, code, plan, root);
+        return petta_program_record_addition(program, space, atom, code, NULL, plan, root);
     CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
@@ -7202,7 +7232,7 @@ bool petta_program_observe_addition(
             recorded = witness;
     }
     return recorded &&
-        petta_program_record_addition(program, space, recorded, code, plan, root);
+        petta_program_record_addition(program, space, recorded, code, NULL, plan, root);
 }
 
 void petta_program_note_remove_all(
@@ -7381,10 +7411,12 @@ bool petta_program_synchronize_space(
                     entry, known[match]);
             continue;
         }
-        const PettaPlanNode *plan = on_entry ? NULL
-            : petta_plan_build(program, &callability, atom);
-        ok = (on_entry || plan) && petta_program_note_add(
-            program, space, atom, plan);
+        Atom *text;
+        ok = petta_program_equation_text(program, atom, &text);
+        const PettaPlanNode *plan = on_entry || !ok ? NULL
+            : petta_plan_build(program, &callability, text ? text : atom);
+        ok = ok && (on_entry || plan) && petta_program_record_addition(
+            program, space, atom, CETTA_ATOM_ID_NONE, text, plan, NULL);
     }
     free(taken);
     free(known);
@@ -7788,7 +7820,7 @@ static bool eager_relation(EagerRegion *r, SymbolId head, CettaExprLen arity, un
     /* A disjoint set of clauses admits deterministic preparation. */
     for (size_t i = 0; i < check->catalog->equation_len; ++i) {
         Atom *lhs, *rhs;
-        if (!petta_rule_syntax_view(check->catalog->equations[i].equation,
+        if (!petta_rule_syntax_view(petta_equation_running(&check->catalog->equations[i]),
                 CETTA_RULE_SYNTAX_ORDINARY, &lhs, &rhs, NULL) ||
             !lhs || lhs->kind != ATOM_EXPR || !lhs->expr.len) return false;
         if (r->ground_output && atom_head_symbol_id(lhs) == SYMBOL_ID_NONE) return false;
@@ -7880,6 +7912,24 @@ static bool eager_data_record(const EagerRegion *r, Atom *record, bool reading) 
     return true;
 }
 
+/* The pattern of a match, or several of them that share their names: (, P1 P2 ...).
+ * The machine can hand back a join of one part, or one behind an edit, while it
+ * runs, and then it is too late for another way. */
+static bool eager_patterns(EagerRegion *r, Atom *a, unsigned left) {
+    bool joined = a->kind == ATOM_EXPR && a->expr.len &&
+        atom_is_symbol_id(a->expr.elems[0], g_builtin_syms.comma);
+    if (joined && (r->edit_space || a->expr.len < 3u)) return false;
+    for (CettaExprIndex i = joined ? 1 : 0; i < (joined ? a->expr.len : 1); ++i) {
+        Atom *one = joined ? a->expr.elems[i] : a;
+        if (joined && (one->kind != ATOM_EXPR || !one->expr.len || one->expr.elems[0]->kind != ATOM_SYMBOL))
+            return false;
+        if (r->edit_space && (!eager_data_record(r, one, true) ||
+            !space_exact_head_certified(r->edit_space, atom_head_symbol_id(one)))) return false;
+        if (!eager_term(r, one, true, left)) return false;
+    }
+    return true;
+}
+
 static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left) {
     if (!a || !left) return false;
     if (a->kind == ATOM_VAR)
@@ -7897,8 +7947,11 @@ static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left) {
     --left;
     if (!exact && !pattern) {
         size_t start = r->len;
-        if (head == g_builtin_syms.let && n == 3) {
-            bool ok = eager_let(r,xs[1],xs[2],left) && eager_term(r,xs[3],false,left);
+        CettaControlOperationPlan plan = {0};
+        cetta_control_operation_decode(head, n, &plan, &g_builtin_syms);
+        if (plan.operation == CETTA_CONTROL_SEQUENCE) {
+            bool ok = eager_let(r, xs[plan.first + 1u], xs[plan.source + 1u], left) &&
+                eager_term(r, xs[plan.last + 1u], false, left);
             r->len = start;
             return ok;
         }
@@ -7914,11 +7967,8 @@ static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left) {
         }
         if (head == g_builtin_syms.match && n == 3 &&
             atom_is_symbol_id(xs[1], g_builtin_syms.self)) {
-            if (r->edit_space && (!eager_data_record(r, xs[2], true) ||
-                !space_exact_head_certified(r->edit_space, atom_head_symbol_id(xs[2]))))
-                return false;
             r->reads = true;
-            bool ok = eager_term(r,xs[2],true,left) && eager_term(r,xs[3],false,left);
+            bool ok = eager_patterns(r,xs[2],left) && eager_term(r,xs[3],false,left);
             r->len = start;
             return ok;
         }

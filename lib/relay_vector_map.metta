@@ -41,7 +41,7 @@
       (Indices n) v))))))))))
 
 ; Review once at arbitrary length and data. A consumer that reads the
-; source or the intermediate vector does not have the same contract.
+; source or the intermediate vector can distinguish the two programs.
 (= (vmap:plan $A $B $C $f $g)
    (let* (($source (quote (fn n (fn v (Ref vmap $B $C $g n (Ref vmap $A $B $f n v))))))
           ($target (quote (fn n (fn v (Ref vmap $A $C (Ref vcompose $A $B $C $f $g) n v)))))

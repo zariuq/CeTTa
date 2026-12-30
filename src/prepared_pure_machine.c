@@ -9500,6 +9500,12 @@ static bool prepared_pure_record_argument_slots(
     return true;
 }
 
+/* CODE as its language scopes it. */
+static Atom *prepared_pure_scoped_code(CettaPreparedPureProgram *program, Atom *code) {
+    return program->source_view.scoped_lets
+        ? cetta_scope_let_names(prepared_pure_syntax_arena(program), code) : code;
+}
+
 static bool prepared_pure_compile_head(
     CettaPreparedPureProgram *program, uint32_t head_index) {
     if (!program || head_index >= program->head_len)
@@ -9587,6 +9593,11 @@ static bool prepared_pure_compile_head(
                 "oversized equation pattern, or a repeated variable "
                 "matched before its arguments are values",
                 occurrence.lhs);
+        }
+        occurrence.rhs = prepared_pure_scoped_code(program, occurrence.rhs);
+        if (!occurrence.rhs) {
+            prepared_pure_context_release(&context);
+            return false;
         }
         uint32_t root = 0u;
         uint32_t scalar_guard = PREPARED_PURE_NO_SCALAR_GUARD;
@@ -13185,7 +13196,8 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_parameters(
             return NULL;
         }
     }
-    if (!prepared_pure_compile_eval(
+    expression = prepared_pure_scoped_code(program, expression);
+    if (!expression || !prepared_pure_compile_eval(
             program, &context, expression,
             program->source_view.root, 0u, &program->body.root)) {
         prepared_pure_context_release(&context);
@@ -23304,14 +23316,16 @@ static bool prepared_pure_native_equation_ops(
     return true;
 }
 
-/* A first-order let pattern as a match program over register 0, the value
- * it meets: its variables bind their slots (a prebound or repeated one
- * compares), its atoms compare, its expressions load their elements. */
+/* A let's pattern, all of whose parts are matched by structure, as a match
+ * program over register 0, the value it meets: its variables bind their slots
+ * (a prebound or repeated one compares), its atoms compare, its expressions
+ * load their elements. */
 static bool prepared_pure_native_pattern_ops(
     const CettaPreparedPureProgram *program, const PreparedPureBindPattern *pattern,
     PpnView *view, size_t cap, bool terms) {
     if (!pattern->pattern || pattern->destination_evidence ||
-        !(pattern->first_order || pattern->fresh_tuple || pattern->flat_fresh_fields))
+        !(pattern->first_order || pattern->fresh_tuple || pattern->flat_fresh_fields ||
+          pattern->view_free))
         return false;
     Atom *queue[PPN_MATCH_REGISTERS];
     bool bound[PPN_MATCH_REGISTERS] = {false};
@@ -23332,7 +23346,8 @@ static bool prepared_pure_native_pattern_ops(
             op.operand = var->slot;
             bound[v] = true;
         } else if (atom->kind == ATOM_EXPR) {
-            if (!terms || next + atom->expr.len > PPN_MATCH_REGISTERS)
+            if (!terms || atom_is_list_form(atom) ||
+                next + atom->expr.len > PPN_MATCH_REGISTERS)
                 return false;
             op.kind = PPN_MATCH_EXPR;
             op.operand = next;

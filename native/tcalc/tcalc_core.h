@@ -424,7 +424,10 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how);
 typedef struct TcExploration TcExploration;
 /* A probe visit advances at most one plan operation. Decisions and the
  * publication of a completed expansion remain atomic to this observer. */
-TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe);
+/* With a supplied state enumerate its immediate successors only. The
+ * state must use the program's term arena and live through release. */
+TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe,
+                                    const TcProgram *state);
 bool tc_exploration_visit(TcExploration *search);
 const TcOutcomes *tc_exploration_view(const TcExploration *search);
 /* Release the owned fields. The caller frees the enclosing allocation

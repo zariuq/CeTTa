@@ -20297,6 +20297,7 @@ static CettaPreparedPureSourceView prepared_pure_source_view_for_language(
     view.source_ownership_stamp = eval_prepared_pure_source_ownership_stamp;
     view.native_context = g_library_context;
     view.native_call = eval_prepared_pure_native_call;
+    view.scoped_lets = language_id == CETTA_LANGUAGE_RELAY;
     if (language_id != CETTA_LANGUAGE_PETTA ||
         !g_library_context || !g_library_context->petta_program)
         return view;
@@ -50754,6 +50755,7 @@ bool eval_petta_head_is_function(Space *space, SymbolId head) {
 
 static bool eval_relay_eager_builtin(SymbolId head) {
     return head == g_builtin_syms.let ||
+        head == g_builtin_syms.chain ||
         head == g_builtin_syms.let_star ||
         head == g_builtin_syms.add_atom ||
         head == g_builtin_syms.remove_atom ||
@@ -72448,9 +72450,9 @@ petta_lowered_to_shared_form:
         Atom *scrutinee = expr_arg(atom, 0);
         Atom *branches = expr_arg(atom, 1);
         if (head_id == g_builtin_syms.switch_text) {
-            /* Upstream contract: switch evaluates its scrutinee
-             * ((: switch (-> %Undefined% Expression %Undefined%)) then
-             * matches structurally; switch-minimal (Atom-typed) below
+            /* With (: switch (-> %Undefined% Expression %Undefined%)),
+             * switch evaluates its scrutinee and matches the result
+             * structurally. The Atom-typed switch-minimal below
              * matches the raw scrutinee. */
             if (language_id == CETTA_LANGUAGE_HE &&
                 he_canonical_control_schedule(s, a, atom, etype, scrutinee,
@@ -76947,7 +76949,7 @@ static bool eval_eager_region_in(Space *space, Arena *arena, Atom *query,
     if (head == SYMBOL_ID_NONE ||
         (head != g_builtin_syms.add_atom && head != g_builtin_syms.remove_atom &&
          head != g_builtin_syms.match && head != g_builtin_syms.let &&
-         head != g_builtin_syms.let_star &&
+         head != g_builtin_syms.chain && head != g_builtin_syms.let_star &&
          (!space_equation_revision(space) || !eval_ordinary_source_name(&source_context, head, 0u))))
         return false;
 
@@ -76958,7 +76960,8 @@ static bool eval_eager_region_in(Space *space, Arena *arena, Atom *query,
         .ordinary = eval_ordinary_source_name,
         .equations_only = closed != NULL,
     };
-    if (!petta_program_synchronize_space(program, space)) return false;
+    if (!petta_program_synchronize_space(program, space) ||
+        !(query = cetta_scope_let_names(arena, query))) return false;
     CettaEagerAdmission admission = petta_program_eager_region(program, space, query, &source);
     if (admission == CETTA_EAGER_DECLINED ||
         !cetta_relay_space_plain_facts(g_library_context, space)) return false;
@@ -77036,9 +77039,11 @@ static bool eval_module_catalog(CettaLibraryContext *context, Space *space,
     EvalEagerSourceContext local = {.binders = binders};
     if (head == SYMBOL_ID_NONE || !eval_ordinary_source_name(&local, head, 0u))
         return false;
-    if (!*catalog)
+    if (!*catalog) {
         *catalog = petta_program_new_ordered(eval_admitted_rule_forms(),
                                               CETTA_EQUATIONS_NEWEST_FIRST);
+        petta_program_scope_lets(*catalog);
+    }
     return *catalog != NULL;
 }
 
@@ -77684,7 +77689,7 @@ static void metta_eval_one_step(Space *s, Arena *a, Atom *type, Atom *atom,
         }
         if (head_id == g_builtin_syms.switch_text &&
             he_step_rule_on(CETTA_HES_RULE_SWITCH)) {
-            /* Upstream contract: switch evaluates its scrutinee, so the
+            /* Here switch evaluates its scrutinee, so the
              * coarse rule is case-shaped (scrutinee progress, then
              * structural branch selection). */
             if (nargs == 2) {

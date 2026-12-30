@@ -1682,6 +1682,10 @@ bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor);
 /* Identity of the most recently delivered occurrence. Zero when no
  * number is available. The read token separately guards publication. */
 uint64_t space_occurrence_cursor_number(const SpaceOccurrenceCursor *cursor);
+/* The same publication number at a native logical position. A rule
+ * compiler copies this while it holds the source read. Zero means
+ * that this view cannot identify the occurrence across rebuilds. */
+uint64_t space_occurrence_number_at64(const Space *space, CettaIndex index);
 /* At most how many atoms CURSOR lends from its start, counted without reading
  * them; UINT64_MAX where its index does not know (an order, a head's atoms). */
 CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor);

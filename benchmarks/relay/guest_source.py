@@ -34,7 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/relay"))
 from relay_theories import compile_sources
-import check_ordinary_programs as _oracle
+import ordinary_guest as _oracle
+from ordinary_checks import datum_key, multiset, nat_sexp, parse_sexps
 
 
 RELAY_MODULE = Path("langdef/definitions/Relay.module")
@@ -291,7 +292,7 @@ def parse_single_lines(stdout: str) -> list[Any]:
         s = line.strip()
         if not s:
             continue
-        parsed = _oracle.parse_sexps(s)
+        parsed = parse_sexps(s)
         if len(parsed) != 1 or not isinstance(parsed[0], tuple) or len(parsed[0]) != 1:
             raise BenchmarkError(f"unexpected Relay output line: {s!r}")
         rows.append(parsed[0][0])
@@ -303,7 +304,7 @@ def preverify_oracle_and_direct_relay(binary: Path) -> dict[str, dict[str, Any]]
     cross-check direct ordinary Relay answers/multiplicities, and compute the
     independent Python substitution-oracle truth table for both Ordinary and
     ArgumentFirst BEFORE crediting any benchmark timings."""
-    nat = _oracle.nat_sexp
+    nat = nat_sexp
     probe = f"""!(import! &self guest)
 !(bind! &sp1 (new-space))
 !(add-atom &sp1 (quote (= (deep (Pair (Pair True (succ (succ $k))) (Pair False (Pair $a $b)))) (Pair $k (Pair $b $a)))))
@@ -377,21 +378,21 @@ def preverify_oracle_and_direct_relay(binary: Path) -> dict[str, dict[str, Any]]
 
     # Verify direct ordinary Relay matches independent math expectations.
     exp_d1 = ("Pair", ("Pair", "zero", ("Pair", True, nat(1))), True)
-    exp_d2_ms = _oracle.multiset(["zero", nat(1), nat(1), nat(2)])
+    exp_d2_ms = multiset(["zero", nat(1), nat(1), nat(2)])
     exp_d3 = ("Pair", True, False)
-    exp_d6_ms = _oracle.multiset([("Pair", "zero", "zero"), ("Pair", nat(1), True)])
+    exp_d6_ms = multiset([("Pair", "zero", "zero"), ("Pair", nat(1), True)])
     exp_d7 = ("Pair", nat(1), "zero")
-    if direct["D1"] != (exp_d1,):
+    if datum_key(direct["D1"]) != datum_key((exp_d1,)):
         raise BenchmarkError(f"D1 direct mismatch: {direct['D1']!r}")
-    if _oracle.multiset(direct["D2"][0]) != exp_d2_ms:
+    if multiset(direct["D2"][0]) != exp_d2_ms:
         raise BenchmarkError(f"D2 direct multiplicity mismatch: {direct['D2']!r}")
-    if direct["D3"] != (exp_d3,):
+    if datum_key(direct["D3"]) != datum_key((exp_d3,)):
         raise BenchmarkError(f"D3 direct mismatch: {direct['D3']!r}")
-    if direct["D5"] != (("nested", ("Pair", True, "zero")), ()):
+    if datum_key(direct["D5"]) != datum_key((("nested", ("Pair", True, "zero")), ())):
         raise BenchmarkError(f"D5 direct mismatch: {direct['D5']!r}")
-    if _oracle.multiset(direct["D6"][0]) != exp_d6_ms or direct["D6"][1] != ():
+    if multiset(direct["D6"][0]) != exp_d6_ms or direct["D6"][1] != ():
         raise BenchmarkError(f"D6 direct mismatch: {direct['D6']!r}")
-    if direct["D7"] != (exp_d7, ()):
+    if datum_key(direct["D7"]) != datum_key((exp_d7, ())):
         raise BenchmarkError(f"D7 direct mismatch: {direct['D7']!r}")
 
     truth: dict[str, dict[str, Any]] = {}
@@ -415,7 +416,7 @@ def preverify_oracle_and_direct_relay(binary: Path) -> dict[str, dict[str, Any]]
         # Cross-check oracle outputs against direct Relay & exact math.
         if q1_ans != ("Answer", exp_d1, "Start"):
             raise BenchmarkError(f"{entry} Q1 oracle mismatch: {q1_ans!r}")
-        if _oracle.multiset(_oracle.frontier_answers(q2_ans)) != exp_d2_ms:
+        if multiset(_oracle.frontier_answers(q2_ans)) != exp_d2_ms:
             raise BenchmarkError(f"{entry} Q2 oracle multiplicity mismatch: {q2_ans!r}")
         if q3_ans != ("Answer", exp_d3, "Start"):
             raise BenchmarkError(f"{entry} Q3 oracle mismatch: {q3_ans!r}")
@@ -513,7 +514,7 @@ def build_stage_workloads(entry: str, truth: dict[str, Any]) -> list[tuple[str, 
 
 def verify_output_rows(label: str, stdout: str, expected: list[Any]) -> None:
     got = parse_single_lines(stdout)
-    if got != expected:
+    if datum_key(got) != datum_key(expected):
         raise BenchmarkError(f"{label}: verified output mismatch\n  expected: {expected[:2]!r}\n  actual:   {got[:2]!r}")
 
 

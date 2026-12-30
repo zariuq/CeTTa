@@ -125,7 +125,7 @@ static Atom *relay_joint(TmMachine *m, TmBranch *b, Atom *request, Atom *ticket,
     if (!ticket) {
         if (revoked) return relay_refuse(m, world, NULL, revoked->withdrawn, "revoked");
         for (CettaExprIndex i = 0; i < n; ++i)
-            if (!relay_grant_current(m, grants[i]))
+            if (!relay_grant_current(m->space, grants[i]))
                 return relay_refuse(m, world, NULL, 0, "changed-theory");
         Atom *answer = simultaneous ? relay_together(m, b, world, grants, members, NULL) :
             (cover ? relay_cover : relay_cube)(m, world->space, grants, members,

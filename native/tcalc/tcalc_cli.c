@@ -1022,7 +1022,7 @@ static TcalcProofStream *stream_open(const char *text, size_t length, uint64_t b
             *status = 2;
             return NULL;
         }
-        source->exploration = tc_exploration_open(run->program, &run->how, probes);
+        source->exploration = tc_exploration_open(run->program, &run->how, probes, NULL);
         if (!source->exploration) {
             tcalc_stream_close(reader);
             *status = 1;
@@ -1469,10 +1469,8 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
     return state;
 }
 
-static bool step_action(Run *run, void *env, FILE *out) {
-    const TcProgram *state = env;
+static bool step_write(Run *run, const TcProgram *state, const TcOutcomes *o, FILE *out) {
     print_interpretation(run->program, &run->how, state, out);
-    TcOutcomes *o = tc_successors_of(run->program, &run->how, state);
     if (!o) return false;
     bool ok = true;
     size_t count = tc_outcomes_count(o);
@@ -1497,26 +1495,81 @@ static bool step_action(Run *run, void *env, FILE *out) {
                     tc_outcomes_shortcuts_disagreed(o) ? " (shortcuts disagreed)" : "");
     ok = ok && tc_outcomes_complete_memory(o);
     shortcuts_counted(o);
+    return ok;
+}
+
+static bool step_action(Run *run, void *env, FILE *out) {
+    TcOutcomes *o = tc_successors_of(run->program, &run->how, env);
+    bool ok = step_write(run, env, o, out);
     tc_outcomes_free(o);
     return ok;
 }
 
+struct TcalcStep {
+    Run run;
+    TcProgram *state;
+    TcExploration *scan;
+    bool ended;
+};
+
+static int step_read(TcalcStep *s, const char *program, size_t length, const char *state,
+                     size_t state_length, const char *profile, FILE *err) {
+    int status = run_open(&s->run, program, length, "tcalc", profile, NULL, err);
+    if (status) return status;
+    if (s->run.commands) {
+        fputs("error: a premised program uses query and fire commands\n", err);
+        status = 2;
+    } else s->state = read_state(&s->run, state, state_length, err, &status);
+    if (status) run_close(&s->run);
+    return status;
+}
+
+static void step_release(TcalcStep *s) {
+    if (s->scan) {
+        tc_exploration_release(s->scan);
+        free(s->scan);
+    }
+    tc_program_free(s->state);
+    run_close(&s->run);
+}
+
+void tcalc_step_close(TcalcStep *s) {
+    if (!s) return;
+    step_release(s);
+    free(s);
+}
+
+TcalcStep *tcalc_step_open(const char *program, size_t length, const char *state, size_t state_length,
+                           const char *profile, FILE *err, int *status) {
+    TcalcStep *s = calloc(1, sizeof *s);
+    if (!s) { *status = 1; return NULL; }
+    *status = step_read(s, program, length, state, state_length, profile, err);
+    if (*status) { free(s); return NULL; }
+    if (!s->run.every_step && s->run.how.step == TC_STEP_ONE && s->run.how.backend == TC_BACKEND_C) {
+        s->scan = tc_exploration_open(s->run.program, &s->run.how, true, s->state);
+        if (s->scan) return s;
+        *status = 1;
+    }
+    tcalc_step_close(s);
+    return NULL;
+}
+
+bool tcalc_step_visit(TcalcStep *s) {
+    s->ended = !tc_exploration_visit(s->scan);
+    return !s->ended;
+}
+
+bool tcalc_step_write(TcalcStep *s, FILE *out) {
+    return s->ended && step_write(&s->run, s->state, tc_exploration_view(s->scan), out);
+}
+
 int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
                     const char *profile, FILE *out, FILE *err) {
-    Run run;
-    int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
+    TcalcStep s = {0};
+    int status = step_read(&s, program, length, state, state_length, profile, err);
     if (status) return status;
-    if (run.commands) {
-        fputs("error: a premised program uses query and fire commands\n", err);
-        run_close(&run);
-        return 2;
-    }
-    TcProgram *atoms = read_state(&run, state, state_length, err, &status);
-    if (atoms) {
-        status = each_step(&run, step_action, atoms, out);
-        tc_program_free(atoms);
-    }
-    run_close(&run);
+    status = each_step(&s.run, step_action, s.state, out);
+    step_release(&s);
     return status;
 }
 

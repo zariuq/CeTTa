@@ -6,7 +6,7 @@ CeTTa also [checks proofs](docs/proofs/README.md) from Lean 4, Metamath Zero
 (MM0), HOL Light, Megalodon and Dedukti.
 
 CeTTa runs corrected stable PeTTa by default. The
-[compatibility contract](docs/petta_compatibility.txt) describes the reference
+[compatibility guide](docs/petta_compatibility.txt) describes the reference
 implementation, accepted repairs and differences. Use `--lang` to select
 Hyperon Experimental MeTTa or another language.
 
@@ -107,12 +107,11 @@ implementation, and a program is written for one of them.
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
 | `mm2` | MM2 programs, lowered directly and run on MORK | `gslt` |
 
-`--lang <name>@<version>` names a contract: `petta@stable-fixed`,
-`petta@1.1.c` (PeTTa's typed line), `he@0.2.10` (the Hyperon Experimental
-release CeTTa's HE forks; every HE profile) and `prime@0.0.1`. See
-[the language contracts](docs/language_versions.txt). Older and upstream
-PeTTa versions (`petta@1.0.6`, upstream 1.1 with its checker) are not
-registered; old commits retain those references.
+Use `--lang <name>@<version>` to select a [language version](docs/language_versions.txt).
+The choices include `petta@stable-fixed`, `petta@1.1.c` (the typed line),
+`he@0.2.10` (the base release of CeTTa's HE fork) and `prime@0.0.1`.
+Older and upstream PeTTa versions such as `petta@1.0.6` and upstream
+1.1 with its checker remain in the history.
 
 Prime in this tree is very WIP. For active Prime exploration, use
 [`godelclaw/CeTTa`, branch `cetta-ours`](https://github.com/godelclaw/CeTTa/tree/cetta-ours),
@@ -252,7 +251,7 @@ tutorial for PeTTa and HE.
 | MORK, MM2 and PathMap spaces | [`MORK_TUTORIAL.md`](MORK_TUTORIAL.md) (bridge build; HE examples) |
 | Packed dense/sparse tensors & certified bounds | [`docs/tensor_support_v1.txt`](docs/tensor_support_v1.txt) |
 | Random-closure & evidence-ledger diagnosis | [`examples/petta/service_dependency_diagnosis_showcase.metta`](examples/petta/service_dependency_diagnosis_showcase.metta) |
-| PeTTa compatibility and language contracts | [`docs/petta_compatibility.txt`](docs/petta_compatibility.txt) and [`docs/language_versions.txt`](docs/language_versions.txt) |
+| PeTTa compatibility and language versions | [`docs/petta_compatibility.txt`](docs/petta_compatibility.txt) and [`docs/language_versions.txt`](docs/language_versions.txt) |
 
 [`SHOWCASE.md`](SHOWCASE.md) is a historical HE typing experiment, separate
 from these getting-started guides.
@@ -261,7 +260,7 @@ from these getting-started guides.
 
 Import a library with `!(import! &self <name>)`, or
 `!(import! &self (library <name>))` for a packaged module. Libraries may supply dialect
-overlays; use examples and contracts for the dialect you selected.
+overlays. Use examples and documentation for the dialect you selected.
 
 Nonstandard PeTTa libraries require an explicit import. For example,
 `(str:starts-with "abc" "a")` stays data until `!(import! &self str)` loads
@@ -317,7 +316,7 @@ requires the kernel's checks.
 
 | Lane | Use | Command |
 |---|---|---|
-| Semantic contracts | focused source/value, completion and sidecar checks | `make test-execution-semantic-ledger test-petta-corrected-stable` |
+| Semantic checks | focused source/value, completion and sidecar checks | `make test-execution-semantic-ledger test-petta-corrected-stable` |
 | Regular development | representative suite in the current build | `make test` |
 | Dialect/profile changes | admission, imports and dialect boundaries | `make test-profiles` |
 | Performance changes | focused benchmark correctness and cost checks | `make bench-light` |
@@ -347,7 +346,7 @@ make test-asan-main
 
 `make test-petta-release-reference` validates the pinned PeTTa reference and
 library metadata. `make test-petta-corrected-stable` checks the current accepted
-observations. The [compatibility contract](docs/petta_compatibility.txt) explains
+observations. The [compatibility guide](docs/petta_compatibility.txt) explains
 which repairs supersede historical reference behavior.
 
 For changes to foreign callbacks, run:
@@ -525,17 +524,19 @@ that a query completed. See the benchmark's input paths before running it.
   per-dialect overlays (`lib/he`, `lib/petta`, `lib/prime`)
 - `langdef/`: language definitions compiled into readers and checkers
 - `rust/`: the MORK/PathMap bridge crates
-- `docs/`, `specs/`: kernel contracts, language versions and designs
+- `docs/` and `specs/` describe the kernels, language versions and designs
 - `examples/`, `tests/`, `benchmarks/`: runnable programs, the checked suite
   and workloads
 
 ## Working on CeTTa
 
-Start with the contract for the dialect you are changing:
-[PeTTa compatibility](docs/petta_compatibility.txt),
-[language versions](docs/language_versions.txt), and the shared
-[execution and ownership contract](docs/native_returns.txt). A passing program
-in one dialect does not establish another dialect's behavior.
+Identify the dialect, version and profile you are changing. Read the
+[language versions](docs/language_versions.txt), the relevant compatibility
+notes such as the [PeTTa guide](docs/petta_compatibility.txt), and the shared
+[execution and ownership rules](docs/native_returns.txt). A passing program
+in one dialect does not establish another dialect's behavior. Check the
+intended behavior with an independent example and an alternative that
+would expose a mistaken assumption.
 
 `tests/test_manifest.tsv` records each fixture's dialect, profile, build and
 expected-observation policy. Add a small regression with an independent
@@ -549,7 +550,7 @@ release milestones; a small follow-up fix does not restart every campaign.
 Generated code lives under `src/generated/` and `runtime/generated/`. Change
 its owning input or generator under `lib/`, `langdef/` or `tools/`, and let the
 Makefile regenerate its outputs. Runtime optimizations should reuse the common
-plans, bindings and tagged call outcomes; the execution contract identifies
+plans, bindings and tagged call outcomes. The execution guide describes
 their ownership and fallback rules.
 
 ## Command line

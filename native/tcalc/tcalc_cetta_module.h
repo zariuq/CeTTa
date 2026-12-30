@@ -19,6 +19,13 @@ struct TcalcPlanner;
  * the callback table for the duration of a planned outcome request. */
 const struct TcalcPlanner *cetta_tcalc_host_planner(void) __attribute__((weak));
 
+/* Open a single-successor expansion. On success either a reader or
+ * an ordinary refusal is returned. Both null means the selected
+ * discipline requires whole-step execution. */
+struct TcalcStep;
+bool cetta_tcalc_step_open(Arena *a, Atom **args, struct TcalcStep **reader, Atom **refused);
+Atom *cetta_tcalc_step_result(Arena *a, struct TcalcStep *reader);
+
 /* Retained contextual proof discovery, with the same spelling of
  * returned terms as tcalc:outcomes. The caller owns the reader. */
 typedef enum {

@@ -71,16 +71,19 @@
                ($why (NotReceived $why))))))
       ($other $other))))
 
-; The same proposal supplies all successors of a Transform. Only a
-; single successor can be committed without asking for a choice.
-; Observe the epoch before trying the rule so an intervening edit
-; cannot fall between a failed attempt and the start of the wait.
-(= (port:await $world $rule)
+; Sample the epoch before looking, so an edit between a miss and
+; sleeping cannot be lost. A grant can lapse while the facts stand.
+(= (port:proposal $world $rule)
    (let $before (work:source-epoch $world)
-     (case (propose $rule)
+     (case (world:propose $world $rule)
        ((no-match
-          (case (work:after-change $world $before)
-            ((Work:Changed (port:await $world $rule))
+          (case (work:after-change $world $before $rule)
+            ((Work:Changed (port:proposal $world $rule))
              ($why $why))))
-        ((Offers $one) (commit $rule $one))
-        ($other $other)))))
+        ($offer $offer)))))
+
+; A Transform offers all its successors. Commit only a single one.
+(= (port:await $world $rule)
+   (case (port:proposal $world $rule)
+     (((Offers $one) (commit $rule $one))
+      ($other $other))))
