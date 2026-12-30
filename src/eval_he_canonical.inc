@@ -3174,9 +3174,15 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     /* While the source runs, no value is known to be its only one. */
     bool single = !source_open && frame->child.len == 1u;
     /* An operand that is an error as written is a value: let binds it, as a
-     * call passes on an argument that evaluates to itself. */
+     * call passes on an argument that evaluates to itself.  A later pair of
+     * let* may name such a value by its variable. */
+    Atom *operand = frame->live[0];
+    if (head == g_builtin_syms.let_star && frame->place_scope != 0u &&
+        operand->kind == ATOM_VAR && atom_is_error(value))
+        operand = he_canonical_place_materialize(
+            g_he_canonical_driver, frame->place_scope, a, operand);
     bool held_error = (head == g_builtin_syms.let || head == g_builtin_syms.let_star) &&
-        atom_is_error(frame->live[0]) && eval_uses_fork_he_laws();
+        atom_is_error(operand) && eval_uses_fork_he_laws();
     if ((frame->control.operation == CETTA_CONTROL_SEQUENCE ||
          head == g_builtin_syms.let_star) && frame->phase == 1u) {
         if (source_open) {
