@@ -567,7 +567,7 @@ test-tcalc-shortcuts-comparison: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_
 # test-tcalc-core runs.
 .PHONY: test-tcalc-planted-faults
 SUITE_COMPREHENSIVE_GATES += test-tcalc-planted-faults
-test-tcalc-planted-faults: $(TCALC_TEST_DIR)/tcalc_main
+test-tcalc-planted-faults: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 	python3 -B tests/tcalc/check_planted_faults.py $(TCALC_TEST_DIR)/planted-faults $(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) \
 		tests/tcalc/tcalc_main.c $(TCALC_SRC) native/tcalc/tcalc_inference.c $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 
