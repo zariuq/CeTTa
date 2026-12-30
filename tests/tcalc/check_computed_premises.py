@@ -18,6 +18,7 @@ import re
 
 from check_contextual_gslt import run
 from check_transform_allowances import run as observe
+from fixture_jobs import fixture_jobs
 from guest_derivations import display
 
 HERE = Path(__file__).resolve().parent
@@ -212,7 +213,7 @@ def main():
         answers = compile_page(binary, work, dialect, jobs)
         assert answers == {job[:2]: job[2] for job in jobs}, (dialect, answers)
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         list(pool.map(compiled, ("petta", "he")))
     for name in ("Kernel-Answers", "Unassumed-Answers", "Backwards-Answers", "Applied-Answers", "Patience-Patient"):
         texts = [(work / f"{name}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]

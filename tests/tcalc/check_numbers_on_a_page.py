@@ -15,6 +15,7 @@ from check_computed_numbers import MEANS, written
 from check_computed_premises import compile_page
 from check_contextual_gslt import run as invoke
 from check_transform_allowances import question, run
+from fixture_jobs import fixture_jobs
 from transform_program import ROOT, compile_module, trees
 
 ALIKE = "the strategy gives a judgment another number of arguments"
@@ -111,7 +112,7 @@ def main():
             path = work / f"{theory}-{strategy}-{dialect}.tcalc"
             assert path.exists() == isinstance(expected, dict), (dialect, strategy, path)
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         list(pool.map(compiled, ("petta", "he")))
     programs = {strategy: (work / f"Kernel-{strategy}-petta.tcalc").read_text()
                 for _, strategy, result in COMPILED if not isinstance(result, str)}

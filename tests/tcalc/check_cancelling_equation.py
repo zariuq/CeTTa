@@ -13,6 +13,8 @@ import re
 import subprocess
 import sys
 
+from fixture_jobs import fixture_jobs
+
 # Processes: Zero, A, B, (Drop NAME), (Out NAME PROCESS). Names: K, (Quote PROCESS). An unknown is ("x", NAME).
 SORT = {"Zero": "P", "A": "P", "B": "P", "Drop": "P", "Out": "P", "K": "N", "Quote": "N"}
 FIELDS = {"Drop": "N", "Out": "NP", "Quote": "P"}
@@ -152,7 +154,7 @@ def main():
     cetta, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     count, first = int(sys.argv[3]) if len(sys.argv) > 3 else 120, int(sys.argv[4]) if len(sys.argv) > 4 else 1
     work.mkdir(parents=True, exist_ok=True)
-    with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(fixture_jobs(min(4, os.cpu_count() or 1))) as pool:
         asked = sum(pool.map(lambda seed: one_language(cetta, work, seed), range(first, first + count)))
     print(f"PASS: {asked} questions about steps, paths and equalities in {count} languages are decided as their normal forms say, "
           "and every proof is accepted")

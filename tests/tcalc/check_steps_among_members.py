@@ -16,6 +16,8 @@ import re
 import subprocess
 import sys
 
+from fixture_jobs import fixture_jobs
+
 ZERO = ("Zero",)
 WEIGHT = {"A": 4, "B": 3, "C": 2, "D": 1, "Zero": 0}
 KINDS = {"bag": "HashBag", "set": "HashSet", "vec": "Vec"}
@@ -284,7 +286,7 @@ def main():
     cetta, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     count, first = int(sys.argv[3]) if len(sys.argv) > 3 else 300, int(sys.argv[4]) if len(sys.argv) > 4 else 1
     work.mkdir(parents=True, exist_ok=True)
-    with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(fixture_jobs(min(4, os.cpu_count() or 1))) as pool:
         done = list(pool.map(lambda seed: one_language(cetta, work, seed), range(first, first + count)))
     growth(cetta, work)
     compared = [d for d in done if d[0] == "compared"]

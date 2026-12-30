@@ -157,6 +157,13 @@ test-prime-two: ; @exit 1
         self.assertEqual(environment["MAKEFLAGS"], "ks -- BUILD=core")
         self.assertNotIn("MAKELEVEL", environment)
 
+    def test_tcalc_helpers_share_their_gate_slots(self):
+        (self.state / "logs").mkdir(parents=True)
+        with patch.object(runner.subprocess, "Popen") as start:
+            for name, slots in (("test-tcalc", 1), ("test-tcalc-scripts", 2)):
+                runner.launch_make(self.root, self.state, "correctness", runner.Job(name, slots))
+                self.assertEqual(start.call_args.kwargs["env"]["CETTA_SUITE_FIXTURE_JOBS"], str(slots))
+
     def test_order_record_and_stop(self):
         self.state.mkdir(parents=True)
         (self.state / "results.tsv").write_text(
@@ -566,6 +573,17 @@ test-prime-large-examples: ; @false
         self.assertEqual(status, 0)
         self.assertIn("  test-sub1\n  test-sub2\n", output)
         self.assertNotIn("test-a\n", output)
+
+    def test_share_preparation_only_for_a_single_complete_aggregate(self):
+        graph = {".SUITE": {"correctness": ["test-all-pages", "test-other"]},
+                 "test-all-pages": ["test-a", "test-b"], "test-other": ["test-b"],
+                 "test-a": ["check-engine"], "test-b": ["check-engine"]}
+        gates = ["test-a", "test-b", "test-other"]
+        selected = ["test-all-pages"]
+        self.assertEqual(runner.select_gates(gates, selected, graph, set())[0], selected)
+        self.assertEqual(runner.select_gates(gates, selected, graph, set(), retry=True)[0], gates[:2])
+        both, _ = runner.select_gates(gates, selected + ["test-other"], graph, set())
+        self.assertEqual(runner.stage_roots(both, graph), ["test-a", "test-other"])
 
     def test_target_inside_a_gate(self):
         # a target that a gate runs runs as a gate of its own, in that stage

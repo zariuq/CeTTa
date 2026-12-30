@@ -878,14 +878,17 @@ test-tcalc-cek-must: $(BIN)
 	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
 	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
 
-test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-cek-must
-test-tcalc-modules: test-tcalc-occurrence-answers
-.PHONY: test-tcalc-binary-float
-test-tcalc-modules: test-tcalc-binary-float
-test-tcalc-binary-float: $(BIN) tests/tcalc/check_binary_float.py langdef/definitions/ho/BinaryFloat.module
-	@python3 -B tests/tcalc/check_binary_float.py "$(abspath $(BIN))" "$(TCALC_TEST_DIR)"
+# A command-line module check includes these suites and scripts. Keep the
+# aggregate free of recipes so the stage runner can share them with
+# test-tcalc-scripts. The other module checks run together as before.
+.PHONY: test-tcalc-module-library test-tcalc-binary-float
+test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-binary-float
+test-tcalc-modules: test-tcalc-script-compiler_layers test-tcalc-module-library
+test-tcalc-binary-float: test-tcalc-script-binary_float
+test-tcalc-script-binary_float: tests/tcalc/check_binary_float.py langdef/definitions/ho/BinaryFloat.module
+test-tcalc-module-library: test-tcalc-cek-must test-tcalc-occurrence-answers
 
-test-tcalc-modules: test-tcalc-control-schemas
+test-tcalc-module-library: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
@@ -893,7 +896,7 @@ test-tcalc-control-schemas: $(BIN)
 
 # A question about a collection with an unknown rest against the answers for every small value of it.
 .PHONY: test-tcalc-unknown-rests
-test-tcalc-modules: test-tcalc-unknown-rests
+test-tcalc-module-library: test-tcalc-unknown-rests
 test-tcalc-unknown-rests: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/unknown_rests.metta > "$(TCALC_TEST_DIR)/unknown-rests.out"
@@ -902,7 +905,7 @@ test-tcalc-unknown-rests: $(BIN)
 
 # A carrier with a unit but without flattening: its answers, and the maps from and to it.
 .PHONY: test-tcalc-carrier-units
-test-tcalc-modules: test-tcalc-carrier-units
+test-tcalc-module-library: test-tcalc-carrier-units
 test-tcalc-carrier-units: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/carrier_units.metta > "$(TCALC_TEST_DIR)/carrier-units.out"
@@ -910,7 +913,7 @@ test-tcalc-carrier-units: $(BIN)
 
 # A value that only the result of a rule names: a claim about one step settles it.
 .PHONY: test-tcalc-asked-results
-test-tcalc-modules: test-tcalc-asked-results
+test-tcalc-module-library: test-tcalc-asked-results
 test-tcalc-asked-results: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/asked_results.metta > "$(TCALC_TEST_DIR)/asked-results.out"
@@ -918,7 +921,7 @@ test-tcalc-asked-results: $(BIN)
 
 # Maps between rules that leave the rest of a collection open.
 .PHONY: test-tcalc-rest-maps
-test-tcalc-modules: test-tcalc-rest-maps
+test-tcalc-module-library: test-tcalc-rest-maps
 test-tcalc-rest-maps: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/rest_maps.metta > "$(TCALC_TEST_DIR)/rest-maps.out"
@@ -926,7 +929,7 @@ test-tcalc-rest-maps: $(BIN)
 
 # An inequality between collections with an open rest, in a rule.
 .PHONY: test-tcalc-apart-open-rest
-test-tcalc-modules: test-tcalc-apart-open-rest
+test-tcalc-module-library: test-tcalc-apart-open-rest
 test-tcalc-apart-open-rest: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta tests/petta/tcalc_apart_open_rest_rewrite.metta > "$(TCALC_TEST_DIR)/apart-open-rest.out"
@@ -936,7 +939,7 @@ test-tcalc-apart-open-rest: $(BIN)
 # secrets. Each has a wrong variant that has to be noticed.
 TCALC_USES = voting double_votes growing_library secrets purses
 .PHONY: test-tcalc-uses
-test-tcalc-modules: test-tcalc-uses
+test-tcalc-module-library: test-tcalc-uses
 test-tcalc-uses: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@set -e; for use in $(TCALC_USES); do \
@@ -948,14 +951,14 @@ test-tcalc-uses: $(BIN)
 
 # Several premises about each member of a collection, and the proofs of them.
 .PHONY: test-tcalc-member-premises
-test-tcalc-modules: test-tcalc-member-premises
+test-tcalc-module-library: test-tcalc-member-premises
 test-tcalc-member-premises: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/member_premises.metta > "$(TCALC_TEST_DIR)/member-premises.out"
 	@diff -u tests/tcalc/member_premises.expected "$(TCALC_TEST_DIR)/member-premises.out"
 
 .PHONY: test-tcalc-replacement-in-extended
-test-tcalc-modules: test-tcalc-replacement-in-extended
+test-tcalc-module-library: test-tcalc-replacement-in-extended
 test-tcalc-replacement-in-extended: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@set -e; for language in petta he; do for profile in "" "--profile extended"; do \
@@ -973,12 +976,12 @@ test-lib-ast: $(BIN)
 
 # That library and the layers of the compiler (lib/gslt/README.md).
 .PHONY: test-tcalc-compiler-layers
-test-tcalc-modules: test-tcalc-compiler-layers
+test-tcalc-module-library: test-lib-ast
 test-tcalc-compiler-layers: test-lib-ast test-tcalc-script-compiler_layers
 
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 SUITE_CORRECTNESS_GATES += test-tcalc-modules
-test-tcalc-modules: $(BIN)
+test-tcalc-module-library: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules
 tcalc-modules-regenerate: $(BIN)
 	@set -eu; test -n "$(MEGALODON_MODULE)" || { echo "give MEGALODON_MODULE=<path to MegalodonKernel.module>"; exit 1; }; \

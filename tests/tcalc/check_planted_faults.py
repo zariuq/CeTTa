@@ -19,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from fixture_jobs import fixture_jobs
+
 HERE = Path(__file__).resolve().parent
 INFERENCE, INDEX, STORE, CORE, CLOSED, NAMES, POOL, DIGITS = (
     f'native/tcalc/tcalc_{name}.c' for name in ('inference', 'conclusions', 'store', 'core', 'closed', 'names', 'pool', 'digits'))
@@ -864,7 +866,8 @@ def main():
             return failing(place, *compile_changed(*texts[number], place))
 
     unnoticed = 0
-    with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 1) // 2))) as faults:
+    workers = fixture_jobs(max(1, min(8, (os.cpu_count() or 1) // 2)))
+    with ThreadPoolExecutor(workers) as faults:
         for (_, name, _), bad in zip(FAULTS, faults.map(failing_with, range(len(FAULTS)))):
             print(f'{"noticed" if bad else "NOT NOTICED"}: {name} ({", ".join(bad)})', flush=True)
             unnoticed += not bad

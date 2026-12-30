@@ -19,6 +19,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from fixture_jobs import fixture_jobs
+
 SIZES = (1, 2, 31, 32, 33, 63, 64, 65, 128, 129, 255, 256, 257, 1025, 4097, 65537)
 SECONDS = 600
 KINDS = {}
@@ -249,7 +251,8 @@ def main():
     runner, chosen = os.path.abspath(sys.argv[1]), sys.argv[2:] or list(KINDS)
     jobs = [(name, size, reference) for name in chosen for size in SIZES for reference in (False, True)
             if KINDS[name][1] <= size <= KINDS[name][2]]
-    with tempfile.TemporaryDirectory(prefix='question-sizes-') as place, ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+    workers = fixture_jobs(min(6, os.cpu_count() or 1))
+    with tempfile.TemporaryDirectory(prefix='question-sizes-') as place, ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda job: run(runner, place, *job), jobs))
     wrong = [(job, result) for job, result in zip(jobs, results) if result]
     for (name, size, reference), result in wrong:

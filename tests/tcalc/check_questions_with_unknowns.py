@@ -21,6 +21,8 @@ import random
 import re
 import subprocess
 
+from fixture_jobs import fixture_jobs
+
 FINITE = {"S": [("a", ()), ("b", ()), ("c", ())], "T": [("d", ()), ("k", ("S",))], "P": [("p", ("S", "T")), ("q", ())]}
 ENDLESS = {"S": [("a", ()), ("b", ()), ("f", ("S",)), ("g", ("S", "S")), ("w", ("T",))],
            "T": [("d", ()), ("h", ("T",)), ("k", ("S",))]}
@@ -538,7 +540,7 @@ def main():
     options = parser.parse_args()
     options.work.mkdir(parents=True, exist_ok=True)
     said, count = [], collections.Counter()
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(fixture_jobs(3)) as pool:
         for some, more in pool.map(lambda seed: one_program(options.cetta.resolve(), options.work, seed, seed % 3 != 0, options.lie),
                                    range(options.first, options.first + options.count)):
             said += some

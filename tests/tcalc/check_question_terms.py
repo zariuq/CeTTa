@@ -33,6 +33,7 @@ from check_first_answers import page_text, random_page
 from check_random_circles import generate_program, generate_waiting_circle, render_program
 from check_sessions import LOGIC, TYPES, commands_of, derivations, operations
 from check_sorts_of_steps import Page
+from fixture_jobs import fixture_jobs
 
 HERE = Path(__file__).resolve().parent
 ALL_STAY, NO_ROOM, LITTLE_ROOM, MIDDLE_ROOMS = str(2**64 - 1), "0", "2000", ("100000", "200000")     # bytes
@@ -646,7 +647,7 @@ def main():
         costs(runner)
     if names and names[0].startswith("--"): return
     fixtures = [HERE / f"{name}.tcalc" for name in names] or [f for f in sorted(HERE.glob("*.tcalc")) if "(query" in f.read_text()]
-    with ThreadPoolExecutor(os.cpu_count()) as threads:
+    with ThreadPoolExecutor(fixture_jobs(os.cpu_count() or 1)) as threads:
         try:
             found = list(threads.map(lambda fixture: fixture_questions(runner, fixture), fixtures))
             others = [] if names else list(threads.map(lambda seed: random_answers(runner, seed), range(SEEDS)))
