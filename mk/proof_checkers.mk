@@ -24,7 +24,7 @@ cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 	$(CC) $(CFLAGS) -o $@ $(filter-out %.a,$^) $(TCALC_ARCHIVE) -lm -pthread $(GMP_LDFLAGS)
 -include $(patsubst %.o,%.d,$(call proof_program_objects,native/proof_main.c))
 .PHONY: test-proof-programs
-test-all: test-proof-programs
+SUITE_CORRECTNESS_GATES += test-proof-programs
 test-proof-programs: cetta-lean cetta-proofs $(BIN)
 	@sh tests/proof_checkers/programs.sh "$(abspath $(BIN))" "$(abspath cetta-lean)" "$(abspath cetta-proofs)"
 
@@ -257,7 +257,7 @@ test-dedukti-profiles: dedukti-profiles
 
 # Dedukti's kernel and the checkers that are computed from the definition, on small theories.
 .PHONY: test-dedukti-kernel
-test-all: test-dedukti-kernel
+SUITE_CORRECTNESS_GATES += test-dedukti-kernel
 test-dedukti-kernel: cetta-proofs dedukti-profiles
 	@python3 -B tests/dedukti/check_kernel.py "$(abspath cetta-proofs)" "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
 
@@ -283,7 +283,7 @@ test-dedukti-reader-growth: $(BIN)
 
 # A Prolog program finds theorems. The kernels of HOL Light, Dedukti and Lean judge its proofs in the same process.
 .PHONY: test-prolog-theorems
-test-all: test-prolog-theorems
+SUITE_CORRECTNESS_GATES += test-prolog-theorems
 test-prolog-theorems: $(foreach name,dedukti lean,$(PROOF_CHECKER_DIR)/$(name).tcalc $(PROOF_CHECKER_DIR)/$(name).reader)
 	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/prolog/theorems.metta) || \
 		{ printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
