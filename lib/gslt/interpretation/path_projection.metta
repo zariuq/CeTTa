@@ -122,11 +122,23 @@
                    (occurrence (parse $n) $id) $name))
              $name))
        (occurrence 0 $name)))
-(= (event:lookup $from $rules $laws (Site $name))
-   (classes:use (event:selector $from $name) $rules))
-(= (event:lookup $from $rules $laws (Law $_ $_2 $n $name))
+; One receiving rule can account for all the readings, or there can
+; be a different receiving rule for each. Only the former keeps the
+; occurrence number in the receiving rule's private label.
+(= (event:lookup $from $to $rules $laws (Site $name))
+   (case (event:selector $from $name)
+     (((occurrence $n $id)
+       (case (gslt:find-rule-image $id $rules)
+         (((some (ReadingImages $id $sites)) (gslt:nth $sites $n))
+          ((some (GuardedImage $id $label $grades $places))
+           (let* (((Events $_ $prefix $_1 $_2 $_3) $to)
+                  ($target (if (== $n 0) $label (gslt:format "{}{}.{}" $prefix $n $label))))
+             (some (GuardedImage $id $target $grades $places))))
+          ($other $other))))
+      ($plain (classes:use $plain $rules)))))
+(= (event:lookup $from $to $rules $laws (Law $_ $_2 $n $name))
    (classes:use (occurrence (parse $n) $name) $laws))
-(= (event:lookup $from $rules $laws none) none)
+(= (event:lookup $from $to $rules $laws none) none)
 (= (event:back (Law $_ $dir $_2 $_3)) (== $dir "reverse."))
 (= (event:back (Site $_)) False)
 ; Use the checked declaration map for premise names, including under
@@ -143,7 +155,7 @@
           (($label $member) (decons-atom $fields))
           ($name (event:rename $from $to $proofs $label))
           ($target (if (== $name $label) (gslt:stage-rule $map rewrite $label) $name)))
-     (LCons (cons-atom $i (cons-atom $target $member))
+     (LCons (gslt:prepend-field $i (cons-atom $target $member))
             (event:premises $map $from $to $proofs $rest))))
 
 ; Prefix traversal of the supplied premise proofs. An unlabelled
@@ -197,7 +209,7 @@
 
 (= (event:contract (Projection $from $to $rules $laws $proofs) $entry $events)
    (let $action (Projection $from $to $rules $laws $proofs)
-     (case (event:lookup $from $rules $laws $entry)
+     (case (event:lookup $from $to $rules $laws $entry)
        (((some (RuleImage $_ $_1 $claim)) (event:template $action $entry $events LNil $claim))
         ((some (ConditionalImage $_ $_1 $grades $claim)) (event:template $action $entry $events $grades $claim))
         ((some (GuardedImage $_ $name $grades $_2))
