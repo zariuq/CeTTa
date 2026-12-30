@@ -157,10 +157,11 @@ test-prime-two: ; @exit 1
         self.assertEqual(environment["MAKEFLAGS"], "ks -- BUILD=core")
         self.assertNotIn("MAKELEVEL", environment)
 
-    def test_tcalc_helpers_share_their_gate_slots(self):
+    def test_fixture_workers_share_their_gate_slots(self):
         (self.state / "logs").mkdir(parents=True)
         with patch.object(runner.subprocess, "Popen") as start:
-            for name, slots in (("test-tcalc", 1), ("test-tcalc-scripts", 2)):
+            for name, slots in (("test-tcalc", 1), ("test-tcalc-scripts", 2),
+                                ("test-program-sizes", 3), ("test-numbers", 1)):
                 runner.launch_make(self.root, self.state, "correctness", runner.Job(name, slots))
                 self.assertEqual(start.call_args.kwargs["env"]["CETTA_SUITE_FIXTURE_JOBS"], str(slots))
 

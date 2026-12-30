@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from cetta_suite_schedule import (CORPUS_WORKERS, Job, cpu_jobs, memory_budget,
+from cetta_suite_schedule import (Job, cpu_jobs, memory_budget,
                                  ordered_jobs, schedule)
 
 STAGES = ("asymptotic", "performance", "correctness", "examples", "comprehensive")
@@ -282,8 +282,9 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
     elif job.name == "test-prime-large-examples":
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(min(job.slots, 3))
         env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
-    elif job.name.startswith("test-tcalc") or job.name in CORPUS_WORKERS or job.name in {
-            "test-prime-fast-fixtures", "test-prime-examples", "test-symbol-holder-census"}:
+    else:
+        # A fixture that runs its cases side by side takes no more than
+        # the slots of its gate.
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)
     parallel = job.build or goals or stage == "profiles" or job.name == "test-he-lazy-selection"
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]

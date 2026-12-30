@@ -127,9 +127,11 @@ def job_for(name, jobs, builds, peaks):
         # Give each more workers internally, but never overlap the sweeps.
         locks.add("petta-corpus")
         slots = min(jobs, max(2, (jobs + 2) // 3))
-    elif name == "test-he-lazy-selection":
+    elif name in {"test-he-lazy-selection", "test-prepared-pure-native",
+                  "test-program-sizes"}:
         slots = min(jobs, 3)
-    elif name in {"test-prime-fast-fixtures", "test-symbol-holder-census"}:
+    elif name in {"test-prime-fast-fixtures", "test-symbol-holder-census",
+                  "test-data-beside-functions", "test-transform-values"}:
         slots = min(jobs, 2)
     elif name in {"test-prime-examples", "test-profiles"}:
         slots = min(jobs, 4)
