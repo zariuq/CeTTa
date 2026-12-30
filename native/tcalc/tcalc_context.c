@@ -1034,7 +1034,8 @@ static TcStoreStatus freshness_answer(TcTerms *terms, PartCursor *read, TcTerm g
     TcStoreStatus status = premise_input(terms, store, &name, remaining);
     if (status != TC_STORE_READY) return status;
     bool literal = tc_form_head(terms, goal, "fresh-literal");
-    status = premise_input(terms, store, &subject, remaining);
+    /* A captured remainder stands for its members at this occurrence. */
+    status = call_argument(terms, store, &subject, true, remaining);
     if (status != TC_STORE_READY) return status;
     TcDecision fresh = tc_fresh_in(terms, store->program, name, literal, subject, sort, scope.open, remaining);
     if (fresh == TC_DECIDED_DECLINED) return TC_STORE_END;
@@ -1143,6 +1144,11 @@ static TcStoreStatus each_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
         }
     if (proof && (!tc_form_head(terms, proof, "each-proof") || tc_length(terms, proof) != fields))
         return TC_STORE_END;
+    TcTerm inside = tc_item(terms, body, 1);
+    if (!proof && tc_form_head(terms, inside, "when") && rigid_freshness(terms, store->program)) {
+        status = each_freshness(terms, store->program, value, inside, remaining);
+        if (status != TC_STORE_READY) return status;
+    }
     uint32_t extra = store->read && store->read->citation;
     if (extra && fields == UINT32_MAX) return TC_STORE_NO_MEMORY;
     uint32_t height = 0;

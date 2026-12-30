@@ -216,6 +216,107 @@ static TcStoreStatus domain_search(TcTerms *terms, const ProgramView *program, T
     return atoms ? domain_attempt(terms, program, sort, scope, atoms, example, remaining) : TC_STORE_END;
 }
 
+/* A literal already free under rigid constructors cannot become fresh
+ * by filling in a sibling. Do not descend into an application: the
+ * function may discard its argument. As for rigid clashes, bounded
+ * inspection is only a way to refute a branch, never to accept it. */
+static bool fixed_occurrence(const TcTerms *terms, const ProgramView *program,
+                             TcTerm name, TcTerm term, unsigned *left) {
+    if (!name || !*left) return false;
+    --*left;
+    if (tc_free_name(terms, term) == name) return true;
+    uint32_t n = tc_length(terms, term);
+    if (n < 2) return false;
+    if (tc_binder_tag(terms, term) == TC_BINDER_LAMBDA)
+        return fixed_occurrence(terms, program, name, tc_item(terms, term, 1), left);
+    if (tc_binder_tag(terms, term) != TC_SYNTAX) return false;
+    TcTerm head = tc_item(terms, term, 0);
+    if (!tc_constructor(program, head)) return false;
+    if (!tc_rigid_head(terms, program, term)) {
+        const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections, head);
+        if (!law || law->flatten || law->unit) return false;
+    }
+    for (uint32_t i = 1; i < n && *left; ++i)
+        if (fixed_occurrence(terms, program, name, tc_item(terms, term, i), left)) return true;
+    return false;
+}
+
+static bool rigid_freshness(const TcTerms *terms, const ProgramView *program) {
+    return !program->proof_assumptions && !terms->digits && !terms->norm_count &&
+           !program->norm_cancels && !program->norm_carriers;
+}
+
+/* The first member may start an unbounded search. Check every fixed
+ * member for a contradiction before asking for any local witnesses.
+ * The body imposes no condition at all on an empty collection. */
+static TcStoreStatus each_freshness(TcTerms *terms, const ProgramView *program, TcTerm value,
+                                    TcTerm body, uint64_t *remaining) {
+    bool many = tc_form_head(terms, body, "when");
+    uint32_t end = many ? tc_length(terms, body) : 2;
+    for (uint32_t j = 1; j < end; ++j) {
+        TcTerm test = many ? tc_item(terms, body, j) : body;
+        if (!tc_form_head(terms, test, "fresh-literal")) continue;
+        TcTerm name = tc_item(terms, test, 2), subject = tc_item(terms, test, 3);
+        TcStoreStatus status = TC_STORE_READY;
+        TcBinder *binder = tc_binder_new(terms);
+        if (!binder) return TC_STORE_NO_MEMORY;
+        for (uint32_t i = 1; i < tc_length(terms, value); ++i) {
+            if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
+            --*remaining;
+            TcTerm member = tc_item(terms, value, i);
+            if (tc_form_head(terms, member, "@rest")) continue;
+            TcTerm inside = tc_binder_substitute(binder, subject, member);
+            if (!inside) { status = TC_STORE_NO_MEMORY; break; }
+            unsigned left = 64;
+            if (fixed_occurrence(terms, program, name, inside, &left)) { status = TC_STORE_END; break; }
+        }
+        tc_binder_free(binder);
+        if (status != TC_STORE_READY) return status;
+    }
+    return TC_STORE_READY;
+}
+
+static TcStoreStatus necessary_freshness(TcTerms *terms, PartStore *store, TcTerm goal,
+                                         uint64_t *remaining) {
+    const ProgramView *program = store->program;
+    if (!rigid_freshness(terms, program)) return TC_STORE_READY;
+    TcTerm body = goal;
+    bool each = tc_form_head(terms, goal, "each");
+    if (each) {
+        body = tc_item(terms, goal, 3);
+        if (tc_binder_tag(terms, body) != TC_BINDER_LAMBDA || tc_length(terms, body) != 2)
+            return TC_STORE_READY;
+    }
+    if (tc_form_head(terms, goal, "scope")) body = tc_item(terms, goal, 2);
+    while (tc_binder_tag(terms, body) == TC_BINDER_LAMBDA) {
+        if (!*remaining) return TC_STORE_INTERRUPTED;
+        --*remaining;
+        body = tc_item(terms, body, 1);
+    }
+    if (!tc_form_head(terms, body, "fresh-literal")) return TC_STORE_READY;
+    if (each) {
+        TcTerm value = tc_item(terms, goal, 2), sort = tc_item(terms, goal, 1);
+        if (!tc_ground(terms, value) || !tc_ground(terms, sort) ||
+            tc_locally_closed(terms, value) != TC_DECIDED_ADMITTED ||
+            tc_locally_closed(terms, sort) != TC_DECIDED_ADMITTED) return TC_STORE_READY;
+        TcStoreStatus status = premise_collection(terms, store, sort, &value, store->scope, remaining);
+        if (status == TC_STORE_NO_MEMORY || status == TC_STORE_INTERRUPTED) return status;
+        if (status != TC_STORE_READY) return TC_STORE_READY;
+        return each_freshness(terms, program, value, body, remaining);
+    }
+    TcTerm name = tc_item(terms, body, 2), subject = tc_item(terms, body, 3);
+    if (tc_has_binding(terms, subject)) {
+        TcBinder *binder = tc_binder_new(terms);
+        if (!binder) return TC_STORE_NO_MEMORY;
+        TcDecision status = tc_binder_compute(binder, subject, remaining, &subject);
+        tc_binder_free(binder);
+        if (status == TC_DECIDED_NO_MEMORY) return TC_STORE_NO_MEMORY;
+        if (status != TC_DECIDED_ADMITTED) return TC_STORE_READY;
+    }
+    unsigned left = 64;
+    return fixed_occurrence(terms, program, name, subject, &left) ? TC_STORE_END : TC_STORE_READY;
+}
+
 /* A later empty domain can rule out every branch of an earlier open
  * choice. Under each, the body is necessary only on a known nonempty
  * input. An unresolved input, a new object scope or a type depending
@@ -224,6 +325,8 @@ static TcStoreStatus necessary_domains(TcTerms *terms, PartStore *store, TcTerm 
                                        uint64_t *remaining) {
     for (uint32_t i = 0; i < tc_length(terms, later); ++i) {
         TcTerm goal = tc_item(terms, later, i), body = goal;
+        TcStoreStatus possible = necessary_freshness(terms, store, goal, remaining);
+        if (possible != TC_STORE_READY) return possible;
         while (tc_form_head(terms, body, "each") && tc_length(terms, body) == 4) {
             if (!*remaining) return TC_STORE_INTERRUPTED;
             --*remaining;

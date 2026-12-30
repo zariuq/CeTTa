@@ -753,8 +753,18 @@ static TcDecision local_terms(TcTerms *terms, const ProgramView *program, TcTerm
             if (tc_ground(terms, head)) propose(values, used, count, head);
         }
     }
-    if (tc_form_head(terms, goal, "inhabited"))
-        return endpoint_terms(terms, program, tc_item(terms, goal, 1), values, count, used, remaining);
+    if (tc_form_head(terms, goal, "inhabited")) {
+        TcTerm sort = tc_item(terms, goal, 1);
+        /* A structural collection need not have a named constructor in
+         * the signature. Offer its empty value, also for an empty element
+         * sort. As with endpoint suggestions, the caller checks formation. */
+        if (tc_ground(terms, sort) && tc_length(terms, sort) == 2 && tc_builtin_collection_kind(terms, sort)) {
+            TcTerm empty = tc_expression(terms, &sort, 1);
+            if (!empty) return TC_DECIDED_NO_MEMORY;
+            propose(values, used, count, empty);
+        }
+        return endpoint_terms(terms, program, sort, values, count, used, remaining);
+    }
     if (!goal || *used == count || !tc_transition_premise(terms, goal, NULL)) return TC_DECIDED_ADMITTED;
     TcTerm in = tc_item(terms, goal, 2), out = tc_item(terms, goal, 3);
     if (tc_ground(terms, out)) propose(values, used, count, out);
