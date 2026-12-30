@@ -61,7 +61,8 @@
                (case (Pair (square:instance $left $args $profile)
                            (square:instance $right $args $profile))
                  (((Pair (Ok $a) (Ok $b))
-                   (case (gslt:derive-rule-image $program $head $slots (premises)
+                   (case (receipt:derive-under $program $head
+                           (schematic (gslt:tagged parameters $slots) (premises))
                            (prove $out $a = $b) $profile)
                      (((Ok $_2) (Ok))
                       ($_3 (TransportPending operator-equation $head)))))
@@ -74,14 +75,19 @@
    (case (if (gslt:alpha-eq $a $b) (Ok) (square:operator $routes $op $a $b))
      (((Ok) (square:operators $routes $ops $left $right)) ($bad $bad))))
 
-(= (square:signature-law $from $direct $via $program (Symbols $s $ops $ports)
+; Read a schematic equation at the actual receiving stage. This also
+; installs that stage's providers before opening the operator slots.
+(= (square:signature-law $from $direct $via $tip (Symbols $s $ops $ports)
                          (Symbols $t $more $heads) $library $profile)
    (if (gslt:alpha-eq ($s $ports) ($t $heads))
        (case (gslt:compile-probe-stage $from $library)
          (((Ok (StageProgram $stage (Presented $q $lang $named) $pg))
            (let $start (StageProgram $stage (Presented $q $lang $named) $pg)
-             (square:operators (Routes $start $direct $via $program $library $profile)
-               (gslt:language-terms $lang) $ops $more)))
+             (case (gslt:compile-inference-stage $tip $library)
+               (((Ok (StageProgram $_ $_1 $program))
+                 (square:operators (Routes $start $direct $via $program $library $profile)
+                   (gslt:language-terms $lang) $ops $more))
+                ($bad $bad)))))
           ($bad $bad)))
        (TransportPending vocabulary $from)))
 
@@ -165,11 +171,11 @@
 
 ; A finite visit can run out of room for the orbit. Later visits
 ; increase the allowance independently of which diagram is visited.
-(= (square:check $permission $from $direct $via $pg $wanted $got $library $profile $where)
+(= (square:check $permission $from $direct $via $tip $wanted $got $library $profile $where)
    (if (gslt:alpha-eq $got $wanted) (Ok)
        (case $permission
          (((AtEndpoints (LCons $point $rest) $edges $depth)
-           (case (square:signature-law $from $direct $via $pg $wanted $got $library $profile)
+           (case (square:signature-law $from $direct $via $tip $wanted $got $library $profile)
              (((Ok)
                (square:all (Square $from $direct $via $edges $library $profile)
                  (LCons $point $rest) $library $profile (+ (+ 1 (gslt:length $edges)) $depth)))

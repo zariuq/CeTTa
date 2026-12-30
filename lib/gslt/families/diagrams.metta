@@ -228,9 +228,9 @@
 (= (ind:square-for $use $from (Leg $direct $wanted) $route $tip $library $profile $where)
    (if (gslt:same $route $direct) (Ok)
      (case (ind:action $from $route $library $profile)
-       (((Ok (StageProgram $end $_ $program) $got)
+       (((Ok (StageProgram $end $_ $_1) $got)
          (if (gslt:same $end $tip)
-             (square:check $use $from $direct $route $program $wanted $got $library $profile $where)
+             (square:check $use $from $direct $route $tip $wanted $got $library $profile $where)
              (gslt:invalid "the routes have different endpoints" $where)))
         ($bad $bad)))))
 

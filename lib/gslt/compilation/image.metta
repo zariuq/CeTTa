@@ -3,7 +3,10 @@
 ; tuples whose head has a meaning to the host. Restore the exact names.
 (= (image:unused $text $stem)
    (case (str:find $text $stem)
-     (((TextNotFound $_) $stem) ($_ (image:unused $text (str:concat $stem "_"))))))
+     (((TextNotFound $_) $stem)
+      ($offset (if (== (get-type $offset) Number)
+                   (image:unused $text (str:concat $stem "_"))
+                   (gslt:bad "expected program text for a fresh prefix" $stem))))))
 (= (image:replace $text $before $after)
    (str:join $after (str:split $before $text)))
 (= (image:read $text $mark)

@@ -35,7 +35,7 @@
                    (index:read-word $listing $start $second $library $profile))
          (((Pair (Ok $a $left $u $pg) (Ok $b $right $v $text))
            (if (and (gslt:same $a $end) (gslt:same $b $end))
-               (case (square:check $use $start $u $v $pg $left $right $library $profile $law)
+               (case (square:check $use $start $u $v $end $left $right $library $profile $law)
                  (((Ok) (Ok (Parallel $start $end (gslt:receipt-fields word $first) (gslt:receipt-fields word $second))))
                   ((TransportPending $why $where) (TransportPending $why $where))
                   ($_ (gslt:invalid "the actions disagree on a declared path equation" $law))))
