@@ -945,7 +945,10 @@ def main():
 !(let $y 5 (box $y))
 !(let (Pack $m $n) (Pack c 0.5) (put $m $n ()))
 !(let $x 7 (box (Pair $x $x)))
-""", "[((5))]\n[((c 0.5))]\n[(((Pair 7 7)))]\n", 0),
+(=w (one) 1 0.5)
+(= (paired $x) (let $u (one) (($x $u))))
+!(let $y 5 (paired $y))
+""", "[((5))]\n[((c 0.5))]\n[(((Pair 7 7)))]\n[((5 1))]\n", 0),
             # A Work owns source admission across cache eviction and suspension.
             # Its native State semantics must not depend on a TLS authority slot
             # populated by creation still being warm at the next observation.
