@@ -6,6 +6,7 @@
 (= (gslt:reading-reason restOfResult) "a rest of a right side that cannot be spliced")
 (= (gslt:reading-reason declaredBinding) "a binding declaration the clauses do not read")
 (= (gslt:reading-reason equationUntyped) "an equation typed at no sort its sides determine")
+(= (gslt:reading-reason unchecked) "an inconclusive check of representatives")
 (= (gslt:reading-reason unoriented) "a search by representatives with an equation no decreasing measure orients")
 (= (gslt:reading-reason unjoinable) "a search by representatives with a critical pair of the oriented equations they do not join")
 (= (gslt:reading-reason uncovered) "a search by representatives where a rule's step from an overlap reaches a class no step of its representative reaches")
