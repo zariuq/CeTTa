@@ -136,7 +136,11 @@ def displays(binary):
     # A term can be shared by two places with different binder labels.
     # Perform the edit before asking for the spelling of either place.
     for source, expected in (
-        ('(Wrap (a. (@apply (x. (Pair a x)))))', '(Wrap (a. (@apply (x. (Pair a x)))))'),
+        # A parameterless application reduces to its head, both at entry
+        # and after a firing. Preserve both lexical owners in the result.
+        ('(Wrap (a. (@apply (x. (Pair a x)))))', '(Wrap (a. (x. (Pair a x))))'),
+        ('(Start) (transform fire (take (Start)) (make (Wrap (a. (@apply (x. (Pair a x)))))))',
+         '(Wrap (a. (x. (Pair a x))))'),
         ('(Wrap (x. x))', '(Wrap (x. x))'),
         ('(Wrap (x. x) (y. y))', '(Wrap (x. x) (y. y))'),
         ('(Wrap (x. x)) (Wrap (y. y))', '(Wrap (x. x)) (Wrap (y. y))'),
