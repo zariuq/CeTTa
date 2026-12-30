@@ -11,7 +11,7 @@ from transform_program import ROOT, trees
 
 SOURCE = '''
 Module Views {
-  Theory Surface() {
+  Theory Wrapped() {
     Terms {
       _ . C ::= "(" C1 ")" ;
       _ . C1 ::= C2 ;
@@ -108,7 +108,7 @@ Module Views {
     Wallet() Judgments { other(U) ~>* (U); }
     Layer Paid . Account ::= "<" T "," R:Coins ">" { Go: (Coin R) ~> R; }
   }
-  theory Surface()
+  theory Wrapped()
 }
 '''
 
@@ -135,7 +135,7 @@ def check_host(binary, work, language, module):
     target.write_text("unchanged")
     path = json.dumps(str(module))
     destination = json.dumps(str(target))
-    cases = ["Surface", "Quoted", "Swapped", "Bad", "Nullary", "Binary", "Repeated", "OutOfRange",
+    cases = ["Wrapped", "Quoted", "Swapped", "Bad", "Nullary", "Binary", "Repeated", "OutOfRange",
              "WrongSort", "Keywords", "Lexical", "WrongDirective", "Walk", "PolyWalk", "BadPath", "BadPolyPath",
              "StepUnder", "PathUnder", "PolyUnder", "Unrelated"]
     forms += ['''(= (probe $path $name $out)
@@ -197,7 +197,7 @@ def check_host(binary, work, language, module):
         else:
             assert line == f'(ok "{name}" {int(name not in ("Keywords", "Lexical"))} 0)', (name, line)
             assert path.is_file()
-    for name, original, expected in [("Surface", '("Wrap" ("A"))', '("A")'),
+    for name, original, expected in [("Wrapped", '("Wrap" ("A"))', '("A")'),
                                      ("Quoted", '("_")', '("B")'),
                                      ("Swapped", '("Start")', '("Opp" ("B") ("A"))')]:
         question = f'(focus "C" (e. {original}) (r. (@ (answer (@apply r unit)))))'

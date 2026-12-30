@@ -4491,7 +4491,7 @@ The Relay ports accept one closed value with symbols, strings, integers,
 tuples and native binding forms. Unknowns, run-local names and private
 handles cannot travel. The decoded stream and the display limit are
 each at most 4 MiB. The limit must be positive. To bound work before
-printing, the ports also limit the surface tree to 512 levels and
+printing, the ports also limit the printed tree to 512 levels and
 2,000,000 visits, counting an extra visit per enclosing binder and
 one per byte of a binder label. Before writing a form, the packer
 bounds its escaped size conservatively at 4 MiB.

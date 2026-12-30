@@ -5014,7 +5014,7 @@ static Atom *output_atom(Arena *a, const char *text, size_t length) {
 }
 
 /* The Relay port carries one value in a string that can pass through
- * text documents. Its limits apply to the surface form, not to the
+ * text documents. Its limits apply to the printed form, not to the
  * native binary API. Count shared input subtrees at every occurrence
  * before printing. Variables and process-local handles cannot travel. */
 enum { QDAG_TEXT_BYTES = 4 * 1024 * 1024, QDAG_TEXT_DEPTH = 512 };
