@@ -80412,6 +80412,17 @@ static bool native_weight_run_root(Space *space, Arena *arena, Atom *expression,
         else request->status = CETTA_CONTINUATION_UNSUPPORTED;
         return true;
     }
+    /* A new weighted search owns its input, but not the surrounding HE
+     * frame. Capture its lexical values, including those inside data,
+     * before handing the expression to the independent evaluator. */
+    if (eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        atom_has_vars(expression) && he_canonical_has_active_places()) {
+        expression = he_canonical_materialize_active(arena, expression);
+        if (!expression) {
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return true;
+        }
+    }
     PrimeNativeControl *control = cetta_malloc(sizeof(*control));
     if (!prime_native_control_init(control,space,arena,expression,fuel,true,
             (CettaObservationDemand){.completion=CETTA_OBSERVATION_COMPLETE_BAG},
