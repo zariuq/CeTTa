@@ -139,7 +139,13 @@
 !(called (catch (let $x (settle 30) (went-on $x))))
 !(around (catch (let $x (transaction (settle 30)) (went-on $x))))
 !(inside (catch (transaction (let $x (settle 30) (went-on $x)))))
-!(one-of (catch (let $x (hyperpose ((settle 30) (settle 40))) (went-on $x))))
+; An uncaught error cancels its sibling. Either call may raise first.
+; Catch inside each branch as well to check both complete error values.
+!(one-of (case (repr (catch (let $x (hyperpose ((settle 30) (settle 40))) (went-on $x))))
+  (("(Error (add-atom &settled (pear 30)) DuplicateKey)" refused)
+   ("(Error (add-atom &settled (pear 40)) DuplicateKey)" refused)
+   ($other (unexpected $other)))))
+!(both (collapse (hyperpose ((catch (settle 30)) (catch (settle 40))))))
 !(together (catch (let $x (add-atoms &settled ((pear 30) (pear 40))) (went-on $x))))
 !(once-only (catch (let $x (add-atom-nodup &settled (pear 30)) (went-on $x))))
 !(open (catch (let $x (add-atom &settled (pear $n)) (went-on $n $x))))
