@@ -2575,6 +2575,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             d->judgments = calloc(1, sizeof(*d->judgments));
             if (!d->judgments) ok = no_memory(&r);
             else {
+                d->judgments->signature_only = metadata;
                 d->judgments->context = tr_ctx_on_heads(t);
                 d->judgments->contexts = tc_contexts_new(d->judgments->context);
             }

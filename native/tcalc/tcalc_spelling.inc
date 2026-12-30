@@ -24,6 +24,14 @@ void tc_remember_spelling(TcTerms *terms, TcTerm term, TcSpelling spelling) {
         memset(index + old, 0, (terms->spelling_cap - old) * sizeof *index);
         terms->spelling = index;
     }
+    TcSpellingWrites *writes = terms->question_spellings;
+    if (writes) {
+        TcTerm *slots = grow_work(writes->slots, &writes->capacity,
+                                  writes->used + 1, sizeof *slots);
+        if (!slots) { terms->failed = true; return; }
+        writes->slots = slots;
+        slots[writes->used++] = term;
+    }
     terms->spelling[term] = spelling;
 }
 

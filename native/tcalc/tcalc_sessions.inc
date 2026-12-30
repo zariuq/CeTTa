@@ -33,6 +33,7 @@ struct TcJudgmentSession {
     TcInterpretation how;
     const TcJudgmentStore *host;
     TcSpelling returned;
+    TcSpellingWrites temporary;
     JudgmentDisplay display;
     ProgramView formation;
     JudgmentReading *definitions;
@@ -371,6 +372,7 @@ void tc_judgment_session_close(TcJudgmentSession *session) {
     free(session->hypotheses.slots);
     receipt_free(&session->shown);
     free(session->places);
+    free(session->temporary.slots);
     tr_state_free(session->nothing);
     judgment_view_release(&session->retained);
     judgment_entry_free(&session->entry);
@@ -2083,12 +2085,32 @@ static int session_command(TcJudgmentSession *session, Reader *r, const Form *fo
         }
     if (derivation) program->contexts = tc_contexts_new(program->context);
     int status = 0;
+    /* Reclaim only when the caller lets this session drop its terms.
+     * A private query returns text, whose spellings belong to this call
+     * through the printing of its answers and proofs. */
+    TcTerms *terms = r->terms;
+    bool local = session->permanent && !session->host && !program->returned_names &&
+        !terms->question_spellings && form_head(r, form, "query");
+    size_t labels = terms->labels_len;
+    if (local) terms->question_spellings = &session->temporary;
     *ok = read_command(r, r->terms, program, form);
     program->open_collections |= r->open_collections;
     if (*ok && !r->terms->failed) status = session_answer(session, out, err);
     for (size_t i = 0; i < program->nqueries; ++i) free((void *)program->queries[i].context);
     program->nqueries = 0;
     session_forget_receipt(session);
+    if (local) {
+        terms->question_spellings = NULL;
+        TcSpellingWrites *writes = &session->temporary;
+        for (size_t i = 0; i < writes->used; ++i) {
+            TcTerm id = writes->slots[i];
+            if (id < terms->spelling_cap && terms->spelling[id] >= labels)
+                terms->spelling[id] = 0;
+        }
+        writes->used = 0;
+        session->returned = session->display.computations = 0;
+        terms->labels_len = labels;
+    }
     return status;
 }
 

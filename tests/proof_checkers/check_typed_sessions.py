@@ -136,6 +136,45 @@ def negatives(binary, directory):
         return total
 
 
+def quoted_judgment(binary, directory):
+    # The source judgment "absent" is a quoted head in the program.
+    # Use it as a conclusion, a premise, a stored line and a local assumption.
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        source = Path(work) / "Example.module"
+        program = source.with_suffix(".tcalc")
+        source.write_text("""Module Example {
+  Theory Demo {
+    Types { Item; }
+    Terms { Item ::= "A" | "B"; }
+    Judgments { absent(Item); consequence(Item); local(Item); }
+    Inferences {
+      Here . |- absent((A));
+      Next . x:Item | absent(x) |- consequence(x);
+      Local . x:Item | with absent(x) in { absent((B)) } |- local(x);
+    }
+  }
+  theory Demo
+}
+""")
+        subprocess.run([binary, "--no-results", "--lang", "petta", "tools/compile_module.metta",
+                        "--signature", program.with_suffix(".tcalc.signature"), program, source, "Demo"],
+                       cwd=ROOT, check=True)
+        leaf = '(inference (sequent 0 (arguments ("A")) 0) 0)'
+        step = '(inference (sequent 1 (arguments ("A")) 0) 1 (parents 1))'
+        stored = '(inference (sequent 0 (arguments ("A")) 0) (line fact))'
+        local = ('(contexts (context 0 (given ("absent" ("B"))))) '
+                 '(assumption (sequent 0 (arguments ("B")) 1) 1) '
+                 '(inference (sequent 2 (arguments ("B")) 0) 2 (parents 1))')
+        return run(binary, program, [
+            (f'lemma (s) fact (derivation {leaf})', '(lemma fact checked)'),
+            (f'prove (s) (consequence ("A")) (derivation {leaf} {step})', '(proof checked)'),
+            (f'prove (s) ("absent" ("A")) (derivation {stored})', '(proof checked)'),
+            (f'prove (s) ("absent" ("B")) (derivation {stored})', '(proof invalid)'),
+            (f'prove (s) (local ("B")) (derivation {local})', '(proof checked)'),
+            (f'prove (s) (local ("A")) (derivation {local})', '(proof invalid)'),
+        ])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -144,6 +183,7 @@ def main():
     binary, directory = args.binary.resolve(), args.directory.resolve()
     count = hol(binary, directory / "hol_light.tcalc") + dependent(binary, directory / "dedukti.tcalc")
     count += negatives(binary, directory)
+    count += quoted_judgment(binary, directory)
     print(f"{count} typed Transform session observations passed")
 
 

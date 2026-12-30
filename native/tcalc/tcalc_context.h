@@ -178,6 +178,9 @@ TcContextMoves *tc_resume_firings(TcTerms *terms, const ProgramView *program, co
 bool tc_typed_rewrites(const ProgramView *program);
 TcDecision tc_check_applications(TcTerms *terms, const ProgramView *program,
                                   const TcInterpretation *how, TcTerm term, uint64_t *remaining);
+/* Form and reduce an input occurrence before inserting it in either store. */
+TcDecision tc_entry_value(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                          TcTerm atom, TcTerm *value, uint64_t *remaining);
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
 TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
                                const TcInterpretation *how, TcTerm subject, uint64_t *remaining,

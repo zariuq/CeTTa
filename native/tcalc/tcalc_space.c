@@ -31,6 +31,8 @@
 
 #include "tcalc_space.h"
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
+#include "tcalc_pool.h"
 #include "tcalc_stable_form.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
@@ -984,13 +986,48 @@ static void sp_release(SpRun *r) {
     cetta_mam_row_release(&r->patterns); free(r->ranges); free(r->read);
 }
 
-/* The initial state: the program's atoms, fixed terms. */
-static uint32_t sp_initial(SpRun *r) {
+/* A closed application can expose a receiver, or change which
+ * occurrences have the same key. Judge its operands before indexing.
+ * A judgment store, by contrast, holds the written occurrences. */
+static uint32_t sp_initial(SpRun *r, bool explore) {
     size_t n = 0;
     const TcTerm *initial = tc_program_atoms(r->program, &n);
     AtomId *ids = malloc((n ? n : 1) * sizeof *ids);
     if (!ids) return UINT32_MAX;
-    for (size_t i = 0; i < n; i++)
+    TcSpelling labels = tc_program_spellings(r->program);
+    bool reduce = false;
+    if (explore && !r->binding_free)
+        for (size_t i = 0; i < n && !reduce; ++i)
+            reduce = tc_node_fast(r->terms, initial[i])->binder_flags & TC_INFO_HAS_APPLICATION;
+    if (reduce) {
+        ProgramView program = tc_program_view(r->program);
+        TcSpellingView names = tc_spelling_view(r->terms, labels, initial, n, TC_SPELL_SOURCE);
+        uint64_t remaining = r->budget.limit - r->budget.spent;
+        bool ok = true;
+        labels = 0;
+        for (size_t i = 0; i < n; ++i) {
+            TcTerm value = 0;
+            TcDecision status = tc_entry_value(r->terms, &program, &r->how, initial[i], &value, &remaining);
+            if (status != TC_DECIDED_ADMITTED) {
+                r->outstanding = status == TC_DECIDED_INTERRUPTED || status == TC_DECIDED_DECLINED;
+                ok = false;
+                break;
+            }
+            if (r->terms->spelling && tc_has_binding(r->terms, value)) {
+                TcSpelling style = tc_spelling_at(&names, i);
+                if (style && value != initial[i])
+                    style = tc_display_instance(r->terms, NULL, initial[i], style, value);
+                labels = tc_spell_cons(r->terms, labels, value, style);
+            }
+            if (r->terms->failed || (ids[i] = sp_atom(r, value)) == CETTA_ATOM_ID_NONE) {
+                ok = false;
+                break;
+            }
+        }
+        r->budget.spent = r->budget.limit - remaining;
+        tc_spelling_close(&names);
+        if (!ok) { free(ids); return UINT32_MAX; }
+    } else for (size_t i = 0; i < n; i++)
         if ((ids[i] = sp_atom(r, initial[i])) == CETTA_ATOM_ID_NONE) { free(ids); return UINT32_MAX; }
     qsort(ids, n, sizeof *ids, sp_id_order);
     uint64_t hash = 0;
@@ -1004,7 +1041,7 @@ static uint32_t sp_initial(SpRun *r) {
     }
     free(ids);
     uint32_t q = sp_intern(r, hash, r->terms->issued, r->built, len);
-    if (q != UINT32_MAX) r->state[q].spellings = tc_program_spellings(r->program);
+    if (q != UINT32_MAX) r->state[q].spellings = labels;
     return q;
 }
 
@@ -1086,7 +1123,14 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
         for (size_t i = 0; ok && i < halts; i++) ok = (r->halt[i] = sp_atom(r, halt[i])) != CETTA_ATOM_ID_NONE;
         r->halts = ok ? halts : 0;
     }
-    uint32_t initial = ok ? sp_initial(r) : UINT32_MAX;
+    uint32_t initial = ok ? sp_initial(r, true) : UINT32_MAX;
+    if (initial == UINT32_MAX && r->outstanding && !r->terms->failed) {
+        report->work = r->budget.spent;
+        report->memory_ok = true;
+        sp_release(r);
+        free(r);
+        return true;
+    }
     RunGraph graph = {.keep_steps = true};
     bool finished = false;
     ok = initial != UINT32_MAX && run_breadth_first(&graph, initial, sp_expand, r, &finished);
@@ -1295,7 +1339,7 @@ static int sp_judgments(void *env, TcJudgments *program, TcProgram *atoms,
                        const TcInterpretation *how, FILE *out, FILE *err) {
     if (!sp_closed_input(atoms)) return tc_judgments_run(program, atoms, how, out, err);
     SpRun *r = sp_run_open(env, atoms, how);
-    uint32_t first = r ? sp_initial(r) : UINT32_MAX;
+    uint32_t first = r ? sp_initial(r, false) : UINT32_MAX;
     int status = 1;
     if (first != UINT32_MAX && sp_move(r, first) && sp_written_places(r)) {
         TcJudgmentStore store = {.stable_imports = true, .size = sp_judgment_size, .revision = sp_judgment_revision,

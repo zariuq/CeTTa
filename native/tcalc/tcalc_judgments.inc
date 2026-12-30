@@ -14,7 +14,7 @@ typedef struct {
     uint32_t inputs, outputs;
     TcTerm sorts, telescope, positions;
     JudgmentObservation observation;
-    bool provider, command;
+    bool provider, command, quoted;
     bool first; /* one answer is wanted, the first in the order of the inferences */
     uint32_t computed; /* the first way to compute its answers, counted from one, or zero */
 } JudgmentMode;
@@ -126,6 +126,7 @@ typedef struct {
 struct TcJudgments {
     ProofPort *proof_ports;
     size_t nproof_ports, proof_port_cap;
+    bool signature_only; /* port names may be quoted in a separate type table */
     bool confirmation;  /* the generated query image has a complete alternative to ordered choice */
     tr_ctx *context;
     /* The laws of values. A program that writes a collection of terms with
@@ -286,14 +287,23 @@ static uint32_t judgment_mode(const TcJudgments *program, const Form *name) {
     return UINT32_MAX;
 }
 
-/* The declared judgment that the head of a form names, quoted or not. */
+/* Quotation protects a judgment from any special meaning at its call
+ * site. Lookup uses its declared name, including for typed ports. */
+static Form judgment_name_form(const Reader *r, const Form *word) {
+    Form name = *word;
+    if (name.kind == F_STRING) {
+        const char *text = word_text(r, &name);
+        if (name.length && !memchr(text, 0, name.length)) {
+            name.text = text;
+            name.kind = F_SYMBOL;
+        }
+    }
+    return name;
+}
+
 static uint32_t judgment_head_mode(const Reader *r, const TcJudgments *program, const Form *form) {
     if (form->kind != F_LIST || !form->count) return UINT32_MAX;
-    Form name = *item_of(r, form, 0);
-    if (name.kind == F_STRING) {
-        name.text = word_text(r, &name);
-        name.kind = F_SYMBOL;
-    }
+    Form name = judgment_name_form(r, item_of(r, form, 0));
     return judgment_mode(program, &name);
 }
 
@@ -437,8 +447,11 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
                                const Form *form, bool provider) {
     const char *shape = provider ? "a host relation is (host-rel J N) or (host-rel J (in ...) [(out ...)])"
                                  : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|~>*|=)] [(first (NAME UNITS) ...)])";
-    if (form->count < 3 || item_of(r, form, 1)->kind != F_SYMBOL)
-        return fail(r, form->line, form->column, shape);
+    if (form->count < 3) return fail(r, form->line, form->column, shape);
+    const Form *head = item_of(r, form, 1);
+    bool quoted = head->kind == F_STRING && form_head(r, form, "ports");
+    Form port = quoted ? judgment_name_form(r, head) : *head;
+    if (port.kind != F_SYMBOL) return fail(r, form->line, form->column, shape);
     const Form *input = item_of(r, form, 2), *output = NULL;
     uint32_t end = 3, inputs = 0, outputs = 0;
     if (provider && input->kind == F_INTEGER && input->value >= 0 && input->value <= UINT32_MAX) {
@@ -499,7 +512,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
         const Form *extra = item_of(r, form, end);
         return fail(r, extra->line, extra->column, shape);
     }
-    const Form *name = item_of(r, form, 1);
+    const Form *name = &port;
     if (program->nmodes == UINT32_MAX || judgment_mode(program, name) != UINT32_MAX)
         return fail(r, name->line, name->column, "judgment already declared");
     JudgmentMode *modes = judgment_grow(program->modes, program->nmodes, &program->mode_cap, sizeof(*modes));
@@ -510,7 +523,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
     modes[program->nmodes++] = (JudgmentMode){
         .name = label, .inputs = inputs, .outputs = outputs, .sorts = sorts,
         .telescope = telescope, .positions = positions,
-        .observation = observation, .provider = provider, .first = first};
+        .observation = observation, .provider = provider, .first = first, .quoted = quoted};
     program->first_answers |= first;
     program->check_formation |= sorts != 0 || telescope != 0;
     return true;
@@ -541,12 +554,16 @@ static bool judgment_allowances(Reader *r, TcJudgments *program, const Form *for
 }
 
 static bool judgment_family_decl(Reader *r, TcJudgments *program, const Form *form) {
-    if (form->count != 3 || item_of(r, form, 1)->kind != F_SYMBOL)
-        return fail(r, form->line, form->column, "a family is (family F J)");
-    const Form *name = item_of(r, form, 1);
-    const Form *judgment = item_of(r, form, 2);
-    bool proof = form_head(r, judgment, "prove") && judgment->count == 1;
-    uint32_t mode = proof ? (uint32_t)program->nmodes : judgment_mode(program, judgment);
+    if (form->count != 3) return fail(r, form->line, form->column, "a family is (family F J)");
+    Form family = *item_of(r, form, 1), judgment = *item_of(r, form, 2);
+    if (program->signature_only) {
+        family = judgment_name_form(r, &family);
+        judgment = judgment_name_form(r, &judgment);
+    }
+    const Form *name = &family;
+    if (name->kind != F_SYMBOL) return fail(r, form->line, form->column, "a family is (family F J)");
+    bool proof = form_head(r, &judgment, "prove") && judgment.count == 1;
+    uint32_t mode = proof ? (uint32_t)program->nmodes : judgment_mode(program, &judgment);
     if (mode == UINT32_MAX || (!proof && (program->modes[mode].provider || program->modes[mode].command)) ||
         judgment_family(program, name) != UINT32_MAX || program->nfamilies == UINT32_MAX)
         return fail(r, form->line, form->column, "a family needs a new name and a declared judgment");
@@ -2096,7 +2113,9 @@ static bool judgment_open_sequent(TcJudgments *program, TcTerms *terms, tr_term 
 
 static bool receipt_given(Reader *r, TcTerms *terms, TcJudgments *program, const Form *given, tc_assumption *assumption) {
     if (given->kind != F_LIST || !given->count) return false;
-    uint32_t family = judgment_family(program, item_of(r, given, 0));
+    Form head = *item_of(r, given, 0);
+    if (program->signature_only) head = judgment_name_form(r, &head);
+    uint32_t family = judgment_family(program, &head);
     if (family == UINT32_MAX) return false;
     uint32_t mode = program->families[family].mode;
     tr_term input, output;

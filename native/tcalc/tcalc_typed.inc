@@ -27,7 +27,8 @@ static bool typed_proof_port(Reader *r, TcJudgments *program, const Form *f) {
         !form_head(r, item_of(r, f, 4), "inputs") || !form_head(r, item_of(r, f, 5), "children"))
         return fail(r, f->line, f->column, "expected a clause name, judgment, parameters, inputs and proof children");
     const Form *name = item_of(r, f, 1);
-    uint32_t mode = judgment_mode(program, item_of(r, f, 2));
+    Form port_name = judgment_name_form(r, item_of(r, f, 2));
+    uint32_t mode = judgment_mode(program, &port_name);
     if (name->kind != F_SYMBOL || mode == UINT32_MAX)
         return fail(r, f->line, f->column, "a clause names a proof constructor and a declared judgment");
     for (size_t j = 0; j < program->nproof_ports; ++j)
@@ -75,7 +76,8 @@ static bool typed_proof_port(Reader *r, TcJudgments *program, const Form *f) {
         while ((form_head(r, head, "fresh") && head->count == 3) ||
                (form_head(r, head, "assume") && head->count == 2))
             head = item_of(r, head, head->count - 1);
-        if (judgment_mode(program, head) == UINT32_MAX && !is_word(r, head, "equality")) {
+        Form child_name = judgment_name_form(r, head);
+        if (judgment_mode(program, &child_name) == UINT32_MAX && !is_word(r, head, "equality")) {
             ok = fail(r, child->line, child->column, "unknown proof child");
             break;
         }
@@ -89,6 +91,13 @@ static bool typed_proof_port(Reader *r, TcJudgments *program, const Form *f) {
     return ok;
 }
 
+/* A quoted judgment is a string in the generated program. Reconstruct
+ * the same term for a question, its proof and a stored line. */
+static TcTerm typed_judgment_head(TcTerms *terms, const JudgmentMode *port) {
+    size_t n = strlen(port->name);
+    return port->quoted ? tc_string(terms, port->name, n) : tc_symbol(terms, port->name, n);
+}
+
 /* The checked caller supplies the input arguments in port order.
  * Each requested output and its occurrence in the continuation are
  * the same state unknown. No user-authored string is evaluated here. */
@@ -99,7 +108,7 @@ static TcTerm typed_goal(TcTerms *terms, const JudgmentMode *port, const TcTerm 
     TcTerm *goal = calloc((size_t)count + port->outputs + 2, sizeof *goal);
     if (!goal) return 0;
     TcTerm *result = goal + count + 1;
-    goal[0] = tc_symbol(terms, port->name, strlen(port->name));
+    goal[0] = typed_judgment_head(terms, port);
     for (uint32_t i = 0; i < port->inputs; ++i) goal[1+i] = fields[i];
     result[0] = result_head;
     for (uint32_t i = 0; i < port->outputs; ++i)

@@ -170,6 +170,12 @@ typedef struct {
     void (*observe)(void *context, const TcTerms *terms, TcTerm product, uint32_t spelling);
 } TcProductObserver;
 
+/* Only defaults first assigned by a temporary question need restoring. */
+typedef struct {
+    TcTerm *slots;
+    size_t used, capacity;
+} TcSpellingWrites;
+
 struct TcTerms {
     TcNode *node;
     size_t nodes;
@@ -254,6 +260,7 @@ struct TcTerms {
     bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
     bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
     const TcProductObserver *product_observer;
+    TcSpellingWrites *question_spellings;
 };
 
 /* Programs and the full higher-order solver both index a single node array

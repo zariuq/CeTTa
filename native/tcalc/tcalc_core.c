@@ -3442,19 +3442,23 @@ static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n, TcS
 /* Check the written operands before beta reduction can expose an
  * acting atom, an open carrier or a cancellation. Reduce before
  * indexing or identifying copies in a set. */
+TcDecision tc_entry_value(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                          TcTerm atom, TcTerm *value, uint64_t *remaining) {
+    *value = atom;
+    if (!(term_node(terms, atom).binder_flags & TC_INFO_HAS_APPLICATION) ||
+        !tc_ground(terms, atom)) return TC_DECIDED_ADMITTED;
+    TcDecision status = tc_check_applications(terms, program, how, atom, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    status = tc_closed_value(terms, atom, value, remaining);
+    if (status != TC_DECIDED_DECLINED) return status;
+    *value = atom;
+    return TC_DECIDED_ADMITTED;
+}
+
 static TcTerm entry_atom(Explorer *x, TcTerm atom) {
-    if (!(term_node(x->terms, atom).binder_flags & TC_INFO_HAS_APPLICATION) ||
-        !tc_ground(x->terms, atom)) return atom;
     uint64_t before = x->budget.limit - x->budget.spent, left = before;
     TcTerm value = 0;
-    TcDecision status = tc_check_applications(x->terms, &x->program, &x->how, atom, &left);
-    if (status == TC_DECIDED_ADMITTED) {
-        status = tc_closed_value(x->terms, atom, &value, &left);
-        if (status == TC_DECIDED_DECLINED) {
-            value = atom;
-            status = TC_DECIDED_ADMITTED;
-        }
-    }
+    TcDecision status = tc_entry_value(x->terms, &x->program, &x->how, atom, &value, &left);
     x->budget.spent += before - left;
     if (status == TC_DECIDED_INTERRUPTED || status == TC_DECIDED_DECLINED) x->solver.incomplete = true;
     return status == TC_DECIDED_ADMITTED ? value : 0;
