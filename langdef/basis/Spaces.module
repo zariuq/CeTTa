@@ -1,0 +1,187 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+
+-- Unfolding-ready spaces and mutable state modules over `value(Term) -> (Term)`:
+-- - `SpacesOf`: `match`, `add-atom`, `remove-atom`, `add-reduct`, `get-atoms`,
+--   and `new-space`.
+--   * Any evaluated `Term` names a space in PeTTa (`&self`, `foo`, `(my space)`,
+--     `17`, or the fresh term returned by `(new-space)`).
+--   * Space queries and updates ask open host-answered effect judgments
+--     (`holds`, `added`, `removed`, `freshSpace`) that have no inferences here,
+--     so every surrounding `value` inference unfolds cleanly while `holds` +
+--     `Patterns.fits` unfolds to PeTTa's `match` (just as `Listing.listed`
+--     unfolds to `collapse`).
+--   * `add-atom` and `remove-atom` reuse `Quoting.unevaluated(atom, u)` to hold
+--     their atom argument unevaluated while substituting already-bound
+--     `(Quote v)` values (matching PeTTa's `(add-atom &s (+ 1 2))` storing
+--     `(+ 1 2)` and `(let $v (+ 1 2) (add-atom &s (p $v)))` storing `(p 3)`).
+--   * `removed(s, u, b)` returns `(True)` when at least one occurrence of `u`
+--     was removed from `s` and `(False)` when none matched (removing all
+--     matching occurrences in one call).
+-- - `StateOf`: `get-state` and `change-state!` indexed directly by the state's
+--   bound `Term` name (in PeTTa `!(bind! &st (new-state 0))` stands outside of
+--   programs; `(new-state 5)` alone is ordinary data).
+-- - `SpacesAndStateOf`: pushout join of both.
+Module Spaces {
+  Theory SpacesOf(k: MQuoting.QuotingOf, p: MPatterns.PatternsOf) {
+    { k \/ p }
+    Terms {
+      MatchSpace . s:Term, pat:Pattern, body:Scoped |- "match" s pat body : Term;
+      AddAtom    . s:Term, atom:Term |- "add-atom" s atom : Term;
+      RemoveAtom . s:Term, atom:Term |- "remove-atom" s atom : Term;
+      AddReduct  . |- "add-reduct" : Val;
+      GetAtoms   . |- "get-atoms"  : Val;
+      NewSpace   . |- "new-space"  : Val;
+    }
+    Judgments {
+      -- Open host-answered space effect judgments (no inferences here).
+      holds(Term) -> (Term);
+      added(Term, Term);
+      removed(Term, Term) -> (Term);
+      freshSpace(TermList) -> (Term);
+    }
+    Inferences {
+      IsAddReduct . |- arity((Lit (AddReduct)), (Operand (Operand (NoMore))));
+      IsGetAtoms  . |- arity((Lit (GetAtoms)),  (Operand (NoMore)));
+      IsNewSpace  . |- arity((Lit (NewSpace)),  (NoMore));
+
+      -- Special forms over spaces: `match`, `add-atom`, `remove-atom`.
+      MatchSpaceHit . s:Term, space:Term, pat:Pattern, body:Scoped, u:Term, next:Term, v:Term |
+        value(s, space), holds(space, u), fits(pat, u, body, next), value(next, v)
+        |- value((MatchSpace s pat body), v);
+      AddAtomExec . s:Term, space:Term, atom:Term, u:Term |
+        value(s, space), unevaluated(atom, u), added(space, u)
+        |- value((AddAtom s atom), (True));
+      RemoveAtomExec . s:Term, space:Term, atom:Term, u:Term, b:Term |
+        value(s, space), unevaluated(atom, u), removed(space, u, b)
+        |- value((RemoveAtom s atom), b);
+
+      -- Ordinary strict call forms: `add-reduct`, `get-atoms`, `new-space`.
+      CallAddReduct . space:Term, u:Term |
+        added(space, u)
+        |- call((Lit (AddReduct)), (Cons (Quote space) (Cons (Quote u) (Nil))), (True));
+      CallGetAtoms . space:Term, u:Term |
+        holds(space, u)
+        |- call((Lit (GetAtoms)), (Cons (Quote space) (Nil)), u);
+      CallNewSpace . space:Term |
+        freshSpace((Nil), space)
+        |- call((Lit (NewSpace)), (Nil), space);
+    }
+  }
+
+  Theory StateOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      GetState    . |- "get-state"     : Val;
+      ChangeState . |- "change-state!" : Val;
+    }
+    Judgments {
+      -- Open host-answered mutable state effect judgments indexed by state name.
+      stateRead(Term) -> (Term);
+      stateChanged(Term, Term);
+    }
+    Inferences {
+      IsGetState    . |- arity((Lit (GetState)),    (Operand (NoMore)));
+      IsChangeState . |- arity((Lit (ChangeState)), (Operand (Operand (NoMore))));
+
+      CallGetState . name:Term, v:Term |
+        stateRead(name, v)
+        |- call((Lit (GetState)), (Cons (Quote name) (Nil)), v);
+      CallChangeState . name:Term, v:Term |
+        stateChanged(name, v)
+        |- call((Lit (ChangeState)), (Cons (Quote name) (Cons (Quote v) (Nil))), (True));
+    }
+  }
+
+  Theory SpacesAndStateOf(k: MQuoting.QuotingOf, p: MPatterns.PatternsOf, e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { SpacesOf(k, p) \/ StateOf(e, r, t) }
+  }
+
+  -- `add-atoms`: batch space insertion returning `()` (`Expr Nil`). Evaluates
+  -- `s`, reads `items` via `unevaluated` (so a written list `((a (+ 1 2)))`
+  -- keeps elements unevaluated while a `let`-bound list inserts its held
+  -- elements), and calls `added(space, x)` for each element in order.
+  Theory AddAtomsOf(sp: SpacesOf) {
+    sp
+    Terms {
+      AddAtoms . s:Term, items:Term |- "add-atoms" s items : Term;
+    }
+    Judgments {
+      addAtomsList(Term, TermList);
+    }
+    Inferences {
+      AddAtomsNil  . s:Term |- addAtomsList(s, (Nil));
+      AddAtomsCons . s:Term, x:Term, xs:TermList |
+        added(s, x), addAtomsList(s, xs)
+        |- addAtomsList(s, (Cons x xs));
+      AddAtomsExec . s:Term, space:Term, items:Term, xs:TermList |
+        value(s, space), unevaluated(items, (Expr xs)), addAtomsList(space, xs)
+        |- value((AddAtoms s items), (Expr (Nil)));
+    }
+  }
+
+  -- `transaction`: atomic space/state commit-or-rollback boundary around
+  -- `body`, returning only the FIRST answer of `body` (matching CeTTa/PeTTa:
+  -- `(collapse (transaction (superpose (1 2))))` is `(1)`). Opens a
+  -- transactional scope (`txOpened`), probes `once value(body, v)` once,
+  -- commits on `TxHit v` (`txCommitted`) or rolls back on `TxEmpty`
+  -- (`txAborted`), and yields `v` only on `TxHit v`.
+  Theory TransactionOf(sp: SpacesOf) {
+    sp
+    Types { TxOutcome; }
+    Terms {
+      Transaction . body:Term |- "transaction" body : Term;
+      TxHit       . v:Term    |- "tx-hit" v : TxOutcome;
+      TxEmpty     .           |- "tx-empty" : TxOutcome;
+    }
+    Judgments {
+      txOpened(TermList) -> (Term);
+      txCommitted(Term);
+      txAborted(Term);
+      txFirst(Term) -> (Term);
+      txProbe(Term) -> (TxOutcome);
+      txFinish(Term, TxOutcome);
+      txUnwrap(TxOutcome) -> (Term);
+    }
+    Inferences {
+      TxFirstRule . body:Term, v:Term |
+        once value(body, v)
+        |- txFirst(body, v);
+      TxProbeHit . body:Term, v:Term |
+        txFirst(body, v)
+        |- txProbe(body, (TxHit v));
+      TxProbeEmpty . body:Term |
+        not txFirst(body)
+        |- txProbe(body, (TxEmpty));
+      TxFinishHit . tok:Term, v:Term |
+        txCommitted(tok)
+        |- txFinish(tok, (TxHit v));
+      TxFinishEmpty . tok:Term |
+        txAborted(tok)
+        |- txFinish(tok, (TxEmpty));
+      TxUnwrapHit . v:Term |- txUnwrap((TxHit v), v);
+      TxRun . body:Term, tok:Term, res:TxOutcome, v:Term |
+        txOpened((Nil), tok),
+        txProbe(body, res),
+        txFinish(tok, res),
+        txUnwrap(res, v)
+        |- value((Transaction body), v);
+    }
+  }
+
+  Theory SpacesAndState() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in
+      SpacesAndStateOf(k, p, e, r, t))))))
+  }
+
+  theory SpacesAndState()
+}

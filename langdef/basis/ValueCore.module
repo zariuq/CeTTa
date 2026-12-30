@@ -1,0 +1,60 @@
+-- Shared root basis signatures for value-based op-code modules.
+-- Parameterized op-code theories extend one shared `Value`, `Truth`,
+-- `TruthValues`, `Quoted`, `TermLists`, or `QuotedLists` instance so languages
+-- compose them cleanly by lattice join (`\/`).
+--
+-- `Truth` shares the `True` and `False` terms without adding `value` inferences
+-- (keeping `Branch` purely the `If` op-code slice); `TruthValues` adds the
+-- `ValueTrue`/`ValueFalse` self-evaluation inferences on top of a shared `Truth`.
+--
+-- `Quoted` introduces `(Quote a)` with `value((Quote a), a)`: in PeTTa,
+-- bound variables and evaluated call arguments hold `(Quote u)` so a computed
+-- value is not re-evaluated when a variable is read; in HE, raw `u` is
+-- substituted directly and re-evaluated.
+Module ValueCore {
+  Theory Value() {
+    Types { Term; }
+    Judgments { value(Term) -> (Term); }
+  }
+
+  Theory Truth(v: Value) {
+    v
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+    }
+  }
+
+  Theory TruthValues(t: Truth) {
+    t
+    Inferences {
+      ValueTrue . |- value((True), (True));
+      ValueFalse . |- value((False), (False));
+    }
+  }
+
+  Theory Quoted(v: Value) {
+    v
+    Terms {
+      Quote . a:Term |- "quote" a : Term;
+    }
+    Inferences {
+      Held . a:Term |- value((Quote a), a);
+    }
+  }
+
+  Theory TermLists(v: Value) {
+    v
+    Types { TermList; }
+    Terms {
+      Nil . |- "nil" : TermList;
+      Cons . x:Term, xs:TermList |- "cons" x xs : TermList;
+    }
+  }
+
+  Theory QuotedLists(q: Quoted, ls: TermLists) {
+    q \/ ls
+  }
+
+  theory Value()
+}

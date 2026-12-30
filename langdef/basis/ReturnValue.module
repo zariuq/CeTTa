@@ -1,0 +1,19 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `return-value`: a value occurrence evaluates directly to itself.
+Module ReturnValue {
+  Theory ReturnValueOf(v: VCore.Value) {
+    v
+    Types { Val; }
+    Terms {
+      Lit . x:Val |- "lit" x : Term;
+    }
+    Inferences {
+      ReturnLit . x:Val |- value((Lit x), (Lit x));
+    }
+  }
+
+  Theory ReturnValue() { ReturnValueOf(VCore.Value()) }
+
+  theory ReturnValue()
+}

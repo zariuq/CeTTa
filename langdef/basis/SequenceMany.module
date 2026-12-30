@@ -1,0 +1,61 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `sequence-many` (`let*`): telescoping sequence of higher-order bindings.
+-- Each binding evaluates its producer and substitutes the value into the remaining
+-- bindings and body via native capture-avoiding substitution.
+-- - `SequenceMany` (PeTTa): substitutes `(Quote u)` (held value, not re-evaluated).
+-- - `SequenceManyHE` (HE): substitutes `u` directly (re-evaluated when read).
+Module SequenceMany {
+  Theory SequenceManyOf(q: VCore.Quoted) {
+    q
+    Types { Bindings; }
+    Terms {
+      BindDone . body:Term |- "in" body : Bindings;
+      BindNext . e:Term, ^x.rest:[Term -> Bindings] |- "bind" e x rest : Bindings;
+      LetStar . bs:Bindings |- "let*" bs : Term;
+    }
+    Judgments {
+      evalBindings(Bindings) -> (Term);
+    }
+    Inferences {
+      BindBase . body:Term, v:Term |
+        value(body, v)
+        |- evalBindings((BindDone body), v);
+      BindStep . e:Term, rest:Term -> Bindings, u:Term, v:Term |
+        value(e, u), evalBindings(?rest[(Quote u)], v)
+        |- evalBindings((BindNext e ^x.?rest[x]), v);
+      LetStarEval . bs:Bindings, v:Term |
+        evalBindings(bs, v)
+        |- value((LetStar bs), v);
+    }
+  }
+
+  Theory SequenceManyHEOf(v: VCore.Value) {
+    v
+    Types { Bindings; }
+    Terms {
+      BindDone . body:Term |- "in" body : Bindings;
+      BindNext . e:Term, ^x.rest:[Term -> Bindings] |- "bind" e x rest : Bindings;
+      LetStar . bs:Bindings |- "let*" bs : Term;
+    }
+    Judgments {
+      evalBindings(Bindings) -> (Term);
+    }
+    Inferences {
+      BindBaseHE . body:Term, v:Term |
+        value(body, v)
+        |- evalBindings((BindDone body), v);
+      BindStepHE . e:Term, rest:Term -> Bindings, u:Term, v:Term |
+        value(e, u), evalBindings(?rest[u], v)
+        |- evalBindings((BindNext e ^x.?rest[x]), v);
+      LetStarEvalHE . bs:Bindings, v:Term |
+        evalBindings(bs, v)
+        |- value((LetStar bs), v);
+    }
+  }
+
+  Theory SequenceMany() { SequenceManyOf(VCore.Quoted(VCore.Value())) }
+  Theory SequenceManyHE() { SequenceManyHEOf(VCore.Value()) }
+
+  theory SequenceMany()
+}

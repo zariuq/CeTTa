@@ -1,0 +1,53 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- Words whose results or effects come from outside pure term evaluation:
+-- - `println!`: strict 1-ary call asking open effect judgment `printed(Term)`
+--   and returning `(True)`.
+-- - `current-time`: strict 0-ary call asking open judgment `time(TermList) -> (Term)`
+--   on `(Nil)` for the host's current wall-clock time.
+-- - `with_mutex`: special form `(with_mutex lock body)` that does not evaluate
+--   `lock` and yields at most one answer of `body` (`once value(body, v)`),
+--   matching PeTTa's single-threaded cut semantics (`with_mutex/2`); mutual
+--   exclusion across concurrent threads is a host execution guarantee.
+Module Outside {
+  Theory OutsideOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      PrintlnOp     . |- "println!"     : Val;
+      CurrentTimeOp . |- "current-time" : Val;
+      WithMutex     . lock:Term, body:Term |- "with_mutex" lock body : Term;
+    }
+    Judgments {
+      -- Open host-answered outside judgments (no inferences here).
+      printed(Term);
+      time(TermList) -> (Term);
+    }
+    Inferences {
+      IsPrintln     . |- arity((Lit (PrintlnOp)),     (Operand (NoMore)));
+      IsCurrentTime . |- arity((Lit (CurrentTimeOp)), (NoMore));
+
+      CallPrintln . x:Term |
+        printed(x)
+        |- call((Lit (PrintlnOp)), (Cons (Quote x) (Nil)), (True));
+      CallCurrentTime . now:Term |
+        time((Nil), now)
+        |- call((Lit (CurrentTimeOp)), (Nil), now);
+      WithMutexEval . lock:Term, body:Term, v:Term |
+        once value(body, v)
+        |- value((WithMutex lock body), v);
+    }
+  }
+
+  Theory Outside() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      OutsideOf(e, r, t))))
+  }
+
+  theory Outside()
+}

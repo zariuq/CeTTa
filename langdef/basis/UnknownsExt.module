@@ -1,0 +1,275 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Unknowns.module" as MUnknowns
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Unknown-aware and integer-constraint operations extending `Unknowns.module`
+-- and `Numbers.module`:
+-- - `IsVarOf`: `is-var` over open runtime predicate `isUnknown(Term)` (only a
+--   live run knows whether a value is still an unbound unknown).
+-- - `AlphaMemberOf`: `is-alpha-member` matching PeTTa `member_alpha/2` (true
+--   once if the first matching item in an expression list unifies with the
+--   pattern under open `alphaMatch`, where a variable only meets a variable;
+--   false otherwise and for non-lists).
+-- - `SealedOf`: native higher-order telescoping binder `(sealed ($x ...) body)`
+--   introducing fresh unknowns via `Unknowns.unknown((Nil), u)`.
+-- - `IntConstraintsOf`: PeTTa integer constraints `#+`, `#-`, `#*`, `#div`,
+--   `#//`, `#mod`, `#min`, `#max`, `#<`, `#>`, `#=`, `#\=`. Ground `(Int, Int)`
+--   inputs compute directly over `BinArithText` (floored `#div`/`#mod`,
+--   truncated `#//`); calls involving an unknown delegate to open constraint
+--   judgment `clpBin(ClpOp, Term, Term) -> (Term)`.
+Module UnknownsExt {
+  Theory IsVarOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      IsVarOp . |- "is-var" : Val;
+    }
+    Judgments {
+      -- Open runtime predicate: holds iff the term is still an unbound unknown.
+      isUnknown(Term);
+    }
+    Inferences {
+      IsIsVar . |- arity((Lit (IsVarOp)), (Operand (NoMore)));
+
+      CallIsVarTrue . x:Term |
+        isUnknown(x)
+        |- call((Lit (IsVarOp)), (Cons (Quote x) (Nil)), (True));
+      CallIsVarFalse . x:Term |
+        not isUnknown(x)
+        |- call((Lit (IsVarOp)), (Cons (Quote x) (Nil)), (False));
+    }
+  }
+
+  Theory AlphaMemberOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      IsAlphaMemberOp . |- "is-alpha-member" : Val;
+    }
+    Judgments {
+      -- Open unification/alpha predicate matching PeTTa's `member_alpha/2`.
+      alphaMatch(Term, Term);
+      isAlphaList(Term);
+      alphaMemberHit(Term, TermList);
+    }
+    Inferences {
+      IsAlphaMemberArity . |- arity((Lit (IsAlphaMemberOp)), (Operand (Operand (NoMore))));
+
+      IsAlphaListExpr . ts:TermList |- isAlphaList((Expr ts));
+      AlphaHitHere . p:Term, x:Term, xs:TermList |
+        alphaMatch(p, x)
+        |- alphaMemberHit(p, (Cons x xs));
+      AlphaHitTail . p:Term, x:Term, xs:TermList |
+        not alphaMatch(p, x), alphaMemberHit(p, xs)
+        |- alphaMemberHit(p, (Cons x xs));
+
+      CallAlphaMemberHit . p:Term, xs:TermList |
+        once alphaMemberHit(p, xs)
+        |- call((Lit (IsAlphaMemberOp)), (Cons (Quote p) (Cons (Quote (Expr xs)) (Nil))), (True));
+      CallAlphaMemberMiss . p:Term, xs:TermList |
+        not alphaMemberHit(p, xs)
+        |- call((Lit (IsAlphaMemberOp)), (Cons (Quote p) (Cons (Quote (Expr xs)) (Nil))), (False));
+      CallAlphaMemberNonList . p:Term, x:Term |
+        not isAlphaList(x)
+        |- call((Lit (IsAlphaMemberOp)), (Cons (Quote p) (Cons (Quote x) (Nil))), (False));
+    }
+  }
+
+  Theory SealedOf(u: MUnknowns.UnknownsOf) {
+    u
+    Types { SealBody; }
+    Terms {
+      SealNow  . body:Term               |- "seal-now" body : SealBody;
+      SealBind . ^x.rest:[Term -> SealBody] |- "seal-bind" x rest : SealBody;
+      Sealed   . sb:SealBody             |- "sealed" sb : Term;
+    }
+    Judgments {
+      sealEval(SealBody) -> (Term);
+    }
+    Inferences {
+      SealEvalNow . body:Term, v:Term |
+        value(body, v)
+        |- sealEval((SealNow body), v);
+      SealEvalBind . rest:Term -> SealBody, w:Term, v:Term |
+        unknown((Nil), w), sealEval(?rest[(Quote w)], v)
+        |- sealEval((SealBind ^x.?rest[x]), v);
+      SealedValue . sb:SealBody, v:Term |
+        sealEval(sb, v)
+        |- value((Sealed sb), v);
+    }
+  }
+
+  Theory IntConstraintsOf(nc: MNumbers.NumbersCoreOf) {
+    nc
+    Types { ClpOp; }
+    Terms {
+      ClpPlusOp     . |- "#+"   : Val;
+      ClpMinusOp    . |- "#-"   : Val;
+      ClpTimesOp    . |- "#*"   : Val;
+      ClpDivOp      . |- "#div" : Val;
+      ClpTruncDivOp . |- "#//"  : Val;
+      ClpModOp      . |- "#mod" : Val;
+      ClpMinOp      . |- "#min" : Val;
+      ClpMaxOp      . |- "#max" : Val;
+      ClpLtOp       . |- "#<"   : Val;
+      ClpGtOp       . |- "#>"   : Val;
+      ClpEqOp       . |- "#="   : Val;
+      ClpNeqOp      . |- "#\\=" : Val;
+
+      OpClpPlus     . |- "clp-plus"     : ClpOp;
+      OpClpMinus    . |- "clp-minus"    : ClpOp;
+      OpClpTimes    . |- "clp-times"    : ClpOp;
+      OpClpDiv      . |- "clp-div"      : ClpOp;
+      OpClpTruncDiv . |- "clp-truncdiv" : ClpOp;
+      OpClpMod      . |- "clp-mod"      : ClpOp;
+      OpClpMin      . |- "clp-min"      : ClpOp;
+      OpClpMax      . |- "clp-max"      : ClpOp;
+      OpClpLt       . |- "clp-lt"       : ClpOp;
+      OpClpGt       . |- "clp-gt"       : ClpOp;
+      OpClpEq       . |- "clp-eq"       : ClpOp;
+      OpClpNeq      . |- "clp-neq"      : ClpOp;
+    }
+    Judgments {
+      -- Open constraint solver hook invoked when at least one operand is not a
+      -- ground integer (i.e. involves an unknown). `clpIsUnknown` guards all
+      -- ground-integer checks so an unbound unknown is never unified against
+      -- `(Lit (Int m))`.
+      clpIsUnknown(Term);
+      clpBin(ClpOp, Term, Term) -> (Term);
+      clpIsInt(Term);
+      clpHasOpen(Term, Term);
+      clpTag(Val) -> (ClpOp);
+      clpGround(ClpOp, Term, Term) -> (Term);
+      zFloorDiv(Z, Z) -> (ZOpt);
+      zTruncDiv(Z, Z) -> (ZOpt);
+      clpMinZ(Z, Z) -> (Z);
+      clpMaxZ(Z, Z) -> (Z);
+    }
+    Inferences {
+      IsClpPlus     . |- arity((Lit (ClpPlusOp)),     (Operand (Operand (NoMore))));
+      IsClpMinus    . |- arity((Lit (ClpMinusOp)),    (Operand (Operand (NoMore))));
+      IsClpTimes    . |- arity((Lit (ClpTimesOp)),    (Operand (Operand (NoMore))));
+      IsClpDiv      . |- arity((Lit (ClpDivOp)),      (Operand (Operand (NoMore))));
+      IsClpTruncDiv . |- arity((Lit (ClpTruncDivOp)), (Operand (Operand (NoMore))));
+      IsClpMod      . |- arity((Lit (ClpModOp)),      (Operand (Operand (NoMore))));
+      IsClpMin      . |- arity((Lit (ClpMinOp)),      (Operand (Operand (NoMore))));
+      IsClpMax      . |- arity((Lit (ClpMaxOp)),      (Operand (Operand (NoMore))));
+      IsClpLt       . |- arity((Lit (ClpLtOp)),       (Operand (Operand (NoMore))));
+      IsClpGt       . |- arity((Lit (ClpGtOp)),       (Operand (Operand (NoMore))));
+      IsClpEq       . |- arity((Lit (ClpEqOp)),       (Operand (Operand (NoMore))));
+      IsClpNeq      . |- arity((Lit (ClpNeqOp)),      (Operand (Operand (NoMore))));
+
+      ClpIsIntRule . m:Z |- clpIsInt((Lit (Int m)));
+
+      ClpTagPlus     . |- clpTag((ClpPlusOp),     (OpClpPlus));
+      ClpTagMinus    . |- clpTag((ClpMinusOp),    (OpClpMinus));
+      ClpTagTimes    . |- clpTag((ClpTimesOp),    (OpClpTimes));
+      ClpTagDiv      . |- clpTag((ClpDivOp),      (OpClpDiv));
+      ClpTagTruncDiv . |- clpTag((ClpTruncDivOp), (OpClpTruncDiv));
+      ClpTagMod      . |- clpTag((ClpModOp),      (OpClpMod));
+      ClpTagMin      . |- clpTag((ClpMinOp),      (OpClpMin));
+      ClpTagMax      . |- clpTag((ClpMaxOp),      (OpClpMax));
+      ClpTagLt       . |- clpTag((ClpLtOp),       (OpClpLt));
+      ClpTagGt       . |- clpTag((ClpGtOp),       (OpClpGt));
+      ClpTagEq       . |- clpTag((ClpEqOp),       (OpClpEq));
+      ClpTagNeq      . |- clpTag((ClpNeqOp),      (OpClpNeq));
+
+      -- Mutually exclusive open/non-integer guard: `clpIsUnknown` is tested first
+      -- so an unbound variable is never unified against `(Lit (Int m))`.
+      ClpHasOpenL . a:Term, b:Term |
+        clpIsUnknown(a)
+        |- clpHasOpen(a, b);
+      ClpHasOpenR . a:Term, b:Term |
+        not clpIsUnknown(a), clpIsUnknown(b)
+        |- clpHasOpen(a, b);
+      ClpHasOpenNonIntL . a:Term, b:Term |
+        not clpIsUnknown(a), not clpIsUnknown(b), not clpIsInt(a)
+        |- clpHasOpen(a, b);
+      ClpHasOpenNonIntR . a:Term, b:Term |
+        not clpIsUnknown(a), not clpIsUnknown(b), clpIsInt(a), not clpIsInt(b)
+        |- clpHasOpen(a, b);
+
+      -- Dispatch via plain-variable heads so unbound operands route directly to
+      -- `clpBin` without ever entering ground `(Int, Int)` rules.
+      CallClpOpen . w:Val, op:ClpOp, a:Term, b:Term, out:Term |
+        clpTag(w, op), clpHasOpen(a, b), clpBin(op, a, b, out)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallClpGround . w:Val, op:ClpOp, a:Term, b:Term, out:Term |
+        clpTag(w, op), not clpHasOpen(a, b), clpGround(op, a, b, out)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+
+      -- Integer division helpers: floored `#div` and truncated `#//`.
+      ZTruncDivZero  . m:Z |- zTruncDiv(m, (zZero), (zNone));
+      ZTruncDiv0P    . b:Digits |- zTruncDiv((zZero), (zPos b), (zSome (zZero)));
+      ZTruncDiv0N    . b:Digits |- zTruncDiv((zZero), (zNeg b), (zSome (zZero)));
+      ZTruncDivPP    . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz) |- zTruncDiv((zPos a), (zPos b), (zSome qz));
+      ZTruncDivNP    . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz) |- zTruncDiv((zNeg a), (zPos b), (zSome qz));
+      ZTruncDivPN    . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz) |- zTruncDiv((zPos a), (zNeg b), (zSome qz));
+      ZTruncDivNN    . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz) |- zTruncDiv((zNeg a), (zNeg b), (zSome qz));
+
+      ZFloorDivZero . m:Z |- zFloorDiv(m, (zZero), (zNone));
+      ZFloorDiv0P   . b:Digits |- zFloorDiv((zZero), (zPos b), (zSome (zZero)));
+      ZFloorDiv0N   . b:Digits |- zFloorDiv((zZero), (zNeg b), (zSome (zZero)));
+      ZFloorDivPP   . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz) |- zFloorDiv((zPos a), (zPos b), (zSome qz));
+      ZFloorDivNN   . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz) |- zFloorDiv((zNeg a), (zNeg b), (zSome qz));
+      ZFloorDivNP0  . a:Digits, b:Digits, q:Digits, qz:Z |
+        divModDigits(a, b, q, (Zero)), mkNeg(q, qz) |- zFloorDiv((zNeg a), (zPos b), (zSome qz));
+      ZFloorDivNPR  . a:Digits, b:Digits, q:Digits, r:Digits, q1:Digits, qz:Z |
+        divModDigits(a, b, q, r), [Digits] r /= (Zero), following(q, q1), mkNeg(q1, qz)
+        |- zFloorDiv((zNeg a), (zPos b), (zSome qz));
+      ZFloorDivPN0  . a:Digits, b:Digits, q:Digits, qz:Z |
+        divModDigits(a, b, q, (Zero)), mkNeg(q, qz) |- zFloorDiv((zPos a), (zNeg b), (zSome qz));
+      ZFloorDivPNR  . a:Digits, b:Digits, q:Digits, r:Digits, q1:Digits, qz:Z |
+        divModDigits(a, b, q, r), [Digits] r /= (Zero), following(q, q1), mkNeg(q1, qz)
+        |- zFloorDiv((zPos a), (zNeg b), (zSome qz));
+
+      ClpMinLeft  . m:Z, n:Z | zLess(n, m, (ff)) |- clpMinZ(m, n, m);
+      ClpMinRight . m:Z, n:Z | zLess(n, m, (tt)) |- clpMinZ(m, n, n);
+      ClpMaxLeft  . m:Z, n:Z | zLess(m, n, (ff)) |- clpMaxZ(m, n, m);
+      ClpMaxRight . m:Z, n:Z | zLess(m, n, (tt)) |- clpMaxZ(m, n, n);
+
+      -- Ground `(Int, Int)` rules (only reached when `not clpHasOpen(a, b)`).
+      ClpGroundPlus     . m:Z, n:Z, r:Z | zAdd(m, n, r) |- clpGround((OpClpPlus), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundMinus    . m:Z, n:Z, r:Z | zSub(m, n, r) |- clpGround((OpClpMinus), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundTimes    . m:Z, n:Z, r:Z | zMul(m, n, r) |- clpGround((OpClpTimes), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundDiv      . m:Z, n:Z, q:Z | zFloorDiv(m, n, (zSome q)) |- clpGround((OpClpDiv), (Lit (Int m)), (Lit (Int n)), (Lit (Int q)));
+      ClpGroundTruncDiv . m:Z, n:Z, q:Z | zTruncDiv(m, n, (zSome q)) |- clpGround((OpClpTruncDiv), (Lit (Int m)), (Lit (Int n)), (Lit (Int q)));
+      ClpGroundMod      . m:Z, n:Z, r:Z | zMod(m, n, (zSome r)) |- clpGround((OpClpMod), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundMin      . m:Z, n:Z, r:Z | clpMinZ(m, n, r) |- clpGround((OpClpMin), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundMax      . m:Z, n:Z, r:Z | clpMaxZ(m, n, r) |- clpGround((OpClpMax), (Lit (Int m)), (Lit (Int n)), (Lit (Int r)));
+      ClpGroundLtT      . m:Z, n:Z | zLess(m, n, (tt)) |- clpGround((OpClpLt), (Lit (Int m)), (Lit (Int n)), (True));
+      ClpGroundLtF      . m:Z, n:Z | zLess(m, n, (ff)) |- clpGround((OpClpLt), (Lit (Int m)), (Lit (Int n)), (False));
+      ClpGroundGtT      . m:Z, n:Z | zLess(n, m, (tt)) |- clpGround((OpClpGt), (Lit (Int m)), (Lit (Int n)), (True));
+      ClpGroundGtF      . m:Z, n:Z | zLess(n, m, (ff)) |- clpGround((OpClpGt), (Lit (Int m)), (Lit (Int n)), (False));
+      ClpGroundEqT      . m:Z |- clpGround((OpClpEq), (Lit (Int m)), (Lit (Int m)), (True));
+      ClpGroundEqF      . m:Z, n:Z | [Z] m /= n |- clpGround((OpClpEq), (Lit (Int m)), (Lit (Int n)), (False));
+      ClpGroundNeqT     . m:Z, n:Z | [Z] m /= n |- clpGround((OpClpNeq), (Lit (Int m)), (Lit (Int n)), (True));
+      ClpGroundNeqF     . m:Z |- clpGround((OpClpNeq), (Lit (Int m)), (Lit (Int m)), (False));
+    }
+  }
+
+  Theory UnknownsExtAllOf(u: MUnknowns.UnknownsOf, nc: MNumbers.NumbersCoreOf, e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    IsVarOf(e, r, t) \/ AlphaMemberOf(e, r, t) \/ SealedOf(u) \/ IntConstraintsOf(nc)
+  }
+
+  Theory UnknownsExt() {
+    let v = VCore.Value() in (
+    let ql = VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+      VCore.TruthValues(t) \/ UnknownsExtAllOf(MUnknowns.UnknownsOf(ql), nc, e, r, t)
+    ))))))
+  }
+
+  theory UnknownsExt()
+}

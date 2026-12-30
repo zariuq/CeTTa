@@ -1,0 +1,140 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Listing.module" as MListing
+import "TruthOps.module" as MTruthOps
+import "Lists.module" as MLists
+import "ListHigherOrder.module" as MLHO
+import "ArithmeticExt.module" as MArithExt
+import "Sorting.module" as MSorting
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "Spaces.module" as MSpaces
+import "Outside.module" as MOutside
+import "Lambda.module" as MLambda
+import "TypeOf.module" as MTypeOf
+import "Wrong.module" as MWrong
+import "Errors.module" as MErrors
+import "Text.module" as MText
+import "UnknownsExt.module" as MUnknownsExt
+import "Testing.module" as MTesting
+import "PlainWords.module" as MPlainWords
+import "ExtraOps.module" as MExtraOps
+import "Unknowns.module" as MUnknowns
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- What an unfolded program leaves to CeTTa: integers (or floats in
+-- `HostWithFloats`), boolean operations, list utilities and higher-order list
+-- combinators, extended arithmetic, sorting, term formatting (`repr`), the
+-- application of a value that only a run knows, one listing of a bag of
+-- answers, the members of a list, and what spaces and states hold. A language
+-- that has these theories unchanged uses CeTTa's own.
+Module Host {
+  Theory Host() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+    let l = MListing.ListingOf(e) in (
+    let ho = MLHO.ListHigherOrderOf(e, r, t) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let lam = MLambda.LambdaOf(e) in (
+      n
+      \/ l
+      \/ MTruthOps.TruthOpsOf(e, r, t)
+      \/ MLists.ListsOf(e, r, t, n)
+      \/ MLHO.ListUtilOf(e, r, t)
+      \/ MLHO.ListBodiesOf(ho)
+      \/ MLambda.QuantifiersOf(l, ho)
+      \/ lam
+      \/ MLambda.HyperposeOf(l)
+      \/ MArithExt.ArithmeticExtOf(n)
+      \/ MSorting.SortingOf(n)
+      \/ repr
+      \/ MTypeOf.TypeOfCoreOf(n, repr, lam)
+      \/ MUnknowns.UnifyOf(e, r, t)
+      \/ MSpaces.SpacesAndStateOf(MQuoting.QuotingOf(e, r, t), MPatterns.PatternsOf(e), e, r, t)
+      \/ MOutside.OutsideOf(e, r, t)
+    )))))))))
+  }
+
+  -- Float-enabled host reference: replaces integer-only `Numbers.EqualOf` and
+  -- `ArithmeticExt.NotEqual` with `Floats.NumEqualOf` and extends arithmetic
+  -- and sorting with exact 53-bit IEEE 754 binary64 `FloatOpsOf` / `SortingFloatOf`.
+  Theory HostWithFloats() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let l = MListing.ListingOf(e) in (
+    let ho = MLHO.ListHigherOrderOf(e, r, t) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let lam = MLambda.LambdaOf(e) in (
+    let wb = MWrong.WrongBaseOf(nc) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let le = MLists.ListExcludeOf(lc) in (
+    let iv = MUnknownsExt.IsVarOf(e, r, t) in (
+    let ae = MPlainWords.AlphaEqOf(e, r, t) in (
+    let o = MOutside.OutsideOf(e, r, t) in (
+    let li = MLists.ListIndexedOf(nc) in (
+    let so = MSorting.SortingOf(nc) in (
+    let st = MSpaces.StateOf(e, r, t) in (
+      l
+      \/ MTruthOps.TruthOpsOf(e, r, t)
+      \/ lc
+      \/ li
+      \/ MLHO.ListUtilOf(e, r, t)
+      \/ MLHO.ListBodiesOf(ho)
+      \/ MLambda.QuantifiersOf(l, ho)
+      \/ lam
+      \/ MLambda.HyperposeOf(l)
+      \/ MFloats.SortingFloatOf(so, fo)
+      \/ MFloats.NumEqualOf(fo)
+      \/ repr
+      \/ MTypeOf.TypeOfFloatOf(MTypeOf.TypeOfCoreOf(nc, repr, lam), fo)
+      \/ MWrong.WrongAllOf(wb, ac, fo, li, so, st, repr, lam)
+      \/ MErrors.StopsOf(wb)
+      \/ MSorting.SortDedupOf(so)
+      \/ le
+      \/ MSpaces.AddAtomsOf(sp)
+      \/ MSpaces.TransactionOf(sp)
+      \/ MText.TextOf(nc, repr)
+      \/ iv
+      \/ ae
+      \/ MPlainWords.ListSetDedupOf(lc)
+      \/ MPlainWords.ListRemoveAllOf(le)
+      \/ MPlainWords.NopOf(e, r)
+      \/ MPlainWords.IsGroundOf(iv)
+      \/ MPlainWords.CopyTermOf(e, r)
+      \/ MPlainWords.IsSpaceOf(sp)
+      \/ MPlainWords.AddAtomNodupOf(sp)
+      \/ MPlainWords.FormatArgsOf(nc, repr)
+      \/ MExtraOps.TermOrderOf(so)
+      \/ MExtraOps.AlphaUniqueOf(ae, l)
+      \/ MExtraOps.TraceOf(o)
+      \/ MExtraOps.DeconsOf(lc)
+      \/ MUnknownsExt.AlphaMemberOf(e, r, t)
+      \/ MUnknownsExt.IntConstraintsOf(nc)
+      \/ MTesting.TestingOf(e, r, t)
+      \/ MErrors.CatchOf(e)
+      \/ MUnknowns.UnifyOf(e, r, t)
+      \/ sp
+      \/ st
+      \/ o
+    ))))))))))))))))))))))))
+  }
+
+  theory Host()
+}

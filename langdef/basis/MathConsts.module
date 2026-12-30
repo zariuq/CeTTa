@@ -1,0 +1,222 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "ArithmeticExt.module" as MArithExt
+import "Floats.module" as MFloats
+import "Wrong.module" as MWrong
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Symbolic PeTTa/SWI arithmetic constants (`pi`, `e`, `epsilon`, `inf`,
+-- `-inf`, `nan`) as a cleanly composable extension over `Floats.FloatOpsOf`
+-- and `Wrong.WrongBaseOf`:
+-- - Constants stay ordinary `Symbol` terms everywhere outside arithmetic
+--   (`get-type = %Undefined%`, `get-metatype = Symbol`, `msort` orders them
+--   as symbols, and user functions named `e` never collide with `Val`).
+-- - Inside arithmetic and comparison operations (`+`, `-`, `*`, `/`, `<`, `>`,
+--   `<=`, `>=`, `min`, `max`, `min-atom`, `max-atom`, `abs-math`, `pow-math`,
+--   `floor-math`, `ceil-math`, `trunc-math`, `round-math`, `sqrt-math`,
+--   `isnan-math`, `isinf-math`), open `mathConst(Name) -> (F64)` supplies each
+--   constant's IEEE 754 binary64 value.
+-- - `min` and `max` preserve the original symbolic operand (`(min pi 4) = pi`,
+--   `(max 2 inf) = inf`, `(min 2 nan) = nan`), while `mcPair` keeps every new
+--   binary `call` clause strictly disjoint from `(Int/Float, Int/Float)`.
+Module MathConsts {
+  Theory MathConstsOf(fo: MFloats.FloatOpsOf) {
+    fo
+    Judgments {
+      -- Open host map from arithmetic constant names to exact binary64 values
+      -- (`"pi"`, `"e"`, `"epsilon"`, `"inf"`, `"-inf"`, `"nan"`).
+      mathConst(Name) -> (F64);
+      isMathConst(Term);
+      isBaseNum(Term);
+      isNaNConstTerm(Term);
+      mcPair(Term, Term);
+      mcToF64(Term) -> (F64);
+      mcCmpExact(Term, Term) -> (FCmp);
+      mcNaNPick(Term, Term) -> (Term);
+      mcMin(Term, Term) -> (Term);
+      mcMax(Term, Term) -> (Term);
+      hasMathConst(TermList);
+      mcMinList(Term, TermList) -> (Term);
+      mcMaxList(Term, TermList) -> (Term);
+    }
+    Inferences {
+      IsMathConstRule . s:Name, f:F64 | mathConst(s, f) |- isMathConst((Lit (Symbol s)));
+      IsNumberMC      . s:Name, f:F64 | mathConst(s, f) |- isNumber((Lit (Symbol s)));
+
+      IsBaseNumInt   . m:Z   |- isBaseNum((Lit (Int m)));
+      IsBaseNumFloat . f:F64 |- isBaseNum((Lit (Float f)));
+
+      IsNaNConstF . |- isNaNConstTerm((Lit (Float (fNaN))));
+      IsNaNConstS . s:Name | mathConst(s, (fNaN)) |- isNaNConstTerm((Lit (Symbol s)));
+
+      -- Disjoint binary guard: holds iff at least one operand is a symbolic
+      -- math constant and both operands are numeric (never overlaps Int/Float).
+      MCPairLeft  . a:Term, b:Term | isMathConst(a), isBaseNum(b)   |- mcPair(a, b);
+      MCPairRight . a:Term, b:Term | isBaseNum(a),   isMathConst(b) |- mcPair(a, b);
+      MCPairBoth  . a:Term, b:Term | isMathConst(a), isMathConst(b) |- mcPair(a, b);
+
+      MCToF64Int   . m:Z, fm:F64   | zToF64(m, fm)   |- mcToF64((Lit (Int m)), fm);
+      MCToF64Float . f:F64                           |- mcToF64((Lit (Float f)), f);
+      MCToF64Sym   . s:Name, f:F64 | mathConst(s, f) |- mcToF64((Lit (Symbol s)), f);
+
+      -- Exact numeric comparison preserving full integer precision for min/max.
+      MCCmpII . m:Z, n:Z, c:FCmp | numCmp((Lit (Int m)), (Lit (Int n)), c) |- mcCmpExact((Lit (Int m)), (Lit (Int n)), c);
+      MCCmpIF . m:Z, f:F64, c:FCmp | zCmpF64(m, f, c) |- mcCmpExact((Lit (Int m)), (Lit (Float f)), c);
+      MCCmpFI . f:F64, m:Z, c:FCmp, out:FCmp | zCmpF64(m, f, c), fCmpFlip(c, out) |- mcCmpExact((Lit (Float f)), (Lit (Int m)), out);
+      MCCmpFF . a:F64, b:F64, c:FCmp | fCmp(a, b, c) |- mcCmpExact((Lit (Float a)), (Lit (Float b)), c);
+      MCCmpSI . s:Name, f:F64, m:Z, c:FCmp, out:FCmp | mathConst(s, f), zCmpF64(m, f, c), fCmpFlip(c, out) |- mcCmpExact((Lit (Symbol s)), (Lit (Int m)), out);
+      MCCmpIS . m:Z, s:Name, f:F64, c:FCmp | mathConst(s, f), zCmpF64(m, f, c) |- mcCmpExact((Lit (Int m)), (Lit (Symbol s)), c);
+      MCCmpSF . s:Name, a:F64, b:F64, c:FCmp | mathConst(s, a), fCmp(a, b, c) |- mcCmpExact((Lit (Symbol s)), (Lit (Float b)), c);
+      MCCmpFS . a:F64, s:Name, b:F64, c:FCmp | mathConst(s, b), fCmp(a, b, c) |- mcCmpExact((Lit (Float a)), (Lit (Symbol s)), c);
+      MCCmpSS . s1:Name, a:F64, s2:Name, b:F64, c:FCmp | mathConst(s1, a), mathConst(s2, b), fCmp(a, b, c) |- mcCmpExact((Lit (Symbol s1)), (Lit (Symbol s2)), c);
+
+      MCNaNPickA . a:Term, b:Term | isNaNConstTerm(a)     |- mcNaNPick(a, b, a);
+      MCNaNPickB . a:Term, b:Term | not isNaNConstTerm(a) |- mcNaNPick(a, b, b);
+
+      MCMinLt    . a:Term, b:Term | mcCmpExact(a, b, (fcLt)) |- mcMin(a, b, a);
+      MCMinEq    . a:Term, b:Term | mcCmpExact(a, b, (fcEq)) |- mcMin(a, b, a);
+      MCMinGt    . a:Term, b:Term | mcCmpExact(a, b, (fcGt)) |- mcMin(a, b, b);
+      MCMinUnord . a:Term, b:Term, out:Term | mcCmpExact(a, b, (fcUnord)), mcNaNPick(a, b, out) |- mcMin(a, b, out);
+
+      MCMaxLt    . a:Term, b:Term | mcCmpExact(a, b, (fcLt)) |- mcMax(a, b, b);
+      MCMaxEq    . a:Term, b:Term | mcCmpExact(a, b, (fcEq)) |- mcMax(a, b, b);
+      MCMaxGt    . a:Term, b:Term | mcCmpExact(a, b, (fcGt)) |- mcMax(a, b, a);
+      MCMaxUnord . a:Term, b:Term, out:Term | mcCmpExact(a, b, (fcUnord)), mcNaNPick(a, b, out) |- mcMax(a, b, out);
+
+      HasMCHere . s:Name, f:F64, xs:TermList | mathConst(s, f) |- hasMathConst((Cons (Lit (Symbol s)) xs));
+      HasMCTail . x:Term, xs:TermList | hasMathConst(xs) |- hasMathConst((Cons x xs));
+
+      MCMinListNil  . cur:Term |- mcMinList(cur, (Nil), cur);
+      MCMinListCons . cur:Term, x:Term, xs:TermList, cur1:Term, out:Term |
+        mcMin(cur, x, cur1), mcMinList(cur1, xs, out)
+        |- mcMinList(cur, (Cons x xs), out);
+
+      MCMaxListNil  . cur:Term |- mcMaxList(cur, (Nil), cur);
+      MCMaxListCons . cur:Term, x:Term, xs:TermList, cur1:Term, out:Term |
+        mcMax(cur, x, cur1), mcMaxList(cur1, xs, out)
+        |- mcMaxList(cur, (Cons x xs), out);
+
+      -- ── Binary arithmetic & comparison with symbolic constants ──────────
+      CallPlusMC . a:Term, b:Term, fa:F64, fb:F64, r:F64 |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fAdd(fa, fb, r)
+        |- call((Lit (Plus)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Float r)));
+      CallMinusMC . a:Term, b:Term, fa:F64, fb:F64, r:F64 |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fSub(fa, fb, r)
+        |- call((Lit (Minus)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Float r)));
+      CallTimesMC . a:Term, b:Term, fa:F64, fb:F64, r:F64 |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fMul(fa, fb, r)
+        |- call((Lit (Times)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Float r)));
+      CallDivMC . a:Term, b:Term, fa:F64, fb:F64, q:F64 |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fDiv(fa, fb, (fSome q))
+        |- call((Lit (DivOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Float q)));
+
+      CallLessMC . a:Term, b:Term, fa:F64, fb:F64, c:FCmp, out:Term |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fCmp(fa, fb, c), fCmpIsLt(c, out)
+        |- call((Lit (Less)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallGreaterMC . a:Term, b:Term, fa:F64, fb:F64, c:FCmp, out:Term |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fCmp(fa, fb, c), fCmpIsGt(c, out)
+        |- call((Lit (Greater)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallLessEqMC . a:Term, b:Term, fa:F64, fb:F64, c:FCmp, out:Term |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fCmp(fa, fb, c), fCmpIsLe(c, out)
+        |- call((Lit (LessEq)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallGreaterEqMC . a:Term, b:Term, fa:F64, fb:F64, c:FCmp, out:Term |
+        mcPair(a, b), mcToF64(a, fa), mcToF64(b, fb), fCmp(fa, fb, c), fCmpIsGe(c, out)
+        |- call((Lit (GreaterEq)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+
+      CallMinMC . a:Term, b:Term, out:Term |
+        mcPair(a, b), mcMin(a, b, out)
+        |- call((Lit (MinOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallMaxMC . a:Term, b:Term, out:Term |
+        mcPair(a, b), mcMax(a, b, out)
+        |- call((Lit (MaxOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+
+      CallMinAtomMC . x:Term, xs:TermList, out:Term |
+        not hasFloat((Cons x xs)), once hasMathConst((Cons x xs)), mcMinList(x, xs, out)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), out);
+      CallMaxAtomMC . x:Term, xs:TermList, out:Term |
+        not hasFloat((Cons x xs)), once hasMathConst((Cons x xs)), mcMaxList(x, xs, out)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), out);
+
+      CallPowMCInt . s:Name, a:F64, n:Z, out:F64 |
+        mathConst(s, a), fPowInt(a, n, (fSome out))
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Symbol s))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+
+      -- ── Unary math & classification on symbolic constants ───────────────
+      CallAbsMC   . s:Name, f:F64, out:F64 | mathConst(s, f), fAbs(f, out)               |- call((Lit (AbsMath)),   (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Float out)));
+      CallFloorMC . s:Name, f:F64, out:Z   | mathConst(s, f), fFloor(f, (zSome out))     |- call((Lit (FloorMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Int out)));
+      CallCeilMC  . s:Name, f:F64, out:Z   | mathConst(s, f), fCeil(f, (zSome out))      |- call((Lit (CeilMath)),  (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Int out)));
+      CallTruncMC . s:Name, f:F64, out:Z   | mathConst(s, f), fTrunc(f, (zSome out))     |- call((Lit (TruncMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Int out)));
+      CallRoundMC . s:Name, f:F64, out:Z   | mathConst(s, f), fRoundHalfAway(f, (zSome out)) |- call((Lit (RoundMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Int out)));
+      CallSqrtMC  . s:Name, f:F64, out:F64 | mathConst(s, f), fSqrt(f, (fSome out))      |- call((Lit (SqrtMath)),  (Cons (Quote (Lit (Symbol s))) (Nil)), (Lit (Float out)));
+      CallIsNaNMC . s:Name, f:F64, b:Bool, out:Term | mathConst(s, f), fIsNaN(f, b), boolToTruth(b, out) |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), out);
+      CallIsInfMC . s:Name, f:F64, b:Bool, out:Term | mathConst(s, f), fIsInf(f, b), boolToTruth(b, out) |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), out);
+    }
+  }
+
+  -- Error-classification extension for `Wrong.module` so symbolic constants
+  -- are recognized as numeric (`isNumeric`), `(/ inf 0)` raises `zero_divisor`,
+  -- `(/ nan 0)` raises `undefined`, and `(sqrt-math -inf)` raises `undefined`.
+  -- Parameterized on `WrongBaseOf` (not `WrongFloatsOf`) so it joins directly
+  -- beside `Wrong.WrongAllOf(wb, ...)` in `PeTTa.module` with zero collision.
+  Theory WrongMathConstsOf(wb: MWrong.WrongBaseOf, mc: MathConstsOf) {
+    { wb \/ mc }
+    Judgments {
+      mcIsFloatZero(F64);
+      mcIsNonZeroNumF(F64);
+      mcIsNegFloat(F64);
+    }
+    Inferences {
+      IsNumericMC . s:Name, f:F64 | mathConst(s, f) |- isNumeric((Lit (Symbol s)));
+
+      MCFloatZeroP  . |- mcIsFloatZero((fZero));
+      MCFloatZeroN  . |- mcIsFloatZero((fNegZero));
+      MCNonZeroNumF . f:F64 | [F64] f /= (fZero), [F64] f /= (fNegZero), [F64] f /= (fNaN) |- mcIsNonZeroNumF(f);
+      MCNegFloatFin . m:Digits, ex:Z |- mcIsNegFloat((fFinite (fMinus) m ex));
+      MCNegFloatInf . |- mcIsNegFloat((fNegInf));
+
+      WrongDivMCIntZero . s:Name, a:F64, ee:Term, zd:Term, e:Term |
+        mathConst(s, a), mcIsNonZeroNumF(a),
+        errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Symbol s))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivMCFloatZero . s:Name, a:F64, b:F64, ee:Term, zd:Term, e:Term |
+        mathConst(s, a), mcIsNonZeroNumF(a), mcIsFloatZero(b),
+        errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Symbol s))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongDivNaNMCIntZero . s:Name, ee:Term, ud:Term, e:Term |
+        mathConst(s, (fNaN)),
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Symbol s))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivNaNMCFloatZero . s:Name, b:F64, ee:Term, ud:Term, e:Term |
+        mathConst(s, (fNaN)), mcIsFloatZero(b),
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Symbol s))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongSqrtNegMC . s:Name, a:F64, ee:Term, ud:Term, e:Term |
+        mathConst(s, a), mcIsNegFloat(a),
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (SqrtMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (SqrtMath)), (Cons (Quote (Lit (Symbol s))) (Nil)), e);
+    }
+  }
+
+  Theory MathConsts() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+      MathConstsOf(fo)
+    ))))))))
+  }
+
+  theory MathConsts()
+}

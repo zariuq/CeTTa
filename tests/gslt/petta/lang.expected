@@ -1,0 +1,8 @@
+(as-defined (("Red")))
+(with-the-branches-exchanged (("Blue")))
+(condition-negated (("Blue")))
+(as-a-text "red")
+(as-a-text "red")
+(refused (LangDefinitionUnadmittedV1 "tests/gslt/petta/SmallPeTTa.module" (gslt:invalid "an unknown theory" "Missing")))
+(one-step "lam v1. ok v1")
+(below-a-binder "lam v1. v1")

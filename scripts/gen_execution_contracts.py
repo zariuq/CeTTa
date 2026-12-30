@@ -1050,6 +1050,251 @@ class Spec:
                 | set(self.implicit_operations)) != set(self.control_operations):
             raise SpecError("control source plans must cover every declared operation")
 
+        def unquote_field(value: SExpr, what: str) -> str:
+            text = atom_text(value, what)
+            if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+                raise SpecError(f"{what} must be a quoted string: {text}")
+            inner = text[1:-1]
+            if not inner.strip():
+                raise SpecError(f"{what} must be nonempty")
+            return inner
+
+        def strip_module_comments(text: str) -> str:
+            out: list[str] = []
+            i = 0
+            n = len(text)
+            in_str = False
+            while i < n:
+                ch = text[i]
+                if in_str:
+                    out.append(ch)
+                    if ch == "\\" and i + 1 < n:
+                        i += 1
+                        out.append(text[i])
+                    elif ch == '"':
+                        in_str = False
+                    i += 1
+                elif ch == '"':
+                    in_str = True
+                    out.append(ch)
+                    i += 1
+                elif ch == "-" and i + 1 < n and text[i + 1] == "-":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                else:
+                    out.append(ch)
+                    i += 1
+            return "".join(out)
+
+        def find_matching_brace(text: str, open_idx: int) -> int:
+            depth = 0
+            in_str = False
+            i = open_idx
+            n = len(text)
+            while i < n:
+                ch = text[i]
+                if in_str:
+                    if ch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if ch == '"':
+                        in_str = False
+                elif ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return i
+                i += 1
+            raise SpecError("unterminated '{' block in basis module")
+
+        parsed_module_cache: dict[Path, tuple[dict[str, Path], dict[str, tuple[list[tuple[str, str]], str]]]] = {}
+        resolved_theory_cache: dict[tuple[Path, str], tuple[set[str], set[str]]] = {}
+
+        def parse_basis_module(module_file: Path) -> tuple[dict[str, Path], dict[str, tuple[list[tuple[str, str]], str]]]:
+            resolved = module_file.resolve()
+            if resolved in parsed_module_cache:
+                return parsed_module_cache[resolved]
+            clean = strip_module_comments(resolved.read_text())
+            imports: dict[str, Path] = {}
+            for m in re.finditer(r'\bimport\s+"([^"]+)"\s+as\s+([A-Za-z_][A-Za-z0-9_]*)', clean):
+                imports[m.group(2)] = (resolved.parent / m.group(1)).resolve()
+            mod_match = re.search(r"\bModule\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", clean)
+            if not mod_match:
+                raise SpecError(f"missing Module declaration in {resolved}")
+            mod_end = find_matching_brace(clean, mod_match.end() - 1)
+            mod_body = clean[mod_match.end():mod_end]
+            theories: dict[str, tuple[list[tuple[str, str]], str]] = {}
+            pos = 0
+            while pos < len(mod_body):
+                tm = re.search(r"\bTheory\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{", mod_body[pos:])
+                if not tm:
+                    break
+                tname = tm.group(1)
+                params_raw = tm.group(2).strip()
+                params: list[tuple[str, str]] = []
+                if params_raw:
+                    for part in params_raw.split(","):
+                        pm = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)\s*", part)
+                        if not pm:
+                            raise SpecError(f"malformed theory parameter {part!r} in {resolved}:{tname}")
+                        params.append((pm.group(1), pm.group(2)))
+                brace_open = pos + tm.end() - 1
+                brace_close = find_matching_brace(mod_body, brace_open)
+                tbody = mod_body[brace_open + 1:brace_close]
+                theories[tname] = (params, tbody)
+                pos = brace_close + 1
+            parsed_module_cache[resolved] = (imports, theories)
+            return imports, theories
+
+        def resolve_theory_decls(module_file: Path, theory: str, visiting: frozenset[tuple[Path, str]] = frozenset()) -> tuple[set[str], set[str]]:
+            resolved = module_file.resolve()
+            key = (resolved, theory)
+            if key in resolved_theory_cache:
+                return resolved_theory_cache[key]
+            if key in visiting:
+                raise SpecError(f"cyclic theory reference {theory!r} in {resolved}")
+            imports, theories = parse_basis_module(resolved)
+            if theory not in theories:
+                raise SpecError(f"theory {theory!r} not declared in {resolved}")
+            visiting2 = visiting | {key}
+            params, tbody = theories[theory]
+            judgments: set[str] = set()
+            ctors: set[str] = set()
+
+            def resolve_ref(ref: str) -> tuple[set[str], set[str]]:
+                if "." in ref:
+                    alias, sub = ref.split(".", 1)
+                    if alias not in imports:
+                        raise SpecError(f"unknown import alias {alias!r} in {resolved}:{theory}")
+                    return resolve_theory_decls(imports[alias], sub, visiting2)
+                return resolve_theory_decls(resolved, ref, visiting2)
+
+            for _, ptype in params:
+                pj, pc = resolve_ref(ptype)
+                judgments |= pj
+                ctors |= pc
+
+            # Extract section blocks (`Types`, `Terms`, `Judgments`, `Inferences`,
+            # `Equations`, `Rewrites`) and collect remaining theory-composition text.
+            section_re = re.compile(r"\b(Types|Terms|Judgments|Inferences|Equations|Rewrites|Exports|Replacements)\s*\{")
+            composition_parts: list[str] = []
+            pos = 0
+            while pos < len(tbody):
+                sm = section_re.search(tbody, pos)
+                if not sm:
+                    composition_parts.append(tbody[pos:])
+                    break
+                composition_parts.append(tbody[pos:sm.start()])
+                sec_kind = sm.group(1)
+                sec_end = find_matching_brace(tbody, sm.end() - 1)
+                sec_body = tbody[sm.end():sec_end]
+                if sec_kind == "Terms":
+                    for stmt in sec_body.split(";"):
+                        cm = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.", stmt)
+                        if cm:
+                            ctors.add(cm.group(1))
+                elif sec_kind == "Judgments":
+                    for stmt in sec_body.split(";"):
+                        jm = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(", stmt)
+                        if jm:
+                            judgments.add(jm.group(1))
+                pos = sec_end + 1
+
+            comp_text = " ".join(composition_parts)
+            # Any theory application `Mod.Sub(...)` or `LocalSub(...)` in the
+            # theory-composition header contributes its declared judgments & ctors.
+            for call_m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\s*\(", comp_text):
+                ref = call_m.group(1)
+                if ref in {"let", "in"}:
+                    continue
+                if "." in ref or ref in theories:
+                    rj, rc = resolve_ref(ref)
+                    judgments |= rj
+                    ctors |= rc
+
+            resolved_theory_cache[key] = (judgments, ctors)
+            return judgments, ctors
+
+        def validate_basis_ref(path_str: str, theory: str, judgment: str, ctor: str) -> None:
+            if not path_str.startswith("langdef/basis/") or not path_str.endswith(".module"):
+                raise SpecError(f"operation basis path must live in langdef/basis/*.module: {path_str}")
+            if ".." in Path(path_str).parts:
+                raise SpecError(f"operation basis path may not traverse parent directories: {path_str}")
+            module_file = ROOT / path_str
+            if not module_file.is_file():
+                raise SpecError(f"operation basis module file does not exist: {path_str}")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", theory):
+                raise SpecError(f"invalid basis theory name: {theory}")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", judgment):
+                raise SpecError(f"invalid basis judgment name: {judgment}")
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ctor):
+                raise SpecError(f"invalid basis constructor name: {ctor}")
+            judgments, ctors = resolve_theory_decls(module_file, theory)
+            if judgment not in judgments:
+                raise SpecError(
+                    f"judgment {judgment!r} is not declared in theory {theory!r} of {path_str} "
+                    f"(declared: {sorted(judgments)})")
+            if ctor not in ctors:
+                raise SpecError(
+                    f"constructor {ctor!r} is not declared in theory {theory!r} of {path_str} "
+                    f"(declared: {sorted(ctors)})")
+
+        self.operation_bases: dict[str, tuple[str, str, str, str]] = {}
+        for entry in entries(control_plans, "operation-basis"):
+            if len(entry) != 6:
+                raise SpecError(f"malformed operation-basis: {sexpr(entry)}")
+            operation = atom_text(entry[1], "basis operation")
+            if operation not in slot_shapes:
+                raise SpecError(f"operation-basis names unknown control operation: {operation}")
+            if operation in self.operation_bases:
+                raise SpecError(f"duplicate operation-basis for {operation}")
+            path_str = unquote_field(entry[2], "basis module path")
+            theory = unquote_field(entry[3], "basis theory")
+            judgment = unquote_field(entry[4], "basis judgment")
+            ctor = unquote_field(entry[5], "basis constructor")
+            validate_basis_ref(path_str, theory, judgment, ctor)
+            self.operation_bases[operation] = (path_str, theory, judgment, ctor)
+
+        self.operation_non_language: dict[str, str] = {}
+        for entry in entries(control_plans, "operation-non-language"):
+            if len(entry) != 3:
+                raise SpecError(f"malformed operation-non-language: {sexpr(entry)}")
+            operation = atom_text(entry[1], "non-language operation")
+            if operation not in slot_shapes:
+                raise SpecError(f"operation-non-language names unknown control operation: {operation}")
+            if operation in self.operation_non_language:
+                raise SpecError(f"duplicate operation-non-language for {operation}")
+            rationale = unquote_field(entry[2], "non-language rationale")
+            self.operation_non_language[operation] = rationale
+
+        overlap = set(self.operation_bases) & set(self.operation_non_language)
+        if overlap:
+            raise SpecError(f"operation cannot have both a basis module and a non-language rationale: {sorted(overlap)}")
+        covered = set(self.operation_bases) | set(self.operation_non_language)
+        if covered != set(self.control_operations):
+            missing = sorted(set(self.control_operations) - covered)
+            raise SpecError(f"every control operation must name a basis module or non-language rationale; missing: {missing}")
+
+        self.operation_basis_variants: dict[tuple[str, str], tuple[str, str, str, str]] = {}
+        for entry in entries(control_plans, "operation-basis-variant"):
+            if len(entry) != 7:
+                raise SpecError(f"malformed operation-basis-variant: {sexpr(entry)}")
+            operation = atom_text(entry[1], "variant operation")
+            if operation not in self.operation_bases:
+                raise SpecError(f"operation-basis-variant requires a primary operation-basis: {operation}")
+            variant = unquote_field(entry[2], "variant name")
+            if (operation, variant) in self.operation_basis_variants:
+                raise SpecError(f"duplicate operation-basis-variant: {(operation, variant)}")
+            path_str = unquote_field(entry[3], "variant module path")
+            theory = unquote_field(entry[4], "variant theory")
+            judgment = unquote_field(entry[5], "variant judgment")
+            ctor = unquote_field(entry[6], "variant constructor")
+            validate_basis_ref(path_str, theory, judgment, ctor)
+            self.operation_basis_variants[(operation, variant)] = (path_str, theory, judgment, ctor)
+
         user_head_analysis = entries(native, "user-head-analysis")
         if user_head_analysis != [["user-head-analysis", "revision-keyed",
                                    "least-fixed-point"]]:

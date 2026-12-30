@@ -1,0 +1,62 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `branch`: conditional selection driven by a condition's value.
+-- Parameterized over `t: VCore.Truth` so languages sharing `True`/`False`
+-- (e.g. with `Numbers` or another `If`) compose cleanly by lattice join (`\/`).
+-- - `Branch` (PeTTa 3-arg `if`): `True` selects the then-arm; any non-`True`
+--   value selects the else-arm (`[Term] u /= (True)`).
+-- - `BranchOnly` (2-arg `if`): `True` selects the then-arm; other values yield nothing.
+-- - `BranchHE` (HE 3-arg `if`): `True` selects then, `False` selects else,
+--   and any other value leaves `(If u a b)` unevaluated.
+Module Branch {
+  Theory BranchOf(t: VCore.Truth) {
+    t
+    Terms {
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Inferences {
+      IfThen . c:Term, a:Term, b:Term, v:Term |
+        value(c, (True)), value(a, v)
+        |- value((If c a b), v);
+      IfElse . c:Term, a:Term, b:Term, u:Term, v:Term |
+        value(c, u), [Term] u /= (True), value(b, v)
+        |- value((If c a b), v);
+    }
+  }
+
+  Theory BranchOnlyOf(t: VCore.Truth) {
+    t
+    Terms {
+      IfOnly . c:Term, a:Term |- "if" c a : Term;
+    }
+    Inferences {
+      IfOnlyThen . c:Term, a:Term, v:Term |
+        value(c, (True)), value(a, v)
+        |- value((IfOnly c a), v);
+    }
+  }
+
+  Theory BranchHEOf(t: VCore.Truth) {
+    t
+    Terms {
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Inferences {
+      IfThenHE . c:Term, a:Term, b:Term, v:Term |
+        value(c, (True)), value(a, v)
+        |- value((If c a b), v);
+      IfFalseHE . c:Term, a:Term, b:Term, v:Term |
+        value(c, (False)), value(b, v)
+        |- value((If c a b), v);
+      IfUndecidedHE . c:Term, a:Term, b:Term, u:Term |
+        value(c, u), [Term] u /= (True), [Term] u /= (False)
+        |- value((If c a b), (If u a b));
+    }
+  }
+
+  Theory Branch() { BranchOf(VCore.Truth(VCore.Value())) }
+  Theory BranchOnly() { BranchOnlyOf(VCore.Truth(VCore.Value())) }
+  Theory BranchHE() { BranchHEOf(VCore.Truth(VCore.Value())) }
+
+  theory Branch()
+}

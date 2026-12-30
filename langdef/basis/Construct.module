@@ -1,0 +1,29 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `construct`: a data expression whose head is not callable evaluates
+-- each child argument and constructs the resulting data term without calling the head.
+Module Construct {
+  Theory ConstructOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      Data . h:Term, args:TermList |- "data" h args : Term;
+    }
+    Judgments {
+      callable(Term);
+      dataArgs(TermList) -> (TermList);
+    }
+    Inferences {
+      DataArgsNil . |- dataArgs((Nil), (Nil));
+      DataArgsCons . x:Term, xs:TermList, u:Term, us:TermList |
+        value(x, u), dataArgs(xs, us)
+        |- dataArgs((Cons x xs), (Cons u us));
+      ConstructData . h:Term, args:TermList, vals:TermList |
+        not callable(h), dataArgs(args, vals)
+        |- value((Data h args), (Data h vals));
+    }
+  }
+
+  Theory Construct() { ConstructOf(VCore.TermLists(VCore.Value())) }
+
+  theory Construct()
+}

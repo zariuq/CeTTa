@@ -9,7 +9,7 @@
 !(import! &self (library fs))
 !(import! &self (library str))
 !(import! &self (library json))
-!(import! &self (library tcalc_gslt_transform))
+!(import! &self (library gslt_programs))
 
 (= (lang-dialect:resolve-state $other)
    (case (catch (get-state $other))
@@ -18,6 +18,9 @@
 
 (= (lang-dialect:compile-native $language $source)
    (__cetta_lib_module_compile_language_v1 $language $source))
+
+(= (lang-dialect:definition $path $theory $library) (gslt:definition-of $path $theory $library))
+(= (lang-dialect:unfold $definition $text) (gslt:unfolded-program $definition $text))
 
 (= (lang-dialect:try-parse $source)
    (catch (parse $source)))

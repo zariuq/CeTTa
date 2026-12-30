@@ -1,0 +1,30 @@
+-- Questions about all answers of a judgment: not value(a) says that a has
+-- none, once value(a, v) takes one of them, and collect(vs, v, value(a, v))
+-- gives them all as a bag.
+Module Answers {
+  Theory Answers() {
+    Types { Term; }
+    Terms {
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      None . |- "none" : Term;
+      Either . a:Term, b:Term |- "either" a "or" b : Term;
+      Once . a:Term |- "once" a : Term;
+      Collapse . a:Term |- "collapse" a : Term;
+      Bag . vs:HashBag(Term) |- "bag" "(" vs ")" : Term;
+      Else . a:Term, b:Term |- a "else" b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      ValueRed . |- value((Red), (Red));
+      ValueBlue . |- value((Blue), (Blue));
+      Left . a:Term, b:Term, v:Term | value(a, v) |- value((Either a b), v);
+      Right . a:Term, b:Term, v:Term | value(b, v) |- value((Either a b), v);
+      First . a:Term, v:Term | once value(a, v) |- value((Once a), v);
+      All . a:Term, vs:HashBag(Term) | collect(vs, v, value(a, v)) |- value((Collapse a), (Bag {...vs}));
+      Given . a:Term, b:Term, v:Term | value(a, v) |- value((Else a b), v);
+      Otherwise . a:Term, b:Term, v:Term | not value(a), value(b, v) |- value((Else a b), v);
+    }
+  }
+  theory Answers()
+}

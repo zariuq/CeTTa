@@ -1,0 +1,64 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/Wrong.module" as MWrong
+import "../../../langdef/basis/MathConsts.module" as MMathConsts
+import "../../../langdef/basis/MathFuncs.module" as MMathFuncs
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language joining `MathFuncsOf` + `WrongMathFuncsOf` with
+-- `WrongFloatsOf`, `WrongStrOf`, and `WrongMathConstsOf`, plus an exchanged
+-- control where `exp` always returns `0.0` so `basis:same-theory` rejects it.
+Module MathFuncsPrograms {
+  Theory MathFuncsLang() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let wb = MWrong.WrongBaseOf(nc) in (
+    let mc = MMathConsts.MathConstsOf(fo) in (
+    let wmc = MMathConsts.WrongMathConstsOf(wb, mc) in (
+    let mf = MMathFuncs.MathFuncsOf(mc) in (
+      VCore.TruthValues(t)
+      \/ MWrong.WrongFloatsOf(wb, fo)
+      \/ MWrong.WrongStrOf(wb, repr)
+      \/ MMathFuncs.WrongMathFuncsOf(wmc, mf)
+    )))))))))))))
+  }
+
+  -- Exchanged control: `exp` returns `0.0` for all numeric inputs.
+  Theory ExchangedMathFuncs() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let mc = MMathConsts.MathConstsOf(fo) in (
+      { VCore.TruthValues(t) \/ mc }
+      Terms {
+        ExpOp . |- "exp" : Val;
+      }
+      Inferences {
+        IsExp . |- arity((Lit (ExpOp)), (Operand (NoMore)));
+        BadExp . a:Term, fa:F64 |
+          mcToF64(a, fa)
+          |- call((Lit (ExpOp)), (Cons (Quote a) (Nil)), (Lit (Float (fZero))));
+      }
+    )))))))))
+  }
+
+  theory MathFuncsLang()
+}

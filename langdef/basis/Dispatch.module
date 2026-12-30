@@ -1,0 +1,57 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `dispatch` (`reduce` in PeTTa):
+-- - `Dispatch` (`ReduceApp`): for a written application, prepares the operand values
+--   and dispatches the head on them.
+-- - `DispatchHeld` (`ReduceHeld`): for a held term value `(App f rawArgs)`, dispatches
+--   `f` directly on its own elements without re-evaluating `rawArgs`.
+Module Dispatch {
+  Theory DispatchApplyOf(ls: VCore.TermLists) {
+    ls
+    Judgments {
+      apply(Term, TermList) -> (Term);
+    }
+  }
+
+  Theory DispatchAppOf(da: DispatchApplyOf) {
+    da
+    Terms {
+      ReduceApp . f:Term, args:TermList |- "reduce-app" f args : Term;
+    }
+    Judgments {
+      dispatchArgs(TermList) -> (TermList);
+    }
+    Inferences {
+      DispatchArgsNil . |- dispatchArgs((Nil), (Nil));
+      DispatchArgsCons . x:Term, xs:TermList, u:Term, us:TermList |
+        value(x, u), dispatchArgs(xs, us)
+        |- dispatchArgs((Cons x xs), (Cons u us));
+      DispatchWritten . f:Term, args:TermList, vals:TermList, v:Term |
+        dispatchArgs(args, vals), apply(f, vals, v)
+        |- value((ReduceApp f args), v);
+    }
+  }
+
+  Theory DispatchHeldOf(da: DispatchApplyOf) {
+    da
+    Terms {
+      App . f:Term, args:TermList |- "app" f args : Term;
+      ReduceHeld . a:Term |- "reduce-held" a : Term;
+    }
+    Inferences {
+      DispatchHeld . a:Term, f:Term, rawArgs:TermList, v:Term |
+        value(a, (App f rawArgs)), apply(f, rawArgs, v)
+        |- value((ReduceHeld a), v);
+    }
+  }
+
+  Theory DispatchOf(ls: VCore.TermLists) {
+    let da = DispatchApplyOf(ls) in
+    { DispatchAppOf(da) \/ DispatchHeldOf(da) }
+  }
+
+  Theory Dispatch() { DispatchAppOf(DispatchApplyOf(VCore.TermLists(VCore.Value()))) }
+  Theory DispatchHeld() { DispatchHeldOf(DispatchApplyOf(VCore.TermLists(VCore.Value()))) }
+
+  theory Dispatch()
+}

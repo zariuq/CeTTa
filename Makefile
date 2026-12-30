@@ -31600,7 +31600,8 @@ PETTA_SEMANTIC_EXACT_STREAM_STEMS = \
 	lambda_pattern_parameters lambda_parameter_scope \
 	specialized_partial_values closure_values activation_cons_let \
 	partial_argument_values inequality_values native_atom_text native_copy_term native_term_hash \
-	fallback_value_contexts one_copy_removal native_arithmetic_functions native_integer_constraints
+	fallback_value_contexts one_copy_removal native_arithmetic_functions native_integer_constraints \
+	syntax_reads_names
 PETTA_SEMANTIC_PROLOG_EXACT_STREAM_STEMS = \
 	library_absolute_path library_path_relation bind_constrained \
 	translate_predicate_prolog_goals swrite_text prolog_exception_values \
@@ -58935,5 +58936,6 @@ include mk/transform_axes.mk
 include mk/checked_routes.mk
 include mk/proof_documents.mk
 include mk/proof_checkers.mk
+include mk/gslt-petta.mk
 test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk

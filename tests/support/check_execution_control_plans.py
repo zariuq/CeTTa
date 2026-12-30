@@ -179,8 +179,48 @@ def main():
         except SpecError:
             continue
         raise AssertionError('invalid executable sequence order was admitted')
+    assert len(spec.operation_bases) == 17
+    assert set(spec.operation_non_language) == {'scoped-commit'}
+    assert set(spec.operation_bases) | set(spec.operation_non_language) == set(spec.control_operations)
+    assert len(spec.operation_basis_variants) == 10
+    branch_basis = '(operation-basis branch "langdef/basis/Branch.module" "Branch" "value" "If")'
+    branch_he = '(operation-basis-variant branch "he" "langdef/basis/Branch.module" "BranchHE" "value" "If")'
+    invoke_basis = '(operation-basis invoke "langdef/basis/Invoke.module" "Invoke" "value" "Call")'
+    invoke_held = '(operation-basis-variant invoke "held" "langdef/basis/Invoke.module" "InvokeHeld" "value" "CallHeld")'
+    non_lang = ('(operation-non-language scoped-commit\n'
+                '    "cut is an order-dependent search-pruning directive that discards untried alternatives in a fixed backtracking tree; it is no part of any order-free bag language")')
+    for before, after in [
+            (branch_basis, ''),
+            (branch_basis, branch_basis + '\n  ' + branch_basis),
+            (branch_basis, branch_basis.replace('branch', 'unknown-op')),
+            (branch_basis, branch_basis.replace('Branch.module', 'Missing.module')),
+            (branch_basis, branch_basis.replace('"Branch"', '"NoSuchTheory"')),
+            (branch_basis, branch_basis.replace('"value"', '"NoSuchJudgment"')),
+            (branch_basis, branch_basis.replace('"If"', '"MissingCtor"')),
+            (branch_basis, branch_basis.replace('"value" "If"', '"NoSuchJudgment" "MissingCtor"')),
+            # Cross-theory leakage inside the SAME `.module` file MUST be refused!
+            (branch_basis, branch_basis.replace('"If"', '"IfOnly"')),
+            (invoke_basis, invoke_basis.replace('"Call"', '"CallHeld"')),
+            (invoke_held, invoke_held.replace('"value"', '"evalArgs"')),
+            (invoke_held, invoke_held.replace('"CallHeld"', '"Call"')),
+            (branch_basis, branch_basis.replace('langdef/basis/Branch.module', 'langdef/Branch.module')),
+            (branch_basis, branch_basis.replace('"If"', '"If" extra')),
+            (non_lang, ''),
+            (non_lang, non_lang + '\n  ' + non_lang),
+            (non_lang, '(operation-non-language scoped-commit "")'),
+            (non_lang, non_lang + '\n  (operation-basis scoped-commit "langdef/basis/Failure.module" "Failure" "value" "Empty")'),
+            (branch_he, branch_he + '\n  ' + branch_he),
+            (branch_he, branch_he.replace('branch', 'scoped-commit')),
+            (branch_he, branch_he.replace('"BranchHE"', '"MissingHE"')),
+            (branch_he, branch_he.replace('"value"', '"NoSuchJudgment"')),
+            (branch_he, branch_he.replace('"If"', '"IfOnly"'))]:
+        try:
+            Spec(text.replace(before, after))
+        except SpecError:
+            continue
+        raise AssertionError(('invalid operation-basis entry was admitted', after))
     print('PASS: computation plans preserve basic occurrences, control layouts, '
-          'sequence order and dialect scopes; malformed plans refused')
+          'sequence order, dialect scopes, and 18/18 op-code basis modules; malformed plans refused')
 
 
 if __name__ == '__main__':

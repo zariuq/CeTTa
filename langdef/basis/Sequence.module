@@ -1,0 +1,38 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `sequence`: evaluate a producer, bind its value into a higher-order scope,
+-- and evaluate the body. Covers both `let` (binder-first) and `chain` (source-first)
+-- with native capture-avoiding substitution.
+-- - `Sequence` (PeTTa): substitutes `(Quote u)` so reading the variable returns `u`
+--   without re-evaluating it.
+-- - `SequenceHE` (HE): substitutes `u` directly so reading the variable re-evaluates `u`.
+Module Sequence {
+  Theory SequenceOf(q: VCore.Quoted) {
+    q
+    Terms {
+      Bind . e:Term, ^x.b:[Term -> Term] |- "bind" e x b : Term;
+    }
+    Inferences {
+      SequenceStep . e:Term, b:Term -> Term, u:Term, v:Term |
+        value(e, u), value(?b[(Quote u)], v)
+        |- value((Bind e ^x.?b[x]), v);
+    }
+  }
+
+  Theory SequenceHEOf(v: VCore.Value) {
+    v
+    Terms {
+      Bind . e:Term, ^x.b:[Term -> Term] |- "bind" e x b : Term;
+    }
+    Inferences {
+      SequenceStepHE . e:Term, b:Term -> Term, u:Term, v:Term |
+        value(e, u), value(?b[u], v)
+        |- value((Bind e ^x.?b[x]), v);
+    }
+  }
+
+  Theory Sequence() { SequenceOf(VCore.Quoted(VCore.Value())) }
+  Theory SequenceHE() { SequenceHEOf(VCore.Value()) }
+
+  theory Sequence()
+}

@@ -1,0 +1,73 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Outside.module" as MOutside
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language for `Outside.module` (`println!`, `current-time`,
+-- `with_mutex`), plus an exchanged control where `println!` returns `(False)`
+-- instead of `(True)`.
+Module OutsidePrograms {
+  Theory OutsideLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MSequence.SequenceOf(q)
+        \/ MNumbers.NumbersOf(e, r, t, MDigits.ArithText())
+        \/ MOutside.OutsideOf(e, r, t) }
+    ))))))
+  }
+
+  -- Exchanged control: `println!` returns `(False)` instead of `(True)`,
+  -- so it must refuse CeTTa's native `println!` shortcut and disagree under
+  -- `basis:same-theory`.
+  Theory ExchangedPrintln() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MSequence.SequenceOf(q)
+        \/ MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) }
+      Terms {
+        PrintlnOp     . |- "println!"     : Val;
+        CurrentTimeOp . |- "current-time" : Val;
+        WithMutex     . lock:Term, body:Term |- "with_mutex" lock body : Term;
+      }
+      Judgments {
+        printed(Term);
+        time(TermList) -> (Term);
+      }
+      Inferences {
+        IsPrintln     . |- arity((Lit (PrintlnOp)),     (Operand (NoMore)));
+        IsCurrentTime . |- arity((Lit (CurrentTimeOp)), (NoMore));
+
+        CallPrintln . x:Term |-
+          call((Lit (PrintlnOp)), (Cons (Quote x) (Nil)), (False));
+        CallCurrentTime . now:Term |
+          time((Nil), now)
+          |- call((Lit (CurrentTimeOp)), (Nil), now);
+        WithMutexEval . lock:Term, body:Term, v:Term |
+          once value(body, v)
+          |- value((WithMutex lock body), v);
+      }
+    ))))))
+  }
+
+  theory OutsideLang()
+}

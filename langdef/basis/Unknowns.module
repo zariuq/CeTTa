@@ -1,0 +1,47 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- A variable without a value stands for any value that makes the rest true:
+-- `(and (parent $x $z) (parent $z $y))` asks for some z between x and y.
+--
+-- `Some ^z.t` has the values that t has for a value of z, for every one there
+-- is. `unknown` has no inferences. Which value it is, only a run can tell, and
+-- PeTTa leaves it open until something determines it. So an answer can stand for
+-- all its instances, `(pair 1 $z)` for each z.
+Module Unknowns {
+  Theory UnknownsOf(q: VCore.QuotedLists) {
+    q
+    Terms {
+      Some . ^x.t:[Term -> Term] |- "some" x t : Term;
+    }
+    Judgments {
+      unknown(TermList) -> (Term);
+    }
+    Inferences {
+      SomeValue . t:Term -> Term, u:Term, v:Term |
+        unknown((Nil), u), value(?t[(Quote u)], v) |- value((Some ^x.?t[x]), v);
+    }
+  }
+
+  -- `=` is true for the values that make both sides the same, so it can
+  -- determine an unknown, `(let True (= (pair $x 2) (pair 1 $y)) ...)`.
+  Theory UnifyOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      Unify . |- "=" : Val;
+    }
+    Inferences {
+      IsUnify . |- arity((Lit (Unify)), (Operand (Operand (NoMore))));
+      CallUnify . a:Term |- call((Lit (Unify)), (Cons (Quote a) (Cons (Quote a) (Nil))), (True));
+      CallNotUnify . a:Term, b:Term |
+        [Term] a /= b |- call((Lit (Unify)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  Theory Unknowns() {
+    let v = VCore.Value() in UnknownsOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))
+  }
+  theory Unknowns()
+}

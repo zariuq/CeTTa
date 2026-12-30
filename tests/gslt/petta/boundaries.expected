@@ -1,0 +1,8 @@
+("Syntax" translated)
+("Members" "a member of a bag that joins can stand for several" ("In" "$x"))
+("Parts" "beside a step of any member, a rewrite of the bag has to keep the other members" "Meet")
+("Contradiction" "two laws may give this constructor different values" "\"Pair\"")
+("Pattern" "a pattern has a constructor that a law takes apart" ("Reads" "\"F\""))
+("Entangled" "a law looks for a constructor that has a law itself" ("\"G\"" "\"F\""))
+("Circle" "this law leads back to itself" "\"F\"")
+("WrongSort" "the sorts in this equation do not fit, or a name in it has none" "Cross")

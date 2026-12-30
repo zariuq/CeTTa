@@ -1,0 +1,40 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- Written-text representation (`repr`) over an open host port `termRepr`:
+-- - `Str : StrText -> Val` represents string literals distinctly from `Symbol`
+--   and numeric values, so nested calls like `(repr (repr a))` produce the
+--   quoted string `"\"a\""` rather than collapsing back to `a`.
+-- - `termRepr(Term) -> (StrText)` has no inferences in the module itself, so a
+--   language including `ReprOf` unchanged unfolds `(repr x)` directly to the
+--   host's native `repr`, while a modified definition runs by its own equation.
+Module Repr {
+  Theory ReprOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf) {
+    { e \/ r }
+    Types { StrText; }
+    Terms {
+      Str    . s:StrText |- "str" s : Val;
+      ReprOp .           |- "repr"  : Val;
+    }
+    Judgments {
+      termRepr(Term) -> (StrText);
+    }
+    Inferences {
+      IsRepr . |- arity((Lit (ReprOp)), (Operand (NoMore)));
+      CallRepr . x:Term, s:StrText |
+        termRepr(x, s)
+        |- call((Lit (ReprOp)), (Cons (Quote x) (Nil)), (Lit (Str s)));
+    }
+  }
+
+  Theory Repr() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in
+      ReprOf(e, r)))
+  }
+
+  theory Repr()
+}

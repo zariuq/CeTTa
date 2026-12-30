@@ -1,0 +1,211 @@
+-- Test fixture exercising positive renamings and adversarial mutations of Branch,
+-- Failure, OrderedChoice, Sequence, and Invoke for basis-module comparison.
+Module BranchVariants {
+  -- Positive: renamed sorts/ctors/judgments/vars, reversed line order, inside a larger language!
+  Theory RenamedInLang() {
+    Types { Expr; }
+    Terms {
+      Yes . |- "yes" : Expr;
+      No . |- "no" : Expr;
+      Red . |- "red" : Expr;
+      Cond . p:Expr, t:Expr, f:Expr |- "cond" p t f : Expr;
+    }
+    Judgments { eval(Expr) -> (Expr); }
+    Inferences {
+      ValYes . |- eval((Yes), (Yes));
+      ValRed . |- eval((Red), (Red));
+      CondElse . | eval(p, w), [Expr] w /= (Yes), eval(f, r) |- eval((Cond p t f), r);
+      CondThen . | eval(p, (Yes)), eval(t, r) |- eval((Cond p t f), r);
+    }
+  }
+
+  -- Negative 1: exchanged arms (True picks b, non-True picks a)!
+  Theory ExchangedArms() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      IfThen . | value(c, (True)), value(b, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(a, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Negative 2: Boolean-only else (matches False instead of u /= True — disagrees with PeTTa `if` on Red!)
+  Theory BoolOnlyElse() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      IfThen . | value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfElse . | value(c, (False)), value(b, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Negative 3: wrong judgment mode (2 inputs, 0 outputs instead of 1 input, 1 output)!
+  Theory WrongMode() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term, Term); }
+    Inferences {
+      IfThen . | value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Negative 4: extra overlapping wildcard rule on `value` (must disqualify op-code!)
+  Theory OverlappingWildcard() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      IfThen . | value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+      Wild . |- value(x, (False));
+    }
+  }
+
+  -- Negative 5: collapsed arms variable (If c a a instead of If c a b — violates bijection!)
+  Theory CollapsedArmsVar() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      IfThen . | value(c, (True)), value(a, v) |- value((If c a a), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Negative 6: flipped truth polarity (False selects a, u /= False selects b)
+  Theory FlippedTruth() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      IfThen . | value(c, (False)), value(a, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (False), value(b, v) |- value((If c a b), v);
+    }
+  }
+
+  -- Positive renamed PeTTa Sequence (substitutes held `(Hold val)` so values are not re-evaluated!)
+  Theory RenamedSequence() {
+    Types { Expr; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      Let . rhs:Expr, ^y.body:[Expr -> Expr] |- "let" y rhs body : Expr;
+    }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences {
+      HoldVal . a:Expr |- run((Hold a), a);
+      LetStep . rhs:Expr, body:Expr -> Expr, val:Expr, out:Expr |
+        run(rhs, val), run(?body[(Hold val)], out)
+        |- run((Let rhs ^y.?body[y]), out);
+    }
+  }
+
+  -- Positive renamed HE Sequence (substitutes raw `val`, re-evaluated when read)
+  Theory RenamedSequenceHE() {
+    Types { Expr; }
+    Terms {
+      Let . rhs:Expr, ^y.body:[Expr -> Expr] |- "let" y rhs body : Expr;
+    }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences {
+      LetStep . rhs:Expr, body:Expr -> Expr, val:Expr, out:Expr |
+        run(rhs, val), run(?body[val], out)
+        |- run((Let rhs ^y.?body[y]), out);
+    }
+  }
+
+  -- Negative Sequence: passes rhs unevaluated (call-by-name, NOT strict sequence!)
+  Theory LazySequence() {
+    Types { Expr; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      Let . rhs:Expr, ^y.body:[Expr -> Expr] |- "let" y rhs body : Expr;
+    }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences {
+      HoldVal . a:Expr |- run((Hold a), a);
+      LetLazy . rhs:Expr, body:Expr -> Expr, out:Expr |
+        run(?body[rhs], out)
+        |- run((Let rhs ^y.?body[y]), out);
+    }
+  }
+
+  -- Positive renamed OrderedChoice
+  Theory RenamedChoice() {
+    Types { Item; List; }
+    Terms {
+      End . |- "end" : List;
+      Link . x:Item, xs:List |- "link" x xs : List;
+      Pick . xs:List |- "pick" xs : Item;
+    }
+    Judgments { eval(Item) -> (Item); }
+    Inferences {
+      PickTail . | eval((Pick xs), r) |- eval((Pick (Link x xs)), r);
+      PickHead . | eval(x, r) |- eval((Pick (Link x xs)), r);
+    }
+  }
+
+  -- Negative OrderedChoice: drops tail (only takes first element!)
+  Theory FirstOnlyChoice() {
+    Types { Item; List; }
+    Terms {
+      End . |- "end" : List;
+      Link . x:Item, xs:List |- "link" x xs : List;
+      Pick . xs:List |- "pick" xs : Item;
+    }
+    Judgments { eval(Item) -> (Item); }
+    Inferences {
+      PickHead . | eval(x, r) |- eval((Pick (Link x xs)), r);
+    }
+  }
+
+  -- Positive renamed Failure (zero inferences)
+  Theory RenamedFailure() {
+    Types { Expr; }
+    Terms {
+      Zero . |- "zero" : Expr;
+    }
+    Judgments { eval(Expr) -> (Expr); }
+    Inferences { }
+  }
+
+  -- Negative Failure: actually yields a value!
+  Theory NonEmptyFailure() {
+    Types { Expr; }
+    Terms {
+      Zero . |- "zero" : Expr;
+    }
+    Judgments { eval(Expr) -> (Expr); }
+    Inferences {
+      ZeroSelf . |- eval((Zero), (Zero));
+    }
+  }
+
+  theory RenamedInLang()
+}

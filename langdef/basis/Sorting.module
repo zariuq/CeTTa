@@ -1,0 +1,196 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- `msort` and `sort-atom`: stable ascending sort of an expression list `(Expr ts)`
+-- matching PeTTa / Prolog standard term order:
+--   1. Numbers (`Int`, ordered numerically by `zLess`; openly extensible via
+--      `isNumVal` so `Floats` can join Rank 0 cleanly)
+--   2. Empty list `(Expr (Nil))` (`()`)
+--   3. All non-numeric atoms (`Symbol`, `False`, `True`, and every operator
+--      word `(Lit v)` with `not isNumVal(v)`), ordered lexicographically via
+--      open host judgments `nameLess(Name, Name)`, `boolName(Term) -> (Name)`,
+--      and `valName(Val) -> (Name)`
+--   4. Non-empty compound expressions `(Expr (Cons h t))`, ordered
+--      lexicographically element by element.
+-- Duplicates are preserved (`(msort (3 1 2 1)) = (1 1 2 3)`). On non-lists,
+-- `sort-atom` returns `()` while `msort` has no value (raises `type_error list`).
+Module Sorting {
+  Theory SortingOf(n: MNumbers.NumbersCoreOf) {
+    n
+    Terms {
+      MsortOp    . |- "msort"     : Val;
+      SortAtomOp . |- "sort-atom" : Val;
+    }
+    Judgments {
+      -- Open host-answered lexicographic order on `Name`, canonical names for
+      -- `(False)` / `(True)` (`"false"` / `"true"`), and spellings for operator
+      -- literals (`(Plus) -> "+"`, `(MsortOp) -> "msort"`, etc.).
+      nameLess(Name, Name);
+      boolName(Term) -> (Name);
+      valName(Val) -> (Name);
+
+      -- Extensible numeric-value classifier (`Int` here; `Float` in `Floats`).
+      isNumVal(Val);
+      isSymVal(Val);
+      isSortList(Term);
+      atomName(Term) -> (Name);
+      isAtom(Term);
+
+      termCmp(Term, Term) -> (Cmp);
+      termListCmp(TermList, TermList) -> (Cmp);
+      cmpChain(Cmp, TermList, TermList) -> (Cmp);
+      cmpNotGt(Cmp);
+      msortInsert(Term, TermList) -> (TermList);
+      msortList(TermList) -> (TermList);
+    }
+    Inferences {
+      IsMsort    . |- arity((Lit (MsortOp)),    (Operand (NoMore)));
+      IsSortAtom . |- arity((Lit (SortAtomOp)), (Operand (NoMore)));
+
+      IsNumValInt  . m:Z |- isNumVal((Int m));
+      IsSymValSym  . s:Name |- isSymVal((Symbol s));
+      IsSortListEx . ts:TermList |- isSortList((Expr ts));
+
+      -- Every non-numeric `Lit v` (including `Symbol` and all operator words),
+      -- plus `True` and `False`, belongs to atomic Rank 2.
+      IsAtomLit   . v:Val | not isNumVal(v) |- isAtom((Lit v));
+      IsAtomTrue  . |- isAtom((True));
+      IsAtomFalse . |- isAtom((False));
+
+      -- Map every Rank-2 atom to its `Name` with mutually exclusive rules.
+      AtomNameSym   . s:Name |- atomName((Lit (Symbol s)), s);
+      AtomNameOther . v:Val, s:Name |
+        not isNumVal(v), not isSymVal(v), valName(v, s)
+        |- atomName((Lit v), s);
+      AtomNameFalse . s:Name | boolName((False), s) |- atomName((False), s);
+      AtomNameTrue  . s:Name | boolName((True), s)  |- atomName((True), s);
+
+      -- Integer comparison via `zLess`
+      TermCmpIntLt . m:Z, n:Z | zLess(m, n, (tt)) |- termCmp((Lit (Int m)), (Lit (Int n)), (cLt));
+      TermCmpIntEq . m:Z |- termCmp((Lit (Int m)), (Lit (Int m)), (cEq));
+      TermCmpIntGt . m:Z, n:Z | zLess(n, m, (tt)) |- termCmp((Lit (Int m)), (Lit (Int n)), (cGt));
+
+      -- Cross-rank ordering: `Int` < `()` < `Atom` < non-empty `Expr`
+      TermCmpIntNil  . m:Z |- termCmp((Lit (Int m)), (Expr (Nil)), (cLt));
+      TermCmpNilInt  . m:Z |- termCmp((Expr (Nil)), (Lit (Int m)), (cGt));
+      TermCmpIntAtom . m:Z, a:Term | isAtom(a) |- termCmp((Lit (Int m)), a, (cLt));
+      TermCmpAtomInt . m:Z, a:Term | isAtom(a) |- termCmp(a, (Lit (Int m)), (cGt));
+      TermCmpIntCons . m:Z, x:Term, xs:TermList |- termCmp((Lit (Int m)), (Expr (Cons x xs)), (cLt));
+      TermCmpConsInt . m:Z, x:Term, xs:TermList |- termCmp((Expr (Cons x xs)), (Lit (Int m)), (cGt));
+
+      TermCmpNilNil  . |- termCmp((Expr (Nil)), (Expr (Nil)), (cEq));
+      TermCmpNilAtom . a:Term | isAtom(a) |- termCmp((Expr (Nil)), a, (cLt));
+      TermCmpAtomNil . a:Term | isAtom(a) |- termCmp(a, (Expr (Nil)), (cGt));
+      TermCmpNilCons . x:Term, xs:TermList |- termCmp((Expr (Nil)), (Expr (Cons x xs)), (cLt));
+      TermCmpConsNil . x:Term, xs:TermList |- termCmp((Expr (Cons x xs)), (Expr (Nil)), (cGt));
+
+      -- Within-rank atom comparison via canonical `Name` (handles operators and
+      -- equal-name ties cleanly with zero overlap).
+      TermCmpAtomEq   . a:Term, b:Term, s:Name |
+        atomName(a, s), atomName(b, s)
+        |- termCmp(a, b, (cEq));
+      TermCmpAtomLt   . a:Term, b:Term, na:Name, nb:Name |
+        atomName(a, na), atomName(b, nb), nameLess(na, nb)
+        |- termCmp(a, b, (cLt));
+      TermCmpAtomGt   . a:Term, b:Term, na:Name, nb:Name |
+        atomName(a, na), atomName(b, nb), nameLess(nb, na)
+        |- termCmp(a, b, (cGt));
+      TermCmpAtomCons . a:Term, x:Term, xs:TermList | isAtom(a) |- termCmp(a, (Expr (Cons x xs)), (cLt));
+      TermCmpConsAtom . a:Term, x:Term, xs:TermList | isAtom(a) |- termCmp((Expr (Cons x xs)), a, (cGt));
+
+      -- Within-rank non-empty expressions: lexicographic elementwise comparison
+      TermCmpConsCons . x:Term, xs:TermList, y:Term, ys:TermList, c:Cmp |
+        termListCmp((Cons x xs), (Cons y ys), c)
+        |- termCmp((Expr (Cons x xs)), (Expr (Cons y ys)), c);
+
+      ListCmpNilNil   . |- termListCmp((Nil), (Nil), (cEq));
+      ListCmpNilCons  . y:Term, ys:TermList |- termListCmp((Nil), (Cons y ys), (cLt));
+      ListCmpConsNil  . x:Term, xs:TermList |- termListCmp((Cons x xs), (Nil), (cGt));
+      ListCmpConsCons . x:Term, xs:TermList, y:Term, ys:TermList, c1:Cmp, c2:Cmp |
+        termCmp(x, y, c1), cmpChain(c1, xs, ys, c2)
+        |- termListCmp((Cons x xs), (Cons y ys), c2);
+
+      CmpChainLt . xs:TermList, ys:TermList |- cmpChain((cLt), xs, ys, (cLt));
+      CmpChainGt . xs:TermList, ys:TermList |- cmpChain((cGt), xs, ys, (cGt));
+      CmpChainEq . xs:TermList, ys:TermList, c:Cmp |
+        termListCmp(xs, ys, c)
+        |- cmpChain((cEq), xs, ys, c);
+
+      CmpNotGtLt . |- cmpNotGt((cLt));
+      CmpNotGtEq . |- cmpNotGt((cEq));
+
+      -- Stable insertion sort (preserves duplicates and relative order of ties)
+      MsortInsertNil . x:Term |- msortInsert(x, (Nil), (Cons x (Nil)));
+      MsortInsertLe  . x:Term, y:Term, ys:TermList, c:Cmp |
+        termCmp(x, y, c), cmpNotGt(c)
+        |- msortInsert(x, (Cons y ys), (Cons x (Cons y ys)));
+      MsortInsertGt  . x:Term, y:Term, ys:TermList, out:TermList |
+        termCmp(x, y, (cGt)), msortInsert(x, ys, out)
+        |- msortInsert(x, (Cons y ys), (Cons y out));
+
+      MsortNil  . |- msortList((Nil), (Nil));
+      MsortCons . x:Term, xs:TermList, sorted:TermList, out:TermList |
+        msortList(xs, sorted), msortInsert(x, sorted, out)
+        |- msortList((Cons x xs), out);
+
+      CallMsort . xs:TermList, out:TermList |
+        msortList(xs, out)
+        |- call((Lit (MsortOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallSortAtom . xs:TermList, out:TermList |
+        msortList(xs, out)
+        |- call((Lit (SortAtomOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallSortAtomNonList . x:Term |
+        not isSortList(x)
+        |- call((Lit (SortAtomOp)), (Cons (Quote x) (Nil)), (Expr (Nil)));
+    }
+  }
+
+  -- `sort`: ascending standard-term-order sort that deduplicates adjacent
+  -- `termCmp == cEq` elements (e.g. `(sort (3 1 2 1 1.0 0 0.0 -0.0))` yields
+  -- `(-0.0 0.0 0 1.0 1 2 3)` when joined with `Floats.SortingFloatOf`).
+  -- Non-lists have no answer here (and raise `type_error list` in error layers).
+  Theory SortDedupOf(so: SortingOf) {
+    so
+    Terms {
+      SortOp . |- "sort" : Val;
+    }
+    Judgments {
+      sortInsert(Term, TermList) -> (TermList);
+      sortList(TermList) -> (TermList);
+    }
+    Inferences {
+      IsSort . |- arity((Lit (SortOp)), (Operand (NoMore)));
+
+      SortInsertNil . x:Term |- sortInsert(x, (Nil), (Cons x (Nil)));
+      SortInsertLt  . x:Term, y:Term, ys:TermList |
+        termCmp(x, y, (cLt))
+        |- sortInsert(x, (Cons y ys), (Cons x (Cons y ys)));
+      SortInsertEq  . x:Term, y:Term, ys:TermList |
+        termCmp(x, y, (cEq))
+        |- sortInsert(x, (Cons y ys), (Cons y ys));
+      SortInsertGt  . x:Term, y:Term, ys:TermList, out:TermList |
+        termCmp(x, y, (cGt)), sortInsert(x, ys, out)
+        |- sortInsert(x, (Cons y ys), (Cons y out));
+
+      SortNil  . |- sortList((Nil), (Nil));
+      SortCons . x:Term, xs:TermList, sorted:TermList, out:TermList |
+        sortList(xs, sorted), sortInsert(x, sorted, out)
+        |- sortList((Cons x xs), out);
+
+      CallSort . xs:TermList, out:TermList |
+        sortList(xs, out)
+        |- call((Lit (SortOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+    }
+  }
+
+  Theory Sorting() {
+    let v = VCore.Value() in
+      SortingOf(MNumbers.NumbersOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))), MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText()))
+  }
+
+  theory Sorting()
+}

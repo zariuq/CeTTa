@@ -1,0 +1,127 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "TruthOps.module" as MTruthOps
+import "Quoting.module" as MQuoting
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- HE's way to apply: what has no meaning stays as it is.
+--
+--    (g 1)      g is no function
+--    (f 1 2)    f takes one operand
+--    (+ a 1)    + takes numbers
+--    (f 3)      no equation for f fits
+--
+-- PeTTa stops with an error in the third case, has no answer in the last, and
+-- makes a partial call if there are too few operands. Everything else is common
+-- to both, see `CallsOf` in Expressions.module.
+--
+-- `mistaken(f, us)` is for the words of the language and says that the call is
+-- wrong. A few of them answer another number of operands with an error, which is a
+-- value in HE, `wrongArity(f, us, e)`. For the functions of a program, `applies(f, qs)` has the heads of
+-- their equations, and each function has one more inference for `call`:
+--
+--    kept(f, qs, v) |- call(f, qs, v)
+Module Keeping {
+  Theory KeepingOf(e: MExpr.CallsOf) {
+    e
+    Judgments {
+      mistaken(Term, TermList);
+      wrongArity(Term, TermList) -> (Term);
+      applies(Term, TermList);
+      kept(Term, TermList) -> (Term);
+      unquoted(TermList) -> (TermList);
+    }
+    Inferences {
+      ApplyCalls . f:Term, us:TermList, qs:TermList, v:Term |
+        callable(f, us), not mistaken(f, us), quoted(us, qs), call(f, qs, v)
+        |- apply(f, us, v);
+      ApplyMistaken . f:Term, us:TermList |
+        callable(f, us), mistaken(f, us)
+        |- apply(f, us, (Expr (Cons f us)));
+      ApplyOther . f:Term, us:TermList |
+        not callable(f, us), not wrongArity(f, us)
+        |- apply(f, us, (Expr (Cons f us)));
+      ApplyWrongArity . f:Term, us:TermList, e:Term |
+        not callable(f, us), wrongArity(f, us, e)
+        |- apply(f, us, e);
+      UnquotedNone . |- unquoted((Nil), (Nil));
+      UnquotedMore . u:Term, us:TermList, qs:TermList |
+        unquoted(qs, us) |- unquoted((Cons (Quote u) qs), (Cons u us));
+      Kept . f:Term, qs:TermList, us:TermList |
+        not applies(f, qs), unquoted(qs, us)
+        |- kept(f, qs, (Expr (Cons f us)));
+    }
+  }
+
+  -- `if` needs a truth value. Otherwise it stays, with the value of its condition
+  -- and both branches as they are written: `(if (> a 1) x y)`.
+  Theory BranchKeptOf(k: KeepingOf, w: MQuoting.QuotingOf, t: VCore.Truth) {
+    { k \/ w \/ t }
+    Terms {
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+      IfWord . |- "if" : Val;
+    }
+    Inferences {
+      IfTrue . c:Term, a:Term, b:Term, v:Term |
+        value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfFalse . c:Term, a:Term, b:Term, v:Term |
+        value(c, (False)), value(b, v) |- value((If c a b), v);
+      IfStays . c:Term, a:Term, b:Term, u:Term, x:Term, y:Term |
+        value(c, u), [Term] u /= (True), [Term] u /= (False),
+        unevaluated(a, x), unevaluated(b, y)
+        |- value((If c a b), (Expr (Cons (Lit (IfWord)) (Cons u (Cons x (Cons y (Nil)))))));
+    }
+  }
+
+  -- The words that take numbers.
+  Theory NumbersKeptOf(k: KeepingOf, n: MNumbers.NumbersCoreOf) {
+    { k \/ n }
+    Judgments {
+      forNumbers(Val);
+      allNumbers(TermList);
+    }
+    Inferences {
+      PlusTakes . |- forNumbers((Plus));
+      MinusTakes . |- forNumbers((Minus));
+      TimesTakes . |- forNumbers((Times));
+      LessTakes . |- forNumbers((Less));
+      GreaterTakes . |- forNumbers((Greater));
+      NumbersNone . |- allNumbers((Nil));
+      NumbersAll . u:Term, us:TermList |
+        isNumber(u), allNumbers(us) |- allNumbers((Cons u us));
+      NoNumber . w:Val, us:TermList |
+        forNumbers(w), not allNumbers(us) |- mistaken((Lit w), us);
+    }
+  }
+
+  -- The words that take truth values.
+  Theory TruthsKeptOf(k: KeepingOf, o: MTruthOps.TruthOpsOf) {
+    { k \/ o }
+    Judgments {
+      forTruths(Val);
+      truth(Term);
+      allTruths(TermList);
+    }
+    Inferences {
+      AndTakes . |- forTruths((And));
+      OrTakes . |- forTruths((Or));
+      NotTakes . |- forTruths((Not));
+      TruthTrue . |- truth((True));
+      TruthFalse . |- truth((False));
+      TruthNone . |- allTruths((Nil));
+      TruthAll . u:Term, us:TermList |
+        truth(u), allTruths(us) |- allTruths((Cons u us));
+      NoTruth . w:Val, us:TermList |
+        forTruths(w), not allTruths(us) |- mistaken((Lit w), us);
+    }
+  }
+
+  Theory Keeping() {
+    let v = VCore.Value() in
+      KeepingOf(MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))))
+  }
+  theory Keeping()
+}

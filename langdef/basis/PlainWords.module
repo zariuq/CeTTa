@@ -1,0 +1,285 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "Lists.module" as MLists
+import "Spaces.module" as MSpaces
+import "Repr.module" as MRepr
+import "UnknownsExt.module" as MUnknownsExt
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular plain-MeTTa basis theories extending the core PeTTa basis with ten
+-- individually composable words:
+-- - `ListSetDedupOf`   : `list_to_set` (reuses `Lists.listUnique`)
+-- - `ListRemoveAllOf`  : `remove-all-atom` (reuses `Lists.listExclude`)
+-- - `NopOf`            : `nop` (1-ary strict, returns `()` per operand answer)
+-- - `IsGroundOf`       : `is-ground` (reuses `UnknownsExt.isUnknown`, guarded
+--                        with plain-variable heads so unknowns never unify)
+-- - `AlphaEqOf`        : `=alpha` (open `alphaSame`)
+-- - `CopyTermOf`       : `copy_term` (open `copiedTerm`)
+-- - `IsSpaceOf`        : `is-space` (open `isSpaceRef`)
+-- - `AddAtomNodupOf`   : `add-atom-nodup` (unevaluated atom, returns `()`,
+--                        open `addedNodup` for alpha-equivalence deduplication)
+-- - `FormatArgsOf`     : `format-args` (open `textFormat`)
+-- - `UnifyPeTTaOf`     : 4-arg `unify` (reuses `Quoting.unevaluated` +
+--                        `Patterns.fits`, pure term unification)
+Module PlainWords {
+  -- `list_to_set`: deduplicate `(Expr xs)` preserving first-occurrence order
+  -- under structural equality (reuses `Lists.listUnique`).
+  Theory ListSetDedupOf(lc: MLists.ListCoreOf) {
+    lc
+    Terms {
+      ListToSetOp . |- "list_to_set" : Val;
+    }
+    Inferences {
+      IsListToSet . |- arity((Lit (ListToSetOp)), (Operand (NoMore)));
+      CallListToSet . xs:TermList, out:TermList |
+        listUnique(xs, (Nil), out)
+        |- call((Lit (ListToSetOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+    }
+  }
+
+  -- `remove-all-atom`: remove every element structurally equal to `x` from
+  -- `(Expr xs)`, preserving relative order (reuses `Lists.listExclude`).
+  Theory ListRemoveAllOf(le: MLists.ListExcludeOf) {
+    le
+    Terms {
+      RemoveAllAtomOp . |- "remove-all-atom" : Val;
+    }
+    Inferences {
+      IsRemoveAllAtom . |- arity((Lit (RemoveAllAtomOp)), (Operand (Operand (NoMore))));
+      CallRemoveAllAtom . x:Term, xs:TermList, out:TermList |
+        listExclude(x, xs, out)
+        |- call((Lit (RemoveAllAtomOp)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (Expr out));
+    }
+  }
+
+  -- `nop`: strict 1-ary call that evaluates its operand for side effects and
+  -- yields `()` once per answer of the operand (so `(nop (empty))` has no
+  -- answer and `(nop (superpose (1 2)))` yields `()` twice).
+  Theory NopOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf) {
+    { e \/ r }
+    Terms {
+      NopOp . |- "nop" : Val;
+    }
+    Inferences {
+      IsNop . |- arity((Lit (NopOp)), (Operand (NoMore)));
+      CallNop . x:Term |-
+        call((Lit (NopOp)), (Cons (Quote x) (Nil)), (Expr (Nil)));
+    }
+  }
+
+  -- `is-ground`: recursive groundness check reusing `UnknownsExt.IsVarOf`'s
+  -- open `isUnknown`. Plain-variable dispatch (`hasUnknown`) checks
+  -- `isUnknown(x)` before entering `hasUnknownComp`, so an unbound unknown is
+  -- never unified against `(Expr ts)` or `(Partial f gs)`.
+  Theory IsGroundOf(iv: MUnknownsExt.IsVarOf) {
+    iv
+    Terms {
+      IsGroundOp . |- "is-ground" : Val;
+    }
+    Judgments {
+      hasUnknown(Term);
+      hasUnknownComp(Term);
+      hasUnknownList(TermList);
+    }
+    Inferences {
+      IsIsGround . |- arity((Lit (IsGroundOp)), (Operand (NoMore)));
+
+      HasUnknownVar  . x:Term | isUnknown(x) |- hasUnknown(x);
+      HasUnknownStep . x:Term | not isUnknown(x), hasUnknownComp(x) |- hasUnknown(x);
+
+      HasUnknownExpr . ts:TermList |
+        hasUnknownList(ts)
+        |- hasUnknownComp((Expr ts));
+      HasUnknownPartF . f:Term, gs:TermList |
+        hasUnknown(f)
+        |- hasUnknownComp((Partial f gs));
+      HasUnknownPartA . f:Term, gs:TermList |
+        not hasUnknown(f), hasUnknownList(gs)
+        |- hasUnknownComp((Partial f gs));
+
+      HasUnknownListHead . x:Term, xs:TermList |
+        hasUnknown(x)
+        |- hasUnknownList((Cons x xs));
+      HasUnknownListTail . x:Term, xs:TermList |
+        not hasUnknown(x), hasUnknownList(xs)
+        |- hasUnknownList((Cons x xs));
+
+      CallIsGroundTrue . x:Term |
+        not hasUnknown(x)
+        |- call((Lit (IsGroundOp)), (Cons (Quote x) (Nil)), (True));
+      CallIsGroundFalse . x:Term |
+        hasUnknown(x)
+        |- call((Lit (IsGroundOp)), (Cons (Quote x) (Nil)), (False));
+    }
+  }
+
+  -- `=alpha`: structural alpha-equivalence over open runtime judgment
+  -- `alphaSame(Term, Term)` (variables match bijectively; `1` and `1.0` stay
+  -- distinct).
+  Theory AlphaEqOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      AlphaEqOp . |- "=alpha" : Val;
+    }
+    Judgments {
+      alphaSame(Term, Term);
+    }
+    Inferences {
+      IsAlphaEq . |- arity((Lit (AlphaEqOp)), (Operand (Operand (NoMore))));
+
+      CallAlphaEqTrue . a:Term, b:Term |
+        alphaSame(a, b)
+        |- call((Lit (AlphaEqOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
+      CallAlphaEqFalse . a:Term, b:Term |
+        not alphaSame(a, b)
+        |- call((Lit (AlphaEqOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  -- `copy_term`: fresh structural copy preserving intra-term variable sharing
+  -- via open `copiedTerm(Term) -> (Term)`.
+  Theory CopyTermOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf) {
+    { e \/ r }
+    Terms {
+      CopyTermOp . |- "copy_term" : Val;
+    }
+    Judgments {
+      copiedTerm(Term) -> (Term);
+    }
+    Inferences {
+      IsCopyTerm . |- arity((Lit (CopyTermOp)), (Operand (NoMore)));
+
+      CallCopyTerm . x:Term, out:Term |
+        copiedTerm(x, out)
+        |- call((Lit (CopyTermOp)), (Cons (Quote x) (Nil)), out);
+    }
+  }
+
+  -- `is-space`: space-reference predicate over open `isSpaceRef(Term)`.
+  Theory IsSpaceOf(sp: MSpaces.SpacesOf) {
+    sp
+    Terms {
+      IsSpaceOp . |- "is-space" : Val;
+    }
+    Judgments {
+      isSpaceRef(Term);
+    }
+    Inferences {
+      IsIsSpace . |- arity((Lit (IsSpaceOp)), (Operand (NoMore)));
+
+      CallIsSpaceTrue . x:Term |
+        isSpaceRef(x)
+        |- call((Lit (IsSpaceOp)), (Cons (Quote x) (Nil)), (True));
+      CallIsSpaceFalse . x:Term |
+        not isSpaceRef(x)
+        |- call((Lit (IsSpaceOp)), (Cons (Quote x) (Nil)), (False));
+    }
+  }
+
+  -- `add-atom-nodup`: evaluates space `s`, holds `atom` via `unevaluated`,
+  -- delegates alpha-duplicate suppression to open `addedNodup(space, u)`,
+  -- and returns `()` (`Expr Nil`).
+  Theory AddAtomNodupOf(sp: MSpaces.SpacesOf) {
+    sp
+    Terms {
+      AddAtomNodup . s:Term, atom:Term |- "add-atom-nodup" s atom : Term;
+    }
+    Judgments {
+      addedNodup(Term, Term);
+    }
+    Inferences {
+      AddAtomNodupExec . s:Term, space:Term, atom:Term, u:Term |
+        value(s, space), unevaluated(atom, u), addedNodup(space, u)
+        |- value((AddAtomNodup s atom), (Expr (Nil)));
+    }
+  }
+
+  -- `format-args`: substitutes `{}` placeholders in format string `fmt` with
+  -- formatted elements of `(Expr args)` via open `textFormat`.
+  Theory FormatArgsOf(nc: MNumbers.NumbersCoreOf, repr: MRepr.ReprOf) {
+    { nc \/ repr }
+    Terms {
+      FormatArgsOp . |- "format-args" : Val;
+    }
+    Judgments {
+      textFormat(StrText, TermList) -> (StrText);
+    }
+    Inferences {
+      IsFormatArgs . |- arity((Lit (FormatArgsOp)), (Operand (Operand (NoMore))));
+
+      CallFormatArgs . fmt:StrText, args:TermList, out:StrText |
+        textFormat(fmt, args, out)
+        |- call((Lit (FormatArgsOp)), (Cons (Quote (Lit (Str fmt))) (Cons (Quote (Expr args)) (Nil))), (Lit (Str out)));
+    }
+  }
+
+  -- 4-arg PeTTa `unify`: holds `a` via `unevaluated` (so `let`-bound values
+  -- are substituted while written calls stay syntax), matches against `pat`
+  -- via `Patterns.fits`, and runs `yes` on success or `no` on failure.
+  Theory UnifyPeTTaOf(k: MQuoting.QuotingOf, p: MPatterns.PatternsOf) {
+    { k \/ p }
+    Terms {
+      UnifyPeTTa . a:Term, pat:Pattern, yes:Scoped, no:Term |- "unify" a pat yes no : Term;
+    }
+    Inferences {
+      UnifyPeTTaHit . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, next:Term, v:Term |
+        unevaluated(a, u), fits(pat, u, yes, next), value(next, v)
+        |- value((UnifyPeTTa a pat yes no), v);
+      UnifyPeTTaMiss . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
+        unevaluated(a, u), not fits(pat, u, yes), value(no, v)
+        |- value((UnifyPeTTa a pat yes no), v);
+    }
+  }
+
+  Theory PlainWordsAllOf(
+    e: MExpr.CallsOf,
+    r: MRetVal.ReturnValueOf,
+    t: VCore.Truth,
+    nc: MNumbers.NumbersCoreOf,
+    lc: MLists.ListCoreOf,
+    le: MLists.ListExcludeOf,
+    iv: MUnknownsExt.IsVarOf,
+    k: MQuoting.QuotingOf,
+    p: MPatterns.PatternsOf,
+    sp: MSpaces.SpacesOf,
+    repr: MRepr.ReprOf
+  ) {
+    { ListSetDedupOf(lc)
+      \/ ListRemoveAllOf(le)
+      \/ NopOf(e, r)
+      \/ IsGroundOf(iv)
+      \/ AlphaEqOf(e, r, t)
+      \/ CopyTermOf(e, r)
+      \/ IsSpaceOf(sp)
+      \/ AddAtomNodupOf(sp)
+      \/ FormatArgsOf(nc, repr)
+      \/ UnifyPeTTaOf(k, p) }
+  }
+
+  Theory PlainWords() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let le = MLists.ListExcludeOf(lc) in (
+    let iv = MUnknownsExt.IsVarOf(e, r, t) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let repr = MRepr.ReprOf(e, r) in (
+      VCore.TruthValues(t)
+      \/ PlainWordsAllOf(e, r, t, nc, lc, le, iv, k, p, sp, repr)
+    ))))))))))))))
+  }
+
+  theory PlainWords()
+}

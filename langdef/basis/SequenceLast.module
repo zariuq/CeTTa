@@ -1,0 +1,31 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `sequence-last` (`progn`):
+-- Evaluates a nonempty series of expressions in order and yields the last value,
+-- multiplied across the bags of all earlier expressions. The empty series fails.
+Module SequenceLast {
+  Theory SequenceLastOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      Progn . xs:TermList |- "progn" xs : Term;
+    }
+    Judgments {
+      prognItems(TermList) -> (Term);
+    }
+    Inferences {
+      PrognSingle . a:Term, v:Term |
+        value(a, v)
+        |- prognItems((Cons a (Nil)), v);
+      PrognCons . a:Term, b:Term, rest:TermList, u:Term, v:Term |
+        value(a, u), prognItems((Cons b rest), v)
+        |- prognItems((Cons a (Cons b rest)), v);
+      PrognStep . xs:TermList, v:Term |
+        prognItems(xs, v)
+        |- value((Progn xs), v);
+    }
+  }
+
+  Theory SequenceLast() { SequenceLastOf(VCore.TermLists(VCore.Value())) }
+
+  theory SequenceLast()
+}

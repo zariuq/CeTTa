@@ -1,0 +1,128 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "TruthOps.module" as MTruthOps
+import "Wrong.module" as MWrong
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular PeTTa logic and hashing operations:
+-- - `ImpliesOf`      : relational boolean `implies` (zero open judgments),
+--                      extending `TruthOps.TruthOpsOf`.
+-- - `UnifiableOf`    : non-binding unifiability test `=?` over open
+--                      `canUnify(Term, Term)`.
+-- - `TermHashOf`     : 1-ary and 3-ary SWI-compatible `term_hash` over open
+--                      `hashTerm1(Term) -> (Term)` and
+--                      `hashTerm3(Term, Term, Term) -> (HashRes)`.
+-- - `WrongTermHashOf`: error classification for `term_hash/3` (`HashErr e`),
+--                      mutually exclusive with `call` (`HashOk v`) by construction.
+Module LogicOps {
+  -- Relational boolean implication (`implies`), matching PeTTa's strict
+  -- 4-clause boolean truth table (including relational unbound operands).
+  Theory ImpliesOf(to: MTruthOps.TruthOpsOf) {
+    to
+    Terms {
+      ImpliesOp . |- "implies" : Val;
+    }
+    Inferences {
+      IsImplies . |- arity((Lit (ImpliesOp)), (Operand (Operand (NoMore))));
+
+      CallImpliesTT . |- call((Lit (ImpliesOp)), (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (True));
+      CallImpliesTF . |- call((Lit (ImpliesOp)), (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (False));
+      CallImpliesFT . |- call((Lit (ImpliesOp)), (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (True));
+      CallImpliesFF . |- call((Lit (ImpliesOp)), (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (True));
+    }
+  }
+
+  -- Pure non-binding unifiability predicate `=?` (tests whether two terms
+  -- unify without instantiating caller variables).
+  Theory UnifiableOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      UnifiableOp . |- "=?" : Val;
+    }
+    Judgments {
+      canUnify(Term, Term);
+    }
+    Inferences {
+      IsUnifiable . |- arity((Lit (UnifiableOp)), (Operand (Operand (NoMore))));
+
+      CallUnifiableTrue . a:Term, b:Term |
+        canUnify(a, b)
+        |- call((Lit (UnifiableOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
+      CallUnifiableFalse . a:Term, b:Term |
+        not canUnify(a, b)
+        |- call((Lit (UnifiableOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  -- SWI-compatible `term_hash/1` and `term_hash/3` (`term_hash(t)` and
+  -- `term_hash(t, depth, range)`). Both arities are declared on `TermHashOp`,
+  -- supporting partial application `((term_hash t depth) range)`.
+  Theory TermHashOf(nc: MNumbers.NumbersCoreOf) {
+    nc
+    Types { HashRes; }
+    Terms {
+      TermHashOp . |- "term_hash" : Val;
+      HashOk     . v:Term |- "hash-ok" v  : HashRes;
+      HashErr    . e:Term |- "hash-err" e : HashRes;
+    }
+    Judgments {
+      hashTerm1(Term) -> (Term);
+      hashTerm3(Term, Term, Term) -> (HashRes);
+    }
+    Inferences {
+      IsTermHash1 . |- arity((Lit (TermHashOp)), (Operand (NoMore)));
+      IsTermHash3 . |- arity((Lit (TermHashOp)), (Operand (Operand (Operand (NoMore)))));
+
+      CallTermHash1 . x:Term, out:Term |
+        hashTerm1(x, out)
+        |- call((Lit (TermHashOp)), (Cons (Quote x) (Nil)), out);
+      CallTermHash3 . x:Term, d:Term, rng:Term, out:Term |
+        hashTerm3(x, d, rng, (HashOk out))
+        |- call((Lit (TermHashOp)), (Cons (Quote x) (Cons (Quote d) (Cons (Quote rng) (Nil)))), out);
+    }
+  }
+
+  -- Error classification for invalid `term_hash/3` depth/range operands,
+  -- parameterized on `WrongBaseOf` so joining beside `WrongAllOf` never collides.
+  Theory WrongTermHashOf(wb: MWrong.WrongBaseOf, th: TermHashOf) {
+    { wb \/ th }
+    Inferences {
+      WrongTermHash3 . x:Term, d:Term, rng:Term, e:Term |
+        hashTerm3(x, d, rng, (HashErr e))
+        |- wrong((Lit (TermHashOp)), (Cons (Quote x) (Cons (Quote d) (Cons (Quote rng) (Nil)))), e);
+    }
+  }
+
+  Theory LogicOpsAllOf(
+    e: MExpr.CallsOf,
+    r: MRetVal.ReturnValueOf,
+    t: VCore.Truth,
+    to: MTruthOps.TruthOpsOf,
+    nc: MNumbers.NumbersCoreOf,
+    wb: MWrong.WrongBaseOf
+  ) {
+    let th = TermHashOf(nc) in (
+      ImpliesOf(to)
+      \/ UnifiableOf(e, r, t)
+      \/ WrongTermHashOf(wb, th)
+    )
+  }
+
+  Theory LogicOps() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let to = MTruthOps.TruthOpsOf(e, r, t) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let wb = MWrong.WrongBaseOf(nc) in (
+      VCore.TruthValues(t)
+      \/ LogicOpsAllOf(e, r, t, to, nc, wb)
+    )))))))
+  }
+
+  theory LogicOps()
+}

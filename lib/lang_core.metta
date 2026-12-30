@@ -165,6 +165,36 @@
         (quasi:show (LangPageV1 $n $name $path $theory $sort) $data))
       ($other LangNoNotationV1))))
 
+; The definition of a language as a MeTTa program that runs its judgments, and
+; its rewrites as step, from inputs to outputs. In a language called small, a
+; judgment value is the function small:value, and its terms are the terms of the
+; texts small#"..."#. The checker of a language asks a judgment with a proof and
+; answers what the proof proves. lang:define adds such a program to a space,
+; lang:text is its source.
+;
+; A program of the language itself is unfolded together with the definition by
+; lang:compile. What comes out is an ordinary program that asks the definition
+; nothing any more. The language keeps its definition for the next program.
+(= (lang:program $language) (lang-internal:in-metta gslt:to-metta $language))
+(= (lang:checker $language) (lang-internal:in-metta gslt:checker-in-metta $language))
+(= (lang-internal:in-metta $compiler $language)
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort)) (lang-internal:page-in-metta $compiler $n $name $path $theory))
+      ((LangPageV1 $n $name $path $theory $sort) (lang-internal:page-in-metta $compiler $n $name $path $theory))
+      ($other $other))))
+(= (lang-internal:page-in-metta $compiler $n $name $path $theory)
+   (let* (($dialect (gslt:dialect)) ($library (quasi:library $n))) ($compiler (texts $name) $dialect $path $theory $library)))
+(= (lang-internal:compile-page (LangPageV1 $n $name $path $theory $sort) $source)
+   (let $text (case $source (((SourceFile $file) (fs:read-text $file)) ((SourceTextV1 $origin $bytes) $bytes) ($inline $inline)))
+     (case (collapse (match &quasi-constructors (note:unfoldable $n $kept) $kept))
+       ((($definition) (lang-dialect:unfold $definition $text))
+        ($none
+          (let* (($library (quasi:library $n)) ($definition2 (lang-dialect:definition $path $theory $library))
+                 ($_ (add-atom &quasi-constructors (note:unfoldable $n $definition2))))
+            (lang-dialect:unfold $definition2 $text)))))))
+(= (lang:define $space $program) (gslt:define $space $program))
+(= (lang:text $program) (gslt:metta-text $program))
+
 (= (lang:def $module)
    (case (module:close-package $module)
      (((ModuleClosureV1 $root $members)
@@ -350,7 +380,12 @@
 ; A compiled plan retains a checked program of this language. Each invocation
 ; still captures its own input, and owns its cursor and publication.
 (= (lang:compile $language $source)
-   (lang-dialect:compile-native $language $source))
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort))
+        (lang-internal:compile-page (LangPageV1 $n $name $path $theory $sort) $source))
+      ((LangPageV1 $n2 $name2 $path2 $theory2 $sort2)
+        (lang-internal:compile-page (LangPageV1 $n2 $name2 $path2 $theory2 $sort2) $source))
+      ($other (lang-dialect:compile-native $language $source)))))
 
 (= (lang-internal:compile-request $request)
    (case (__cetta_lib_module_program_request_v1 $request)

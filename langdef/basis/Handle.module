@@ -1,0 +1,119 @@
+-- Op-code `handle` (`catch` in PeTTa) and error/binding contrast with HE:
+-- - `Handle` (PeTTa):
+--     1. Lazy continuation-threaded delimited abort (`Cont`, `FailCont`, `HandlerStack`):
+--        each `Catch` pushes a handler frame `(HCatch k fk hs)` onto `HandlerStack` and
+--        marks its normal exit with `(KExitCatch k)` (which pops the inner handler while
+--        leaving pending alternatives on `FailCont` untouched).
+--        Raising an error immediately jumps to the nearest enclosing `HCatch` (dropping all
+--        inner pending alternatives, including older siblings from an exited inner `Catch`
+--        and any unreached diverging tails like `Loop`), or returns `ResAbort` if uncaught.
+--     2. `ApplyPush` passes `(Val u)` (a held value) so bound variables are not re-evaluated.
+-- - `HandleHE` (HE):
+--     Note: in CeTTa, `catch` is a `petta`-only dialect form (HE leaves `(catch ...)`
+--     unevaluated). `HandleHE` expresses HE's non-aborting per-branch error discipline
+--     and raw-`u` substitution purely as a difference of definitions:
+--     1. Errors do NOT abort sibling branches and do NOT collapse multiple raised errors.
+--     2. `ApplyPushHE` passes raw `u` so bound variables are re-evaluated.
+Module Handle {
+  Theory HandleCommon() {
+    Types { Term; Values; Res; Cont; FailCont; HandlerStack; }
+    Terms {
+      -- Expressions:
+      Val . v:Term |- "val" v : Term;
+      Raise . err:Term |- "raise" err : Term;
+      ErrVal . err:Term |- "error" err : Term;
+      Either . a:Term, b:Term |- "either" a b : Term;
+      Bind . e:Term, ^x.b:[Term -> Term] |- "bind" e x b : Term;
+      Catch . a:Term |- "catch" a : Term;
+      -- Value stream & search outcome:
+      VNil . |- "vnil" : Values;
+      VCons . v:Term, vs:Values |- "vcons" v vs : Values;
+      ResDone . vs:Values |- "res-done" vs : Res;
+      ResAbort . err:Term, vs:Values |- "res-abort" err vs : Res;
+      -- Success continuations, next-alternative stack, and dynamic handler stack:
+      KDone . |- "kdone" : Cont;
+      KPush . ^x.body:[Term -> Term], next:Cont |- "kpush" x body next : Cont;
+      KExitCatch . next:Cont |- "kexit" next : Cont;
+      FDone . |- "fdone" : FailCont;
+      FAlt . b:Term, k:Cont, fk:FailCont, hs:HandlerStack |- "falt" b k fk hs : FailCont;
+      HTop . |- "htop" : HandlerStack;
+      HCatch . k:Cont, fk:FailCont, hs:HandlerStack |- "hcatch" k fk hs : HandlerStack;
+    }
+    Judgments {
+      prependVal(Term, Res) -> (Res);
+      evalK(Term, Cont, FailCont, HandlerStack) -> (Res);
+      applyK(Cont, Term, FailCont, HandlerStack) -> (Res);
+      resumeK(FailCont) -> (Res);
+      eval(Term) -> (Res);
+    }
+    Inferences {
+      PrependDone . v:Term, vs:Values |-
+        prependVal(v, (ResDone vs), (ResDone (VCons v vs)));
+      PrependAbort . v:Term, err:Term, vs:Values |-
+        prependVal(v, (ResAbort err vs), (ResAbort err (VCons v vs)));
+
+      EvalEntry . a:Term, r:Res |
+        evalK(a, (KDone), (FDone), (HTop), r)
+        |- eval(a, r);
+
+      EvalVal . v:Term, k:Cont, fk:FailCont, hs:HandlerStack, r:Res |
+        applyK(k, v, fk, hs, r)
+        |- evalK((Val v), k, fk, hs, r);
+      EvalBind . e:Term, b:Term -> Term, k:Cont, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(e, (KPush ^x.?b[x] k), fk, hs, r)
+        |- evalK((Bind e ^x.?b[x]), k, fk, hs, r);
+      EvalEither . a:Term, b:Term, k:Cont, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(a, k, (FAlt b k fk hs), hs, r)
+        |- evalK((Either a b), k, fk, hs, r);
+      EvalCatch . a:Term, k:Cont, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(a, (KExitCatch k), fk, (HCatch k fk hs), r)
+        |- evalK((Catch a), k, fk, hs, r);
+
+      ApplyDone . v:Term, fk:FailCont, hs:HandlerStack, rest:Res, r:Res |
+        resumeK(fk, rest),
+        prependVal(v, rest, r)
+        |- applyK((KDone), v, fk, hs, r);
+      ApplyExitCatch . k:Cont, v:Term, fk:FailCont, hk:Cont, hfk:FailCont, hhs:HandlerStack, r:Res |
+        applyK(k, v, fk, hhs, r)
+        |- applyK((KExitCatch k), v, fk, (HCatch hk hfk hhs), r);
+
+      ResumeDone . |- resumeK((FDone), (ResDone (VNil)));
+      ResumeAlt . b:Term, k:Cont, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(b, k, fk, hs, r)
+        |- resumeK((FAlt b k fk hs), r);
+    }
+  }
+
+  Theory Handle() {
+    HandleCommon()
+    Inferences {
+      -- PeTTa: raising an error jumps straight to the nearest enclosing `HCatch`
+      -- (dropping every inner alternative on `fk`), or aborts at `HTop`.
+      EvalRaiseCaught . err:Term, k:Cont, fk:FailCont, hk:Cont, hfk:FailCont, hhs:HandlerStack, r:Res |
+        applyK(hk, (ErrVal err), hfk, hhs, r)
+        |- evalK((Raise err), k, fk, (HCatch hk hfk hhs), r);
+      EvalRaiseUncaught . err:Term, k:Cont, fk:FailCont |-
+        evalK((Raise err), k, fk, (HTop), (ResAbort err (VNil)));
+      ApplyPush . b:Term -> Term, k:Cont, u:Term, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(?b[(Val u)], k, fk, hs, r)
+        |- applyK((KPush ^x.?b[x] k), u, fk, hs, r);
+    }
+  }
+
+  Theory HandleHE() {
+    HandleCommon()
+    Inferences {
+      -- HE: an error is an ordinary branch value (does NOT abort `fk` and does
+      -- NOT collapse multiple raised errors); bound variables re-evaluate raw `u`.
+      EvalRaiseHE . err:Term, k:Cont, fk:FailCont, hs:HandlerStack, rest:Res, r:Res |
+        resumeK(fk, rest),
+        prependVal((ErrVal err), rest, r)
+        |- evalK((Raise err), k, fk, hs, r);
+      ApplyPushHE . b:Term -> Term, k:Cont, u:Term, fk:FailCont, hs:HandlerStack, r:Res |
+        evalK(?b[u], k, fk, hs, r)
+        |- applyK((KPush ^x.?b[x] k), u, fk, hs, r);
+    }
+  }
+
+  theory Handle()
+}

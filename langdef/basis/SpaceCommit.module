@@ -1,0 +1,183 @@
+-- Spaces via atomic commits (`read`, `take`, `absent`, `make` in one commit)
+-- and continuation-threaded stateful search (`Mode` = `All` | `One`):
+-- - Inside one commit, all reads, takes, absence guards, and makes happen
+--   together or none of them happen (all-or-nothing, distinct occurrences).
+-- - Store mutations persist across failure AND are threaded into later
+--   alternatives even when an earlier alternative produces zero values.
+-- - The unchosen branch of `If` never runs.
+-- - `Once` runs in lazy `One` mode: if the first branch fails after writing,
+--   the write carries into the next alternative; as soon as a value is emitted,
+--   later alternatives (including writes or non-terminating loops) never run.
+-- - `Match` visits every matching occurrence of a fact in the store while
+--   threading the store across all continuations (and stopping after one under `Once`).
+-- - `SpaceCommitHE` contrasts HE's undecided `If` discipline over the exact same
+--   shared commit and store-threading rules.
+Module SpaceCommit {
+  Theory SpaceCommitCommon() {
+    Types { Term; Store; Action; Values; Mode; Cont; FailCont; Res; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      Unit . |- "unit" : Term;
+      Store . facts:HashBag(Term) |- "store" "{" facts sep(",") "}" : Store;
+      -- Atomic space commit actions:
+      Read . p:Term |- "read" p : Action;
+      Take . p:Term |- "take" p : Action;
+      Make . p:Term |- "make" p : Action;
+      Commit . r:Term, t:Term, a:Term, m:Term |- "commit" r t a m : Action;
+      CommitTakeTwo . t1:Term, t2:Term, m:Term |- "commit2" t1 t2 m : Action;
+      -- Expressions:
+      Val . v:Term |- "val" v : Term;
+      Empty . |- "empty" : Term;
+      Do . act:Action |- "do" act : Term;
+      Match . p:Term |- "match" p : Term;
+      Seq . a:Term, b:Term |- "seq" a b : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+      Either . a:Term, b:Term |- "either" a b : Term;
+      Once . a:Term |- "once" a : Term;
+      -- Result value list + final threaded store:
+      VNil . |- "vnil" : Values;
+      VCons . v:Term, vs:Values |- "vcons" v vs : Values;
+      Res . s:Store, vs:Values |- "res" s vs : Res;
+      -- Search mode (`All` collects all threaded answers; `One` stops at first emission):
+      All . |- "all" : Mode;
+      One . |- "one" : Mode;
+      -- Success and next-alternative continuations:
+      KDone . |- "kdone" : Cont;
+      KSeq . b:Term, k:Cont |- "kseq" b k : Cont;
+      KIf . a:Term, b:Term, k:Cont |- "kif" a b k : Cont;
+      FDone . |- "fdone" : FailCont;
+      FAlt . b:Term, k:Cont, fk:FailCont |- "falt" b k fk : FailCont;
+      FMatch . snap:Store, p:Term, k:Cont, fk:FailCont |- "fmatch" snap p k fk : FailCont;
+    }
+    Judgments {
+      inStore(Store, Term);
+      popOne(Store, Term) -> (Store);
+      commit(Store, Action) -> (Store);
+      eval(Mode, Store, Term, Cont, FailCont) -> (Res);
+      apply(Mode, Store, Cont, Term, FailCont) -> (Res);
+      resume(Mode, Store, FailCont) -> (Res);
+      afterOnce(Mode, Res, Cont, FailCont) -> (Res);
+      exec(Store, Term) -> (Res);
+    }
+    Inferences {
+      InStoreHit . p:Term, rest:HashBag(Term) |-
+        inStore((Store {p, ...rest}), p);
+      PopOneHit . p:Term, rest:HashBag(Term) |-
+        popOne((Store {p, ...rest}), p, (Store {...rest}));
+
+      -- Single atomic commits: all-or-nothing over distinct occurrences.
+      CommitRead . p:Term, rest:HashBag(Term) |-
+        commit((Store {p, ...rest}), (Read p), (Store {p, ...rest}));
+      CommitTake . p:Term, rest:HashBag(Term) |-
+        commit((Store {p, ...rest}), (Take p), (Store {...rest}));
+      CommitMake . p:Term, rest:HashBag(Term) |-
+        commit((Store {...rest}), (Make p), (Store {p, ...rest}));
+      CommitReadTakeAbsentMake . r:Term, t:Term, a:Term, m:Term, rest:HashBag(Term) |
+        not inStore((Store {r, t, ...rest}), a)
+        |- commit((Store {r, t, ...rest}), (Commit r t a m), (Store {r, m, ...rest}));
+      CommitTakeBothMake . t1:Term, t2:Term, m:Term, rest:HashBag(Term) |-
+        commit((Store {t1, t2, ...rest}), (CommitTakeTwo t1 t2 m), (Store {m, ...rest}));
+
+      -- Top-level entry: run all alternatives threading the store.
+      ExecTop . s:Store, e:Term, res:Res |
+        eval((All), s, e, (KDone), (FDone), res)
+        |- exec(s, e, res);
+
+      -- Core expression evaluation with store threading.
+      ExecVal . m:Mode, s:Store, v:Term, k:Cont, fk:FailCont, res:Res |
+        apply(m, s, k, v, fk, res)
+        |- eval(m, s, (Val v), k, fk, res);
+      ExecEmpty . m:Mode, s:Store, k:Cont, fk:FailCont, res:Res |
+        resume(m, s, fk, res)
+        |- eval(m, s, (Empty), k, fk, res);
+      ExecDoOk . m:Mode, s0:Store, act:Action, k:Cont, fk:FailCont, s1:Store, res:Res |
+        once commit(s0, act, s1),
+        apply(m, s1, k, (Unit), fk, res)
+        |- eval(m, s0, (Do act), k, fk, res);
+      ExecDoFail . m:Mode, s0:Store, act:Action, k:Cont, fk:FailCont, res:Res |
+        not commit(s0, act),
+        resume(m, s0, fk, res)
+        |- eval(m, s0, (Do act), k, fk, res);
+      ExecMatch . m:Mode, s0:Store, p:Term, k:Cont, fk:FailCont, res:Res |
+        resume(m, s0, (FMatch s0 p k fk), res)
+        |- eval(m, s0, (Match p), k, fk, res);
+      ExecSeq . m:Mode, s0:Store, a:Term, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s0, a, (KSeq b k), fk, res)
+        |- eval(m, s0, (Seq a b), k, fk, res);
+      ExecIf . m:Mode, s0:Store, c:Term, a:Term, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s0, c, (KIf a b k), fk, res)
+        |- eval(m, s0, (If c a b), k, fk, res);
+      ExecEither . m:Mode, s0:Store, a:Term, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s0, a, k, (FAlt b k fk), res)
+        |- eval(m, s0, (Either a b), k, fk, res);
+      ExecOnce . m:Mode, s0:Store, a:Term, k:Cont, fk:FailCont, r:Res, res:Res |
+        eval((One), s0, a, (KDone), (FDone), r),
+        afterOnce(m, r, k, fk, res)
+        |- eval(m, s0, (Once a), k, fk, res);
+
+      -- Delimited `Once` dispatch: emit first value (dropping inner alternatives),
+      -- or carry the mutated store into outer alternatives on zero values.
+      AfterOnceHit . m:Mode, s1:Store, v:Term, k:Cont, fk:FailCont, res:Res |
+        apply(m, s1, k, v, fk, res)
+        |- afterOnce(m, (Res s1 (VCons v (VNil))), k, fk, res);
+      AfterOnceEmpty . m:Mode, s1:Store, k:Cont, fk:FailCont, res:Res |
+        resume(m, s1, fk, res)
+        |- afterOnce(m, (Res s1 (VNil)), k, fk, res);
+
+      -- Success continuations.
+      ApplyDoneAll . s0:Store, v:Term, fk:FailCont, s1:Store, vs:Values |
+        resume((All), s0, fk, (Res s1 vs))
+        |- apply((All), s0, (KDone), v, fk, (Res s1 (VCons v vs)));
+      ApplyDoneOne . s0:Store, v:Term, fk:FailCont |-
+        apply((One), s0, (KDone), v, fk, (Res s0 (VCons v (VNil))));
+      ApplySeq . m:Mode, s0:Store, b:Term, k:Cont, u:Term, fk:FailCont, res:Res |
+        eval(m, s0, b, k, fk, res)
+        |- apply(m, s0, (KSeq b k), u, fk, res);
+      ApplyIfTrue . m:Mode, s0:Store, a:Term, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s0, a, k, fk, res)
+        |- apply(m, s0, (KIf a b k), (True), fk, res);
+
+      -- Failure / next-alternative continuations: always thread the current store.
+      ResumeDone . m:Mode, s:Store |-
+        resume(m, s, (FDone), (Res s (VNil)));
+      ResumeAlt . m:Mode, s:Store, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s, b, k, fk, res)
+        |- resume(m, s, (FAlt b k fk), res);
+      ResumeMatchHit . m:Mode, s0:Store, snap:Store, snap1:Store, p:Term, k:Cont, fk:FailCont, res:Res |
+        once popOne(snap, p, snap1),
+        apply(m, s0, k, (Unit), (FMatch snap1 p k fk), res)
+        |- resume(m, s0, (FMatch snap p k fk), res);
+      ResumeMatchDone . m:Mode, s0:Store, snap:Store, p:Term, k:Cont, fk:FailCont, res:Res |
+        not popOne(snap, p),
+        resume(m, s0, fk, res)
+        |- resume(m, s0, (FMatch snap p k fk), res);
+    }
+  }
+
+  Theory SpaceCommit() {
+    SpaceCommitCommon()
+    Inferences {
+      -- PeTTa: any non-True condition takes the else branch; unchosen branch never runs.
+      ApplyIfElse . m:Mode, s0:Store, a:Term, b:Term, k:Cont, u:Term, fk:FailCont, res:Res |
+        [Term] u /= (True), eval(m, s0, b, k, fk, res)
+        |- apply(m, s0, (KIf a b k), u, fk, res);
+    }
+  }
+
+  Theory SpaceCommitHE() {
+    SpaceCommitCommon()
+    Inferences {
+      -- HE: only False takes the else branch; other conditions hold `(If u a b)`.
+      ApplyIfFalseHE . m:Mode, s0:Store, a:Term, b:Term, k:Cont, fk:FailCont, res:Res |
+        eval(m, s0, b, k, fk, res)
+        |- apply(m, s0, (KIf a b k), (False), fk, res);
+      ApplyIfOtherHE . m:Mode, s0:Store, a:Term, b:Term, k:Cont, u:Term, fk:FailCont, res:Res |
+        [Term] u /= (True), [Term] u /= (False),
+        apply(m, s0, k, (If u a b), fk, res)
+        |- apply(m, s0, (KIf a b k), u, fk, res);
+    }
+  }
+
+  theory SpaceCommit()
+}

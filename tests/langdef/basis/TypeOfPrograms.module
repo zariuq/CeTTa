@@ -1,0 +1,85 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/Lambda.module" as MLambda
+import "../../../langdef/basis/TypeOf.module" as MTypeOf
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language for `TypeOf.module` (`get-type` and `get-metatype`
+-- with floats, strings, truth values, expressions, partials, and lambdas), plus
+-- an exchanged control that returns `Bool` for `Int` and `Symbol` for `True`.
+Module TypeOfPrograms {
+  Theory TypeOfLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let str = MRepr.ReprOf(e, r) in (
+    let lam = MLambda.LambdaOf(e) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MQuoting.QuotingOf(e, r, t)
+        \/ MFloats.NumEqualOf(fo)
+        \/ MTypeOf.TypeOfFloatOf(MTypeOf.TypeOfCoreOf(nc, str, lam), fo) }
+    ))))))))))))
+  }
+
+  -- Exchanged control: `Int` reports `Bool` instead of `Number` and `True`
+  -- reports `Symbol` instead of `Grounded`, so it disagrees live and under
+  -- `basis:same-theory`.
+  Theory ExchangedTypeOf() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let str = MRepr.ReprOf(e, r) in (
+    let lam = MLambda.LambdaOf(e) in (
+      { VCore.TruthValues(t) \/ MFailure.FailureOf(v) \/ nc \/ fo \/ str \/ lam }
+      Terms {
+        GetType     . |- "get-type"     : Val;
+        GetMetaType . |- "get-metatype" : Val;
+        BoolType    . |- "Bool"         : Val;
+        SymbolMT    . |- "Symbol"       : Val;
+      }
+      Judgments {
+        declared(Term) -> (Term);
+        registered(Term);
+        typeOf(Term) -> (Term);
+        metaType(Term) -> (Term);
+      }
+      Inferences {
+        IsGetType     . |- arity((Lit (GetType)),     (Operand (NoMore)));
+        IsGetMetaType . |- arity((Lit (GetMetaType)), (Operand (NoMore)));
+        WrongInt      . m:Z |- typeOf((Lit (Int m)), (Lit (BoolType)));
+        MetaTrueWrong . |- metaType((True), (Lit (SymbolMT)));
+        CallGetType . x:Term, ty:Term |
+          typeOf(x, ty)
+          |- call((Lit (GetType)), (Cons (Quote x) (Nil)), ty);
+        CallGetMetaType . x:Term, mt:Term |
+          metaType(x, mt)
+          |- call((Lit (GetMetaType)), (Cons (Quote x) (Nil)), mt);
+      }
+    ))))))))))))
+  }
+
+  theory TypeOfLang()
+}

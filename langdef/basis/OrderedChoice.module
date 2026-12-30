@@ -1,0 +1,24 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `ordered-choice` (`superpose`): bag-union evaluation across a list of alternatives.
+-- Answer order is free; multiplicities are preserved.
+Module OrderedChoice {
+  Theory OrderedChoiceOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      Superpose . xs:TermList |- "superpose" xs : Term;
+    }
+    Inferences {
+      ChoiceHead . x:Term, xs:TermList, v:Term |
+        value(x, v)
+        |- value((Superpose (Cons x xs)), v);
+      ChoiceTail . x:Term, xs:TermList, v:Term |
+        value((Superpose xs), v)
+        |- value((Superpose (Cons x xs)), v);
+    }
+  }
+
+  Theory OrderedChoice() { OrderedChoiceOf(VCore.TermLists(VCore.Value())) }
+
+  theory OrderedChoice()
+}

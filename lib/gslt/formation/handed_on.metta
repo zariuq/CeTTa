@@ -115,6 +115,8 @@
        (case (handed:by-sign $known $shape2 $sign2 $arguments3)
          (((judgment $found $given) (gslt:absent-spelling $found $given)) ($bad $bad))))
       ((absent (judgment $head2 $arguments4)) (absent (handed:short $known $head2 $arguments4 True)))
+      ((onceof $call) (onceof (handed:signed $known $call)))
+      ((collecting $xs $x $call2) (collecting $xs $x (handed:signed $known $call2)))
       ((query (note:sign $shape3 $sign3) $arguments5)
        (case (handed:by-sign $known $shape3 $sign3 $arguments5) (((judgment $found2 $given2) (query $found2 $given2)) ($bad2 $bad2))))
       ((query (absence (note:sign $shape4 $sign4)) $arguments6)
@@ -165,6 +167,8 @@
      (case $premise
        (((judgment $head $arguments) (handed:left-by $known $head))
         ((absent (judgment $head2 $arguments2)) (handed:left-by $known $head2))
+        ((onceof $call) (handed:left-out $known (LCons $call LNil)))
+        ((collecting $xs $x $call2) (handed:left-out $known (LCons $call2 LNil)))
         ((query (absence $j) $arguments3) (handed:left-by $known $j))
         ((query $relation $arguments4) (handed:left-by $known $relation))
         ((opening $x $type $body) (handed:left-out $known $body))
@@ -226,6 +230,8 @@
    (if (case $premise
          (((judgment $head $arguments) (handed:writes $known $type $head))
           ((absent (judgment $head2 $arguments2)) (handed:asks-in $known $type $head2))
+          ((onceof $call) (handed:some-written $known $type (LCons $call LNil)))
+          ((collecting $xs $x $call2) (handed:some-written $known $type (LCons $call2 LNil)))
           ((opening $x $sort $body) (handed:some-written $known $type $body))
           ((assuming $fact $body2) (handed:some-written $known $type (LCons $fact $body2)))
           ($other False)))
@@ -261,6 +267,8 @@
    (case $premise
      (((judgment (note:left $name $places) $arguments) (judgment $name (handed:arguments $known $asked $told $name $places $arguments)))
       ((absent (judgment (note:left $name2 $places2) $arguments2)) (absent (judgment $name2 (handed:arguments $known $asked $told $name2 $places2 $arguments2))))
+      ((onceof $call) (onceof (handed:filled $known $asked $told $role $call)))
+      ((collecting $xs $x $call2) (collecting $xs $x (handed:filled $known $asked $told $role $call2)))
       ((opening $x $type $body) (opening $x $type (handed:filled-each $known $asked $told $role $body)))
       ((assuming $fact $body2) (assuming (handed:filled $known $asked $told $role $fact) (handed:filled-each $known $asked $told $role $body2)))
       ($other $other))))

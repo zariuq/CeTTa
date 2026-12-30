@@ -1,0 +1,34 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+
+-- `eval`: an expression as it is written, evaluated as a program. Its variables
+-- have their values first, so `(let $x (quote (+ 1 2)) (eval $x))` is 3, and
+-- `(let $y (quote (+ 1 2)) (eval (+ $y 1)))` is 4.
+--
+-- `program(u, p)` says that the data u is written for the term p: `(if True 1 2)`
+-- for `If True 1 2`. It has no inferences. The words of a language are its
+-- notation, and who has the notation can read.
+Module Evaluation {
+  Theory EvaluationOf(k: MQuoting.QuotingOf) {
+    k
+    Terms {
+      Eval . t:Term |- "eval" t : Term;
+    }
+    Judgments {
+      program(Term) -> (Term);
+    }
+    Inferences {
+      EvalValue . t:Term, u:Term, p:Term, v:Term |
+        unevaluated(t, u), program(u, p), value(p, v) |- value((Eval t), v);
+    }
+  }
+
+  Theory Evaluation() {
+    let v = VCore.Value() in
+      EvaluationOf(MQuoting.QuotingOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))), MRetVal.ReturnValueOf(v), VCore.Truth(v)))
+  }
+  theory Evaluation()
+}

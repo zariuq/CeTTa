@@ -1,0 +1,233 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Lists and expression-tuple operations over `(Expr ts)` from `Expressions.module`:
+-- - `ListCoreOf`: `cons`, `cons-atom`, `decons-atom`, `car-atom`, `cdr-atom`,
+--   `append`, `is-member`, `unique-atom`, `union-atom`, `intersection-atom`,
+--   `subtraction-atom` (purely structural, independent of integers).
+-- - `ListIndexedOf`: `length`, `size-atom`, `index-atom` (integer lengths and
+--   0-based indexing over `Numbers.module`).
+-- - `ListsOf`: pushout join of both.
+Module Lists {
+  Theory ListCoreOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      ConsOp           . |- "cons"              : Val;
+      ConsAtom         . |- "cons-atom"         : Val;
+      DeconsAtom       . |- "decons-atom"       : Val;
+      CarAtom          . |- "car-atom"          : Val;
+      CdrAtom          . |- "cdr-atom"          : Val;
+      AppendOp         . |- "append"            : Val;
+      IsMember         . |- "is-member"         : Val;
+      MemberOp         . |- "member"            : Val;
+      UniqueAtom       . |- "unique-atom"       : Val;
+      UnionAtom        . |- "union-atom"        : Val;
+      IntersectionAtom . |- "intersection-atom" : Val;
+      SubtractionAtom  . |- "subtraction-atom"  : Val;
+    }
+    Judgments {
+      listAppend(TermList, TermList) -> (TermList);
+      listHas(Term, TermList) -> (Term);
+      listMemberHit(Term, TermList);
+      listUnique(TermList, TermList) -> (TermList);
+      listRemoveOne(Term, TermList) -> (TermList);
+      listIntersect(TermList, TermList) -> (TermList);
+      listSubtract(TermList, TermList) -> (TermList);
+    }
+    Inferences {
+      IsCons           . |- arity((Lit (ConsOp)),           (Operand (Operand (NoMore))));
+      IsConsAtom       . |- arity((Lit (ConsAtom)),         (Operand (Operand (NoMore))));
+      IsDeconsAtom     . |- arity((Lit (DeconsAtom)),       (Operand (NoMore)));
+      IsCarAtom        . |- arity((Lit (CarAtom)),          (Operand (NoMore)));
+      IsCdrAtom        . |- arity((Lit (CdrAtom)),          (Operand (NoMore)));
+      IsAppend         . |- arity((Lit (AppendOp)),         (Operand (Operand (NoMore))));
+      IsIsMember       . |- arity((Lit (IsMember)),         (Operand (Operand (NoMore))));
+      IsMemberOp       . |- arity((Lit (MemberOp)),         (Operand (Operand (NoMore))));
+      IsUniqueAtom     . |- arity((Lit (UniqueAtom)),       (Operand (NoMore)));
+      IsUnionAtom      . |- arity((Lit (UnionAtom)),        (Operand (Operand (NoMore))));
+      IsIntersection   . |- arity((Lit (IntersectionAtom)), (Operand (Operand (NoMore))));
+      IsSubtraction    . |- arity((Lit (SubtractionAtom)),  (Operand (Operand (NoMore))));
+
+      -- Structural helpers
+      ListAppendNil  . ys:TermList |- listAppend((Nil), ys, ys);
+      ListAppendCons . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        listAppend(xs, ys, zs)
+        |- listAppend((Cons x xs), ys, (Cons x zs));
+
+      ListHasNil  . x:Term |- listHas(x, (Nil), (False));
+      ListHasHit  . x:Term, xs:TermList |- listHas(x, (Cons x xs), (True));
+      ListHasMiss . x:Term, y:Term, xs:TermList, b:Term |
+        [Term] x /= y, listHas(x, xs, b)
+        |- listHas(x, (Cons y xs), b);
+
+      -- Non-deterministic occurrence hit for `is-member`: yields once per
+      -- matching element (matching PeTTa's `(is-member 2 (1 2 2)) -> true, true`),
+      -- while `not listMemberHit(x, xs)` yields a single `False` when absent.
+      ListMemberHitHere . x:Term, xs:TermList |- listMemberHit(x, (Cons x xs));
+      ListMemberHitTail . x:Term, y:Term, xs:TermList |
+        listMemberHit(x, xs)
+        |- listMemberHit(x, (Cons y xs));
+
+      ListUniqueNil  . seen:TermList |- listUnique((Nil), seen, (Nil));
+      ListUniqueSkip . x:Term, xs:TermList, seen:TermList, out:TermList |
+        listHas(x, seen, (True)), listUnique(xs, seen, out)
+        |- listUnique((Cons x xs), seen, out);
+      ListUniqueKeep . x:Term, xs:TermList, seen:TermList, out:TermList |
+        listHas(x, seen, (False)), listUnique(xs, (Cons x seen), out)
+        |- listUnique((Cons x xs), seen, (Cons x out));
+
+      ListRemoveOneHit  . x:Term, xs:TermList |- listRemoveOne(x, (Cons x xs), xs);
+      ListRemoveOneMiss . x:Term, y:Term, xs:TermList, out:TermList |
+        [Term] x /= y, listRemoveOne(x, xs, out)
+        |- listRemoveOne(x, (Cons y xs), (Cons y out));
+
+      ListIntersectNil  . ys:TermList |- listIntersect((Nil), ys, (Nil));
+      ListIntersectHit  . x:Term, xs:TermList, ys:TermList, ys1:TermList, out:TermList |
+        listRemoveOne(x, ys, ys1), listIntersect(xs, ys1, out)
+        |- listIntersect((Cons x xs), ys, (Cons x out));
+      ListIntersectMiss . x:Term, xs:TermList, ys:TermList, out:TermList |
+        not listRemoveOne(x, ys), listIntersect(xs, ys, out)
+        |- listIntersect((Cons x xs), ys, out);
+
+      ListSubtractNil  . xs:TermList |- listSubtract(xs, (Nil), xs);
+      ListSubtractHit  . xs:TermList, y:Term, ys:TermList, xs1:TermList, out:TermList |
+        listRemoveOne(y, xs, xs1), listSubtract(xs1, ys, out)
+        |- listSubtract(xs, (Cons y ys), out);
+      ListSubtractMiss . xs:TermList, y:Term, ys:TermList, out:TermList |
+        not listRemoveOne(y, xs), listSubtract(xs, ys, out)
+        |- listSubtract(xs, (Cons y ys), out);
+
+      -- Public `call` rules matching PeTTa
+      CallCons . x:Term, xs:TermList |-
+        call((Lit (ConsOp)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (Expr (Cons x xs)));
+      CallConsAtom . x:Term, xs:TermList |-
+        call((Lit (ConsAtom)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (Expr (Cons x xs)));
+      CallDeconsAtom . x:Term, xs:TermList |-
+        call((Lit (DeconsAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Expr (Cons x (Cons (Expr xs) (Nil)))));
+      CallCarAtomCons . x:Term, xs:TermList |-
+        call((Lit (CarAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), x);
+      CallCarAtomEmpty . |-
+        call((Lit (CarAtom)), (Cons (Quote (Expr (Nil))) (Nil)), (Expr (Nil)));
+      CallCdrAtomCons . x:Term, xs:TermList |-
+        call((Lit (CdrAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Expr xs));
+      CallCdrAtomEmpty . |-
+        call((Lit (CdrAtom)), (Cons (Quote (Expr (Nil))) (Nil)), (Expr (Nil)));
+
+      CallAppend . xs:TermList, ys:TermList, zs:TermList |
+        listAppend(xs, ys, zs)
+        |- call((Lit (AppendOp)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr zs));
+      CallUnionAtom . xs:TermList, ys:TermList, zs:TermList |
+        listAppend(xs, ys, zs)
+        |- call((Lit (UnionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr zs));
+      CallIsMemberHit . x:Term, xs:TermList |
+        listMemberHit(x, xs)
+        |- call((Lit (IsMember)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (True));
+      CallIsMemberMiss . x:Term, xs:TermList |
+        not listMemberHit(x, xs)
+        |- call((Lit (IsMember)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (False));
+      CallMember . x:Term, xs:TermList |
+        listMemberHit(x, xs)
+        |- call((Lit (MemberOp)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (True));
+      CallUniqueAtom . xs:TermList, out:TermList |
+        listUnique(xs, (Nil), out)
+        |- call((Lit (UniqueAtom)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallIntersectionAtom . xs:TermList, ys:TermList, out:TermList |
+        listIntersect(xs, ys, out)
+        |- call((Lit (IntersectionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+      CallSubtractionAtom . xs:TermList, ys:TermList, out:TermList |
+        listSubtract(xs, ys, out)
+        |- call((Lit (SubtractionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+    }
+  }
+
+  -- `exclude-item`: remove every element structurally equal (`==` without
+  -- numeric coercion) to `x` from `(Expr xs)`. Non-lists have no answer.
+  Theory ListExcludeOf(lc: ListCoreOf) {
+    lc
+    Terms {
+      ExcludeItem . |- "exclude-item" : Val;
+    }
+    Judgments {
+      listExclude(Term, TermList) -> (TermList);
+    }
+    Inferences {
+      IsExcludeItem . |- arity((Lit (ExcludeItem)), (Operand (Operand (NoMore))));
+
+      ListExcludeNil  . x:Term |- listExclude(x, (Nil), (Nil));
+      ListExcludeDrop . x:Term, xs:TermList, out:TermList |
+        listExclude(x, xs, out)
+        |- listExclude(x, (Cons x xs), out);
+      ListExcludeKeep . x:Term, y:Term, xs:TermList, out:TermList |
+        [Term] x /= y, listExclude(x, xs, out)
+        |- listExclude(x, (Cons y xs), (Cons y out));
+
+      CallExcludeItem . x:Term, xs:TermList, out:TermList |
+        listExclude(x, xs, out)
+        |- call((Lit (ExcludeItem)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), (Expr out));
+    }
+  }
+
+  Theory ListIndexedOf(n: MNumbers.NumbersCoreOf) {
+    n
+    Terms {
+      LengthOp  . |- "length"     : Val;
+      SizeAtom  . |- "size-atom"  : Val;
+      IndexAtom . |- "index-atom" : Val;
+    }
+    Judgments {
+      listLenDigits(TermList) -> (Digits);
+      listIndex(TermList, Digits) -> (Term);
+    }
+    Inferences {
+      IsLength    . |- arity((Lit (LengthOp)),  (Operand (NoMore)));
+      IsSizeAtom  . |- arity((Lit (SizeAtom)),  (Operand (NoMore)));
+      IsIndexAtom . |- arity((Lit (IndexAtom)), (Operand (Operand (NoMore))));
+
+      ListLenNil  . |- listLenDigits((Nil), (Zero));
+      ListLenCons . x:Term, xs:TermList, d:Digits, d1:Digits |
+        listLenDigits(xs, d), following(d, d1)
+        |- listLenDigits((Cons x xs), d1);
+
+      ListIndexZero . x:Term, xs:TermList |-
+        listIndex((Cons x xs), (Zero), x);
+      ListIndexEven . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
+        previous((Even d), d1), listIndex(xs, d1, out)
+        |- listIndex((Cons x xs), (Even d), out);
+      ListIndexOdd . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
+        previous((Odd d), d1), listIndex(xs, d1, out)
+        |- listIndex((Cons x xs), (Odd d), out);
+
+      CallLength . xs:TermList, d:Digits, k:Z |
+        listLenDigits(xs, d), mkPos(d, k)
+        |- call((Lit (LengthOp)), (Cons (Quote (Expr xs)) (Nil)), (Lit (Int k)));
+      CallSizeAtom . xs:TermList, d:Digits, k:Z |
+        listLenDigits(xs, d), mkPos(d, k)
+        |- call((Lit (SizeAtom)), (Cons (Quote (Expr xs)) (Nil)), (Lit (Int k)));
+      CallIndexZero . xs:TermList, out:Term |
+        listIndex(xs, (Zero), out)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Lit (Int (zZero)))) (Nil))), out);
+      CallIndexPos . xs:TermList, d:Digits, out:Term |
+        listIndex(xs, d, out)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Lit (Int (zPos d)))) (Nil))), out);
+    }
+  }
+
+  Theory ListsOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth, n: MNumbers.NumbersCoreOf) {
+    { ListCoreOf(e, r, t) \/ ListIndexedOf(n) }
+  }
+
+  Theory Lists() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in
+      ListsOf(e, r, t, n)))))
+  }
+
+  theory Lists()
+}

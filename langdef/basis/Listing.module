@@ -1,0 +1,42 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+
+-- `collapse`: all answers of a term as one expression, and `superpose` of a
+-- value: every element of an expression as an answer.
+--
+-- The answers are a bag. An expression has an order, and which one is left
+-- open: `listed(vs, ts)` holds for every order ts of the bag vs, and one of
+-- them is taken.
+Module Listing {
+  Theory ListingOf(e: MExpr.CallsOf) {
+    e
+    Terms {
+      Collapse . a:Term |- "collapse" a : Term;
+      Members . t:Term |- "superpose" t : Term;
+    }
+    Judgments {
+      member(TermList) -> (Term);
+      listed(HashBag(Term)) -> (TermList);
+    }
+    Inferences {
+      ListedNone . |- listed({}, (Nil));
+      ListedMore . v:Term, rest:HashBag(Term), ts:TermList |
+        listed(rest, ts) |- listed({v, ...rest}, (Cons v ts));
+      CollapseLists . a:Term, vs:HashBag(Term), ts:TermList |
+        collect(vs, v, value(a, v)), once listed(vs, ts)
+        |- value((Collapse a), (Expr ts));
+
+      MemberFirst . v:Term, ts:TermList |- member((Cons v ts), v);
+      MemberLater . u:Term, ts:TermList, v:Term | member(ts, v) |- member((Cons u ts), v);
+      MembersOf . t:Term, ts:TermList, v:Term |
+        value(t, (Expr ts)), member(ts, v) |- value((Members t), v);
+    }
+  }
+
+  Theory Listing() {
+    let v = VCore.Value() in
+      ListingOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))))
+  }
+  theory Listing()
+}

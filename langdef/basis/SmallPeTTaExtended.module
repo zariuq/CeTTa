@@ -1,0 +1,187 @@
+-- Small PeTTa and Small HE composed by pushout join (`\/`) from the exact same
+-- small basis modules, so every PeTTa/HE difference is written down purely as
+-- a difference of definitions:
+--   - `BranchOf` vs `BranchHEOf` (non-True else vs undecided `If` held)
+--   - `ForceOf` vs `ForceHEOf` (full code eval vs single step)
+--   - `SequenceOf`/`SequenceManyOf`/`MatchBranchesOf`/`InvokeOf` vs `*HEOf`
+--     (PeTTa binds `(Quote u)` so values are not re-evaluated; HE binds raw `u`)
+--   - `Handle` vs `HandleHE` (PeTTa error ends search + `(Val u)`; HE keeps siblings + raw `u`)
+--   - `SpaceCommit` vs `SpaceCommitHE` (PeTTa vs HE `If` over stateful commits)
+import "ValueCore.module" as VCore
+import "Branch.module" as MBranch
+import "Failure.module" as MFailure
+import "OrderedChoice.module" as MChoice
+import "Sequence.module" as MSequence
+import "SequenceMany.module" as MSeqMany
+import "Force.module" as MForce
+import "ReturnScope.module" as MReturn
+import "SequenceFirst.module" as MProg1
+import "SequenceLast.module" as MProgn
+import "MatchBranches.module" as MCase
+import "Invoke.module" as MInvoke
+import "Construct.module" as MConstruct
+import "Dispatch.module" as MDispatch
+import "ReturnValue.module" as MRetVal
+import "Collect.module" as MCollect
+import "FirstSuccess.module" as MOnce
+import "Handle.module" as MHandle
+import "SpaceCommit.module" as MSpace
+
+Module SmallPeTTaExtended {
+  Theory SharedCore(q: VCore.Quoted) {
+    q
+    Terms {
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      Loop . |- "loop" : Term;
+    }
+    Inferences {
+      ValueRed . |- value((Red), (Red));
+      ValueBlue . |- value((Blue), (Blue));
+      Forever . v:Term | value((Loop), v) |- value((Loop), v);
+    }
+  }
+
+  -- Full Small PeTTa value language composed from ALL 16 value-level op-code basis modules.
+  Theory SmallPeTTaValue() {
+    let v = VCore.Value() in (
+    let t = VCore.Truth(v) in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let qls = VCore.QuotedLists(q, ls) in (
+    { MBranch.BranchOf(t)
+      \/ VCore.TruthValues(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MSequence.SequenceOf(q)
+      \/ MSeqMany.SequenceManyOf(q)
+      \/ MForce.ForceOf(v)
+      \/ MReturn.ReturnScopeOf(v)
+      \/ MProg1.SequenceFirstOf(ls)
+      \/ MProgn.SequenceLastOf(ls)
+      \/ MCase.MatchBranchesOf(q, MCase.MatchBranchesCommon(v))
+      \/ MInvoke.InvokeOf(qls)
+      \/ MConstruct.ConstructOf(ls)
+      \/ MDispatch.DispatchOf(ls)
+      \/ MRetVal.ReturnValueOf(v)
+      \/ MCollect.CollectOf(v)
+      \/ MOnce.FirstSuccessOf(v)
+      \/ SharedCore(q) })))))
+  }
+
+  -- Small HE composed from the exact same basis modules, swapping ONLY the
+  -- definitions where HE differs (`BranchHEOf`, `ForceHEOf`, `SequenceHEOf`,
+  -- `SequenceManyHEOf`, `MatchBranchesHEOf`, `InvokeHEOf`).
+  Theory SmallHEValue() {
+    let v = VCore.Value() in (
+    let t = VCore.Truth(v) in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    { MBranch.BranchHEOf(t)
+      \/ VCore.TruthValues(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MSequence.SequenceHEOf(v)
+      \/ MSeqMany.SequenceManyHEOf(v)
+      \/ MForce.ForceHEOf(v)
+      \/ MReturn.ReturnScopeOf(v)
+      \/ MCase.MatchBranchesHEOf(v)
+      \/ MInvoke.InvokeHEOf(ls)
+      \/ MConstruct.ConstructOf(ls)
+      \/ MRetVal.ReturnValueOf(v)
+      \/ MCollect.CollectOf(v)
+      \/ MOnce.FirstSuccessOf(v)
+      \/ SharedCore(q) }
+    Inferences {
+      -- HE single-step `eval` (`step` parameter of `ForceHEOf`):
+      -- reduces one `If` step only when the condition is already `True`/`False`,
+      -- leaving an unreduced/non-boolean `If`, quotes, and atoms as themselves.
+      StepIfTrue . a:Term, b:Term |- step((If (True) a b), a);
+      StepIfFalse . a:Term, b:Term |- step((If (False) a b), b);
+      StepIfOther . c:Term, a:Term, b:Term |
+        [Term] c /= (True), [Term] c /= (False)
+        |- step((If c a b), (If c a b));
+      StepQuote . a:Term |- step((Quote a), (Quote a));
+      StepRed . |- step((Red), (Red));
+      StepBlue . |- step((Blue), (Blue));
+      StepTrue . |- step((True), (True));
+      StepFalse . |- step((False), (False));
+    }))))
+  }
+
+  -- Error-handling discipline: PeTTa (`Handle`: error ends search, holds `(Val u)`)
+  -- vs HE (`HandleHE`: non-aborting per-branch errors, re-evaluates raw `u`).
+  Theory SmallPeTTaErrors() {
+    MHandle.Handle()
+    Terms {
+      One . |- "1" : Term;
+      Two . |- "2" : Term;
+      Three . |- "3" : Term;
+      BadAdd . |- "bad-add" : Term;
+      Loop . |- "loop" : Term;
+    }
+    Inferences {
+      EvalOne . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (One), fk, hs, r) |- evalK((One), k, fk, hs, r);
+      EvalTwo . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (Two), fk, hs, r) |- evalK((Two), k, fk, hs, r);
+      EvalThree . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (Three), fk, hs, r) |- evalK((Three), k, fk, hs, r);
+      EvalLoop . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | evalK((Loop), k, fk, hs, r) |- evalK((Loop), k, fk, hs, r);
+    }
+  }
+
+  Theory SmallHEErrors() {
+    MHandle.HandleHE()
+    Terms {
+      One . |- "1" : Term;
+      Two . |- "2" : Term;
+      Three . |- "3" : Term;
+      BadAdd . |- "bad-add" : Term;
+    }
+    Inferences {
+      EvalOneHE . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (One), fk, hs, r) |- evalK((One), k, fk, hs, r);
+      EvalTwoHE . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (Two), fk, hs, r) |- evalK((Two), k, fk, hs, r);
+      EvalThreeHE . k:Cont, fk:FailCont, hs:HandlerStack, r:Res | applyK(k, (Three), fk, hs, r) |- evalK((Three), k, fk, hs, r);
+    }
+  }
+
+  -- Space commits: PeTTa (`SpaceCommit`) vs HE (`SpaceCommitHE`), plus `Loop`
+  -- to test lazy `Once` prefix termination on both hosts.
+  Theory SmallPeTTaSpaces() {
+    MSpace.SpaceCommit()
+    Terms {
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      FactA . |- "fact-a" : Term;
+      FactB . |- "fact-b" : Term;
+      FactC . |- "fact-c" : Term;
+      Kept . |- "kept" : Term;
+      Never . |- "never" : Term;
+      Loop . |- "loop" : Term;
+    }
+    Inferences {
+      SpaceLoop . m:Mode, s:Store, k:Cont, fk:FailCont, res:Res |
+        eval(m, s, (Loop), k, fk, res)
+        |- eval(m, s, (Loop), k, fk, res);
+    }
+  }
+
+  Theory SmallHESpaces() {
+    MSpace.SpaceCommitHE()
+    Terms {
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      FactA . |- "fact-a" : Term;
+      FactB . |- "fact-b" : Term;
+      FactC . |- "fact-c" : Term;
+      Kept . |- "kept" : Term;
+      Never . |- "never" : Term;
+      Loop . |- "loop" : Term;
+    }
+    Inferences {
+      SpaceLoopHE . m:Mode, s:Store, k:Cont, fk:FailCont, res:Res |
+        eval(m, s, (Loop), k, fk, res)
+        |- eval(m, s, (Loop), k, fk, res);
+    }
+  }
+
+  theory SmallPeTTaValue()
+}

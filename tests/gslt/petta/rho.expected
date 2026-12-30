@@ -1,0 +1,7 @@
+(a-message-arrives right)
+(order-and-unit-do-not-matter right)
+(a-name-dropped-and-quoted-is-the-name right)
+(a-name-up-to-parallel-composition right)
+(another-name right)
+(one-message-two-receivers right)
+(no-capture right)

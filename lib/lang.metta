@@ -8,7 +8,7 @@
 !(import! &self fs)
 !(import! &self str)
 !(import! &self json)
-!(import! &self tcalc_gslt_transform)
+!(import! &self gslt_petta)
 
 (: __cetta_lib_module_compile_language_v1 (-> Atom Atom Atom))
 
@@ -22,6 +22,10 @@
 (= (lang-dialect:compile-native $language $source)
    (function (chain (eval (__cetta_lib_module_compile_language_v1 $language $source))
      $result (return $result))))
+
+; Programs are unfolded into PeTTa so far.
+(= (lang-dialect:definition $path $theory $library) (gslt:invalid "a program is unfolded for PeTTa only" $theory))
+(= (lang-dialect:unfold $definition $text) $definition)
 
 (= (lang-dialect:try-parse $source)
    (parse $source))

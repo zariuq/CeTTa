@@ -1,0 +1,72 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/FirstSuccess.module" as MOnce
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/Sorting.module" as MSorting
+import "../../../langdef/basis/Outside.module" as MOutside
+import "../../../langdef/basis/PlainWords.module" as MPlainWords
+import "../../../langdef/basis/ExtraOps.module" as MExtraOps
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language joining `ExtraOpsAllOf` with `Floats.SortingFloatOf`,
+-- `OrderedChoiceOf`, `FailureOf`, and `FirstSuccessOf`, plus an exchanged
+-- control where `@<` reverses its result so `basis:same-theory` rejects it.
+Module ExtraOpsPrograms {
+  Theory ExtraOpsLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let so = MSorting.SortingOf(nc) in (
+    let ae = MPlainWords.AlphaEqOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+    let o = MOutside.OutsideOf(e, r, t) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+      VCore.TruthValues(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MOnce.FirstSuccessOf(v)
+      \/ MFloats.SortingFloatOf(so, fo)
+      \/ MExtraOps.ExtraOpsAllOf(so, ae, l, o, lc)
+    )))))))))))))))
+  }
+
+  -- Exchanged control: `@<` returns `(False)` for `cLt`.
+  Theory ExchangedTermOrder() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let so = MSorting.SortingOf(nc) in (
+      { VCore.TruthValues(t) \/ so }
+      Terms {
+        TermLt . |- "@<" : Val;
+      }
+      Inferences {
+        IsTermLt . |- arity((Lit (TermLt)), (Operand (Operand (NoMore))));
+        BadTermLt . a:Term, b:Term, c:Cmp |
+          termCmp(a, b, c)
+          |- call((Lit (TermLt)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+      }
+    ))))))))
+  }
+
+  theory ExtraOpsLang()
+}

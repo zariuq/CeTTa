@@ -15,7 +15,7 @@
 !(import! &self "gslt/compilation/branches.metta")
 !(import! &self "gslt/compilation/equational_steps.metta")
 !(import! &self "gslt/compilation/joinable.metta")
-!(import! &self "gslt/interpretation/signature_terms.metta")
+!(import! &self "gslt/compilation/signature_terms.metta")
 !(import! &self "gslt/compilation/admission.metta")
 !(import! &self "gslt/compilation/steps.metta")
 !(import! &self "gslt/compilation/prices.metta")

@@ -1,0 +1,210 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- Additional PeTTa list, predicate, pair, higher-order combinator, and `chain`
+-- basis modules:
+-- - `ListUtilOf`: `id`, `is-expr`, `last`, `reverse`, `first`,
+--   `first-from-pair`, `second-from-pair`.
+-- - `ListHigherOrderOf`: `map-atom` (2-arg), `filter-atom` (2-arg),
+--   `foldl-atom` (3-arg), `maplist` (2-arg, function-first), and `foldl`
+--   (3-arg, function-first with `(fn elem acc)` order), applying function values
+--   (including partial calls) directly through `Expressions.apply`:
+--   * `map-atom` computes the Cartesian product across nondeterministic calls
+--     and returns empty if any element call produces no answers.
+--   * `filter-atom` uses `predHit(f, x)` (`once predTrue(f, x)`) with plain
+--     `predHit` / `not predHit` branches, which share a single question via
+--     `case` on `Empty` so `f(x)` runs at most once per item, stops at the
+--     first `True` branch, and never re-runs on `False`, non-boolean, or empty
+--     results.
+--   * `foldl-atom` threads accumulator answers left-to-right through `apply`.
+-- - `ChainOf`: `chain` sequencing with a native higher-order binder
+--   (`(chain e ^x.b)` matching PeTTa's held-value binding).
+Module ListHigherOrder {
+  Theory ListUtilOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      IdOp           . |- "id"               : Val;
+      IsExprOp       . |- "is-expr"          : Val;
+      LastOp         . |- "last"             : Val;
+      ReverseOp      . |- "reverse"          : Val;
+      FirstOp        . |- "first"            : Val;
+      FirstFromPair  . |- "first-from-pair"  : Val;
+      SecondFromPair . |- "second-from-pair" : Val;
+    }
+    Judgments {
+      isExprTerm(Term);
+      listLast(TermList) -> (Term);
+      listRevAcc(TermList, TermList) -> (TermList);
+    }
+    Inferences {
+      IsId             . |- arity((Lit (IdOp)),           (Operand (NoMore)));
+      IsIsExpr         . |- arity((Lit (IsExprOp)),       (Operand (NoMore)));
+      IsLast           . |- arity((Lit (LastOp)),         (Operand (NoMore)));
+      IsReverse        . |- arity((Lit (ReverseOp)),      (Operand (NoMore)));
+      IsFirst          . |- arity((Lit (FirstOp)),        (Operand (NoMore)));
+      IsFirstFromPair  . |- arity((Lit (FirstFromPair)),  (Operand (NoMore)));
+      IsSecondFromPair . |- arity((Lit (SecondFromPair)), (Operand (NoMore)));
+
+      IsExprHit . ts:TermList |- isExprTerm((Expr ts));
+
+      ListLastOne  . x:Term |- listLast((Cons x (Nil)), x);
+      ListLastMore . x:Term, y:Term, ys:TermList, out:Term |
+        listLast((Cons y ys), out)
+        |- listLast((Cons x (Cons y ys)), out);
+
+      ListRevNil  . acc:TermList |- listRevAcc((Nil), acc, acc);
+      ListRevCons . x:Term, xs:TermList, acc:TermList, out:TermList |
+        listRevAcc(xs, (Cons x acc), out)
+        |- listRevAcc((Cons x xs), acc, out);
+
+      CallId . x:Term |-
+        call((Lit (IdOp)), (Cons (Quote x) (Nil)), x);
+      CallIsExprYes . ts:TermList |-
+        call((Lit (IsExprOp)), (Cons (Quote (Expr ts)) (Nil)), (True));
+      CallIsExprNo . x:Term |
+        not isExprTerm(x)
+        |- call((Lit (IsExprOp)), (Cons (Quote x) (Nil)), (False));
+      CallLast . xs:TermList, out:Term |
+        listLast(xs, out)
+        |- call((Lit (LastOp)), (Cons (Quote (Expr xs)) (Nil)), out);
+      CallReverse . xs:TermList, out:TermList |
+        listRevAcc(xs, (Nil), out)
+        |- call((Lit (ReverseOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallFirst . a:Term, b:Term |-
+        call((Lit (FirstOp)), (Cons (Quote (Expr (Cons a (Cons b (Nil))))) (Nil)), a);
+      CallFirstFromPair . a:Term, b:Term |-
+        call((Lit (FirstFromPair)), (Cons (Quote (Expr (Cons a (Cons b (Nil))))) (Nil)), a);
+      CallSecondFromPair . a:Term, b:Term |-
+        call((Lit (SecondFromPair)), (Cons (Quote (Expr (Cons a (Cons b (Nil))))) (Nil)), b);
+    }
+  }
+
+  Theory ListHigherOrderOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      MapAtom    . |- "map-atom"    : Val;
+      FilterAtom . |- "filter-atom" : Val;
+      FoldlAtom  . |- "foldl-atom"  : Val;
+      MapListOp  . |- "maplist"     : Val;
+      FoldlOp    . |- "foldl"       : Val;
+    }
+    Judgments {
+      mapList(Term, TermList) -> (TermList);
+      predTrue(Term, Term);
+      predHit(Term, Term);
+      filterList(Term, TermList) -> (TermList);
+      foldlList(Term, Term, TermList) -> (Term);
+      foldlElemAcc(Term, Term, TermList) -> (Term);
+    }
+    Inferences {
+      IsMapAtom    . |- arity((Lit (MapAtom)),    (Operand (Operand (NoMore))));
+      IsFilterAtom . |- arity((Lit (FilterAtom)), (Operand (Operand (NoMore))));
+      IsFoldlAtom  . |- arity((Lit (FoldlAtom)),  (Operand (Operand (Operand (NoMore)))));
+      IsMapList    . |- arity((Lit (MapListOp)),  (Operand (Operand (NoMore))));
+      IsFoldl      . |- arity((Lit (FoldlOp)),    (Operand (Operand (Operand (NoMore)))));
+
+      MapNil  . f:Term |- mapList(f, (Nil), (Nil));
+      MapCons . f:Term, x:Term, xs:TermList, y:Term, ys:TermList |
+        apply(f, (Cons x (Nil)), y), mapList(f, xs, ys)
+        |- mapList(f, (Cons x xs), (Cons y ys));
+
+      PredTrueHit . f:Term, x:Term |
+        apply(f, (Cons x (Nil)), (True))
+        |- predTrue(f, x);
+      PredHitOne . f:Term, x:Term |
+        once predTrue(f, x)
+        |- predHit(f, x);
+
+      FilterNil  . f:Term |- filterList(f, (Nil), (Nil));
+      FilterKeep . f:Term, x:Term, xs:TermList, ys:TermList |
+        predHit(f, x), filterList(f, xs, ys)
+        |- filterList(f, (Cons x xs), (Cons x ys));
+      FilterDrop . f:Term, x:Term, xs:TermList, ys:TermList |
+        not predHit(f, x), filterList(f, xs, ys)
+        |- filterList(f, (Cons x xs), ys);
+
+      FoldlNil  . f:Term, acc:Term |- foldlList(f, acc, (Nil), acc);
+      FoldlCons . f:Term, acc:Term, x:Term, xs:TermList, acc1:Term, out:Term |
+        apply(f, (Cons acc (Cons x (Nil))), acc1), foldlList(f, acc1, xs, out)
+        |- foldlList(f, acc, (Cons x xs), out);
+
+      FoldlElemAccNil  . f:Term, acc:Term |- foldlElemAcc(f, acc, (Nil), acc);
+      FoldlElemAccCons . f:Term, acc:Term, x:Term, xs:TermList, acc1:Term, out:Term |
+        apply(f, (Cons x (Cons acc (Nil))), acc1), foldlElemAcc(f, acc1, xs, out)
+        |- foldlElemAcc(f, acc, (Cons x xs), out);
+
+      CallMapAtom . xs:TermList, f:Term, ys:TermList |
+        mapList(f, xs, ys)
+        |- call((Lit (MapAtom)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
+      CallFilterAtom . xs:TermList, f:Term, ys:TermList |
+        filterList(f, xs, ys)
+        |- call((Lit (FilterAtom)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
+      CallFoldlAtom . xs:TermList, init:Term, f:Term, out:Term |
+        foldlList(f, init, xs, out)
+        |- call((Lit (FoldlAtom)), (Cons (Quote (Expr xs)) (Cons (Quote init) (Cons (Quote f) (Nil)))), out);
+      CallMapList . f:Term, xs:TermList, ys:TermList |
+        mapList(f, xs, ys)
+        |- call((Lit (MapListOp)), (Cons (Quote f) (Cons (Quote (Expr xs)) (Nil))), (Expr ys));
+      CallFoldl . f:Term, xs:TermList, init:Term, out:Term |
+        foldlElemAcc(f, init, xs, out)
+        |- call((Lit (FoldlOp)), (Cons (Quote f) (Cons (Quote (Expr xs)) (Cons (Quote init) (Nil)))), out);
+    }
+  }
+
+  -- `(map-atom xs $x body)`, `(filter-atom xs $x body)` and
+  -- `(foldl-atom xs init $a $x body)`, whose variables and body a reader gives as
+  -- a lambda. The body is evaluated where it stands, and an error comes out of
+  -- it. Out of a function that is handed on it does not.
+  Theory ListBodiesOf(ho: ListHigherOrderOf) {
+    ho
+    Terms {
+      MapBody    . |- "@map-atom"    : Val;
+      FilterBody . |- "@filter-atom" : Val;
+      FoldlBody  . |- "@foldl-atom"  : Val;
+    }
+    Inferences {
+      IsMapBody    . |- arity((Lit (MapBody)),    (Operand (Operand (NoMore))));
+      IsFilterBody . |- arity((Lit (FilterBody)), (Operand (Operand (NoMore))));
+      IsFoldlBody  . |- arity((Lit (FoldlBody)),  (Operand (Operand (Operand (NoMore)))));
+
+      CallMapBody . xs:TermList, f:Term, ys:TermList |
+        mapList(f, xs, ys)
+        |- call((Lit (MapBody)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
+      CallFilterBody . xs:TermList, f:Term, ys:TermList |
+        filterList(f, xs, ys)
+        |- call((Lit (FilterBody)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
+      CallFoldlBody . xs:TermList, init:Term, f:Term, out:Term |
+        foldlList(f, init, xs, out)
+        |- call((Lit (FoldlBody)), (Cons (Quote (Expr xs)) (Cons (Quote init) (Cons (Quote f) (Nil)))), out);
+    }
+  }
+
+  Theory ChainOf(q: VCore.Quoted) {
+    q
+    Terms {
+      Chain . e:Term, ^x.b:[Term -> Term] |- "chain" e x b : Term;
+    }
+    Inferences {
+      ChainEval . e:Term, b:Term -> Term, u:Term, v:Term |
+        value(e, u), value(?b[(Quote u)], v)
+        |- value((Chain e ^x.?b[x]), v);
+    }
+  }
+
+  Theory ListHigherOrderAllOf(q: VCore.Quoted, e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { ListUtilOf(e, r, t) \/ ListHigherOrderOf(e, r, t) \/ ChainOf(q) }
+  }
+
+  Theory ListHigherOrder() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      ListHigherOrderAllOf(q, e, r, t)))))
+  }
+
+  theory ListHigherOrder()
+}

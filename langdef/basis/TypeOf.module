@@ -1,0 +1,197 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "ArithmeticExt.module" as MArithExt
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "Lambda.module" as MLambda
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- PeTTa type and metatype reflection (`get-type` and `get-metatype`):
+-- - Open judgments (no inferences here):
+--   * `declared(Term) -> (Term)`: the `(: x T)` declarations present in the
+--     space.
+--   * `registered(Term)`: symbols registered as functions in the host table
+--     without a static `arity` fact here (PeTTa's registered special forms
+--     such as `let`, `superpose`, `match`, `add-atom`, `remove-atom`, `eval`,
+--     plus functions added at run time).
+-- - `typeOf(Term) -> (Term)` (`get-type`):
+--   * Intrinsic kinds cut before space declarations: `Int`/`Float` -> `Number`,
+--     `Str` -> `String`, `True`/`False` -> `Bool`.
+--   * Any expression `(Expr (Cons f args))` whose head has a matching arrow
+--     declaration `(: f (-> a1 ... ak out))` (with `%Undefined%` parameter
+--     slots left unchecked and all other argument types checked via `typeOf`)
+--     yields `out`; otherwise (`not fnType`) yields the tuple `(Expr tys)` of
+--     its elements' types (including `()` -> `()`).
+--   * Any non-intrinsic value also yields every direct `declared(x, T)` match
+--     (so `(: (box 1) BoxedOne)` yields both `(%Undefined% Number)` and
+--     `BoxedOne`, and overloaded symbol declarations yield every declared type).
+--   * Values with no candidate type (undeclared symbols, partial calls,
+--     lambdas) fall back to `%Undefined%`.
+-- - `metaType(Term) -> (Term)` (`get-metatype`):
+--   * Numbers, strings, truth values, closures, any literal with `arity`
+--     (builtins and defined functions), and any `registered` literal yield
+--     `Grounded`.
+--   * Expressions yield `Expression`.
+--   * Partial calls yield no answer (`()`), matching PeTTa.
+--   * All other literals/symbols yield `Symbol`.
+-- - `TypeOfFloatOf` extends `TypeOfCoreOf` with `Float` literals (`Number` /
+--   `Grounded`), keeping `TypeOfCoreOf` usable in integer-only languages.
+Module TypeOf {
+  Theory TypeOfCoreOf(nc: MNumbers.NumbersCoreOf, str: MRepr.ReprOf, lam: MLambda.LambdaOf) {
+    { nc \/ str \/ lam }
+    Terms {
+      GetType     . |- "get-type"     : Val;
+      GetMetaType . |- "get-metatype" : Val;
+      ArrowSym    . |- "->"           : Val;
+      UndefType   . |- "%Undefined%"  : Val;
+      NumberType  . |- "Number"       : Val;
+      StringType  . |- "String"       : Val;
+      BoolType    . |- "Bool"         : Val;
+      GroundedMT  . |- "Grounded"     : Val;
+      SymbolMT    . |- "Symbol"       : Val;
+      ExprMT      . |- "Expression"   : Val;
+    }
+    Judgments {
+      -- Open space declaration & registered-function relations (no inferences).
+      declared(Term) -> (Term);
+      registered(Term);
+      -- Public type & metatype reflection judgments.
+      typeOf(Term) -> (Term);
+      metaType(Term) -> (Term);
+      -- Internal classification & arrow-application helpers.
+      isIntrinsicKind(Term);
+      typeCandidate(Term) -> (Term);
+      splitArrow(TermList) -> (TermList, Term);
+      checkArgTypes(TermList, TermList);
+      fnType(TermList) -> (Term);
+      typeOfList(TermList) -> (TermList);
+      hasArityRaw(Term);
+      hasArity(Term);
+      isGroundedLitRaw(Val);
+      isGroundedLit(Val);
+    }
+    Inferences {
+      IsGetType     . |- arity((Lit (GetType)),     (Operand (NoMore)));
+      IsGetMetaType . |- arity((Lit (GetMetaType)), (Operand (NoMore)));
+
+      -- Intrinsic value kinds (cut before `declared`).
+      IntrinsicInt   . m:Z       |- isIntrinsicKind((Lit (Int m)));
+      IntrinsicStr   . s:StrText |- isIntrinsicKind((Lit (Str s)));
+      IntrinsicTrue  .           |- isIntrinsicKind((True));
+      IntrinsicFalse .           |- isIntrinsicKind((False));
+
+      -- Arrow splitting: `(-> a1 ... ak out)` -> `([a1, ..., ak], out)`.
+      SplitArrowOne  . out:Term |- splitArrow((Cons out (Nil)), (Nil), out);
+      SplitArrowMore . a:Term, b:Term, rest:TermList, args:TermList, out:Term |
+        splitArrow((Cons b rest), args, out)
+        |- splitArrow((Cons a (Cons b rest)), (Cons a args), out);
+
+      -- Argument type checking (`%Undefined%` parameters are left unchecked).
+      CheckArgTypesNil   . |- checkArgTypes((Nil), (Nil));
+      CheckArgTypesUndef . x:Term, xs:TermList, ats:TermList |
+        checkArgTypes(xs, ats)
+        |- checkArgTypes((Cons x xs), (Cons (Lit (UndefType)) ats));
+      CheckArgTypesTyped . x:Term, xs:TermList, at:Term, ats:TermList |
+        [Term] at /= (Lit (UndefType)),
+        typeOf(x, at), checkArgTypes(xs, ats)
+        |- checkArgTypes((Cons x xs), (Cons at ats));
+
+      -- Application of a head with a matching arrow declaration.
+      FnTypeEval . f:Term, args:TermList, decls:TermList, argTypes:TermList, out:Term |
+        declared(f, (Expr (Cons (Lit (ArrowSym)) decls))),
+        splitArrow(decls, argTypes, out),
+        checkArgTypes(args, argTypes)
+        |- fnType((Cons f args), out);
+
+      -- Element-wise type tuple for expressions without a matching arrow head.
+      TypeOfListNil  . |- typeOfList((Nil), (Nil));
+      TypeOfListCons . x:Term, xs:TermList, t:Term, ts:TermList |
+        typeOf(x, t), typeOfList(xs, ts)
+        |- typeOfList((Cons x xs), (Cons t ts));
+
+      -- Type candidates.
+      CandInt   . m:Z       |- typeCandidate((Lit (Int m)), (Lit (NumberType)));
+      CandStr   . s:StrText |- typeCandidate((Lit (Str s)), (Lit (StringType)));
+      CandTrue  .           |- typeCandidate((True),        (Lit (BoolType)));
+      CandFalse .           |- typeCandidate((False),       (Lit (BoolType)));
+
+      CandExprFn . ts:TermList, out:Term |
+        fnType(ts, out)
+        |- typeCandidate((Expr ts), out);
+      CandExprTuple . ts:TermList, tys:TermList |
+        not fnType(ts), typeOfList(ts, tys)
+        |- typeCandidate((Expr ts), (Expr tys));
+
+      CandDeclared . x:Term, ty:Term |
+        not isIntrinsicKind(x), declared(x, ty)
+        |- typeCandidate(x, ty);
+
+      -- Top-level `typeOf`: all candidates, or `%Undefined%` when none apply.
+      TypeOfHit . x:Term, ty:Term |
+        typeCandidate(x, ty)
+        |- typeOf(x, ty);
+      TypeOfDef . x:Term |
+        not typeCandidate(x)
+        |- typeOf(x, (Lit (UndefType)));
+
+      -- Metatype classification.
+      HasArityRawRule  . x:Term, n:Arity | arity(x, n) |- hasArityRaw(x);
+      HasArityOnceRule . x:Term | once hasArityRaw(x) |- hasArity(x);
+
+      IsGroundedLitInt  . m:Z       |- isGroundedLitRaw((Int m));
+      IsGroundedLitStr  . s:StrText |- isGroundedLitRaw((Str s));
+      IsGroundedLitFun  . v:Val     | hasArity((Lit v))   |- isGroundedLitRaw(v);
+      IsGroundedLitReg  . v:Val     | registered((Lit v)) |- isGroundedLitRaw(v);
+      IsGroundedLitOnce . v:Val     | once isGroundedLitRaw(v) |- isGroundedLit(v);
+
+      MetaTrue  . |- metaType((True),  (Lit (GroundedMT)));
+      MetaFalse . |- metaType((False), (Lit (GroundedMT)));
+      MetaExpr  . ts:TermList |- metaType((Expr ts), (Lit (ExprMT)));
+      MetaClos  . name:LamName, n:Arity, lam:LamBody |-
+        metaType((Closure name n lam), (Lit (GroundedMT)));
+      MetaLitGrounded . v:Val |
+        isGroundedLit(v)
+        |- metaType((Lit v), (Lit (GroundedMT)));
+      MetaLitSymbol . v:Val |
+        not isGroundedLit(v)
+        |- metaType((Lit v), (Lit (SymbolMT)));
+
+      -- Public strict calls `get-type` and `get-metatype`.
+      CallGetType . x:Term, ty:Term |
+        typeOf(x, ty)
+        |- call((Lit (GetType)), (Cons (Quote x) (Nil)), ty);
+      CallGetMetaType . x:Term, mt:Term |
+        metaType(x, mt)
+        |- call((Lit (GetMetaType)), (Cons (Quote x) (Nil)), mt);
+    }
+  }
+
+  -- Float extension: classifies `Float` literals as `Number` (`typeOf`) and
+  -- `Grounded` (`metaType`), cutting before space declarations.
+  Theory TypeOfFloatOf(to: TypeOfCoreOf, fo: MFloats.FloatOpsOf) {
+    { to \/ fo }
+    Inferences {
+      IntrinsicFloat     . f:F64 |- isIntrinsicKind((Lit (Float f)));
+      CandFloat          . f:F64 |- typeCandidate((Lit (Float f)), (Lit (NumberType)));
+      IsGroundedLitFloat . f:F64 |- isGroundedLitRaw((Float f));
+    }
+  }
+
+  Theory TypeOf() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+      TypeOfFloatOf(TypeOfCoreOf(nc, MRepr.ReprOf(e, r), MLambda.LambdaOf(e)), fo)
+    ))))))))
+  }
+
+  theory TypeOf()
+}

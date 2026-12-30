@@ -1,0 +1,102 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/SequenceMany.module" as MSeqMany
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/Keeping.module" as MKeeping
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Types.module" as MTypes
+import "../../../langdef/basis/MatchBranches.module" as MCase
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/TruthOps.module" as MTruthOps
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/HEWords.module" as MHEWords
+import "../../../langdef/basis/HETypes.module" as MHETypes
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language joining `HEWordsAllOf` + `HETypesAllOf` directly onto
+-- `KeepingOf` (proving collision-free join with the full HE basis), plus an
+-- exchanged control where `checked` silently drops bad-argument calls instead
+-- of returning `(Error ... (BadArgType ...))`.
+Module HETypesPrograms {
+  Theory HETypedLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let o = MTruthOps.TruthOpsOf(e, r, t) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let fa = MFloats.F64Arith(z) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let hp = MHEWords.HEPatternsOf(k) in (
+    let eb = MHEWords.HEErrorsBaseOf(k, nc) in (
+    let hq = MHEWords.HEQuoteOf(eb, d) in (
+    let ha = MHEWords.HEArithOf(eb, fa) in (
+    let ht = MHEWords.HETypeOf(eb, hq) in (
+      VCore.TruthValues(t)
+      \/ MSequence.SequenceHEOf(v)
+      \/ MSeqMany.SequenceManyHEOf(v)
+      \/ MHEWords.HEPatternArmsOf(hp, MCase.MatchBranchesCommon(v))
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MListing.ListingOf(e)
+      \/ hq
+      \/ ha
+      \/ MHEWords.HETruthsOf(eb, o)
+      \/ MHEWords.HEStrOf(eb, repr)
+      \/ MHEWords.HEListsOf(eb, d, ha)
+      \/ MHEWords.HESpacesAndOutsideOf(eb, d, hp)
+      \/ ht
+      \/ MHETypes.HETypesAllOf(eb, ht)
+    ))))))))))))))))))
+  }
+
+  -- Exchanged control: `checked` drops mismatching operands (PeTTa-style silent
+  -- pruning) instead of returning `(Error ... (BadArgType ...))`.
+  Theory ExchangedHEChecked() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let eb = MHEWords.HEErrorsBaseOf(k, nc) in (
+    let hq = MHEWords.HEQuoteOf(eb, d) in (
+    let ht = MHEWords.HETypeOf(eb, hq) in (
+      { VCore.TruthValues(t) \/ eb \/ hq \/ ht }
+      Types { Signature; }
+      Terms {
+        Gives    . r:Term |- "gives" r : Signature;
+        GivesAny . |- "givesany" : Signature;
+        Needs    . t:Term, s:Signature |- "needs" t s : Signature;
+        Skips    . s:Signature |- "skips" s : Signature;
+        Either   . a:Signature, b:Signature |- "either" a b : Signature;
+      }
+      Judgments {
+        body(Term, TermList) -> (Term);
+        checked(Term, Signature, TermList) -> (Term);
+      }
+      Inferences {
+        SilentChecked . f:Term, s:Signature, qs:TermList, v:Term |
+          body(f, qs, v)
+          |- checked(f, s, qs, v);
+      }
+    )))))))))))))
+  }
+
+  theory HETypedLang()
+}

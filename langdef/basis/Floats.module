@@ -1,0 +1,1107 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "ArithmeticExt.module" as MArithExt
+import "Sorting.module" as MSorting
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Exact IEEE 754 binary64 (`F64`) arithmetic and mixed integer/float PeTTa
+-- operations over `BinArithText`:
+-- - `F64Arith`: self-contained canonical IEEE 754 binary64 representation
+--   (`fZero`, `fNegZero`, `fFinite(FSign, Digits, Z)` with normal 53-bit
+--   significands in `[-1074, 971]` or subnormals at `-1074`, `fPosInf`,
+--   `fNegInf`, `fNaN`), exact 53-bit round-to-nearest-even (`fRound`),
+--   `fAdd`, `fSub`, `fMul`, `fDiv`, exact binary restoring `fSqrt`,
+--   `fPowInt`, `fFloor`, `fCeil`, `fTrunc`, `fRoundHalfAway`, `fCmp`, and
+--   exact integer-vs-dyadic `zCmpF64` (never rounding large integers).
+-- - `FloatOpsOf`: extends `NumbersOf` + `ArithmeticExtOf` cleanly with:
+--   * `Float`, `InfLit` (`inf`), `NaNLit` (`nan`) values
+--   * `/` (exact `Int` on exact integer quotient, `Float` otherwise),
+--     `floor-math`, `ceil-math`, `trunc-math`, `round-math`, `sqrt-math`,
+--     `isnan-math`, `isinf-math`
+--   * Disjoint mixed `Int`/`Float` and `Float`/`Float` clauses for `+`, `-`,
+--     `*`, `<`, `>`, `<=`, `>=`, `min`, `max`, `min-atom`, `max-atom`,
+--     `abs-math`, and negative/float `pow-math`.
+-- - `NumEqualOf`: deep numeric `==` and `!=` where `1 == 1.0`, `0 == -0.0`,
+--   `(1 2) == (1.0 2.0)`, `nan == nan`, and `9007199254740993 /= 9007199254740992.0`.
+Module Floats {
+  Theory F64Arith(z: MDigits.ArithText) {
+    z
+    Types { FSign; F64; F64Opt; FCmp; }
+    Terms {
+      fPlus    . |- "fPlus"  : FSign;
+      fMinus   . |- "fMinus" : FSign;
+      fZero    . |- "fZero"  : F64;
+      fNegZero . |- "fNegZero" : F64;
+      fFinite  . s:FSign, sig:Digits, exp:Z |- "fFinite" s sig exp : F64;
+      fPosInf  . |- "fPosInf" : F64;
+      fNegInf  . |- "fNegInf" : F64;
+      fNaN     . |- "fNaN"    : F64;
+      fNone    . |- "fNone"   : F64Opt;
+      fSome    . f:F64 |- "fSome" f : F64Opt;
+      fcLt     . |- "fcLt"    : FCmp;
+      fcEq     . |- "fcEq"    : FCmp;
+      fcGt     . |- "fcGt"    : FCmp;
+      fcUnord  . |- "fcUnord" : FCmp;
+    }
+    Judgments {
+      fSignFlip(FSign) -> (FSign);
+      fSignXor(FSign, FSign) -> (FSign);
+      fMkZero(FSign) -> (F64);
+      fMkInf(FSign) -> (F64);
+      fBitOr(Bit, Bit) -> (Bit);
+      fIsNonZeroBit(Digits) -> (Bit);
+      fZMax(Z, Z) -> (Z);
+      fZMaxStep(Bool, Z, Z) -> (Z);
+      fZHalf(Z) -> (Z);
+      fDiv2Ceil(Digits) -> (Digits);
+
+      -- Shift right by `k` bits collecting `(quotient, roundBit, lowerSticky)`.
+      shiftRightSticky(Digits, Digits, Bit) -> (Digits, Bit, Bit);
+      fRoundUp(Digits, Bit, Bit) -> (Digits);
+      fPack(FSign, Digits, Z) -> (F64);
+      fPackCheckLen(Cmp, FSign, Digits, Z) -> (F64);
+      fPackCheckOvf(Bool, FSign, Digits, Z) -> (F64);
+      fRound(FSign, Digits, Z, Bit) -> (F64);
+      fRoundShift(FSign, Digits, Z, Z, Bit) -> (F64);
+
+      -- Exact binary restoring integer square root: `n = root^2 + rem`.
+      isqrtDigits(Digits) -> (Digits, Digits);
+      isqrtStep(Digits, Digits) -> (Digits, Digits);
+
+      -- Core IEEE 754 operations.
+      zToF64(Z) -> (F64);
+      fNeg(F64) -> (F64);
+      fAbs(F64) -> (F64);
+      fIsNaN(F64) -> (Bool);
+      fIsInf(F64) -> (Bool);
+      fAdd(F64, F64) -> (F64);
+      fAddFinite(FSign, Digits, Z, FSign, Digits, Z) -> (F64);
+      fAddOrder(Bool, FSign, Digits, Z, FSign, Digits, Z) -> (F64);
+      fAddAligned(FSign, Digits, Z, FSign, Digits, Z) -> (F64);
+      fAddGap(Bool, Z, FSign, Digits, Z, FSign, Digits, Z) -> (F64);
+      fAddSameOrDiff(FSign, Digits, FSign, Digits, Z) -> (F64);
+      fAddSubMag(Cmp, FSign, Digits, FSign, Digits, Z) -> (F64);
+      fSub(F64, F64) -> (F64);
+      fMul(F64, F64) -> (F64);
+      fDiv(F64, F64) -> (F64Opt);
+      fDivShift(Cmp, Digits, Digits) -> (Digits);
+      fSqrt(F64) -> (F64Opt);
+      fSqrtEven(Digits, Z) -> (F64);
+      fSqrtPrep(Cmp, Digits, Digits, Z) -> (Digits, Z);
+      fPowDigits(F64, Digits) -> (F64);
+      fPowInt(F64, Z) -> (F64Opt);
+
+      -- Rounding to signed integer (`floor`, `ceil`, `trunc`, half-away `round`).
+      fSignedMag(FSign, Digits) -> (Z);
+      fTrunc(F64) -> (ZOpt);
+      fFloor(F64) -> (ZOpt);
+      fFloorStep(FSign, Digits, Bit) -> (Z);
+      fCeil(F64) -> (ZOpt);
+      fCeilStep(FSign, Digits, Bit) -> (Z);
+      fRoundHalfAway(F64) -> (ZOpt);
+      fRoundAwayStep(FSign, Digits, Bit) -> (Z);
+
+      -- Comparisons (`fCmp` and exact integer-vs-dyadic `zCmpF64`).
+      cmpToFCmp(Cmp) -> (FCmp);
+      fCmpFlip(FCmp) -> (FCmp);
+      fCmpPosFinite(Digits, Z, Digits, Z) -> (FCmp);
+      fCmpPosStep(Z, Digits, Digits) -> (FCmp);
+      fCmp(F64, F64) -> (FCmp);
+      zCmpPosFinite(Digits, Digits, Z) -> (FCmp);
+      zCmpPosPosExp(Cmp, Digits, Digits, Digits) -> (FCmp);
+      zCmpPosNegExp(Cmp, Bit) -> (FCmp);
+      zCmpF64(Z, F64) -> (FCmp);
+    }
+    Inferences {
+      -- ── Sign, bit, and integer helpers ──────────────────────────────────
+      FSignFlipP . |- fSignFlip((fPlus), (fMinus));
+      FSignFlipM . |- fSignFlip((fMinus), (fPlus));
+
+      FSignXorPP . |- fSignXor((fPlus),  (fPlus),  (fPlus));
+      FSignXorPM . |- fSignXor((fPlus),  (fMinus), (fMinus));
+      FSignXorMP . |- fSignXor((fMinus), (fPlus),  (fMinus));
+      FSignXorMM . |- fSignXor((fMinus), (fMinus), (fPlus));
+
+      FMkZeroP . |- fMkZero((fPlus),  (fZero));
+      FMkZeroM . |- fMkZero((fMinus), (fNegZero));
+      FMkInfP  . |- fMkInf((fPlus),   (fPosInf));
+      FMkInfM  . |- fMkInf((fMinus),  (fNegInf));
+
+      FBitOrOO . |- fBitOr((Off), (Off), (Off));
+      FBitOrO1 . |- fBitOr((Off), (On),  (On));
+      FBitOr1O . |- fBitOr((On),  (Off), (On));
+      FBitOr11 . |- fBitOr((On),  (On),  (On));
+
+      FNonZeroZ . |- fIsNonZeroBit((Zero), (Off));
+      FNonZeroE . d:Digits |- fIsNonZeroBit((Even d), (On));
+      FNonZeroO . d:Digits |- fIsNonZeroBit((Odd d),  (On));
+
+      FZMax . a:Z, b:Z, lt:Bool, out:Z |
+        zLess(a, b, lt), fZMaxStep(lt, a, b, out)
+        |- fZMax(a, b, out);
+      FZMaxLt . a:Z, b:Z |- fZMaxStep((tt), a, b, b);
+      FZMaxGe . a:Z, b:Z |- fZMaxStep((ff), a, b, a);
+
+      FZHalfZero . |- fZHalf((zZero), (zZero));
+      FZHalfPos  . d:Digits, out:Z | mkPos(d, out) |- fZHalf((zPos (Even d)), out);
+      FZHalfNeg  . d:Digits, out:Z | mkNeg(d, out) |- fZHalf((zNeg (Even d)), out);
+
+      FDiv2CeilZero . |- fDiv2Ceil((Zero), (Zero));
+      FDiv2CeilEven . d:Digits |- fDiv2Ceil((Even d), d);
+      FDiv2CeilOdd  . d:Digits, d1:Digits | following(d, d1) |- fDiv2Ceil((Odd d), d1);
+
+      -- ── Shift right with round bit & lower sticky bit ───────────────────
+      SrsKZero    . m:Digits, st:Bit |- shiftRightSticky(m, (Zero), st, m, (Off), st);
+      SrsK1Zero   . st:Bit |- shiftRightSticky((Zero), (Odd (Zero)), st, (Zero), (Off), st);
+      SrsK1Even   . a:Digits, st:Bit |- shiftRightSticky((Even a), (Odd (Zero)), st, a, (Off), st);
+      SrsK1Odd    . a:Digits, st:Bit |- shiftRightSticky((Odd a),  (Odd (Zero)), st, a, (On),  st);
+
+      SrsKEvenZero . d:Digits, st:Bit |- shiftRightSticky((Zero), (Even d), st, (Zero), (Off), st);
+      SrsKEvenEven . a:Digits, d:Digits, k1:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        previous((Even d), k1), shiftRightSticky(a, k1, st, q, rb, lst)
+        |- shiftRightSticky((Even a), (Even d), st, q, rb, lst);
+      SrsKEvenOdd  . a:Digits, d:Digits, k1:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        previous((Even d), k1), shiftRightSticky(a, k1, (On), q, rb, lst)
+        |- shiftRightSticky((Odd a), (Even d), st, q, rb, lst);
+
+      SrsKOddEZero . d:Digits, st:Bit |- shiftRightSticky((Zero), (Odd (Even d)), st, (Zero), (Off), st);
+      SrsKOddEEven . a:Digits, d:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        shiftRightSticky(a, (Even (Even d)), st, q, rb, lst)
+        |- shiftRightSticky((Even a), (Odd (Even d)), st, q, rb, lst);
+      SrsKOddEOdd  . a:Digits, d:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        shiftRightSticky(a, (Even (Even d)), (On), q, rb, lst)
+        |- shiftRightSticky((Odd a), (Odd (Even d)), st, q, rb, lst);
+
+      SrsKOddOZero . d:Digits, st:Bit |- shiftRightSticky((Zero), (Odd (Odd d)), st, (Zero), (Off), st);
+      SrsKOddOEven . a:Digits, d:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        shiftRightSticky(a, (Even (Odd d)), st, q, rb, lst)
+        |- shiftRightSticky((Even a), (Odd (Odd d)), st, q, rb, lst);
+      SrsKOddOOdd  . a:Digits, d:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit |
+        shiftRightSticky(a, (Even (Odd d)), (On), q, rb, lst)
+        |- shiftRightSticky((Odd a), (Odd (Odd d)), st, q, rb, lst);
+
+      -- ── Round-to-nearest-even & canonical binary64 packing ──────────────
+      FRoundUpOff      . q:Digits, lst:Bit |- fRoundUp(q, (Off), lst, q);
+      FRoundUpOnSticky . q:Digits, q1:Digits | following(q, q1) |- fRoundUp(q, (On), (On), q1);
+      FRoundUpTieZero  . |- fRoundUp((Zero), (On), (Off), (Zero));
+      FRoundUpTieEven  . a:Digits |- fRoundUp((Even a), (On), (Off), (Even a));
+      FRoundUpTieOdd   . a:Digits, q1:Digits | following((Odd a), q1) |- fRoundUp((Odd a), (On), (Off), q1);
+
+      FPackZero . s:FSign, e:Z, out:F64 | fMkZero(s, out) |- fPack(s, (Zero), e, out);
+      FPackEven . s:FSign, a:Digits, e:Z, lq:Digits, c:Cmp, out:F64 |
+        bitLenDigits((Even a), lq),
+        cmpDigits(lq, (Even (Odd (Odd (Even (Odd (Odd (Zero))))))), c),
+        fPackCheckLen(c, s, (Even a), e, out)
+        |- fPack(s, (Even a), e, out);
+      FPackOdd  . s:FSign, a:Digits, e:Z, lq:Digits, c:Cmp, out:F64 |
+        bitLenDigits((Odd a), lq),
+        cmpDigits(lq, (Even (Odd (Odd (Even (Odd (Odd (Zero))))))), c),
+        fPackCheckLen(c, s, (Odd a), e, out)
+        |- fPack(s, (Odd a), e, out);
+
+      -- If rounding carried `2^53 - 1` up to `2^53` (bitLen == 54), halve and bump `e`.
+      FPackLenLt . s:FSign, q:Digits, e:Z, ovf:Bool, out:F64 |
+        zLess((zPos (Odd (Odd (Even (Odd (Even (Even (Odd (Odd (Odd (Odd (Zero)))))))))))), e, ovf),
+        fPackCheckOvf(ovf, s, q, e, out)
+        |- fPackCheckLen((cLt), s, q, e, out);
+      FPackLenEq . s:FSign, q:Digits, e:Z, q1:Digits, e1:Z, ovf:Bool, out:F64 |
+        shiftRDigits(q, (Odd (Zero)), q1),
+        zAdd(e, (zPos (Odd (Zero))), e1),
+        zLess((zPos (Odd (Odd (Even (Odd (Even (Even (Odd (Odd (Odd (Odd (Zero)))))))))))), e1, ovf),
+        fPackCheckOvf(ovf, s, q1, e1, out)
+        |- fPackCheckLen((cEq), s, q, e, out);
+
+      FPackOvfYes . s:FSign, q:Digits, e:Z, out:F64 | fMkInf(s, out) |- fPackCheckOvf((tt), s, q, e, out);
+      FPackOvfNo  . s:FSign, q:Digits, e:Z |- fPackCheckOvf((ff), s, q, e, (fFinite s q e));
+
+      FRoundZero . s:FSign, e:Z, st:Bit, out:F64 | fMkZero(s, out) |- fRound(s, (Zero), e, st, out);
+      FRoundEven . s:FSign, a:Digits, e:Z, st:Bit, l:Digits, lz:Z, epl:Z, eTop:Z, eNorm:Z, eTarget:Z, delta:Z, out:F64 |
+        bitLenDigits((Even a), l), mkPos(l, lz),
+        zAdd(e, lz, epl), zSub(epl, (zPos (Odd (Zero))), eTop),
+        zSub(eTop, (zPos (Even (Even (Odd (Even (Odd (Odd (Zero)))))))), eNorm),
+        fZMax(eNorm, (zNeg (Even (Odd (Even (Even (Odd (Odd (Even (Even (Even (Even (Odd (Zero))))))))))))), eTarget),
+        zSub(eTarget, e, delta),
+        fRoundShift(s, (Even a), eTarget, delta, st, out)
+        |- fRound(s, (Even a), e, st, out);
+      FRoundOdd  . s:FSign, a:Digits, e:Z, st:Bit, l:Digits, lz:Z, epl:Z, eTop:Z, eNorm:Z, eTarget:Z, delta:Z, out:F64 |
+        bitLenDigits((Odd a), l), mkPos(l, lz),
+        zAdd(e, lz, epl), zSub(epl, (zPos (Odd (Zero))), eTop),
+        zSub(eTop, (zPos (Even (Even (Odd (Even (Odd (Odd (Zero)))))))), eNorm),
+        fZMax(eNorm, (zNeg (Even (Odd (Even (Even (Odd (Odd (Even (Even (Even (Even (Odd (Zero))))))))))))), eTarget),
+        zSub(eTarget, e, delta),
+        fRoundShift(s, (Odd a), eTarget, delta, st, out)
+        |- fRound(s, (Odd a), e, st, out);
+
+      FRoundShiftZero . s:FSign, m:Digits, eTarget:Z, st:Bit, out:F64 |
+        fPack(s, m, eTarget, out)
+        |- fRoundShift(s, m, eTarget, (zZero), st, out);
+      FRoundShiftLeft . s:FSign, m:Digits, eTarget:Z, k:Digits, st:Bit, m1:Digits, out:F64 |
+        shiftLDigits(m, k, m1), fPack(s, m1, eTarget, out)
+        |- fRoundShift(s, m, eTarget, (zNeg k), st, out);
+      FRoundShiftRight . s:FSign, m:Digits, eTarget:Z, k:Digits, st:Bit, q:Digits, rb:Bit, lst:Bit, q1:Digits, out:F64 |
+        shiftRightSticky(m, k, st, q, rb, lst),
+        fRoundUp(q, rb, lst, q1),
+        fPack(s, q1, eTarget, out)
+        |- fRoundShift(s, m, eTarget, (zPos k), st, out);
+
+      -- ── Exact binary restoring integer square root ──────────────────────
+      ISqrt0 . |- isqrtDigits((Zero), (Zero), (Zero));
+      ISqrt1 . |- isqrtDigits((Odd (Zero)), (Odd (Zero)), (Zero));
+      ISqrt2 . |- isqrtDigits((Even (Odd (Zero))), (Odd (Zero)), (Odd (Zero)));
+      ISqrt3 . |- isqrtDigits((Odd (Odd (Zero))), (Odd (Zero)), (Even (Odd (Zero))));
+
+      ISqrtStep . s:Digits, remP:Digits, bit:Bit, remOut:Digits, root:Digits |
+        reduced(remP, (Odd (Even s)), bit, remOut), follows(bit, s, root)
+        |- isqrtStep(s, remP, root, remOut);
+
+      ISqrtEE . q:Digits, s:Digits, rem:Digits, t1:Digits, remP:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Even q), s, rem), doubled(rem, t1), doubled(t1, remP),
+        isqrtStep(s, remP, root, remOut)
+        |- isqrtDigits((Even (Even (Even q))), root, remOut);
+      ISqrtEO . q:Digits, s:Digits, rem:Digits, t1:Digits, remP:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Odd q), s, rem), doubled(rem, t1), doubled(t1, remP),
+        isqrtStep(s, remP, root, remOut)
+        |- isqrtDigits((Even (Even (Odd q))), root, remOut);
+
+      ISqrtOE . q:Digits, s:Digits, rem:Digits, t1:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Even q), s, rem), doubled(rem, t1),
+        isqrtStep(s, (Odd t1), root, remOut)
+        |- isqrtDigits((Odd (Even (Even q))), root, remOut);
+      ISqrtOO . q:Digits, s:Digits, rem:Digits, t1:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Odd q), s, rem), doubled(rem, t1),
+        isqrtStep(s, (Odd t1), root, remOut)
+        |- isqrtDigits((Odd (Even (Odd q))), root, remOut);
+
+      ISqrtEvenOddE . q:Digits, s:Digits, rem:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Even q), s, rem),
+        isqrtStep(s, (Even (Odd rem)), root, remOut)
+        |- isqrtDigits((Even (Odd (Even q))), root, remOut);
+      ISqrtEvenOddO . q:Digits, s:Digits, rem:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Odd q), s, rem),
+        isqrtStep(s, (Even (Odd rem)), root, remOut)
+        |- isqrtDigits((Even (Odd (Odd q))), root, remOut);
+
+      ISqrtOddOddE . q:Digits, s:Digits, rem:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Even q), s, rem),
+        isqrtStep(s, (Odd (Odd rem)), root, remOut)
+        |- isqrtDigits((Odd (Odd (Even q))), root, remOut);
+      ISqrtOddOddO . q:Digits, s:Digits, rem:Digits, root:Digits, remOut:Digits |
+        isqrtDigits((Odd q), s, rem),
+        isqrtStep(s, (Odd (Odd rem)), root, remOut)
+        |- isqrtDigits((Odd (Odd (Odd q))), root, remOut);
+
+      -- ── Basic conversions, sign, predicates ─────────────────────────────
+      ZToF64Zero . |- zToF64((zZero), (fZero));
+      ZToF64Pos  . d:Digits, out:F64 | fRound((fPlus),  d, (zZero), (Off), out) |- zToF64((zPos d), out);
+      ZToF64Neg  . d:Digits, out:F64 | fRound((fMinus), d, (zZero), (Off), out) |- zToF64((zNeg d), out);
+
+      FNegZero    . |- fNeg((fZero),    (fNegZero));
+      FNegNegZero . |- fNeg((fNegZero), (fZero));
+      FNegFinite  . s:FSign, m:Digits, e:Z, s1:FSign | fSignFlip(s, s1) |- fNeg((fFinite s m e), (fFinite s1 m e));
+      FNegPosInf  . |- fNeg((fPosInf),  (fNegInf));
+      FNegNegInf  . |- fNeg((fNegInf),  (fPosInf));
+      FNegNaN     . |- fNeg((fNaN),     (fNaN));
+
+      FAbsZero    . |- fAbs((fZero),    (fZero));
+      FAbsNegZero . |- fAbs((fNegZero), (fZero));
+      FAbsFinite  . s:FSign, m:Digits, e:Z |- fAbs((fFinite s m e), (fFinite (fPlus) m e));
+      FAbsPosInf  . |- fAbs((fPosInf),  (fPosInf));
+      FAbsNegInf  . |- fAbs((fNegInf),  (fPosInf));
+      FAbsNaN     . |- fAbs((fNaN),     (fNaN));
+
+      FIsNaNTrue   . |- fIsNaN((fNaN), (tt));
+      FIsNaNZero   . |- fIsNaN((fZero), (ff));
+      FIsNaNNegZ   . |- fIsNaN((fNegZero), (ff));
+      FIsNaNFinite . s:FSign, m:Digits, e:Z |- fIsNaN((fFinite s m e), (ff));
+      FIsNaNPInf   . |- fIsNaN((fPosInf), (ff));
+      FIsNaNNInf   . |- fIsNaN((fNegInf), (ff));
+
+      FIsInfPInf   . |- fIsInf((fPosInf), (tt));
+      FIsInfNInf   . |- fIsInf((fNegInf), (tt));
+      FIsInfZero   . |- fIsInf((fZero), (ff));
+      FIsInfNegZ   . |- fIsInf((fNegZero), (ff));
+      FIsInfFinite . s:FSign, m:Digits, e:Z |- fIsInf((fFinite s m e), (ff));
+      FIsInfNaN    . |- fIsInf((fNaN), (ff));
+
+      -- ── IEEE 754 Addition & Subtraction ─────────────────────────────────
+      FAddNaNL . b:F64 |- fAdd((fNaN), b, (fNaN));
+      FAddNaNR . a:F64 | [F64] a /= (fNaN) |- fAdd(a, (fNaN), (fNaN));
+
+      FAddPInfPInf   . |- fAdd((fPosInf), (fPosInf), (fPosInf));
+      FAddPInfNInf   . |- fAdd((fPosInf), (fNegInf), (fNaN));
+      FAddNInfPInf   . |- fAdd((fNegInf), (fPosInf), (fNaN));
+      FAddNInfNInf   . |- fAdd((fNegInf), (fNegInf), (fNegInf));
+      FAddPInfZero   . |- fAdd((fPosInf), (fZero), (fPosInf));
+      FAddPInfNZero  . |- fAdd((fPosInf), (fNegZero), (fPosInf));
+      FAddPInfFin    . s:FSign, m:Digits, e:Z |- fAdd((fPosInf), (fFinite s m e), (fPosInf));
+      FAddNInfZero   . |- fAdd((fNegInf), (fZero), (fNegInf));
+      FAddNInfNZero  . |- fAdd((fNegInf), (fNegZero), (fNegInf));
+      FAddNInfFin    . s:FSign, m:Digits, e:Z |- fAdd((fNegInf), (fFinite s m e), (fNegInf));
+      FAddZeroPInf   . |- fAdd((fZero), (fPosInf), (fPosInf));
+      FAddNZeroPInf  . |- fAdd((fNegZero), (fPosInf), (fPosInf));
+      FAddFinPInf    . s:FSign, m:Digits, e:Z |- fAdd((fFinite s m e), (fPosInf), (fPosInf));
+      FAddZeroNInf   . |- fAdd((fZero), (fNegInf), (fNegInf));
+      FAddNZeroNInf  . |- fAdd((fNegZero), (fNegInf), (fNegInf));
+      FAddFinNInf    . s:FSign, m:Digits, e:Z |- fAdd((fFinite s m e), (fNegInf), (fNegInf));
+
+      FAddZZ   . |- fAdd((fZero), (fZero), (fZero));
+      FAddZNZ  . |- fAdd((fZero), (fNegZero), (fZero));
+      FAddNZZ  . |- fAdd((fNegZero), (fZero), (fZero));
+      FAddNZNZ . |- fAdd((fNegZero), (fNegZero), (fNegZero));
+      FAddZFin  . s:FSign, m:Digits, e:Z |- fAdd((fZero), (fFinite s m e), (fFinite s m e));
+      FAddNZFin . s:FSign, m:Digits, e:Z |- fAdd((fNegZero), (fFinite s m e), (fFinite s m e));
+      FAddFinZ  . s:FSign, m:Digits, e:Z |- fAdd((fFinite s m e), (fZero), (fFinite s m e));
+      FAddFinNZ . s:FSign, m:Digits, e:Z |- fAdd((fFinite s m e), (fNegZero), (fFinite s m e));
+
+      FAddFinFin . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, out:F64 |
+        fAddFinite(s1, m1, e1, s2, m2, e2, out)
+        |- fAdd((fFinite s1 m1 e1), (fFinite s2 m2 e2), out);
+
+      FAddFiniteEntry . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, lt:Bool, out:F64 |
+        zLess(e1, e2, lt), fAddOrder(lt, s1, m1, e1, s2, m2, e2, out)
+        |- fAddFinite(s1, m1, e1, s2, m2, e2, out);
+      FAddOrderSwap . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, out:F64 |
+        fAddAligned(s2, m2, e2, s1, m1, e1, out)
+        |- fAddOrder((tt), s1, m1, e1, s2, m2, e2, out);
+      FAddOrderKeep . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, out:F64 |
+        fAddAligned(s1, m1, e1, s2, m2, e2, out)
+        |- fAddOrder((ff), s1, m1, e1, s2, m2, e2, out);
+
+      FAddAlignedEntry . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, gap:Z, big:Bool, out:F64 |
+        zSub(e1, e2, gap),
+        zLess((zPos (Even (Even (Even (Odd (Odd (Odd (Zero)))))))), gap, big),
+        fAddGap(big, gap, s1, m1, e1, s2, m2, e2, out)
+        |- fAddAligned(s1, m1, e1, s2, m2, e2, out);
+
+      -- Clamped large-exponent-gap fast path (`gap > 56`, exact via sticky bit!)
+      FAddGapBigSame . gap:Z, s:FSign, m1:Digits, e1:Z, m2:Digits, e2:Z, m1s:Digits, eBase:Z, out:F64 |
+        shiftLDigits(m1, (Even (Even (Even (Odd (Odd (Odd (Zero))))))), m1s),
+        zSub(e1, (zPos (Even (Even (Even (Odd (Odd (Odd (Zero)))))))), eBase),
+        fRound(s, m1s, eBase, (On), out)
+        |- fAddGap((tt), gap, s, m1, e1, s, m2, e2, out);
+      FAddGapBigDiff . gap:Z, s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, m1s:Digits, m1m:Digits, eBase:Z, out:F64 |
+        [FSign] s1 /= s2,
+        shiftLDigits(m1, (Even (Even (Even (Odd (Odd (Odd (Zero))))))), m1s),
+        previous(m1s, m1m),
+        zSub(e1, (zPos (Even (Even (Even (Odd (Odd (Odd (Zero)))))))), eBase),
+        fRound(s1, m1m, eBase, (On), out)
+        |- fAddGap((tt), gap, s1, m1, e1, s2, m2, e2, out);
+
+      -- Exact small-gap alignment (`0 <= gap <= 56`)
+      FAddGapZero . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, out:F64 |
+        fAddSameOrDiff(s1, m1, s2, m2, e2, out)
+        |- fAddGap((ff), (zZero), s1, m1, e1, s2, m2, e2, out);
+      FAddGapPos  . k:Digits, s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, m1s:Digits, out:F64 |
+        shiftLDigits(m1, k, m1s),
+        fAddSameOrDiff(s1, m1s, s2, m2, e2, out)
+        |- fAddGap((ff), (zPos k), s1, m1, e1, s2, m2, e2, out);
+
+      FAddSameSign . s:FSign, m1:Digits, m2:Digits, e:Z, ms:Digits, out:F64 |
+        sum(m1, m2, ms), fRound(s, ms, e, (Off), out)
+        |- fAddSameOrDiff(s, m1, s, m2, e, out);
+      FAddDiffSign . s1:FSign, m1:Digits, s2:FSign, m2:Digits, e:Z, c:Cmp, out:F64 |
+        [FSign] s1 /= s2, cmpDigits(m1, m2, c),
+        fAddSubMag(c, s1, m1, s2, m2, e, out)
+        |- fAddSameOrDiff(s1, m1, s2, m2, e, out);
+
+      FAddSubEq . s1:FSign, m1:Digits, s2:FSign, m2:Digits, e:Z |-
+        fAddSubMag((cEq), s1, m1, s2, m2, e, (fZero));
+      FAddSubGt . s1:FSign, m1:Digits, s2:FSign, m2:Digits, e:Z, d:Digits, out:F64 |
+        difference(m1, m2, d), fRound(s1, d, e, (Off), out)
+        |- fAddSubMag((cGt), s1, m1, s2, m2, e, out);
+      FAddSubLt . s1:FSign, m1:Digits, s2:FSign, m2:Digits, e:Z, d:Digits, out:F64 |
+        difference(m2, m1, d), fRound(s2, d, e, (Off), out)
+        |- fAddSubMag((cLt), s1, m1, s2, m2, e, out);
+
+      FSub . a:F64, b:F64, nb:F64, out:F64 |
+        fNeg(b, nb), fAdd(a, nb, out)
+        |- fSub(a, b, out);
+
+      -- ── IEEE 754 Multiplication ─────────────────────────────────────────
+      FMulNaNL . b:F64 |- fMul((fNaN), b, (fNaN));
+      FMulNaNR . a:F64 | [F64] a /= (fNaN) |- fMul(a, (fNaN), (fNaN));
+
+      FMulPInfZ  . |- fMul((fPosInf), (fZero), (fNaN));
+      FMulPInfNZ . |- fMul((fPosInf), (fNegZero), (fNaN));
+      FMulNInfZ  . |- fMul((fNegInf), (fZero), (fNaN));
+      FMulNInfNZ . |- fMul((fNegInf), (fNegZero), (fNaN));
+      FMulZPInf  . |- fMul((fZero), (fPosInf), (fNaN));
+      FMulNZPInf . |- fMul((fNegZero), (fPosInf), (fNaN));
+      FMulZNInf  . |- fMul((fZero), (fNegInf), (fNaN));
+      FMulNZNInf . |- fMul((fNegZero), (fNegInf), (fNaN));
+
+      FMulPInfPInf . |- fMul((fPosInf), (fPosInf), (fPosInf));
+      FMulPInfNInf . |- fMul((fPosInf), (fNegInf), (fNegInf));
+      FMulNInfPInf . |- fMul((fNegInf), (fPosInf), (fNegInf));
+      FMulNInfNInf . |- fMul((fNegInf), (fNegInf), (fPosInf));
+      FMulPInfFin  . s:FSign, m:Digits, e:Z, out:F64 | fMkInf(s, out) |- fMul((fPosInf), (fFinite s m e), out);
+      FMulNInfFin  . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkInf(s1, out) |- fMul((fNegInf), (fFinite s m e), out);
+      FMulFinPInf  . s:FSign, m:Digits, e:Z, out:F64 | fMkInf(s, out) |- fMul((fFinite s m e), (fPosInf), out);
+      FMulFinNInf  . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkInf(s1, out) |- fMul((fFinite s m e), (fNegInf), out);
+
+      FMulZZ    . |- fMul((fZero), (fZero), (fZero));
+      FMulZNZ   . |- fMul((fZero), (fNegZero), (fNegZero));
+      FMulNZZ   . |- fMul((fNegZero), (fZero), (fNegZero));
+      FMulNZNZ  . |- fMul((fNegZero), (fNegZero), (fZero));
+      FMulZFin  . s:FSign, m:Digits, e:Z, out:F64 | fMkZero(s, out) |- fMul((fZero), (fFinite s m e), out);
+      FMulNZFin . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkZero(s1, out) |- fMul((fNegZero), (fFinite s m e), out);
+      FMulFinZ  . s:FSign, m:Digits, e:Z, out:F64 | fMkZero(s, out) |- fMul((fFinite s m e), (fZero), out);
+      FMulFinNZ . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkZero(s1, out) |- fMul((fFinite s m e), (fNegZero), out);
+
+      FMulFinFin . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z, sOut:FSign, mOut:Digits, eOut:Z, out:F64 |
+        fSignXor(s1, s2, sOut), product(m1, m2, mOut), zAdd(e1, e2, eOut),
+        fRound(sOut, mOut, eOut, (Off), out)
+        |- fMul((fFinite s1 m1 e1), (fFinite s2 m2 e2), out);
+
+      -- ── IEEE 754 Division (PeTTa: div-by-zero yields `fNone` for error layer) ─
+      FDivByZero  . a:F64 |- fDiv(a, (fZero), (fNone));
+      FDivByNZero . a:F64 |- fDiv(a, (fNegZero), (fNone));
+      FDivNaNL    . b:F64 | [F64] b /= (fZero), [F64] b /= (fNegZero) |- fDiv((fNaN), b, (fSome (fNaN)));
+      FDivNaNR    . a:F64 | [F64] a /= (fNaN) |- fDiv(a, (fNaN), (fSome (fNaN)));
+      FDivInfInf1 . |- fDiv((fPosInf), (fPosInf), (fSome (fNaN)));
+      FDivInfInf2 . |- fDiv((fPosInf), (fNegInf), (fSome (fNaN)));
+      FDivInfInf3 . |- fDiv((fNegInf), (fPosInf), (fSome (fNaN)));
+      FDivInfInf4 . |- fDiv((fNegInf), (fNegInf), (fSome (fNaN)));
+      FDivZFin    . s:FSign, m:Digits, e:Z, out:F64 | fMkZero(s, out) |- fDiv((fZero), (fFinite s m e), (fSome out));
+      FDivNZFin   . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkZero(s1, out) |- fDiv((fNegZero), (fFinite s m e), (fSome out));
+      FDivZPInf   . |- fDiv((fZero), (fPosInf), (fSome (fZero)));
+      FDivZNInf   . |- fDiv((fZero), (fNegInf), (fSome (fNegZero)));
+      FDivNZPInf  . |- fDiv((fNegZero), (fPosInf), (fSome (fNegZero)));
+      FDivNZNInf  . |- fDiv((fNegZero), (fNegInf), (fSome (fZero)));
+      FDivFinPInf . s:FSign, m:Digits, e:Z, out:F64 | fMkZero(s, out) |- fDiv((fFinite s m e), (fPosInf), (fSome out));
+      FDivFinNInf . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkZero(s1, out) |- fDiv((fFinite s m e), (fNegInf), (fSome out));
+      FDivPInfFin . s:FSign, m:Digits, e:Z, out:F64 | fMkInf(s, out) |- fDiv((fPosInf), (fFinite s m e), (fSome out));
+      FDivNInfFin . s:FSign, m:Digits, e:Z, s1:FSign, out:F64 | fSignFlip(s, s1), fMkInf(s1, out) |- fDiv((fNegInf), (fFinite s m e), (fSome out));
+
+      FDivShiftLt . need:Digits, l1:Digits, k:Digits | difference(need, l1, k) |- fDivShift((cLt), l1, need, k);
+      FDivShiftEq . need:Digits, l1:Digits |- fDivShift((cEq), l1, need, (Zero));
+      FDivShiftGt . need:Digits, l1:Digits |- fDivShift((cGt), l1, need, (Zero));
+
+      FDivFinFin . s1:FSign, m1:Digits, e1:Z, s2:FSign, m2:Digits, e2:Z,
+                   sOut:FSign, l1:Digits, l2:Digits, need:Digits, c:Cmp, k:Digits, kz:Z,
+                   m1s:Digits, q:Digits, rem:Digits, st:Bit, eDiff:Z, eOut:Z, out:F64 |
+        fSignXor(s1, s2, sOut),
+        bitLenDigits(m1, l1), bitLenDigits(m2, l2),
+        sum(l2, (Even (Even (Even (Odd (Odd (Odd (Zero))))))), need),
+        cmpDigits(l1, need, c), fDivShift(c, l1, need, k), mkPos(k, kz),
+        shiftLDigits(m1, k, m1s),
+        divModDigits(m1s, m2, q, rem), fIsNonZeroBit(rem, st),
+        zSub(e1, e2, eDiff), zSub(eDiff, kz, eOut),
+        fRound(sOut, q, eOut, st, out)
+        |- fDiv((fFinite s1 m1 e1), (fFinite s2 m2 e2), (fSome out));
+
+      -- ── Exact IEEE 754 Square Root ──────────────────────────────────────
+      FSqrtZero   . |- fSqrt((fZero), (fSome (fZero)));
+      FSqrtNZero  . |- fSqrt((fNegZero), (fSome (fNegZero)));
+      FSqrtPInf   . |- fSqrt((fPosInf), (fSome (fPosInf)));
+      FSqrtNInf   . |- fSqrt((fNegInf), (fNone));
+      FSqrtNaN    . |- fSqrt((fNaN), (fSome (fNaN)));
+      FSqrtNegFin . m:Digits, e:Z |- fSqrt((fFinite (fMinus) m e), (fNone));
+
+      FSqrtPosZero . m:Digits, out:F64 | fSqrtEven(m, (zZero), out) |- fSqrt((fFinite (fPlus) m (zZero)), (fSome out));
+      FSqrtPosPE   . m:Digits, d:Digits, out:F64 | fSqrtEven(m, (zPos (Even d)), out) |- fSqrt((fFinite (fPlus) m (zPos (Even d))), (fSome out));
+      FSqrtPosNE   . m:Digits, d:Digits, out:F64 | fSqrtEven(m, (zNeg (Even d)), out) |- fSqrt((fFinite (fPlus) m (zNeg (Even d))), (fSome out));
+      FSqrtPosPO   . m:Digits, d:Digits, m0:Digits, e0:Z, out:F64 |
+        doubled(m, m0), zSub((zPos (Odd d)), (zPos (Odd (Zero))), e0), fSqrtEven(m0, e0, out)
+        |- fSqrt((fFinite (fPlus) m (zPos (Odd d))), (fSome out));
+      FSqrtPosNO   . m:Digits, d:Digits, m0:Digits, e0:Z, out:F64 |
+        doubled(m, m0), zSub((zNeg (Odd d)), (zPos (Odd (Zero))), e0), fSqrtEven(m0, e0, out)
+        |- fSqrt((fFinite (fPlus) m (zNeg (Odd d))), (fSome out));
+
+      FSqrtPrepLt . l0:Digits, m0:Digits, e0:Z, need:Digits, h:Digits, sh:Digits, shZ:Z, m1:Digits, e1:Z |
+        difference((Odd (Even (Odd (Odd (Even (Odd (Odd (Zero)))))))), l0, need),
+        fDiv2Ceil(need, h), doubled(h, sh), mkPos(sh, shZ),
+        shiftLDigits(m0, sh, m1), zSub(e0, shZ, e1)
+        |- fSqrtPrep((cLt), l0, m0, e0, m1, e1);
+      FSqrtPrepEq . l0:Digits, m0:Digits, e0:Z |- fSqrtPrep((cEq), l0, m0, e0, m0, e0);
+      FSqrtPrepGt . l0:Digits, m0:Digits, e0:Z |- fSqrtPrep((cGt), l0, m0, e0, m0, e0);
+
+      FSqrtEvenExec . m0:Digits, e0:Z, l0:Digits, c:Cmp, m1:Digits, e1:Z, eHalf:Z, root:Digits, rem:Digits, st:Bit, out:F64 |
+        bitLenDigits(m0, l0),
+        cmpDigits(l0, (Odd (Even (Odd (Odd (Even (Odd (Odd (Zero)))))))), c),
+        fSqrtPrep(c, l0, m0, e0, m1, e1),
+        fZHalf(e1, eHalf),
+        isqrtDigits(m1, root, rem), fIsNonZeroBit(rem, st),
+        fRound((fPlus), root, eHalf, st, out)
+        |- fSqrtEven(m0, e0, out);
+
+      -- ── Integer powers of F64 (positive, zero, and negative exponents!) ─
+      FPowDZero . base:F64, one:F64 | zToF64((zPos (Odd (Zero))), one) |- fPowDigits(base, (Zero), one);
+      FPowDEven . base:F64, d:Digits, half:F64, sq:F64 |
+        fPowDigits(base, d, half), fMul(half, half, sq)
+        |- fPowDigits(base, (Even d), sq);
+      FPowDOdd  . base:F64, d:Digits, half:F64, sq:F64, out:F64 |
+        fPowDigits(base, d, half), fMul(half, half, sq), fMul(sq, base, out)
+        |- fPowDigits(base, (Odd d), out);
+
+      FPowIntZero . base:F64, one:F64 | zToF64((zPos (Odd (Zero))), one) |- fPowInt(base, (zZero), (fSome one));
+      FPowIntPos  . base:F64, d:Digits, out:F64 | fPowDigits(base, d, out) |- fPowInt(base, (zPos d), (fSome out));
+      FPowIntNeg  . base:F64, d:Digits, p:F64, one:F64, out:F64Opt |
+        fPowDigits(base, d, p), zToF64((zPos (Odd (Zero))), one), fDiv(one, p, out)
+        |- fPowInt(base, (zNeg d), out);
+
+      -- ── Rounding to Z (`trunc`, `floor`, `ceil`, half-away `round`) ─────
+      FSignedMagP . d:Digits, z:Z | mkPos(d, z) |- fSignedMag((fPlus),  d, z);
+      FSignedMagM . d:Digits, z:Z | mkNeg(d, z) |- fSignedMag((fMinus), d, z);
+
+      FTruncZero   . |- fTrunc((fZero), (zSome (zZero)));
+      FTruncNZero  . |- fTrunc((fNegZero), (zSome (zZero)));
+      FTruncPInf   . |- fTrunc((fPosInf), (zNone));
+      FTruncNInf   . |- fTrunc((fNegInf), (zNone));
+      FTruncNaN    . |- fTrunc((fNaN), (zNone));
+      FTruncFin0   . s:FSign, m:Digits, out:Z | fSignedMag(s, m, out) |- fTrunc((fFinite s m (zZero)), (zSome out));
+      FTruncFinPos . s:FSign, m:Digits, k:Digits, m1:Digits, out:Z |
+        shiftLDigits(m, k, m1), fSignedMag(s, m1, out)
+        |- fTrunc((fFinite s m (zPos k)), (zSome out));
+      FTruncFinNeg . s:FSign, m:Digits, k:Digits, q:Digits, rb:Bit, lst:Bit, out:Z |
+        shiftRightSticky(m, k, (Off), q, rb, lst), fSignedMag(s, q, out)
+        |- fTrunc((fFinite s m (zNeg k)), (zSome out));
+
+      FFloorStepPos . q:Digits, frac:Bit, out:Z | mkPos(q, out) |- fFloorStep((fPlus), q, frac, out);
+      FFloorStepN0  . q:Digits, out:Z | mkNeg(q, out) |- fFloorStep((fMinus), q, (Off), out);
+      FFloorStepN1  . q:Digits, q1:Digits, out:Z | following(q, q1), mkNeg(q1, out) |- fFloorStep((fMinus), q, (On), out);
+
+      FFloorZero   . |- fFloor((fZero), (zSome (zZero)));
+      FFloorNZero  . |- fFloor((fNegZero), (zSome (zZero)));
+      FFloorPInf   . |- fFloor((fPosInf), (zNone));
+      FFloorNInf   . |- fFloor((fNegInf), (zNone));
+      FFloorNaN    . |- fFloor((fNaN), (zNone));
+      FFloorFin0   . s:FSign, m:Digits, out:Z | fSignedMag(s, m, out) |- fFloor((fFinite s m (zZero)), (zSome out));
+      FFloorFinPos . s:FSign, m:Digits, k:Digits, m1:Digits, out:Z |
+        shiftLDigits(m, k, m1), fSignedMag(s, m1, out)
+        |- fFloor((fFinite s m (zPos k)), (zSome out));
+      FFloorFinNeg . s:FSign, m:Digits, k:Digits, q:Digits, rb:Bit, lst:Bit, frac:Bit, out:Z |
+        shiftRightSticky(m, k, (Off), q, rb, lst), fBitOr(rb, lst, frac), fFloorStep(s, q, frac, out)
+        |- fFloor((fFinite s m (zNeg k)), (zSome out));
+
+      FCeilStepNeg . q:Digits, frac:Bit, out:Z | mkNeg(q, out) |- fCeilStep((fMinus), q, frac, out);
+      FCeilStepP0  . q:Digits, out:Z | mkPos(q, out) |- fCeilStep((fPlus), q, (Off), out);
+      FCeilStepP1  . q:Digits, q1:Digits, out:Z | following(q, q1), mkPos(q1, out) |- fCeilStep((fPlus), q, (On), out);
+
+      FCeilZero   . |- fCeil((fZero), (zSome (zZero)));
+      FCeilNZero  . |- fCeil((fNegZero), (zSome (zZero)));
+      FCeilPInf   . |- fCeil((fPosInf), (zNone));
+      FCeilNInf   . |- fCeil((fNegInf), (zNone));
+      FCeilNaN    . |- fCeil((fNaN), (zNone));
+      FCeilFin0   . s:FSign, m:Digits, out:Z | fSignedMag(s, m, out) |- fCeil((fFinite s m (zZero)), (zSome out));
+      FCeilFinPos . s:FSign, m:Digits, k:Digits, m1:Digits, out:Z |
+        shiftLDigits(m, k, m1), fSignedMag(s, m1, out)
+        |- fCeil((fFinite s m (zPos k)), (zSome out));
+      FCeilFinNeg . s:FSign, m:Digits, k:Digits, q:Digits, rb:Bit, lst:Bit, frac:Bit, out:Z |
+        shiftRightSticky(m, k, (Off), q, rb, lst), fBitOr(rb, lst, frac), fCeilStep(s, q, frac, out)
+        |- fCeil((fFinite s m (zNeg k)), (zSome out));
+
+      FRoundAwayOff . s:FSign, q:Digits, out:Z | fSignedMag(s, q, out) |- fRoundAwayStep(s, q, (Off), out);
+      FRoundAwayOn  . s:FSign, q:Digits, q1:Digits, out:Z | following(q, q1), fSignedMag(s, q1, out) |- fRoundAwayStep(s, q, (On), out);
+
+      FRoundHalfZero   . |- fRoundHalfAway((fZero), (zSome (zZero)));
+      FRoundHalfNZero  . |- fRoundHalfAway((fNegZero), (zSome (zZero)));
+      FRoundHalfPInf   . |- fRoundHalfAway((fPosInf), (zNone));
+      FRoundHalfNInf   . |- fRoundHalfAway((fNegInf), (zNone));
+      FRoundHalfNaN    . |- fRoundHalfAway((fNaN), (zNone));
+      FRoundHalfFin0   . s:FSign, m:Digits, out:Z | fSignedMag(s, m, out) |- fRoundHalfAway((fFinite s m (zZero)), (zSome out));
+      FRoundHalfFinPos . s:FSign, m:Digits, k:Digits, m1:Digits, out:Z |
+        shiftLDigits(m, k, m1), fSignedMag(s, m1, out)
+        |- fRoundHalfAway((fFinite s m (zPos k)), (zSome out));
+      FRoundHalfFinNeg . s:FSign, m:Digits, k:Digits, q:Digits, rb:Bit, lst:Bit, out:Z |
+        shiftRightSticky(m, k, (Off), q, rb, lst), fRoundAwayStep(s, q, rb, out)
+        |- fRoundHalfAway((fFinite s m (zNeg k)), (zSome out));
+
+      -- ── IEEE 754 Comparison & Exact Integer-vs-Dyadic Comparison ────────
+      CmpToFLt . |- cmpToFCmp((cLt), (fcLt));
+      CmpToFEq . |- cmpToFCmp((cEq), (fcEq));
+      CmpToFGt . |- cmpToFCmp((cGt), (fcGt));
+
+      FCmpFlipLt . |- fCmpFlip((fcLt), (fcGt));
+      FCmpFlipEq . |- fCmpFlip((fcEq), (fcEq));
+      FCmpFlipGt . |- fCmpFlip((fcGt), (fcLt));
+      FCmpFlipUn . |- fCmpFlip((fcUnord), (fcUnord));
+
+      -- Positive canonical finite comparison: compare MSB exponent `e + bitLen`,
+      -- then significands (canonical normal & subnormal guarantee uniqueness!).
+      FCmpPosFin . m1:Digits, e1:Z, m2:Digits, e2:Z,
+                   l1:Digits, l2:Digits, l1z:Z, l2z:Z, t1:Z, t2:Z, diff:Z, out:FCmp |
+        bitLenDigits(m1, l1), bitLenDigits(m2, l2),
+        mkPos(l1, l1z), mkPos(l2, l2z),
+        zAdd(e1, l1z, t1), zAdd(e2, l2z, t2),
+        zSub(t1, t2, diff),
+        fCmpPosStep(diff, m1, m2, out)
+        |- fCmpPosFinite(m1, e1, m2, e2, out);
+      FCmpStepNeg  . k:Digits, m1:Digits, m2:Digits |- fCmpPosStep((zNeg k), m1, m2, (fcLt));
+      FCmpStepPos  . k:Digits, m1:Digits, m2:Digits |- fCmpPosStep((zPos k), m1, m2, (fcGt));
+      FCmpStepZero . m1:Digits, m2:Digits, c:Cmp, out:FCmp |
+        cmpDigits(m1, m2, c), cmpToFCmp(c, out)
+        |- fCmpPosStep((zZero), m1, m2, out);
+
+      FCmpNaNL . b:F64 |- fCmp((fNaN), b, (fcUnord));
+      FCmpNaNR . a:F64 | [F64] a /= (fNaN) |- fCmp(a, (fNaN), (fcUnord));
+
+      FCmpPInfPInf . |- fCmp((fPosInf), (fPosInf), (fcEq));
+      FCmpPInfOther . b:F64 | [F64] b /= (fNaN), [F64] b /= (fPosInf) |- fCmp((fPosInf), b, (fcGt));
+      FCmpOtherPInf . a:F64 | [F64] a /= (fNaN), [F64] a /= (fPosInf) |- fCmp(a, (fPosInf), (fcLt));
+
+      FCmpNInfNInf  . |- fCmp((fNegInf), (fNegInf), (fcEq));
+      FCmpNInfOther . b:F64 | [F64] b /= (fNaN), [F64] b /= (fPosInf), [F64] b /= (fNegInf) |- fCmp((fNegInf), b, (fcLt));
+      FCmpOtherNInf . a:F64 | [F64] a /= (fNaN), [F64] a /= (fPosInf), [F64] a /= (fNegInf) |- fCmp(a, (fNegInf), (fcGt));
+
+      FCmpZZ    . |- fCmp((fZero), (fZero), (fcEq));
+      FCmpZNZ   . |- fCmp((fZero), (fNegZero), (fcEq));
+      FCmpNZZ   . |- fCmp((fNegZero), (fZero), (fcEq));
+      FCmpNZNZ  . |- fCmp((fNegZero), (fNegZero), (fcEq));
+      FCmpZPos  . m:Digits, e:Z |- fCmp((fZero), (fFinite (fPlus) m e), (fcLt));
+      FCmpNZPos . m:Digits, e:Z |- fCmp((fNegZero), (fFinite (fPlus) m e), (fcLt));
+      FCmpZNeg  . m:Digits, e:Z |- fCmp((fZero), (fFinite (fMinus) m e), (fcGt));
+      FCmpNZNeg . m:Digits, e:Z |- fCmp((fNegZero), (fFinite (fMinus) m e), (fcGt));
+      FCmpPosZ  . m:Digits, e:Z |- fCmp((fFinite (fPlus) m e), (fZero), (fcGt));
+      FCmpPosNZ . m:Digits, e:Z |- fCmp((fFinite (fPlus) m e), (fNegZero), (fcGt));
+      FCmpNegZ  . m:Digits, e:Z |- fCmp((fFinite (fMinus) m e), (fZero), (fcLt));
+      FCmpNegNZ . m:Digits, e:Z |- fCmp((fFinite (fMinus) m e), (fNegZero), (fcLt));
+
+      FCmpPosNeg . m1:Digits, e1:Z, m2:Digits, e2:Z |- fCmp((fFinite (fPlus) m1 e1), (fFinite (fMinus) m2 e2), (fcGt));
+      FCmpNegPos . m1:Digits, e1:Z, m2:Digits, e2:Z |- fCmp((fFinite (fMinus) m1 e1), (fFinite (fPlus) m2 e2), (fcLt));
+      FCmpPosPos . m1:Digits, e1:Z, m2:Digits, e2:Z, out:FCmp |
+        fCmpPosFinite(m1, e1, m2, e2, out)
+        |- fCmp((fFinite (fPlus) m1 e1), (fFinite (fPlus) m2 e2), out);
+      FCmpNegNeg . m1:Digits, e1:Z, m2:Digits, e2:Z, c:FCmp, out:FCmp |
+        fCmpPosFinite(m1, e1, m2, e2, c), fCmpFlip(c, out)
+        |- fCmp((fFinite (fMinus) m1 e1), (fFinite (fMinus) m2 e2), out);
+
+      -- Exact integer vs positive finite dyadic `m * 2^e`
+      ZCmpPosZeroExp . d:Digits, m:Digits, c:Cmp, out:FCmp |
+        cmpDigits(d, m, c), cmpToFCmp(c, out)
+        |- zCmpPosFinite(d, m, (zZero), out);
+      ZCmpPosPosExpEntry . d:Digits, m:Digits, k:Digits, ld:Digits, lm:Digits, topM:Digits, c:Cmp, out:FCmp |
+        bitLenDigits(d, ld), bitLenDigits(m, lm), sum(lm, k, topM),
+        cmpDigits(ld, topM, c),
+        zCmpPosPosExp(c, d, m, k, out)
+        |- zCmpPosFinite(d, m, (zPos k), out);
+      ZCmpPosPosLt . d:Digits, m:Digits, k:Digits |- zCmpPosPosExp((cLt), d, m, k, (fcLt));
+      ZCmpPosPosGt . d:Digits, m:Digits, k:Digits |- zCmpPosPosExp((cGt), d, m, k, (fcGt));
+      ZCmpPosPosEq . d:Digits, m:Digits, k:Digits, ms:Digits, c:Cmp, out:FCmp |
+        shiftLDigits(m, k, ms), cmpDigits(d, ms, c), cmpToFCmp(c, out)
+        |- zCmpPosPosExp((cEq), d, m, k, out);
+
+      ZCmpPosNegExpEntry . d:Digits, m:Digits, k:Digits, q:Digits, rb:Bit, lst:Bit, frac:Bit, c:Cmp, out:FCmp |
+        shiftRightSticky(m, k, (Off), q, rb, lst), fBitOr(rb, lst, frac),
+        cmpDigits(d, q, c), zCmpPosNegExp(c, frac, out)
+        |- zCmpPosFinite(d, m, (zNeg k), out);
+      ZCmpPosNegLt  . frac:Bit |- zCmpPosNegExp((cLt), frac, (fcLt));
+      ZCmpPosNegGt  . frac:Bit |- zCmpPosNegExp((cGt), frac, (fcGt));
+      ZCmpPosNegEq0 . |- zCmpPosNegExp((cEq), (Off), (fcEq));
+      ZCmpPosNegEq1 . |- zCmpPosNegExp((cEq), (On),  (fcLt));
+
+      ZCmpF64NaN  . z:Z |- zCmpF64(z, (fNaN), (fcUnord));
+      ZCmpF64PInf . z:Z |- zCmpF64(z, (fPosInf), (fcLt));
+      ZCmpF64NInf . z:Z |- zCmpF64(z, (fNegInf), (fcGt));
+      ZCmpF64ZZ   . |- zCmpF64((zZero), (fZero), (fcEq));
+      ZCmpF64ZNZ  . |- zCmpF64((zZero), (fNegZero), (fcEq));
+      ZCmpF64ZPos . m:Digits, e:Z |- zCmpF64((zZero), (fFinite (fPlus) m e), (fcLt));
+      ZCmpF64ZNeg . m:Digits, e:Z |- zCmpF64((zZero), (fFinite (fMinus) m e), (fcGt));
+      ZCmpF64PZ   . d:Digits |- zCmpF64((zPos d), (fZero), (fcGt));
+      ZCmpF64PNZ  . d:Digits |- zCmpF64((zPos d), (fNegZero), (fcGt));
+      ZCmpF64PNeg . d:Digits, m:Digits, e:Z |- zCmpF64((zPos d), (fFinite (fMinus) m e), (fcGt));
+      ZCmpF64PPos . d:Digits, m:Digits, e:Z, out:FCmp |
+        zCmpPosFinite(d, m, e, out)
+        |- zCmpF64((zPos d), (fFinite (fPlus) m e), out);
+      ZCmpF64NZ   . d:Digits |- zCmpF64((zNeg d), (fZero), (fcLt));
+      ZCmpF64NNZ  . d:Digits |- zCmpF64((zNeg d), (fNegZero), (fcLt));
+      ZCmpF64NPos . d:Digits, m:Digits, e:Z |- zCmpF64((zNeg d), (fFinite (fPlus) m e), (fcLt));
+      ZCmpF64NNeg . d:Digits, m:Digits, e:Z, c:FCmp, out:FCmp |
+        zCmpPosFinite(d, m, e, c), fCmpFlip(c, out)
+        |- zCmpF64((zNeg d), (fFinite (fMinus) m e), out);
+    }
+  }
+
+  -- Mixed `Int`/`Float` operations and float-specific PeTTa math words extending
+  -- `NumbersCoreOf` + `ArithmeticCoreOf` cleanly (all new clauses on existing ops
+  -- are strictly disjoint from `(Int, Int)` clauses!).
+  Theory FloatOpsOf(ae: MArithExt.ArithmeticCoreOf, fa: F64Arith) {
+    { ae \/ fa }
+    Terms {
+      Float     . f:F64 |- "float" f : Val;
+      DivOp     . |- "/"          : Val;
+      FloorMath . |- "floor-math" : Val;
+      CeilMath  . |- "ceil-math"  : Val;
+      TruncMath . |- "trunc-math" : Val;
+      RoundMath . |- "round-math" : Val;
+      SqrtMath  . |- "sqrt-math"  : Val;
+      IsNaNMath . |- "isnan-math" : Val;
+      IsInfMath . |- "isinf-math" : Val;
+    }
+    Judgments {
+      numCmp(Term, Term) -> (FCmp);
+      numNaNPick(Term, Term) -> (Term);
+      preferFloat(Term, Term) -> (Term);
+      numMin(Term, Term) -> (Term);
+      numMax(Term, Term) -> (Term);
+      numMinFold(Term, Term) -> (Term);
+      numMaxFold(Term, Term) -> (Term);
+      hasFloat(TermList);
+      numMinList(Term, TermList) -> (Term);
+      numMaxList(Term, TermList) -> (Term);
+      intDivResult(ZOpt, Z, Z) -> (Term);
+      fCmpIsLt(FCmp) -> (Term);
+      fCmpIsGt(FCmp) -> (Term);
+      fCmpIsLe(FCmp) -> (Term);
+      fCmpIsGe(FCmp) -> (Term);
+      boolToTruth(Bool) -> (Term);
+    }
+    Inferences {
+      IsFloat . f:F64 |- isNumber((Lit (Float f)));
+      IsDiv       . |- arity((Lit (DivOp)),     (Operand (Operand (NoMore))));
+      IsFloorMath . |- arity((Lit (FloorMath)), (Operand (NoMore)));
+      IsCeilMath  . |- arity((Lit (CeilMath)),  (Operand (NoMore)));
+      IsTruncMath . |- arity((Lit (TruncMath)), (Operand (NoMore)));
+      IsRoundMath . |- arity((Lit (RoundMath)), (Operand (NoMore)));
+      IsSqrtMath  . |- arity((Lit (SqrtMath)),  (Operand (NoMore)));
+      IsIsNaNMath . |- arity((Lit (IsNaNMath)), (Operand (NoMore)));
+      IsIsInfMath . |- arity((Lit (IsInfMath)), (Operand (NoMore)));
+
+      -- Helpers
+      BoolToT . |- boolToTruth((tt), (True));
+      BoolToF . |- boolToTruth((ff), (False));
+
+      FCmpLtT . |- fCmpIsLt((fcLt), (True));
+      FCmpLtE . |- fCmpIsLt((fcEq), (False));
+      FCmpLtG . |- fCmpIsLt((fcGt), (False));
+      FCmpLtU . |- fCmpIsLt((fcUnord), (False));
+
+      FCmpGtL . |- fCmpIsGt((fcLt), (False));
+      FCmpGtE . |- fCmpIsGt((fcEq), (False));
+      FCmpGtT . |- fCmpIsGt((fcGt), (True));
+      FCmpGtU . |- fCmpIsGt((fcUnord), (False));
+
+      FCmpLeL . |- fCmpIsLe((fcLt), (True));
+      FCmpLeE . |- fCmpIsLe((fcEq), (True));
+      FCmpLeG . |- fCmpIsLe((fcGt), (False));
+      FCmpLeU . |- fCmpIsLe((fcUnord), (False));
+
+      FCmpGeL . |- fCmpIsGe((fcLt), (False));
+      FCmpGeE . |- fCmpIsGe((fcEq), (True));
+      FCmpGeG . |- fCmpIsGe((fcGt), (True));
+      FCmpGeU . |- fCmpIsGe((fcUnord), (False));
+
+      NumCmpII1 . m:Z, n:Z | zLess(m, n, (tt)) |- numCmp((Lit (Int m)), (Lit (Int n)), (fcLt));
+      NumCmpII2 . m:Z |- numCmp((Lit (Int m)), (Lit (Int m)), (fcEq));
+      NumCmpII3 . m:Z, n:Z | zLess(n, m, (tt)) |- numCmp((Lit (Int m)), (Lit (Int n)), (fcGt));
+      NumCmpIF  . m:Z, f:F64, c:FCmp | zCmpF64(m, f, c) |- numCmp((Lit (Int m)), (Lit (Float f)), c);
+      NumCmpFI  . f:F64, m:Z, c:FCmp, out:FCmp | zCmpF64(m, f, c), fCmpFlip(c, out) |- numCmp((Lit (Float f)), (Lit (Int m)), out);
+      NumCmpFF  . a:F64, b:F64, c:FCmp | fCmp(a, b, c) |- numCmp((Lit (Float a)), (Lit (Float b)), c);
+
+      -- Preserve exact original numeric value (`Int` vs `Float`) for `min`/`max`:
+      -- exact numeric order (`numCmp`), NaN propagates (first NaN wins), and on
+      -- equal ties `min` keeps its first operand while `max` takes its second.
+      NumNaNPickA . b:Term |- numNaNPick((Lit (Float (fNaN))), b, (Lit (Float (fNaN))));
+      NumNaNPickB . a:Term, b:Term | [Term] a /= (Lit (Float (fNaN))) |- numNaNPick(a, b, b);
+
+      PreferFloatPromote . m:Z, f:F64   |- preferFloat((Lit (Int m)),   (Lit (Float f)), (Lit (Float f)));
+      PreferFloatKeepFF  . a:F64, b:F64 |- preferFloat((Lit (Float a)), (Lit (Float b)), (Lit (Float a)));
+      PreferFloatKeepFI  . a:F64, n:Z   |- preferFloat((Lit (Float a)), (Lit (Int n)),   (Lit (Float a)));
+      PreferFloatKeepII  . m:Z, n:Z     |- preferFloat((Lit (Int m)),   (Lit (Int n)),   (Lit (Int m)));
+
+      NumMinLt    . a:Term, b:Term | numCmp(a, b, (fcLt)) |- numMin(a, b, a);
+      NumMinEq    . a:Term, b:Term | numCmp(a, b, (fcEq)) |- numMin(a, b, a);
+      NumMinGt    . a:Term, b:Term | numCmp(a, b, (fcGt)) |- numMin(a, b, b);
+      NumMinUnord . a:Term, b:Term, out:Term | numCmp(a, b, (fcUnord)), numNaNPick(a, b, out) |- numMin(a, b, out);
+
+      NumMaxLt    . a:Term, b:Term | numCmp(a, b, (fcLt)) |- numMax(a, b, b);
+      NumMaxEq    . a:Term, b:Term | numCmp(a, b, (fcEq)) |- numMax(a, b, b);
+      NumMaxGt    . a:Term, b:Term | numCmp(a, b, (fcGt)) |- numMax(a, b, a);
+      NumMaxUnord . a:Term, b:Term, out:Term | numCmp(a, b, (fcUnord)), numNaNPick(a, b, out) |- numMax(a, b, out);
+
+      -- `min-atom`/`max-atom` fold step: exact numeric order, NaN propagation,
+      -- and float promotion on exact `Int`/`Float` ties (`1` vs `1.0` -> `1.0`).
+      NumMinFoldLt    . cur:Term, x:Term | numCmp(cur, x, (fcLt)) |- numMinFold(cur, x, cur);
+      NumMinFoldEq    . cur:Term, x:Term, out:Term | numCmp(cur, x, (fcEq)), preferFloat(cur, x, out) |- numMinFold(cur, x, out);
+      NumMinFoldGt    . cur:Term, x:Term | numCmp(cur, x, (fcGt)) |- numMinFold(cur, x, x);
+      NumMinFoldUnord . cur:Term, x:Term, out:Term | numCmp(cur, x, (fcUnord)), numNaNPick(cur, x, out) |- numMinFold(cur, x, out);
+
+      NumMaxFoldLt    . cur:Term, x:Term | numCmp(cur, x, (fcLt)) |- numMaxFold(cur, x, x);
+      NumMaxFoldEq    . cur:Term, x:Term, out:Term | numCmp(cur, x, (fcEq)), preferFloat(cur, x, out) |- numMaxFold(cur, x, out);
+      NumMaxFoldGt    . cur:Term, x:Term | numCmp(cur, x, (fcGt)) |- numMaxFold(cur, x, cur);
+      NumMaxFoldUnord . cur:Term, x:Term, out:Term | numCmp(cur, x, (fcUnord)), numNaNPick(cur, x, out) |- numMaxFold(cur, x, out);
+
+      -- Disjointness witness for mixed `min-atom`/`max-atom`: succeeds iff at
+      -- least one list element is `(Lit (Float _))`.
+      HasFloatHere . f:F64, xs:TermList |- hasFloat((Cons (Lit (Float f)) xs));
+      HasFloatTail . x:Term, xs:TermList | hasFloat(xs) |- hasFloat((Cons x xs));
+
+      NumMinListNil  . cur:Term |- numMinList(cur, (Nil), cur);
+      NumMinListCons . cur:Term, x:Term, xs:TermList, cur1:Term, out:Term |
+        numMinFold(cur, x, cur1), numMinList(cur1, xs, out)
+        |- numMinList(cur, (Cons x xs), out);
+
+      NumMaxListNil  . cur:Term |- numMaxList(cur, (Nil), cur);
+      NumMaxListCons . cur:Term, x:Term, xs:TermList, cur1:Term, out:Term |
+        numMaxFold(cur, x, cur1), numMaxList(cur1, xs, out)
+        |- numMaxList(cur, (Cons x xs), out);
+
+      -- `/` on two integers: exact `Int` if divisible, `Float` otherwise (zero divisor -> no answer).
+      IntDivExact . q:Z, m:Z, n:Z |- intDivResult((zSome q), m, n, (Lit (Int q)));
+      IntDivFloat . m:Z, n:Z, fm:F64, fn:F64, q:F64 |
+        [Z] n /= (zZero), zToF64(m, fm), zToF64(n, fn), fDiv(fm, fn, (fSome q))
+        |- intDivResult((zNone), m, n, (Lit (Float q)));
+
+      -- ── Public `call` rules for `/` ─────────────────────────────────────
+      CallDivII . m:Z, n:Z, ex:ZOpt, out:Term |
+        zExactDiv(m, n, ex), intDivResult(ex, m, n, out)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallDivIF . m:Z, b:F64, fm:F64, q:F64 |
+        zToF64(m, fm), fDiv(fm, b, (fSome q))
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+      CallDivFI . a:F64, n:Z, fn:F64, q:F64 |
+        zToF64(n, fn), fDiv(a, fn, (fSome q))
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float q)));
+      CallDivFF . a:F64, b:F64, q:F64 |
+        fDiv(a, b, (fSome q))
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+
+      -- ── Disjoint mixed/float extensions of `+`, `-`, `*` ────────────────
+      CallPlusIF . m:Z, b:F64, fm:F64, r:F64 |
+        zToF64(m, fm), fAdd(fm, b, r)
+        |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      CallPlusFI . a:F64, n:Z, fn:F64, r:F64 |
+        zToF64(n, fn), fAdd(a, fn, r)
+        |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      CallPlusFF . a:F64, b:F64, r:F64 |
+        fAdd(a, b, r)
+        |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      CallMinusIF . m:Z, b:F64, fm:F64, r:F64 |
+        zToF64(m, fm), fSub(fm, b, r)
+        |- call((Lit (Minus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      CallMinusFI . a:F64, n:Z, fn:F64, r:F64 |
+        zToF64(n, fn), fSub(a, fn, r)
+        |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      CallMinusFF . a:F64, b:F64, r:F64 |
+        fSub(a, b, r)
+        |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      CallTimesIF . m:Z, b:F64, fm:F64, r:F64 |
+        zToF64(m, fm), fMul(fm, b, r)
+        |- call((Lit (Times)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      CallTimesFI . a:F64, n:Z, fn:F64, r:F64 |
+        zToF64(n, fn), fMul(a, fn, r)
+        |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      CallTimesFF . a:F64, b:F64, r:F64 |
+        fMul(a, b, r)
+        |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      -- ── Disjoint mixed/float comparisons `<`, `>`, `<=`, `>=` ───────────
+      -- Mixed `Int`/`Float` arithmetic comparisons promote the integer operand
+      -- to IEEE 754 binary64 (`zToF64`) before ordering (`fCmp`), matching
+      -- PeTTa/SWI `swi_compare` (while `==`, `!=`, `msort`, `min`, `max` stay
+      -- exact via `zCmpF64`).
+      CallLessIF . m:Z, b:F64, fm:F64, c:FCmp, out:Term |
+        zToF64(m, fm), fCmp(fm, b, c), fCmpIsLt(c, out)
+        |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallLessFI . a:F64, n:Z, fn:F64, c:FCmp, out:Term |
+        zToF64(n, fn), fCmp(a, fn, c), fCmpIsLt(c, out)
+        |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallLessFF . a:F64, b:F64, c:FCmp, out:Term |
+        fCmp(a, b, c), fCmpIsLt(c, out)
+        |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      CallGreaterIF . m:Z, b:F64, fm:F64, c:FCmp, out:Term |
+        zToF64(m, fm), fCmp(fm, b, c), fCmpIsGt(c, out)
+        |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallGreaterFI . a:F64, n:Z, fn:F64, c:FCmp, out:Term |
+        zToF64(n, fn), fCmp(a, fn, c), fCmpIsGt(c, out)
+        |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallGreaterFF . a:F64, b:F64, c:FCmp, out:Term |
+        fCmp(a, b, c), fCmpIsGt(c, out)
+        |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      CallLessEqIF . m:Z, b:F64, fm:F64, c:FCmp, out:Term |
+        zToF64(m, fm), fCmp(fm, b, c), fCmpIsLe(c, out)
+        |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallLessEqFI . a:F64, n:Z, fn:F64, c:FCmp, out:Term |
+        zToF64(n, fn), fCmp(a, fn, c), fCmpIsLe(c, out)
+        |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallLessEqFF . a:F64, b:F64, c:FCmp, out:Term |
+        fCmp(a, b, c), fCmpIsLe(c, out)
+        |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      CallGreaterEqIF . m:Z, b:F64, fm:F64, c:FCmp, out:Term |
+        zToF64(m, fm), fCmp(fm, b, c), fCmpIsGe(c, out)
+        |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallGreaterEqFI . a:F64, n:Z, fn:F64, c:FCmp, out:Term |
+        zToF64(n, fn), fCmp(a, fn, c), fCmpIsGe(c, out)
+        |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallGreaterEqFF . a:F64, b:F64, c:FCmp, out:Term |
+        fCmp(a, b, c), fCmpIsGe(c, out)
+        |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      -- ── Mixed `min`, `max`, `min-atom`, `max-atom`, `abs-math`, `pow-math` ─
+      CallMinIF . m:Z, b:F64, out:Term |
+        numMin((Lit (Int m)), (Lit (Float b)), out)
+        |- call((Lit (MinOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallMinFI . a:F64, n:Z, out:Term |
+        numMin((Lit (Float a)), (Lit (Int n)), out)
+        |- call((Lit (MinOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallMinFF . a:F64, b:F64, out:Term |
+        numMin((Lit (Float a)), (Lit (Float b)), out)
+        |- call((Lit (MinOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      CallMaxIF . m:Z, b:F64, out:Term |
+        numMax((Lit (Int m)), (Lit (Float b)), out)
+        |- call((Lit (MaxOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      CallMaxFI . a:F64, n:Z, out:Term |
+        numMax((Lit (Float a)), (Lit (Int n)), out)
+        |- call((Lit (MaxOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      CallMaxFF . a:F64, b:F64, out:Term |
+        numMax((Lit (Float a)), (Lit (Float b)), out)
+        |- call((Lit (MaxOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      CallMinAtomFloat . x:Term, xs:TermList, out:Term |
+        once hasFloat((Cons x xs)), numMinList(x, xs, out)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), out);
+      CallMaxAtomFloat . x:Term, xs:TermList, out:Term |
+        once hasFloat((Cons x xs)), numMaxList(x, xs, out)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), out);
+
+      CallAbsMathFloat . f:F64, out:F64 |
+        fAbs(f, out)
+        |- call((Lit (AbsMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      CallPowIntNeg . m:Z, d:Digits, fm:F64, out:F64 |
+        zToF64(m, fm), fPowInt(fm, (zNeg d), (fSome out))
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zNeg d)))) (Nil))), (Lit (Float out)));
+      CallPowFloatInt . a:F64, n:Z, out:F64 |
+        fPowInt(a, n, (fSome out))
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+
+      -- ── Rounding & math functions ───────────────────────────────────────
+      CallFloorInt   . m:Z |- call((Lit (FloorMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      CallFloorFloat . f:F64, out:Z | fFloor(f, (zSome out)) |- call((Lit (FloorMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Int out)));
+
+      CallCeilInt   . m:Z |- call((Lit (CeilMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      CallCeilFloat . f:F64, out:Z | fCeil(f, (zSome out)) |- call((Lit (CeilMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Int out)));
+
+      CallTruncInt   . m:Z |- call((Lit (TruncMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      CallTruncFloat . f:F64, out:Z | fTrunc(f, (zSome out)) |- call((Lit (TruncMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Int out)));
+
+      CallRoundInt   . m:Z |- call((Lit (RoundMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      CallRoundFloat . f:F64, out:Z | fRoundHalfAway(f, (zSome out)) |- call((Lit (RoundMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Int out)));
+
+      CallSqrtInt   . m:Z, fm:F64, out:F64 | zToF64(m, fm), fSqrt(fm, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Float out)));
+      CallSqrtFloat . f:F64, out:F64 | fSqrt(f, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+
+      CallIsNaNInt   . m:Z |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      CallIsNaNFloat . f:F64, b:Bool, out:Term | fIsNaN(f, b), boolToTruth(b, out) |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+
+      CallIsInfInt   . m:Z |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      CallIsInfFloat . f:F64, b:Bool, out:Term | fIsInf(f, b), boolToTruth(b, out) |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+    }
+  }
+
+  -- Mixed `Int`/`Float` ordering extension for `Sorting.module` (`msort`):
+  -- joins `Float` into numeric Rank 0 with exact numeric order, `-0.0 < 0.0`,
+  -- and `Float < Int` on equal numeric ties (`(-0.0 0.0 0 1.0 1)` and
+  -- `(1 1.5 2.0 2)` matching both CeTTa and SWI-Prolog PeTTa).
+  Theory SortingFloatOf(so: MSorting.SortingOf, fo: FloatOpsOf) {
+    { so \/ fo }
+    Inferences {
+      IsNumValFloat . f:F64 |- isNumVal((Float f));
+
+      -- Cross-rank ordering: `Float` < `()` < `Atom` < non-empty `Expr`
+      TermCmpFloatNil  . f:F64 |- termCmp((Lit (Float f)), (Expr (Nil)), (cLt));
+      TermCmpNilFloat  . f:F64 |- termCmp((Expr (Nil)), (Lit (Float f)), (cGt));
+      TermCmpFloatAtom . f:F64, a:Term | isAtom(a) |- termCmp((Lit (Float f)), a, (cLt));
+      TermCmpAtomFloat . f:F64, a:Term | isAtom(a) |- termCmp(a, (Lit (Float f)), (cGt));
+      TermCmpFloatCons . f:F64, x:Term, xs:TermList |- termCmp((Lit (Float f)), (Expr (Cons x xs)), (cLt));
+      TermCmpConsFloat . f:F64, x:Term, xs:TermList |- termCmp((Expr (Cons x xs)), (Lit (Float f)), (cGt));
+
+      -- Mixed `Int` vs `Float`: numeric order with `Float < Int` on exact ties (`1.0 < 1`).
+      TermCmpIntFloatLt . m:Z, f:F64 | zCmpF64(m, f, (fcLt))    |- termCmp((Lit (Int m)), (Lit (Float f)), (cLt));
+      TermCmpIntFloatGt . m:Z, f:F64 | zCmpF64(m, f, (fcGt))    |- termCmp((Lit (Int m)), (Lit (Float f)), (cGt));
+      TermCmpIntFloatEq . m:Z, f:F64 | zCmpF64(m, f, (fcEq))    |- termCmp((Lit (Int m)), (Lit (Float f)), (cGt));
+      TermCmpIntFloatUn . m:Z, f:F64 | zCmpF64(m, f, (fcUnord)) |- termCmp((Lit (Int m)), (Lit (Float f)), (cLt));
+
+      TermCmpFloatIntLt . f:F64, m:Z | zCmpF64(m, f, (fcGt))    |- termCmp((Lit (Float f)), (Lit (Int m)), (cLt));
+      TermCmpFloatIntGt . f:F64, m:Z | zCmpF64(m, f, (fcLt))    |- termCmp((Lit (Float f)), (Lit (Int m)), (cGt));
+      TermCmpFloatIntEq . f:F64, m:Z | zCmpF64(m, f, (fcEq))    |- termCmp((Lit (Float f)), (Lit (Int m)), (cLt));
+      TermCmpFloatIntUn . f:F64, m:Z | zCmpF64(m, f, (fcUnord)) |- termCmp((Lit (Float f)), (Lit (Int m)), (cGt));
+
+      -- `Float` vs `Float`: `-0.0 < 0.0`, `fNaN == fNaN`, `finite/inf < fNaN`.
+      TermCmpFFNegZeroZero . |- termCmp((Lit (Float (fNegZero))), (Lit (Float (fZero))), (cLt));
+      TermCmpFFZeroNegZero . |- termCmp((Lit (Float (fZero))), (Lit (Float (fNegZero))), (cGt));
+      TermCmpFFSame        . a:F64 |- termCmp((Lit (Float a)), (Lit (Float a)), (cEq));
+      TermCmpFFNaNRight    . a:F64 | [F64] a /= (fNaN) |- termCmp((Lit (Float a)), (Lit (Float (fNaN))), (cLt));
+      TermCmpFFNaNLeft     . b:F64 | [F64] b /= (fNaN) |- termCmp((Lit (Float (fNaN))), (Lit (Float b)), (cGt));
+      TermCmpFFLt          . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- termCmp((Lit (Float a)), (Lit (Float b)), (cLt));
+      TermCmpFFGt          . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- termCmp((Lit (Float a)), (Lit (Float b)), (cGt));
+    }
+  }
+
+  -- Deep numeric equality (`==` and `!=`) over `Int`, `Float`, and nested
+  -- `(Expr ts)`: `1 == 1.0`, `0 == -0.0`, `0.0 == -0.0`, `nan == nan`,
+  -- `(1 2) == (1.0 2.0)`, and exact `9007199254740993 /= 9007199254740992.0`.
+  -- Replaces structural `Numbers.EqualOf` and `ArithmeticExt.NotEqual` in
+  -- float-enabled languages so `(== 1 1.0)` yields only `(True)`.
+  Theory NumEqualOf(fo: FloatOpsOf) {
+    fo
+    Terms {
+      Equal    . |- "==" : Val;
+      NotEqual . |- "!=" : Val;
+    }
+    Judgments {
+      isNumOrExpr(Term);
+      termNumEq(Term, Term);
+      termListNumEq(TermList, TermList);
+      numEq(Term, Term) -> (Term);
+    }
+    Inferences {
+      IsEqual    . |- arity((Lit (Equal)),    (Operand (Operand (NoMore))));
+      IsNotEqual . |- arity((Lit (NotEqual)), (Operand (Operand (NoMore))));
+
+      IsNOEInt   . m:Z |- isNumOrExpr((Lit (Int m)));
+      IsNOEFloat . f:F64 |- isNumOrExpr((Lit (Float f)));
+      IsNOEExpr  . ts:TermList |- isNumOrExpr((Expr ts));
+
+      NumEqIntInt     . m:Z |- termNumEq((Lit (Int m)), (Lit (Int m)));
+      NumEqFloatSame  . f:F64 |- termNumEq((Lit (Float f)), (Lit (Float f)));
+      NumEqFloatZNZ   . |- termNumEq((Lit (Float (fZero))), (Lit (Float (fNegZero))));
+      NumEqFloatNZZ   . |- termNumEq((Lit (Float (fNegZero))), (Lit (Float (fZero))));
+      NumEqIntFloat   . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- termNumEq((Lit (Int m)), (Lit (Float f)));
+      NumEqFloatInt   . f:F64, m:Z | zCmpF64(m, f, (fcEq)) |- termNumEq((Lit (Float f)), (Lit (Int m)));
+      NumEqExpr       . xs:TermList, ys:TermList | termListNumEq(xs, ys) |- termNumEq((Expr xs), (Expr ys));
+      NumEqListNil    . |- termListNumEq((Nil), (Nil));
+      NumEqListCons   . x:Term, xs:TermList, y:Term, ys:TermList |
+        termNumEq(x, y), termListNumEq(xs, ys)
+        |- termListNumEq((Cons x xs), (Cons y ys));
+      NumEqOther      . a:Term | not isNumOrExpr(a) |- termNumEq(a, a);
+
+      NumEqTrue  . a:Term, b:Term | termNumEq(a, b) |- numEq(a, b, (True));
+      NumEqFalse . a:Term, b:Term | not termNumEq(a, b) |- numEq(a, b, (False));
+
+      CallEqual . a:Term, b:Term, out:Term |
+        numEq(a, b, out)
+        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallNotEqualTrue . a:Term, b:Term |
+        not termNumEq(a, b)
+        |- call((Lit (NotEqual)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
+      CallNotEqualFalse . a:Term, b:Term |
+        termNumEq(a, b)
+        |- call((Lit (NotEqual)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  Theory Floats() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = FloatOpsOf(ac, F64Arith(z)) in (
+      NumEqualOf(fo)
+    ))))))))
+  }
+
+  theory Floats()
+}

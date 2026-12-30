@@ -1,0 +1,349 @@
+-- Test fixtures for `basis:same-theory` and `basis:same-theory-extensible`
+-- (including `Numbers.module` + user functions + adversarial tampering + unused
+-- declaration whole-theory isomorphism controls).
+import "../../../langdef/basis/Numbers.module" as MNum
+
+Module SameTheoryEdges {
+  -- 1. Unchanged `Numbers` plus a disjoint user function `down` on `call`:
+  --    strict `same-theory` rejects extra `call` inference;
+  --    `same-theory-extensible` accepts it (disjoint input `Symbol`).
+  Theory NumbersWithUserFn() {
+    MNum.Numbers()
+    Terms {
+      DownName . |- "down" : Name;
+    }
+    Inferences {
+      CallDown . n:Z, k:Z |
+        zSub(n, (zPos (Odd (Zero))), k)
+        |- call((Lit (Symbol (DownName))), (Cons (Quote (Lit (Int n))) (Nil)), (Lit (Int k)));
+    }
+  }
+
+  -- 2. Adversarial: overlapping extra rule on `Plus` (must fail BOTH strict & extensible!).
+  Theory NumbersDupPlus() {
+    MNum.Numbers()
+    Inferences {
+      CallPlusExtra . m:Z, n:Z |
+        |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int m)));
+    }
+  }
+
+  -- 3. Adversarial: wildcard rule on `call` (`call((Lit f), ...)` overlaps `Plus`!).
+  Theory NumbersWildLit() {
+    MNum.Numbers()
+    Inferences {
+      CallWild . f:Val, args:TermList |- call((Lit f), args, (True));
+    }
+  }
+
+  -- 4. Adversarial: lexical variable shadowing nullary `Plus` (`Plus:Val`).
+  Theory NumbersShadowPlus() {
+    MNum.Numbers()
+    Inferences {
+      CallShadow . Plus:Val, args:TermList |- call((Lit Plus), args, (False));
+    }
+  }
+
+  -- 5. Adversarial: tampered helper judgment `zAdd` (extra rule on `zAdd`!).
+  Theory NumbersTamperedZAdd() {
+    MNum.Numbers()
+    Inferences {
+      FakeAdd . m:Z, n:Z |- zAdd(m, n, (Zero));
+    }
+  }
+
+  -- 6. Adversarial: equation affecting sort `Z` (invalidates native arithmetic!).
+  Theory NumbersWithEqOnZ() {
+    MNum.Numbers()
+    Equations {
+      CollapseZ . n:Z |- n = (Zero);
+    }
+  }
+
+  -- 7. Adversarial: rewrite affecting sort `Term`.
+  Theory NumbersWithRewOnTerm() {
+    MNum.Numbers()
+    Rewrites {
+      RewPlus . |- (Lit (Plus)) ~> (Lit (Minus));
+    }
+  }
+
+  -- 7b. Adversarial: extra clause on existing `Plus` head with non-Int args (`(+ True True)`).
+  Theory NumbersPlusBool() {
+    MNum.Numbers()
+    Inferences {
+      CallPlusBool . |-
+        call((Lit (Plus)), (Cons (Quote (True)) (Cons (Quote (True)) (Nil))), (True));
+    }
+  }
+
+  -- 7c. Adversarial: extra unary clause on existing `Plus` head (`(+ m)`).
+  Theory NumbersPlusUnary() {
+    MNum.Numbers()
+    Inferences {
+      CallPlusUnary . m:Z |-
+        call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+    }
+  }
+
+  -- 7d. Adversarial: constructor-free equation on constructor-signature sort `Val`!
+  Theory NumbersCollapseVal() {
+    MNum.Numbers()
+    Equations {
+      CollapseVal . x:Val, y:Val |- x = y;
+    }
+  }
+
+  -- 7d2. Adversarial: transitive sub-sort alias (`Term <- Lit(Val) <- Symbol(Name)`).
+  Theory NumbersNameBase() {
+    MNum.Numbers()
+    Terms {
+      Ada . |- "ada" : Name;
+      Bob . |- "bob" : Name;
+    }
+  }
+
+  Theory NumbersNameAlias() {
+    NumbersNameBase()
+    Equations {
+      SamePerson . |- (Ada) = (Bob);
+    }
+  }
+
+  -- 7d3. Adversarial: unmentioned observable constructor gaining an algebra law.
+  Theory AlgebraSig() {
+    Types { Term; }
+    Terms {
+      Empty . |- "empty" : Term;
+      A . |- "a" : Term;
+      Yes . |- "yes" : Term;
+      No . |- "no" : Term;
+    }
+    Judgments { same(Term, Term) -> (Term); }
+    Inferences {
+      Refl . a:Term |- same(a, a, (Yes));
+      Apart . a:Term, b:Term | [Term] a /= b |- same(a, b, (No));
+    }
+  }
+
+  Theory AlgebraPlain() {
+    AlgebraSig()
+    Terms { Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term; }
+  }
+
+  Theory AlgebraFlattened() {
+    AlgebraSig()
+    Terms { Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term ![flatten, unit "Empty"]; }
+  }
+
+  -- 7d4. Shadowed local `collect` binder alpha-equivalence (`ShadowOut` == `Renamed` /= `ScopeAlias`).
+  Theory CollectBase() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Test . x:T |- "test" x : T;
+      Bag . vs:HashBag(T) |- "bag" "{" vs sep(",") "}" : T;
+    }
+    Judgments { val(T) -> (T); test(T) -> (T); }
+    Inferences {
+      E1 . |- val((A), (A));
+      E2 . |- val((A), (B));
+    }
+  }
+
+  Theory CollectShadowOut() {
+    CollectBase()
+    Inferences {
+      Sample . x:T, vs:HashBag(T) | collect(vs, x, val((A), x)) |- test((Test x), (Bag {...vs}));
+    }
+  }
+
+  Theory CollectRenamed() {
+    CollectBase()
+    Inferences {
+      Sample . x:T, vs:HashBag(T) | collect(vs, y, val((A), y)) |- test((Test x), (Bag {...vs}));
+    }
+  }
+
+  Theory CollectScopeAlias() {
+    CollectBase()
+    Inferences {
+      Sample . x:T, vs:HashBag(T) | collect(vs, x, val(x, x)) |- test((Test x), (Bag {...vs}));
+    }
+  }
+
+  -- 7e. Adversarial: recursive extensible root (`eval(A) :- eval(B)` + disjoint `eval(B, A)`).
+  Theory RecRootBase() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+    }
+    Judgments { eval(T) -> (T); }
+    Inferences {
+      EvalA . v:T | eval((B), v) |- eval((A), v);
+    }
+  }
+
+  Theory RecRootExt() {
+    RecRootBase()
+    Inferences {
+      EvalB . |- eval((B), (A));
+    }
+  }
+
+  -- 7f. Non-recursive overlapping root: preserves relative order of overlapping
+  --     clauses while permitting disjoint extras!
+  Theory PickForward() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Solo . x:T |- "solo" x : T;
+    }
+    Judgments { pick(T) -> (T); }
+    Inferences {
+      PickL . x:T, y:T |- pick((Pair x y), x);
+      PickR . x:T, y:T |- pick((Pair x y), y);
+    }
+  }
+
+  Theory PickForwardExt() {
+    PickForward()
+    Inferences {
+      PickSolo . x:T |- pick((Solo x), x);
+    }
+  }
+
+  Theory PickReversedExt() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Solo . x:T |- "solo" x : T;
+    }
+    Judgments { pick(T) -> (T); }
+    Inferences {
+      PickR . x:T, y:T |- pick((Pair x y), y);
+      PickSolo . x:T |- pick((Solo x), x);
+      PickL . x:T, y:T |- pick((Pair x y), x);
+    }
+  }
+
+  -- 8. Small renamed-variable vs tampered-arithmetic comparison.
+  Theory ArithBase() {
+    Types { N; }
+    Terms {
+      Zero . |- "0" : N;
+      Succ . x:N |- "s" x : N;
+      Add . a:N, b:N |- "add" a b : N;
+    }
+    Judgments {
+      plus(N, N) -> (N);
+      eval(N) -> (N);
+    }
+    Inferences {
+      PlusZ . y:N |- plus((Zero), y, y);
+      PlusS . x:N, y:N, r:N | plus(x, y, r) |- plus((Succ x), y, (Succ r));
+      EvalZ . |- eval((Zero), (Zero));
+      EvalS . x:N, v:N | eval(x, v) |- eval((Succ x), (Succ v));
+      EvalAdd . a:N, b:N, u:N, v:N, w:N |
+        eval(a, u), eval(b, v), plus(u, v, w)
+        |- eval((Add a b), w);
+    }
+  }
+
+  -- Same rules as ArithBase, every variable renamed and clauses reordered!
+  Theory ArithRenamedVars() {
+    Types { N; }
+    Terms {
+      Zero . |- "0" : N;
+      Succ . p:N |- "s" p : N;
+      Add . p:N, q:N |- "add" p q : N;
+    }
+    Judgments {
+      plus(N, N) -> (N);
+      eval(N) -> (N);
+    }
+    Inferences {
+      EvalAddAlt . e1:N, e2:N, r1:N, r2:N, out:N |
+        eval(e1, r1), eval(e2, r2), plus(r1, r2, out)
+        |- eval((Add e1 e2), out);
+      EvalSAlt . k:N, w:N | eval(k, w) |- eval((Succ k), (Succ w));
+      EvalZAlt . |- eval((Zero), (Zero));
+      PlusSAlt . m:N, n:N, out:N | plus(m, n, out) |- plus((Succ m), n, (Succ out));
+      PlusZAlt . z:N |- plus((Zero), z, z);
+    }
+  }
+
+  -- Tampered helper `plus`: returns Zero on Succ!
+  Theory ArithTamperedHelper() {
+    Types { N; }
+    Terms {
+      Zero . |- "0" : N;
+      Succ . x:N |- "s" x : N;
+      Add . a:N, b:N |- "add" a b : N;
+    }
+    Judgments {
+      plus(N, N) -> (N);
+      eval(N) -> (N);
+    }
+    Inferences {
+      PlusZ . y:N |- plus((Zero), y, y);
+      PlusS . x:N, y:N, r:N | plus(x, y, r) |- plus((Succ x), y, (Zero));
+      EvalZ . |- eval((Zero), (Zero));
+      EvalS . x:N, v:N | eval(x, v) |- eval((Succ x), (Succ v));
+      EvalAdd . a:N, b:N, u:N, v:N, w:N |
+        eval(a, u), eval(b, v), plus(u, v, w)
+        |- eval((Add a b), w);
+    }
+  }
+
+  -- 9. Whole-theory unused declaration controls (`Extra`, `Fewer`, `Arity`).
+  Theory IsoBase() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+    }
+    Judgments { value(T) -> (T); }
+    Inferences { OnlyA . |- value((A), (A)); }
+  }
+
+  Theory IsoExtra() {
+    IsoBase()
+    Terms { C . |- "c" : T; }
+  }
+
+  Theory IsoFewer() {
+    Types { T; }
+    Terms { A . |- "a" : T; }
+    Judgments { value(T) -> (T); }
+    Inferences { OnlyA . |- value((A), (A)); }
+  }
+
+  Theory IsoArity() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . x:T |- "b" x : T;
+    }
+    Judgments { value(T) -> (T); }
+    Inferences { OnlyA . |- value((A), (A)); }
+  }
+
+  Theory IsoRenamed() {
+    Types { S; }
+    Terms {
+      X . |- "x" : S;
+      Y . |- "y" : S;
+    }
+    Judgments { run(S) -> (S); }
+    Inferences { OnlyX . |- run((X), (X)); }
+  }
+
+  theory ArithBase()
+}

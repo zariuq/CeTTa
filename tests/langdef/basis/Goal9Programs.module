@@ -1,0 +1,134 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Branch.module" as MBranch
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/SequenceMany.module" as MSeqMany
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/FirstSuccess.module" as MOnce
+import "../../../langdef/basis/MatchBranches.module" as MCase
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/SequenceFirst.module" as MProg1
+import "../../../langdef/basis/SequenceLast.module" as MProgn
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/TruthOps.module" as MTruthOps
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed Goal 9 language joining Small PeTTa with `TruthOps`, `Lists`, and
+-- `ArithmeticExt`, plus three exchanged-inference controls (one per module)
+-- verifying that mutating a single rule flips both `basis:same-theory` and live
+-- execution answers.
+Module Goal9Programs {
+  Theory Goal9Lang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+      { MBranch.BranchOf(t)
+        \/ MBranch.BranchOnlyOf(t)
+        \/ VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MSequence.SequenceOf(q)
+        \/ MSeqMany.SequenceManyOf(q)
+        \/ MPatterns.PatternArmsOf(MPatterns.PatternsOf(e), MCase.MatchBranchesCommon(v))
+        \/ MOnce.FirstSuccessOf(v)
+        \/ MListing.ListingOf(e)
+        \/ MProg1.SequenceFirstOf(ls)
+        \/ MProgn.SequenceLastOf(ls)
+        \/ MTruthOps.TruthOpsOf(e, r, t)
+        \/ MLists.ListsOf(e, r, t, n)
+        \/ MArithExt.ArithmeticExtOf(n) }
+    )))))))
+  }
+
+  -- Exchanged control 1: `not` inverted (`True -> True`, `False -> False`).
+  Theory ExchangedTruthOps() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+      { e \/ r \/ t \/ VCore.TruthValues(t) }
+      Terms {
+        And . |- "and" : Val;
+        Or  . |- "or"  : Val;
+        Not . |- "not" : Val;
+        Xor . |- "xor" : Val;
+      }
+      Inferences {
+        IsAnd . |- arity((Lit (And)), (Operand (Operand (NoMore))));
+        IsOr  . |- arity((Lit (Or)),  (Operand (Operand (NoMore))));
+        IsNot . |- arity((Lit (Not)), (Operand (NoMore)));
+        IsXor . |- arity((Lit (Xor)), (Operand (Operand (NoMore))));
+        CallAndTT . |- call((Lit (And)), (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (True));
+        CallAndTF . |- call((Lit (And)), (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (False));
+        CallAndFT . |- call((Lit (And)), (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (False));
+        CallAndFF . |- call((Lit (And)), (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+        CallOrTT  . |- call((Lit (Or)),  (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (True));
+        CallOrTF  . |- call((Lit (Or)),  (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (True));
+        CallOrFT  . |- call((Lit (Or)),  (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (True));
+        CallOrFF  . |- call((Lit (Or)),  (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+        CallNotT  . |- call((Lit (Not)), (Cons (Quote (True))  (Nil)), (True));
+        CallNotF  . |- call((Lit (Not)), (Cons (Quote (False)) (Nil)), (False));
+        CallXorTT . |- call((Lit (Xor)), (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (False));
+        CallXorTF . |- call((Lit (Xor)), (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (True));
+        CallXorFT . |- call((Lit (Xor)), (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (True));
+        CallXorFF . |- call((Lit (Xor)), (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+      }
+    ))))
+  }
+
+  -- Exchanged control 2: `listHas` swaps `True` and `False` (`is-member` flips!).
+  Theory ExchangedListHas() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+      { n \/ VCore.TruthValues(t) }
+      Terms { IsMember . |- "is-member" : Val; }
+      Judgments { listHas(Term, TermList) -> (Term); }
+      Inferences {
+        IsIsMember . |- arity((Lit (IsMember)), (Operand (Operand (NoMore))));
+        ListHasNil . x:Term |- listHas(x, (Nil), (True));
+        ListHasHit . x:Term, xs:TermList |- listHas(x, (Cons x xs), (False));
+        ListHasMiss . x:Term, y:Term, xs:TermList, b:Term |
+          [Term] x /= y, listHas(x, xs, b)
+          |- listHas(x, (Cons y xs), b);
+        CallIsMember . x:Term, xs:TermList, b:Term |
+          listHas(x, xs, b)
+          |- call((Lit (IsMember)), (Cons (Quote x) (Cons (Quote (Expr xs)) (Nil))), b);
+      }
+    )))))
+  }
+
+  -- Exchanged control 3: `zMin` returns the larger integer (`min` flips to `max`!).
+  Theory ExchangedMin() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, MRetVal.ReturnValueOf(v), t, MDigits.ArithText()) in (
+      { n \/ VCore.TruthValues(t) }
+      Terms { MinOp . |- "min" : Val; }
+      Judgments { zMin(Z, Z) -> (Z); }
+      Inferences {
+        IsMin . |- arity((Lit (MinOp)), (Operand (Operand (NoMore))));
+        ZMinLeft  . m:Z, n:Z | zLess(n, m, (ff)) |- zMin(m, n, n);
+        ZMinRight . m:Z, n:Z | zLess(n, m, (tt)) |- zMin(m, n, m);
+        CallMin . m:Z, n:Z, r:Z |
+          zMin(m, n, r)
+          |- call((Lit (MinOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+      }
+    ))))
+  }
+
+  theory Goal9Lang()
+}

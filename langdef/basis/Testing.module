@@ -1,0 +1,45 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- PeTTa test and assertion words (`test`, `assert`) over open host reporting
+-- predicates:
+-- - `(test got expected)`: asks open `tested(got, expected)` (host reports
+--   pass/fail and succeeds when matching) and returns `(True)`.
+-- - `(assert cond)`: asks open `asserted(cond)` (succeeds when `cond` is
+--   `(True)`) and returns `(True)`.
+Module Testing {
+  Theory TestingOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      TestOp   . |- "test"   : Val;
+      AssertOp . |- "assert" : Val;
+    }
+    Judgments {
+      tested(Term, Term);
+      asserted(Term);
+    }
+    Inferences {
+      IsTest   . |- arity((Lit (TestOp)),   (Operand (Operand (NoMore))));
+      IsAssert . |- arity((Lit (AssertOp)), (Operand (NoMore)));
+
+      CallTest . got:Term, expected:Term |
+        tested(got, expected)
+        |- call((Lit (TestOp)), (Cons (Quote got) (Cons (Quote expected) (Nil))), (True));
+      CallAssert . cond:Term |
+        asserted(cond)
+        |- call((Lit (AssertOp)), (Cons (Quote cond) (Nil)), (True));
+    }
+  }
+
+  Theory Testing() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      TestingOf(e, r, t))))
+  }
+
+  theory Testing()
+}

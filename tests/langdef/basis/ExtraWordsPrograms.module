@@ -1,0 +1,87 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/SequenceLast.module" as MProgn
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/MatchBranches.module" as MCase
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/Sorting.module" as MSorting
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/Text.module" as MText
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language exercising the additive corpus-word theories:
+-- `Sorting.SortDedupOf`, `Lists.ListExcludeOf`, `Spaces.AddAtomsOf`,
+-- `Spaces.TransactionOf`, `MatchBranches.SwitchOf`, and `Text.TextOf`.
+Module ExtraWordsPrograms {
+  Theory ExtraLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let mc = MCase.MatchBranchesCommon(v) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let so = MSorting.SortingOf(nc) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let repr = MRepr.ReprOf(e, r) in (
+      VCore.TruthValues(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MSequence.SequenceOf(q)
+      \/ MProgn.SequenceLastOf(ls)
+      \/ MPatterns.PatternArmsOf(p, mc)
+      \/ MCase.SwitchOf(mc)
+      \/ MFloats.NumEqualOf(fo)
+      \/ MFloats.SortingFloatOf(so, fo)
+      \/ MSorting.SortDedupOf(so)
+      \/ MLists.ListExcludeOf(lc)
+      \/ MSpaces.AddAtomsOf(sp)
+      \/ MSpaces.TransactionOf(sp)
+      \/ MText.TextOf(nc, repr)
+    )))))))))))))))))
+  }
+
+  -- Exchanged control: `sort` keeps duplicates (behaving like `msort`), so it
+  -- disagrees live and under `basis:same-theory`.
+  Theory ExchangedSort() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let so = MSorting.SortingOf(nc) in (
+      { VCore.TruthValues(t) \/ MNumbers.EqualOf(e, r, t) \/ so }
+      Terms {
+        SortOp . |- "sort" : Val;
+      }
+      Inferences {
+        IsSort . |- arity((Lit (SortOp)), (Operand (NoMore)));
+        BadSortKeepsDups . xs:TermList, out:TermList |
+          msortList(xs, out)
+          |- call((Lit (SortOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      }
+    )))))))))
+  }
+
+  theory ExtraLang()
+}

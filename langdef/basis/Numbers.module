@@ -1,0 +1,94 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Integers as values, and the functions of a program that compute with them.
+-- An integer is a sign and binary digits, so that every answer follows from
+-- the definition. A function here has an arity and further inferences for `call`,
+-- as the functions of a program do. It gets the values of its operands, each as
+-- `(Quote v)`. The names of a program are values of a sort of their own that
+-- nothing here looks into.
+--
+-- Something that is no integer has no sum, difference or product and is not
+-- less than anything. PeTTa itself stops with an error there, which can be
+-- caught: that belongs to a language with errors, see Handle.module.
+Module Numbers {
+  -- Core integer arithmetic and ordering (`Symbol`, `Int`, `+`, `-`, `*`, `<`,
+  -- `>`) without `==`, so float-enabled languages can join `Floats.NumEqualOf`
+  -- in place of structural `EqualOf` without overlapping `call((Lit (Equal)), ...)`.
+  Theory NumbersCoreOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth, z: MDigits.ArithText) {
+    { e \/ r \/ t \/ z }
+    Types { Name; }
+    Terms {
+      Symbol . s:Name |- "symbol" s : Val;
+      Int . n:Z |- "integer" n : Val;
+      Plus . |- "+" : Val;
+      Minus . |- "-" : Val;
+      Times . |- "*" : Val;
+      Less . |- "<" : Val;
+      Greater . |- ">" : Val;
+    }
+    Judgments {
+      isNumber(Term);
+    }
+    Inferences {
+      IsInteger . m:Z |- isNumber((Lit (Int m)));
+      IsPlus . |- arity((Lit (Plus)), (Operand (Operand (NoMore))));
+      IsMinus . |- arity((Lit (Minus)), (Operand (Operand (NoMore))));
+      IsTimes . |- arity((Lit (Times)), (Operand (Operand (NoMore))));
+      IsLess . |- arity((Lit (Less)), (Operand (Operand (NoMore))));
+      IsGreater . |- arity((Lit (Greater)), (Operand (Operand (NoMore))));
+
+      CallPlus . m:Z, n:Z, k:Z |
+        zAdd(m, n, k)
+        |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int k)));
+      CallMinus . m:Z, n:Z, k:Z |
+        zSub(m, n, k)
+        |- call((Lit (Minus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int k)));
+      CallTimes . m:Z, n:Z, k:Z |
+        zMul(m, n, k)
+        |- call((Lit (Times)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int k)));
+      CallLess . m:Z, n:Z |
+        zLess(m, n, (tt))
+        |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      CallNotLess . m:Z, n:Z |
+        zLess(m, n, (ff))
+        |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+      CallGreater . m:Z, n:Z |
+        zLess(n, m, (tt))
+        |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      CallNotGreater . m:Z, n:Z |
+        zLess(n, m, (ff))
+        |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+    }
+  }
+
+  -- Structural equality `==` for float-free languages.
+  Theory EqualOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      Equal . |- "==" : Val;
+    }
+    Inferences {
+      IsEqual . |- arity((Lit (Equal)), (Operand (Operand (NoMore))));
+      CallEqual . a:Term |-
+        call((Lit (Equal)), (Cons (Quote a) (Cons (Quote a) (Nil))), (True));
+      CallUnequal . a:Term, b:Term |
+        [Term] a /= b
+        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+    }
+  }
+
+  Theory NumbersOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth, z: MDigits.ArithText) {
+    { NumbersCoreOf(e, r, t, z) \/ EqualOf(e, r, t) }
+  }
+
+  Theory Numbers() {
+    let v = VCore.Value() in
+      NumbersOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))), MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText())
+  }
+
+  theory Numbers()
+}
