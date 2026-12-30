@@ -527,12 +527,14 @@
 (= (mapping:prove $mode $map $language $page $ports $targets $rule $profile)
    (let* (($mapped (gslt:edit-declaration $map $rule))
           ((dinference $site $context $premises $conclusion) $mapped)
+          ($candidate (if (== $mode paths)
+                        (dinference $site $context (retained:paths $premises) $conclusion) $mapped))
           ($checks (gslt:read-judgment-premises unique $language $ports $context LNil
                      (gslt:image-apartness $premises))))
      (case (gslt:bad-in ($checks $mapped))
        (((some $bad) $bad)
         (none
-         (case (retained:plan $mode $language $ports $targets $rule $mapped $checks)
+         (case (retained:tree $mode $language $ports $targets $rule $candidate $checks)
            (((some $direct) (Ok ($site $direct)))
             (none
              (let* (($test (gslt:image-test $context $checks))

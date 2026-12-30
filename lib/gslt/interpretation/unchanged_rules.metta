@@ -44,6 +44,18 @@
 (= (retained:observes-step (LCons (dinference $_ $_2 $ps $_3) $rest))
    (or (retained:needs-step $ps) (retained:observes-step $rest)))
 
+; Under a path map a tested step may expand or disappear. The receiving
+; declaration must then accept a path in that very premise position.
+; A local assumption stays fixed. Only the goal in its scope changes.
+(= (retained:paths LNil) LNil)
+(= (retained:paths (LCons $p $ps))
+   (LCons (case $p
+            (((proving "~>" $a $b $x $y) (proving "~>*" $a $b $x $y))
+             ((opening $n $t $body) (opening $n $t (retained:paths $body)))
+             ((assuming $fact $body) (assuming $fact (retained:paths $body)))
+             ($other $other)))
+          (retained:paths $ps)))
+
 ; Compare the resolved terms with the formal telescope abstracted once,
 ; including uses in conditions. The positions are local to the rule.
 (= (retained:abstract (dinference $site $ctx $ps $goal))
@@ -62,6 +74,26 @@
               (or (== $rule $target) (== (retained:abstract $rule) (retained:abstract $target))))
          (some $i (gslt:inference-names $ctx))
          (retained:find $rule $rest (+ $i 1)))))
+
+; A checked tree names the receiving proof constructor. Prefer the
+; original label, then compare the entire declaration modulo that label.
+(= (retained:other $shape LNil) none)
+(= (retained:other $shape (LCons $rule $rest))
+   (let (dinference $site $ctx $ps $goal) (retained:abstract $rule)
+     (if (== $shape ($ctx $ps $goal)) (some $site) (retained:other $shape $rest))))
+
+(= (retained:tree $mode $language $ports $targets $source $candidate $checks)
+   (case (retained:plan $mode $language $ports $targets $source $candidate $checks)
+     ((none
+       (let* (((dinference $_ $ctx $ps $goal) $candidate)
+              ((dinference $_1 $types $premises $result) (retained:abstract $candidate)))
+         (case (retained:other ($types $premises $result) $targets)
+           (((some $label)
+             (case (retained:plan $mode $language $ports $targets $source
+                     (dinference $label $ctx $ps $goal) $checks)
+               (((some $fn) (some (Renamed $label $fn))) (none none))))
+            (none none)))))
+      ($direct $direct))))
 
 (= (retained:plan $mode $language $readings $rules (dinference $_ $_2 $original $_3)
      (dinference $site $context $premises $conclusion) $checks)

@@ -82,6 +82,7 @@
              (modal:rows $act $p $q $rest $keys $done)
              (modal:rows $act $p $q $rest (LCons $key $keys) (LCons (at-edge $edge $child) $done)))))
       ((TransportPending proper-step-image $_) (modal:rows $act $p $q $rest $keys $done))
+      ((TransportPending missing-step-image $_1) (modal:rows $act $p $q $rest $keys $done))
       ((TransportPending collapsed-apartness $_2) (modal:rows $act $p $q $rest $keys $done))
       ($bad $bad))))
 
