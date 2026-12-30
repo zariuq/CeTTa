@@ -116,13 +116,6 @@ PlacesMore.module:
     Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Wrap #0) : Term
         with [f] when $$naName#1 # $f
 
-ScopeNames.module:
-  The definition reads these two rules. In both of them w is the name of a
-  binder and stands in a condition that is not asked below it. There it is
-  another name. The compiler refuses this: w would mean two things in one rule.
-  StepBoth: not installed: a condition names a binder that does not stand around it
-  CallOutside: not installed: a condition names a binder that does not stand around it
-
 WrittenValues.module:
   The printer reads a rule only if a variable stands below a binder outside
   every applied abstraction, and it finds no sort for the binder of one. Here x
