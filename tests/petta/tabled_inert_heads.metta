@@ -27,6 +27,11 @@
 (= (nshort $x $y) (let ($y $w) (narc $x) $w))
 (= (nshort $x $y) (let ($z $w) (narc $x) (let $d (nshort $z $y) (+ $w $d))))
 !(Short (msort (collapse (let $c (nshort 0 $y) ($y $c)))))
+;; positive: a quoted call given as an argument stays the call that it is
+!(tabled (kept $x))
+(= (kept $x) (got $x))
+(= (one) 1)
+!(Kept (kept (quote (one))))
 ;; negative: the head stays data, its application never runs
 (= (2 $x) applied)
 !(Data (collapse (2 5)) (collapse (narc 1)))
