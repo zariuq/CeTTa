@@ -15,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # The last field requires the shared machine. Intrinsic demands and closed
 # calls can select their existing qualified realizations.
 CASES = [
+    ('generated-head-inert-until-defined',
+     '''!(import! &self syntax)
+!(import! &self str)
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1)) (syntax:inert? $form)))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h ((+ 2 3))) (syntax:inert? $form)))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1))
+   (let $rule (cons-atom = ($form done)) (let $added (add-atom &self $rule) (syntax:inert? $form)))))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1)) $form))
+''', '[()]\n[()]\n[True]\n[False]\n[False]\n[done]\n', False),
     ('tuple-constructed-error', '!(metta (a Error) %Undefined% &self)\n', '[(Error)]\n', False),
     ('tuple-child-error', '!(metta (a (Error)) %Undefined% &self)\n', '[(Error)]\n', False),
     ('tuple-rightmost-error',

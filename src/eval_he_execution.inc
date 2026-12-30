@@ -7119,6 +7119,13 @@ static bool eval_value_inert_in(Space *space, const Atom *value, bool head,
     case ATOM_SYMBOL: {
         SymbolId symbol = atom_symbol_current_id(value);
         bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+        /* Publishing a named equation registers its head, as do HE
+         * operations. A freshly constructed spelling with no number can
+         * therefore meet only an unnamed rule. Look it up again on the
+         * next visit, since an intervening definition may register it. */
+        if (symbol == SYMBOL_ID_NONE && atom_symbol_is_spelled(value) &&
+            eval_current_language_id() == CETTA_LANGUAGE_HE)
+            return !space_equations_may_match_unnamed_head(space);
         if (!head)
             return petta || !eval_symbol_has_own_rule(space, symbol);
         return !he_symbol_callable(space, symbol) &&
