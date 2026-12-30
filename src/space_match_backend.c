@@ -1888,9 +1888,11 @@ static bool native_count_flat_columns(
         }
         if (!header) {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-            Atom *candidate =
-                s->overlay_base ? space_match_backend_get_at64(s, logical_index)
-                                : space_get_at64(s, logical_index);
+            /* The count discards its bindings before leaving the row.
+             * Borrow opaque images and keep a decorated copy in scratch. */
+            Atom *candidate = s->overlay_base || !s->native.decorations
+                ? term_universe_peek_atom(s->native.universe, candidate_id)
+                : space_view_at64(s, logical_index, scratch);
             Bindings bindings;
             bindings_init(&bindings);
             bool matched = candidate &&
@@ -13799,7 +13801,11 @@ static bool cetta_join_closed_rows(const SpaceHeadSnapshot *input, Atom *pattern
     SpaceMatchScanStep step;
     while ((step = space_match_scan_next_occurrence(&scan, &occurrence)) ==
             SPACE_MATCH_SCAN_OCCURRENCE) {
-        Atom *row = space_match_scan_occurrence_stored(&scan, occurrence);
+        /* Only the projection test sees the row. The open scan holds it. */
+        if (occurrence.id == CETTA_ATOM_ID_NONE) break;
+        CETTA_LOOK_COVER(asked_when_opened);
+        CETTA_SCOPED_SPACE_OBSERVE(transition, space_match_scan_space(&scan));
+        Atom *row = term_universe_peek_atom(space_match_scan_universe(&scan), occurrence.id);
         if (!row || row->kind == ATOM_VAR) break;
         if (row->kind != ATOM_EXPR || row->expr.len != pattern->expr.len) continue;
         if (!cetta_flat_projectable(row, false)) break;

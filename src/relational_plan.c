@@ -903,7 +903,7 @@ static bool relational_plan_prepare_with(
              * declines the plan.  Its head and length are read from the tuple
              * itself, since its children have no ids. */
             if (kind == ATOM_EXPR && !hdr) {
-                Atom *stored = term_universe_get_atom(universe, id);
+                Atom *stored = term_universe_peek_atom(universe, id);
                 /* A carrier (cons cells, a list pattern) is not read by its
                  * length or head either: it declines the plan. */
                 if (atom_is_carrier(stored)) {
