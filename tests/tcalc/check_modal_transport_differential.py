@@ -2,7 +2,7 @@
 """Differential verification, algebraic laws (1-6), and negative soundness suite
 for Generic GSLT -> Transform modal observation and proof transport.
 
-Default run (< 60s) covers:
+Default run covers:
   - Representative sample across all 7 authored feature rows (plain/ops,
     freshness/apartness, collections/HashBag/HashSet/Vec/rest, equations,
     higher-order/multi-binders, judgments/inferences, sort parameters) and
@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import re
@@ -881,6 +881,7 @@ class DiffCase:
     evidence_must_contain: tuple[str, ...] = ()
     evidence_must_not_contain: tuple[str, ...] = ()
     check_same_reading: bool = False
+    indexed: bool = False
 
 
 def stage_expr(path: Path, theory: str) -> str:
@@ -1015,7 +1016,7 @@ def coverage_size(proof):
     return n if rows == "LNil" else None
 
 
-def pending_reason(case_id, source, direct, moved, image, verified):
+def pending_reason(case_id, source, direct, moved, image, verified, indexed=False):
     """Check the obstruction itself. A budget shortfall cannot pass as a proof mismatch."""
     if source[:2] != ("Decision", "yes"):
         return None
@@ -1031,10 +1032,13 @@ def pending_reason(case_id, source, direct, moved, image, verified):
                 and image == ("TransportPending", *moved[2:])
                 and moved[3][-1] == str(count)):
             return "expanded" if count else "erased"
-    elif (case_id in IDENTIFIED and direct[:2] == ("Decision", "no")
-          and moved[:3] == ("modal", "pending", "collapsed-apartness")
-          and image == ("TransportPending", *moved[2:])):
-        return "collapsed-apartness"
+    elif case_id in IDENTIFIED and direct == ("Decision", "no", ("coverage", "LNil")):
+        # Indexed replay exposes the failed premise. Transform replays
+        # the whole step and reports its absent image at these endpoints.
+        reason = ("collapsed-apartness", '"Distinct"') if indexed else (
+            "missing-step-image", forms('(prove "Ans" ("Check" ("Q") ("Q")) ~> ("Done"))')[0])
+        if moved == ("modal", "pending", *reason) and image == ("TransportPending", *reason):
+            return reason[0]
     return None
 
 
@@ -1044,6 +1048,7 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
     flat_cases: list[DiffCase] = []
     for gno, cases in enumerate(groups):
         c0 = cases[0]
+        compiler = "gslt:compile-inference-stage" if c0.indexed else "gslt:compile-probe-stage"
         w = max(c.work for c in cases)
         src_st = stage_expr(c0.src_file, c0.src_theory)
         has_l2 = bool(c0.hop1_list and c0.hop2_list and c0.mid_file and c0.mid_theory)
@@ -1072,7 +1077,7 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
             )
         block = f'''!(let* (($prof_{gno} (gslt:stage-profile {w} presentation))
         ($rprof_{gno} (gslt:route-profile $prof_{gno}))
-        ($c0_{gno} (gslt:compile-probe-stage {src_st} LNil)))
+        ($c0_{gno} ({compiler} {src_st} LNil)))
    (case $c0_{gno}
      (((Ok $sp0_{gno})
        (let* (((StageProgram $st0_{gno} $src0_{gno} $p0_{gno}) $sp0_{gno})
@@ -1118,8 +1123,8 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
         dir_s, _ = parse_decision(dr)
         mov_s, mov_sum = parse_decision(mv)
 
-        reason = pending_reason(c.case_id, sr, dr, mv, image, iv) if mov_s == "pending" else None
-        observations.append(dict(case=c.case_id, source=display(sr), direct=display(dr),
+        reason = pending_reason(c.case_id, sr, dr, mv, image, iv, c.indexed) if mov_s == "pending" else None
+        observations.append(dict(case=c.case_id, indexed=c.indexed, source=display(sr), direct=display(dr),
                                  delivered=display(mv), image=display(image), validation=display(iv),
                                  reason=reason))
         if mov_s == "pending" and not reason:
@@ -1149,9 +1154,12 @@ def run_diff_chunk(binary: Path, work: Path, bidx: int, groups: list[list[DiffCa
                     failures.append(f"[{c.case_id}] EVIDENCE READING FORBIDDEN {forbid!r} in {mv_txt[:220]}")
             if c.check_same_reading:
                 dr_txt = display(dr)
-                mv_sites = re.findall(r"\) (\d+) \(fresh ", mv_txt)
-                dr_sites = re.findall(r"\) (\d+) \(fresh ", dr_txt)
-                if mov_s != "yes" or dir_s != "yes" or not mv_sites or mv_sites != dr_sites:
+                # The indexed projection records numeric inference sites.
+                # The firing word names Grow's second reading explicitly.
+                site = r"\) (\d+) \(fresh " if c.indexed else r'"reading\.goal\.(\d+)\.Grow"'
+                mv_sites, dr_sites = re.findall(site, mv_txt), re.findall(site, dr_txt)
+                expected = bool(mv_sites) if c.indexed else mv_sites == ["1"]
+                if mov_s != "yes" or dir_s != "yes" or not expected or mv_sites != dr_sites:
                     failures.append(
                         f"[{c.case_id}] READING SITE MISMATCH: moved_sites={mv_sites} direct_sites={dr_sites}"
                     )
@@ -1985,6 +1993,9 @@ def main() -> int:
     diff_cases = build_differential_cases(work, args.full, gslt_source)
     if only_re:
         diff_cases = [c for c in diff_cases if only_re.search(c.case_id)]
+    # Keep both projections where the evidence itself is under test.
+    diff_cases += [replace(c, indexed=True) for c in diff_cases
+                   if c.check_same_reading or c.case_id in IDENTIFIED]
     if any(c.case_id.startswith("share_trig_") for c in diff_cases):
         check_shared_image(binary, work)
     if any(c.case_id.startswith("full_r1_dup_") for c in diff_cases):
@@ -2003,7 +2014,7 @@ def main() -> int:
             failures.append(f"unexpected grades for duplicated Wrap: {str(rows)[:240]}")
     by_route: dict[tuple, list[DiffCase]] = defaultdict(list)
     for c in diff_cases:
-        by_route[(c.src_file.name, c.src_theory, c.tgt_file.name, c.tgt_theory,
+        by_route[(c.indexed, c.src_file.name, c.src_theory, c.tgt_file.name, c.tgt_theory,
                   c.hop_list, c.hop1_list or "", c.hop2_list or "")].append(c)
     route_groups = list(by_route.values())
     # Pack 2-hop Law 2 routes alone and 1-hop routes 2 per chunk for balanced latency

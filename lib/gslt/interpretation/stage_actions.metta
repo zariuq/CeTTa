@@ -102,9 +102,10 @@
            (Exhausted 0)))
 
 ; Check applications before reduction can erase an ill-formed argument.
-; Ordinary constructors need only an inverse walk over the telescope.
+; A counted @bind carries its own arity and needs the telescope
+; checker too. Ordinary constructors use the inverse walk.
 (= (stage:formed $lang $page $sort $value $profile)
-   (if (gslt:redex-in $value)
+   (if (or (gslt:redex-in $value) (gslt:mentions-name "@bind" $value))
        (case (gslt:inference-program $lang $page LNil)
          (((Compiled $_ $_1 $program)
            (gslt:run-written-goal $program (canonical $sort $value) $profile))

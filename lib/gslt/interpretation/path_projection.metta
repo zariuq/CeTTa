@@ -171,11 +171,25 @@
           ($other $other))))
       ($bad $bad))))
 
+; suppose:scope discharges its support parameters after stage.accept.
+; A checked template contributes only the path, without those final
+; discharges. Preserve every other row, including numbered occurrences.
+(= (event:unclose $name LNil) LNil)
+(= (event:unclose $name (LCons $site $tail))
+   (case $site
+     ((($_ $name) (event:unclose $name $tail))
+      ($_other (LCons $site $tail)))))
+(= (event:template-path (Events $_ $_1 $_2 $_3 $hyp) $steps)
+   (let* (($word (stage:word-of (recorded $steps)))
+          ($back (gslt:reverse (gslt:receipt-fields steps $word)))
+          ($path (event:unclose (str:concat $hyp "close") $back)))
+     (recorded (gslt:tagged steps (gslt:reverse $path)))))
+
 (= (event:template (Projection $from $to $rules $laws $proofs) $entry $events $grades
                     (prove $_ $_1 $_2 $_3 (recorded $steps)))
    (case (event:arguments (Projection $from $to $rules $laws $proofs) $grades $events)
      (((Args $actual $tail)
-       (case (movement:segments (movement:header (recorded $steps)) (recorded $steps))
+       (case (movement:segments (movement:header (recorded $steps)) (event:template-path $to $steps))
          (((Ok $plans)
            (let* (($reverse (event:back $entry))
                   ($ready (event:fill $to $actual $reverse (if $reverse (gslt:reverse $plans) $plans))))
