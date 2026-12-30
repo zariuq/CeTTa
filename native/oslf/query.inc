@@ -52,7 +52,7 @@ static Formula *law_formula(Graph *g, Formula *f, CeAtom **v, size_t n) {
     }
     bool implication=same(op,"implies");
     if (implication || same(op,"inhabited")) {
-        if (n!=(implication?3u:2u) || !(f->name=query_sort(g,v[0],&f->index))) return NULL;
+        if (n!=(implication?3u:2u) || !(f->name=query_sort(g,v[0],&f->index,&f->layers))) return NULL;
         f->op=implication?"everyOf":"someOf";
         f->n=1;
         f->args=ce_alloc(&g->arena,sizeof(*f->args));
@@ -67,7 +67,7 @@ static Formula *law_formula(Graph *g, Formula *f, CeAtom **v, size_t n) {
     if (n!=3 || v[0]->kind!=CE_ATOM_SYMBOL) return NULL;
     const char *name=atom_text(v[0]);
     bool where=form(v[1],"where",2);
-    const char *sort=query_sort(g,where?v[1]->items[1]:v[1],&f->index);
+    const char *sort=query_sort(g,where?v[1]->items[1]:v[1],&f->index,&f->layers);
     if (!name || !*name || !sort) return NULL;
     f->name=sort;
     f->quantifier=ce_alloc(&g->arena,sizeof(*f->quantifier));
@@ -164,7 +164,7 @@ static Truth relation_test(Graph *g, Formula *f) {
         values=ce_format(&g->arena,"%s %s",values,args[i]->text);
     }
     External *base=r->negative?r->negative:r;
-    Truth in=r->supplied?related(g,base,args,0,""):OPEN;
+    Truth in=r->supplied?related(g,base,args,values):OPEN;
     if (in!=OPEN) return r->negative?negate(in):in;
     if (r->supplied && base->closed) return suspended(g,LIMIT_EQUATION);
     return waiting_for(g,(ObligationSite){.why=LIMIT_RELATION,.op=f->op,.relation=base->name,

@@ -38,6 +38,14 @@ Module RecursiveValues {
     Value { Ok; Pair(Value, Value); Envelope(Value, _); }
     Focus { Pair(■, _); Pair(Value, ■); Envelope(■, _); Use(■); }
   }
+  Strategy Inherited for Data {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Eval { seq Use(item); }
+  }
+  Strategy InheritedFocus for Data {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Focus { Use(■); }
+  }
   Strategy Incomplete for Data {
     Value { Ok; Pair(Value, Value); }
     Eval { seq Pair(left); }

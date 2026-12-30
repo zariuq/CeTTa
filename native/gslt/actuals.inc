@@ -22,6 +22,10 @@ static size_t prefix_count(const Telescope *t) {
     return t?t->hidden:0;
 }
 
+static bool nullary_at_source(const Constructor *head) {
+    return head && head->arity==prefix_count(head->telescope);
+}
+
 static const char **actuals_in(SchemeUse *list, const CeTree *at) {
     for (SchemeUse *s=list;s;s=s->next) if (s->at==at) return s->values;
     return NULL;
@@ -167,7 +171,11 @@ static IndexType **open_scheme(Frame *f, CeTree *at, CeTree *annotations, size_t
 static IndexType *field_sort(Frame *f, Slot slot, IndexType **args, size_t n) {
     CeArena *a=f->o->arena;
     if (slot.type) return specialize(a,slot.type,args,n);
-    IndexType *x=index_type(a,INDEX_HEAD,slot.sort,0);
+    IndexType *x;
+    if (slot.collection) {
+        x=index_type(a,INDEX_BUILTIN,collection_type(slot.collection->kind),1);
+        x->args[0]=field_sort(f,slot.collection->args[0],args,n);
+    } else x=index_type(a,INDEX_HEAD,slot.sort,0);
     for (size_t i=slot.levels;i--;) x=sort_arrow(a,index_type(a,INDEX_HEAD,slot.domains[i],0),x);
     return x;
 }
@@ -183,9 +191,9 @@ static IndexType *sort_of(SortName *names, const char *key) {
 typedef struct Implicit {
     CeTree *at;
     const char *name;
-    IndexType *type;
+    IndexType *type, *function;
     SortName *capture, *fixed;
-    bool explicit_call, known, given, installed, mentions;
+    bool known, given, installed, mentions;
     struct Implicit *next;
 } Implicit;
 
@@ -205,7 +213,12 @@ static bool missing_name(Frame *f, SortName *bound, CeTree *p) {
     if (bare || tag(o,p,"PApplyFormal")) {
         const char *name=name_of(o,child(p,0));
         Constructor *head=constructor(f->theory,name);
-        if (!lookup(f,name) && !in_scope(bound,name) && (!bare || !head || head->arity)) return true;
+        if (!lookup(f,name) && !in_scope(bound,name) && (!bare || !nullary_at_source(head))) return true;
+    }
+    CollectionPattern cp=collection_pattern(o,p);
+    if (cp.rest) {
+        const char *tail=name_of(o,cp.rest);
+        if (!lookup(f,tail) && !in_scope(bound,tail)) return true;
     }
     bool fresh=tag(o,p,"JPFresh") || tag(o,p,"JPFreshWith");
     if (tag(o,p,"PMulti")) {
@@ -241,8 +254,13 @@ static IndexType *implicit_type(Frame *f, SortName *scope, CeTree *at, bool scal
         *entry=ce_alloc(f->o->arena,sizeof(**entry));
         **entry=(Implicit){.at=at,.name=name,.type=new_hole(f)};
     }
-    if (scalar) note_place(f,*entry,scope);
-    else (*entry)->explicit_call=true;
+    if (!scalar) {
+        /* An explicit use ?k[x] constrains the whole function. The
+         * bare k under a binder constrains only the resulting body. */
+        if (!(*entry)->function) (*entry)->function=new_hole(f);
+        return (*entry)->function;
+    }
+    note_place(f,*entry,scope);
     return (*entry)->type;
 }
 
@@ -278,11 +296,21 @@ static bool unique_hole(IndexType *x, IndexType **only) {
 }
 
 static bool resolve_names(Frame *f, SortName *declared) {
+    for (Implicit *x=f->implicit;x;x=x->next) x->type=walk_sort(x->type);
+    if (!scope_inference(f)) return false;
+    for (Implicit *x=f->implicit;x;x=x->next) {
+        if (x->function && !same_type(x->type,x->function))
+            return ce_error(f->o->error,x->at->offset,"arguments do not match the scope of %s in %s",x->name,f->rule);
+    }
+    /* The bare occurrence in a conclusion can supply a dependent
+     * section for a use in a premise. Relate the two occurrences
+     * before choosing an ordinary nondependent arrow for that use. */
     for (PendingCall *use=f->pending;use;use=use->next) {
         IndexType *head=walk_sort(use->head);
         /* In a section each use has its own result index. The checked
          * application pass instantiates it using the actual arguments. */
-        if (head->form!=INDEX_SECTION && !same_type(head,use->arrow)) return false;
+        if (head->form!=INDEX_SECTION && !same_type(head,use->arrow))
+            return ce_error(f->o->error,0,"inconsistent function application in %s",f->rule);
     }
     if (f->sorts.count==1) {
         IndexType *only=NULL;
@@ -293,13 +321,30 @@ static bool resolve_names(Frame *f, SortName *declared) {
             if (!unique_hole(x->type,&only)) free=false;
         if (free && only && !same_type(only,f->parameters[0])) return false;
     }
-    for (Implicit *x=f->implicit;x;x=x->next) x->type=walk_sort(x->type);
-    if (!scope_inference(f)) return false;
     for (Implicit *x=f->implicit;x;x=x->next) {
+        /* Resolving the sole unused parameter can fill the whole type
+         * of a name, as well as a field inside another type. */
+        x->type=walk_sort(x->type);
         if (!resolved_sort(x->type))
             return ce_error(f->o->error,x->at->offset,"missing sort or binder dependencies for %s",x->name);
     }
     return true;
+}
+
+/* A structural collection field and a literal that constructs an
+ * operation have different result types. In either case the tail is
+ * a whole collection of the member type. */
+static IndexType *pattern_type(Frame *, SortName *, CeTree *);
+
+static bool fits_field(Frame *f, SortName *names, IndexType *field, CeTree *p) {
+    IndexType *actual=pattern_type(f,names,p);
+    IndexType *want=walk_sort(field);
+    CollectionPattern cp=collection_pattern(f->o,p);
+    if (cp.kind && actual && want && want->form==INDEX_HEAD && !want->count) {
+        Constructor *head=literal_at(f->theory,f->block,cp.kind,want->name);
+        if (head) return same_type(actual->args[0],field_sort(f,head->args[0],NULL,0));
+    }
+    return same_type(field,actual);
 }
 
 static IndexType *pattern_type(Frame *f, SortName *names, CeTree *p) {
@@ -310,8 +355,12 @@ static IndexType *pattern_type(Frame *f, SortName *names, CeTree *p) {
         IndexType *type=sort_of(names,name);
         if (type) return type;
         Constructor *head=constructor(f->theory,name);
-        if (!head || head->arity) return implicit_type(f,names,child(p,0),true);
+        if (!nullary_at_source(head)) return implicit_type(f,names,child(p,0),true);
         if (head->sort_code || head->introduced>f->block) return NULL;
+        /* Each written occurrence has its own sort arguments. Two
+         * nullary calls can have different instances in a single rule. */
+        size_t hidden=prefix_count(head->telescope);
+        if (hidden) return specialize(a,head->telescope->result,open_scheme(f,p,NULL,hidden),hidden);
         return head->telescope?head->telescope->result:index_type(a,INDEX_HEAD,head->sort,0);
     }
     if (tag(o,p,"PIndex")) {
@@ -353,7 +402,14 @@ static IndexType *pattern_type(Frame *f, SortName *names, CeTree *p) {
         x->args[0]=new_hole(f);
         for (size_t i=0;cp.members && i<cp.members->len;++i)
             if (!same_type(x->args[0],pattern_type(f,names,child(child(cp.members,i),0)))) return NULL;
-        if (cp.rest && !same_type(x,sort_of(names,name_of(o,cp.rest)))) return NULL;
+        if (cp.rest) {
+            IndexType *rest=sort_of(names,name_of(o,cp.rest));
+            if (!rest && f->inference) {
+                for (SortName *b=names;b;b=b->outer) if (b->bound) return NULL;
+                rest=implicit_type(f,names,cp.rest,true);
+            }
+            if (!same_type(x,rest)) return NULL;
+        }
         return x;
     }
     bool explicit_args=tag(o,p,"PInstance");
@@ -370,7 +426,12 @@ static IndexType *pattern_type(Frame *f, SortName *names, CeTree *p) {
     for (size_t i=n;i<head->arity;++i) {
         IndexType *need=field_sort(f,head->args[i],actual,dependent?i:n);
         CeTree *arg=child(child(args,i-n),0);
-        if (!same_type(need,pattern_type(f,names,arg))) return NULL;
+        if (head->kind && head->element) {
+            IndexType *element=need;
+            need=index_type(a,INDEX_BUILTIN,collection_type(head->kind),1);
+            need->args[0]=element;
+        }
+        if (!fits_field(f,names,need,arg)) return NULL;
         if (dependent) actual[i]=index_argument_type(f,names,arg);
     }
     return head->telescope?specialize(a,head->telescope->result,actual,dependent?head->arity:n):
@@ -399,7 +460,7 @@ static bool call_types(Frame *f, SortName *names, CeTree *call, bool negative) {
         size_t k=i-n;
         CeTree *p=infix?child(args,k?k+1:0):child(child(args,k),0);
         f->answer_slot=!negative && i>=j->inputs;
-        if (!same_type(field_sort(f,j->ports[i],actual,dependent?i:n),pattern_type(f,names,p))) return false;
+        if (!fits_field(f,names,field_sort(f,j->ports[i],actual,dependent?i:n),p)) return false;
         if (dependent) actual[i]=index_argument_type(f,names,p);
     }
     return true;
@@ -426,7 +487,11 @@ static bool premise_types(Frame *f, SortName *names, CeTree *p) {
     premise_place(f,p,names);
     if (tag(o,p,"JPCall")) return call_types(f,names,child(p,0),false);
     if (tag(o,p,"JPAbsent")) return call_types(f,names,child(p,1),true);
+    if (tag(o,p,"PrAbsent")) return call_types(f,names,p,true);
     if (tag(o,p,"PrQuery") || tag(o,p,"PrNamedQuery")) return call_types(f,names,p,false);
+    /* A name can be fresh for an object of a different sort. The
+     * occurrence it tests can itself determine scheme parameters. */
+    if (tag(o,p,"PrFresh")) return pattern_type(f,names,child(p,1))!=NULL;
     if (tag(o,p,"PrStep") || tag(o,p,"PrPath")) return endpoints_typed(f,names,p,false,false);
     if (tag(o,p,"PrForAll")) {
         IndexType *x=walk_sort(sort_of(names,name_of(o,child(p,0))));
@@ -462,11 +527,11 @@ static bool premise_types(Frame *f, SortName *names, CeTree *p) {
 static bool uses_scheme(Frame *f, CeTree *p) {
     GsltReader *o=f->o;
     if (tag(o,p,"PInstance")) return true;
-    if (call_pattern(o,p)) {
+    if (call_pattern(o,p) || tag(o,p,"PVar")) {
         Constructor *head=constructor(f->theory,name_of(o,child(p,0)));
-        if (head && prefix_count(head->telescope)) return true;
-    } else if (tag(o,p,"JApply") || tag(o,p,"PrQuery") || tag(o,p,"PrNamedQuery")) {
-        Judgment *j=judgment(f->theory,name_of(o,child(p,0)));
+        if (head && prefix_count(head->telescope) && (!tag(o,p,"PVar") || nullary_at_source(head))) return true;
+    } else if (tag(o,p,"JApply") || tag(o,p,"PrQuery") || tag(o,p,"PrNamedQuery") || tag(o,p,"PrAbsent")) {
+        Judgment *j=judgment(f->theory,name_of(o,child(p,p->len-2)));
         if (j && prefix_count(j->telescope)) return true;
     } else if (tag(o,p,"JSigned")) return true;
     for (size_t i=0;i<p->len;++i) if (uses_scheme(f,child(p,i))) return true;

@@ -18,7 +18,7 @@ typedef void *CettaMoreRoom(void *array, size_t *capacity, size_t size);
 #ifdef __linux__
 typedef struct {
     char **text;
-    size_t *length, capacity;
+    size_t *length, capacity, limit;
     CettaMoreRoom *more;
 } CettaMemstream;
 
@@ -31,6 +31,8 @@ static inline void *cetta_memstream_twice_v1(void *bytes, size_t *capacity, size
 static inline ssize_t cetta_memstream_write_v1(void *cookie, const char *part, size_t length) {
     CettaMemstream *s = cookie;
     size_t used = *s->length;
+    size_t written = length;
+    if (length > s->limit - used) length = s->limit - used;
     while (*s->text && length >= s->capacity - used) {
         char *grown = s->more(*s->text, &s->capacity, 1);
         if (!grown) {
@@ -42,7 +44,7 @@ static inline ssize_t cetta_memstream_write_v1(void *cookie, const char *part, s
     if (!*s->text) return 0;
     memcpy(*s->text + used, part, length);
     (*s->text)[*s->length = used + length] = 0;
-    return (ssize_t)length;
+    return (ssize_t)written;
 }
 
 static inline int cetta_memstream_close_v1(void *cookie) {
@@ -54,8 +56,10 @@ static inline int cetta_memstream_close_v1(void *cookie) {
     return status;
 }
 
-/* `more` makes the room for the text. NULL stands for realloc() with twice the room. */
-static inline FILE *cetta_open_memstream_v1(char **text, size_t *length, CettaMoreRoom *more) {
+/* Retain at most the requested prefix while allowing the producer to
+ * finish and report real errors. To detect truncation retain one extra
+ * byte. A failed allocation still fails the whole stream. */
+static inline FILE *cetta_open_prefix_v1(char **text, size_t *length, size_t limit, CettaMoreRoom *more) {
     if (!more) more = cetta_memstream_twice_v1;
     size_t capacity = 1 << 12; /* twice as much at first, which most texts do not fill */
     CettaMemstream *s = malloc(sizeof *s);
@@ -64,7 +68,7 @@ static inline FILE *cetta_open_memstream_v1(char **text, size_t *length, CettaMo
     FILE *file = *text ? fopencookie(s, "w", (cookie_io_functions_t){.write = cetta_memstream_write_v1,
                                                                      .close = cetta_memstream_close_v1}) : NULL;
     if (file) {
-        *s = (CettaMemstream){text, length, capacity, more};
+        *s = (CettaMemstream){text, length, capacity, limit, more};
         **text = 0;
         return file;
     }
@@ -74,10 +78,17 @@ static inline FILE *cetta_open_memstream_v1(char **text, size_t *length, CettaMo
     return NULL;
 }
 #else
-static inline FILE *cetta_open_memstream_v1(char **text, size_t *length, CettaMoreRoom *more) {
+static inline FILE *cetta_open_prefix_v1(char **text, size_t *length, size_t limit, CettaMoreRoom *more) {
+    /* Portable fallback. The reader applies the same prefix at close. */
+    (void)limit;
     (void)more;
     return open_memstream(text, length);
 }
 #endif
+
+/* NULL for more stands for realloc() with twice the room. */
+static inline FILE *cetta_open_memstream_v1(char **text, size_t *length, CettaMoreRoom *more) {
+    return cetta_open_prefix_v1(text, length, SIZE_MAX, more);
+}
 
 #endif

@@ -1,0 +1,133 @@
+-- Collection members can depend on an earlier argument. A member can
+-- also be a whole collection, or a partially applied function.
+Module Fields {
+  Theory Packets() {
+    Inductives {
+      Kind parameters () indices () : Type {
+        Cold () : Kind;
+        Hot () : Kind;
+      }
+      Cell parameters () indices (k : Kind) : Type {
+        Ice () : Cell Cold;
+        Steam () : Cell Hot;
+      }
+      Record parameters () indices () : Type {
+        Safe () : Record;
+        Bundle (k : Kind, entries : HashBag (Cell k)) : Record;
+        Keys (k : Kind, entries : HashSet (Cell k)) : Record;
+      }
+    }
+    Judgments {
+      stable[k : Kind, x : Cell k];
+      keep[k : Kind, xs : HashBag (Cell k)];
+    }
+    Inferences {
+      IceStays . |- stable(Cold, Ice);
+      Keep[k : Kind, x : Cell k] | stable(k, x) |- keep(k, {x});
+    }
+    Rewrites {
+      All : if forAll(xs, x, stable(k, x)) then (Bundle k {...xs}) ~> Safe;
+      Each : if forAll(xs, x, stable(k, x)) then (Keys k #{...xs}) ~> Safe;
+      Peel : if stable(k, x) then (Bundle k {x, ...xs}) ~> (Bundle k {...xs});
+    }
+  }
+  Theory Mixed() {
+    Packets()
+    Inferences { Wrong . |- keep(Cold, {Ice, Steam}); }
+  }
+  Theory Sections() {
+    Types { X; Y; }
+    Terms {
+      End . |- "end" : Y;
+      Keep . f:X -> Y |- "keep" f : X;
+      Bind . ^x.p:[X -> X] |- "bind" p : X;
+      Mark . x:X |- "mark" x : Y;
+    }
+    Rewrites {
+      Take . f:X -> X -> Y |- (Bind ^x.(Keep ?f[x])) ~> (Bind ^x.(Keep ?f[x]));
+    }
+  }
+  Theory Mismatch() {
+    Sections()
+    Rewrites {
+      Wrong . f:X -> Y -> Y |- (Bind ^x.(Keep ?f[x])) ~> (Bind ^x.(Keep ?f[x]));
+    }
+  }
+  Theory ParameterScope() {
+    Types { Sort; Truth; }
+    Terms {
+      Yes . |- "yes" : Truth;
+      Hold[A,B]. f:A -> B |- "hold" f : Truth;
+      Under[A]. ^x.p:[A -> Truth] |- "under" p : Truth;
+      Close . ^x.p:[Sort -> Sort] |- "close" p : Truth;
+    }
+    Rewrites {
+      Partial[A,B]. g:A -> A -> B |- (Under ^x.(Hold ?g[x])) ~> Yes;
+      Local . x:Sort |- (Close ^a.x) ~> Yes;
+    }
+  }
+  Theory Layers() {
+    Types { Truth; }
+    Terms {
+      Yes . |- "yes" : Truth;
+      No . |- "no" : Truth;
+      Under . ^x.p:[Truth -> Truth] |- "under" p : Truth;
+      Test[A]. xs:HashBag(A) |- "test" xs : Truth;
+      Batch[A]. xs:HashBag(HashBag(A)) |- "batch" xs : Truth;
+      Apart[A]. a:A, xs:HashBag(A) |- "apart" a xs : Truth;
+    }
+    Rewrites {
+      Empty[A]. |- "Test"[A]({}) ~> Yes;
+      Every[A]. xss:HashBag(HashBag(A)) |
+        forAll(xss,xs,(Test {...xs}) ~> Yes) |- (Batch {...xss}) ~> Yes;
+      Distinct[A]. x:A, xs:HashBag(A) | forAll(xs,y,x # y) |- (Apart x {...xs}) ~> Yes;
+    }
+  }
+  Theory Readings() {
+    Types { Drawer; Basket; Item; }
+    Terms {
+      Coin . |- "coin" : Item;
+      Store . xs:HashBag(Item) |- "store" xs : Drawer ![bare];
+      Pack . xs:HashBag(Item) |- "pack" xs : Basket ![bare];
+    }
+    Rewrites { Stay : {Coin} ~> {Coin}; }
+  }
+  Theory Projections() {
+    Types { X; Y; }
+    Equations {
+      Swap . |- ^x.^y.y = ^a.^b.a;
+      Together . |- ^[x,y].x = ^[a,b].b;
+    }
+  }
+  Theory Open() {
+    Operations {
+      Join (x : Size, y : Size) : Size;
+      Zip (A : Type, n : Size, l : Row A n, r : Row A n) : Row A (Join n n);
+    }
+  }
+  Theory MixedArity() {
+    Open()
+    Operations { First (A : Type, x : Row A) : A; }
+  }
+  Theory MixedDomain() {
+    Open()
+    Operations { First (A : Type, n : Size, x : Row n A) : A; }
+  }
+  Theory Sizes() {
+    Inductives {
+      Size parameters () indices () : Type { One () : Size; }
+      Row parameters (A : Type) indices (n : Size) : Type {
+        Single (x : A) : Row A One;
+      }
+    }
+  }
+  Theory Closed() {
+    (Sizes() \/ Open())
+    Rewrites { Return : (Join One One) ~> One; }
+  }
+  Theory Unresolved() {
+    Open()
+    Types { T; }
+  }
+  theory Packets()
+}

@@ -215,17 +215,7 @@ def equations(cmd, directory):
         ask(cmd, GUARDS, query, answer, "work=12000")
     ask(cmd, ALIAS, "(countOf 2 t Term top)", "established")
     ask(cmd, ALIAS, "(countOf 3 t Term top)", "refuted")
-    file = directory / "Presentation.module"
-    file.write_text('''Module Models {
-      Theory Tests {
-        Types { T; K; } Terms { T ::= "A" | "B"; K ::= "Start" | "End"; F . x:T |- : K; }
-        Equations {
-          Left: (F A) = (F B);
-          Right: (F B) = End;
-        }
-        Rewrites { Choose: Start ~> (F A); Same: Start ~> End; }
-      } theory Tests
-    }''')
+    file = Path("tests/oslf/Overlapping.module")
     for query, answer in [
         ("(holds Start (atLeast 2 top))", "refuted"),
         ("(holds Start (and (dia (rule Choose) (is End)) (dia (rule Same) (is (F A)))))", "established"),

@@ -1,0 +1,19 @@
+Module Directional {
+  Theory Test {
+    Types { T; K; W; }
+    Terms {
+      T ::= "A" | "B";
+      K ::= "Start" | "End";
+      Pad . x:K, y:K |- : W;
+      F . x:T |- : K;
+      G . x:T |- : K;
+    }
+    Equations { Left . x:T | x ~> B |- (F x) = (G x); }
+    Rewrites {
+      Choose: Start ~> (G A);
+      Direct: End ~> (F A);
+      Match: A ~> B;
+    }
+  }
+  theory Test
+}

@@ -1,0 +1,16 @@
+Module Models {
+  Theory Tests {
+    Types { T; K; }
+    Terms {
+      T ::= "A" | "B";
+      K ::= "Start" | "End";
+      F . x:T |- : K;
+    }
+    Equations {
+      Left: (F A) = (F B);
+      Right: (F B) = End;
+    }
+    Rewrites { Choose: Start ~> (F A); Same: Start ~> End; }
+  }
+  theory Tests
+}

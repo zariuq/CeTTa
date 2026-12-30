@@ -99,8 +99,8 @@ typedef struct Constructor {
     size_t introduced;
     Slot *args;
     size_t arity;
-    bool *reactive;
-    bool transparent, constructed, inspected;
+    bool *reactive, *tested;
+    bool transparent, constructed, inspected, silent;
     bool each, covered, redex, guarded, boundary;
     struct Constructor *prefix, *wrapped;
     Collection kind;
@@ -155,7 +155,7 @@ typedef struct Rule {
     RuleSorts *forms;
     StructuralForm *structural;
     size_t nforms;
-    bool context, equation, projected, conditional, step_premise;
+    bool context, equation, projected, constant_alias, conditional, step_premise;
     bool issues, takes_rest, keeps_rest;
     Constructor **opens;
     size_t nopens;
@@ -201,7 +201,7 @@ typedef struct {
 } Allocation;
 
 typedef struct Tuple {
-    const char *values, *first;
+    const char *values, **columns;
     struct Tuple *next;
 } Tuple;
 
@@ -226,6 +226,12 @@ typedef struct FamilyName {
     CeTree *value;
     struct FamilyName *prior;
 } FamilyName;
+
+typedef struct RequiredFamily {
+    const char *name, **domains;
+    size_t arity;
+    struct RequiredFamily *next;
+} RequiredFamily;
 
 typedef struct FamilyInquiry {
     const char *family, *name;
@@ -253,9 +259,33 @@ typedef struct GsltToken {
 } GsltToken;
 
 typedef struct {
+    const char *sort, *run, *result, *ready;
+} ControlPort;
+
+typedef struct ControlTable {
+    const char *relation, *test;
+    struct ControlTable *next;
+} ControlTable;
+
+typedef struct {
+    const char *name, *state, *prefix;
+    ControlPort *ports;
+    size_t count;
+    struct StepGraph *graph;
+    ControlTable *tables;
+    const char *before_tables;
+    size_t original_blocks;
+    bool words;
+} LocalControl;
+
+typedef struct {
     const char *name;
     struct Instance *instances;
     FamilyInquiry *inquiries;
+    size_t strategies;
+    LocalControl *control;
+    const char *notation;
+    struct Priority *priorities;
     GsltToken *tokens;
     struct Sign *signs;
     struct Source *origin;
@@ -276,6 +306,10 @@ typedef struct {
     CettaGsltLaw *assumptions;
     size_t nassumptions;
     Judgment *judgments;
+    struct QuestionEdge *questions;
+    bool checks_absence;
+    bool operations_only;
+    RequiredFamily *required;
     Inference *inferences;
     DerivedLaw *conversions, *last_conversion;
     size_t njudgments, ninferences, inference_capacity;
@@ -305,7 +339,7 @@ typedef struct {
     /* Equality is observed through the typed conversion relation when
      * the presentation has no complete structural projection. */
     bool explicit_equations;
-    bool inverse_complete, simple_effects;
+    bool inverse_complete, simple_effects, judgment_steps;
 } Theory;
 
 /* Instantiate only the earlier fields. A section's own local arguments
@@ -348,7 +382,7 @@ typedef struct {
     CeArena *arena;
     CeGrammar *grammar;
     CeError *error;
-    const char *allocate, *reflect;
+    const char *allocate, *reflect, *strategy, *notation;
     Instance *instances;
     /* A request for all declared formations, including separate structural
      * carriers. The observer instead selects the named sort of its subject. */
@@ -361,6 +395,7 @@ typedef struct {
 
 bool gslt_token(GsltReader *, Theory *, const char *sort, CeTree *items);
 bool gslt_token_accepts(const GsltToken *, const char *text);
+void gslt_control_tables(Theory *t, FILE *out);
 
 /* Supply a path or a closed catalog of texts. An empty selection uses the
  * module entry. A signature reading stops before rule interpretation. */

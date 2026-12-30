@@ -382,7 +382,7 @@ static bool establish(CettaGslt *language, Theory *model, Obligation *claim,
     CettaOslfVerdict v=oslf_attach(&o,&local)?
         oslf_ask(&o,claim->goal,"",&rounds,1,work,out):CETTA_OSLF_ERROR;
     if (fclose(out)) v=CETTA_OSLF_ERROR;
-    if (v==CETTA_OSLF_ESTABLISHED && oslf_replay(&o,claim->goal,"",data,len,work)!=v)
+    if (v==CETTA_OSLF_ESTABLISHED && oslf_replay(&o,claim->goal,"",data,len,work,&rounds)!=v)
         v=CETTA_OSLF_ERROR;
     if (v==CETTA_OSLF_ESTABLISHED) {
         while (len && data[len-1]=='\n') --len;

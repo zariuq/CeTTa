@@ -114,6 +114,7 @@ static bool open_scope(Frame *f, CeTree *sorts, RuleBinder *capture) {
         g->close=ce_format(a,")%s",g->close);
     }
     g->open=ce_format(a,"%s(scope (sorts%s) %s",g->open,types,abstractions);
+    g->opened=f->scope;
     g->close=ce_format(a,")%s",g->close);
     return true;
 }
@@ -192,7 +193,11 @@ static bool transition_guard(Frame *f, CeTree *pr) {
         g->view->left=g->left.view;
         g->view->right=g->right.view;
     }
-    if (infer && f->theory->nsorts>1) {
+    /* A controller's private sort is absent at the declaration site
+     * of the original rule. Do not offer it as a new reply sort. */
+    const LocalControl *ctl=f->theory->control;
+    size_t domains=ctl && f->block<ctl->original_blocks?ctl->count:f->theory->nsorts;
+    if (infer && domains>1) {
         Var *v=lookup(f,word);
         if (!v) return ce_error(o->error,right->offset,"expected a bound answer in %s",f->rule);
         v->pending_sort=true;
@@ -420,6 +425,12 @@ static bool relation_guard(Frame *f, CeTree *pr) {
     if (f->guard->view)
         *f->guard->view=(PremiseView){.relation=pred,.arguments=arguments,.arity=args->len};
     r->queries=query;
+    if (t->control) for (ControlTable *p=t->control->tables;p;p=p->next) {
+        if (!same(p->relation,pred)) continue;
+        f->guard->relation=judgment(t,p->test);
+        f->guard->arguments=values;
+        break;
+    }
     f->guard->text=ce_format(a,"(relation %s (sorts%s)%s)",quote(a,pred),types,values);
     return true;
 }
@@ -514,17 +525,17 @@ static size_t next_condition(Frame *f, const bool *done, bool *last) {
     return best;
 }
 
-/* A variable of a test. Its place gives an undeclared one its sort. It
- * has to be declared if it is asked about both below a binder and outside
- * of it, or if a value for each member would depend on another binder. */
+/* Demands above and below a binder give a shared parameter its
+ * shallowest scope. A member reopens a captured scope with new local
+ * tokens. Its types and positions are checked by application(). */
 static Var *asked_variable(Frame *f, const char *name, bool each) {
     Var *v=lookup(f,name);
     Site *site=site_of(f,name);
-    if (v || !site || !site->sort || (site->outside && site->below) || constructor(f->theory,name) ||
-        (each && site->scope!=f->members->scope) ||
+    if (v || !site || !site->sort || constructor(f->theory,name) ||
+        (each && (site->scope?site->scope->depth:0)<f->members->surrounding) ||
         under_binder(f->o,f->row->declaration,name)) return v;
     v=ce_alloc(f->o->arena,sizeof(*v));
-    *v=(Var){.name=name,.sort=site->sort,.next=f->vars};
+    *v=(Var){.name=name,.sort=site->sort,.formal=site->formal,.next=f->vars};
     return f->vars=v;
 }
 
@@ -556,9 +567,10 @@ static void offer_members(Frame *f) {
     for (needs(f,g->source,g->source,false,false,&names);names;names=names->next) {
         Var *v=names->each?asked_variable(f,names->name,true):NULL;
         if (!v || !lacks_value(v)) continue;
-        const char *type=variable_domain(f,v);
         v->local=f->members;
-        v->capture=f->members->scope;
+        Site *site=site_of(f,names->name);
+        v->capture=site?site->scope:f->members->scope;
+        const char *type=variable_domain(f,v);
         v->token=private_token(f);
         v->bound=true;
         v->one_sided=false;

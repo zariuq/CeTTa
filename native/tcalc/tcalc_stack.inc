@@ -337,6 +337,7 @@ static bool stackable(run *r, size_t at) {
       break;
     case TC_CALL_EQUATION:
     case TC_CALL_APART:
+    case TC_CALL_CUTOFF:
     case TC_CALL_READ: break;
     default: return false;
     }
@@ -379,7 +380,8 @@ static const stack_inference *read_for_stack(run *r, size_t at) {
     if (g->kind == TC_CALL_PREMISE || g->kind == TC_CALL_ABSENT)
       own = (stack_schemes){scheme_of(r, g->as.call.input), g->as.call.output ? scheme_of(r, g->as.call.output) : 0};
     else if (g->kind == TC_CALL_READ) own.output = scheme_of(r, g->as.read.pattern);
-    else if (g->kind != TC_CALL_EMPTY) own = (stack_schemes){scheme_of(r, g->as.equation.left), scheme_of(r, g->as.equation.right)};
+    else if (g->kind != TC_CALL_EMPTY && g->kind != TC_CALL_CUTOFF)
+      own = (stack_schemes){scheme_of(r, g->as.equation.left), scheme_of(r, g->as.equation.right)};
     PUSH(p->goals, p->ngoals, p->goal_cap, own);
   }
   i->one_arity = one_arity(r, at, tr_state_ctx(r->snapshot));
@@ -1127,6 +1129,9 @@ static stack_outcome take_goal(run *r, const tc_call_goal *g) {
   stack_schemes schemes = goal_schemes(r, f->rule - 1, f->goal);
   if (!f->asked && !pay_here(r)) return STUCK;
   switch (g->kind) {
+  case TC_CALL_CUTOFF:
+    q->doubt = true;
+    return MISSES;
   case TC_CALL_ABSENT:
     if (!f->asked && !descends(r, q->judgment, g->as.call.judgment)) {
       q->doubt = true;

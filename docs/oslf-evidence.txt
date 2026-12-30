@@ -642,11 +642,9 @@ The evidence-parallel test executable also accepts --overlap to stress
 four simultaneous C callers using shared inputs and private streams.
 
     make BUILD=core test-oslf-client
-    python3 -B tests/oslf/evidence.py ./cetta --host --relay ./cetta
-    python3 -B tests/oslf/evidence.py runtime/oslf --relay ./cetta
-    python3 -B tests/oslf/evidence.py runtime/oslf --cases 1000 --key-cases 400 --seed 1094
-    python3 -B tests/oslf/evidence.py runtime/oslf --budget-sweep 300
-    python3 -B tests/oslf/evidence.py runtime/oslf --count-model
+    make BUILD=core test-oslf-compiler
+    make BUILD=core test-oslf
+    make BUILD=core test-oslf-host METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
 
 The count model independently predicts all terminal stores for 504
 edits. It varies which field a reader observes, the requested count,
@@ -696,7 +694,7 @@ small. The reported medians include process startup and reading the
 source. Compare the planning and discarded counters directly across
 worker counts and allowances.
 
-The finite reference model in tests/oslf/order_model.py compares
+The finite reference model compares
 terminal states, cycles, rule dependencies and invariants on bounded
 multisets and sets. A second model enumerates every pairing of sends
 and higher-order receivers in several channels, including repeated

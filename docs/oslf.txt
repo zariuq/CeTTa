@@ -1,6 +1,9 @@
 Executable OSLF
 ===============
 
+Start with docs/oslf-start.txt to write a language, ask three questions
+and check a counterexample after changing a rule.
+
 The same library answers questions in the standalone program and in CeTTa.
 It reads a presentation as data. It requires no MeTTa evaluator, guest
 language installation, Lean environment or network service.
@@ -28,6 +31,84 @@ such as (Show Z) fails admission before the query is asked.
 See docs/oslf-evidence.txt for the criteria for skipping execution
 orders, the evaluator's bound on answer occurrences and the conditional
 agreement theorem checked in Relay.
+
+examples/Purses.module writes a communication as two parallel processes
+and adds a layer that spends one coin. The rule uses the same binder,
+substitution and multiset as the unpaid language.
+
+    p=examples/Purses.module#PaidRho
+    r='(Par (bag (Receive (fvar a) (lam x (Drop x))) (Send (fvar a) Nil)))'
+    runtime/oslf "$p" '(dia (rule Comm) top)' "(Paid $r (Coin None))" 4
+    runtime/oslf "$p" '(dia (rule Comm) top)' "(Paid $r None)" 4
+
+The first answer is established and the second is refuted. In the first
+answer the target has an empty purse. Both answers list the assumed law
+QuoteDrop. The questions use the constructors from the generated image.
+
+The layer pairs a process with a resource. Comm takes the process
+from P to Q and the purse from Coin(R) to R in a single step.
+There is no intermediate state in which the message has been received
+but the coin is still available. A premise and its continuation use
+successive states of one purse. The GuardedCommands and CountedCommands
+theories show how to stack two independent resources. A key can be
+required and returned unchanged while a counter decreases.
+
+The three exports answer different questions. --ntt lists the available
+operations as JSON. --ntt-module writes a language for forming typed
+predicates. --transform writes the higher-order step program used by
+the observer. The last program alone does not determine the equation
+classes, assumptions or coverage of an answer.
+
+    runtime/oslf --ntt-module "$p" > runtime/PaidPredicates.module
+    runtime/oslf --ntt runtime/PaidPredicates.module
+    runtime/oslf --transform "$p" > runtime/PaidSteps.tcalc
+
+A layer can also use a name chosen by the redex. The following
+declaration requires the coin to be on the channel of the communication.
+The first purse works and the second one leaves the process blocked.
+
+    p=tests/tcalc/purse_layers_in_words.module#Paid
+    r='(Par (bag (Input (fvar a) (lam z (Drop z))) (Output (fvar a) Zero)))'
+    runtime/oslf "$p" '(dia (rule Comm) top)' "(Paid $r (Coin (For (fvar a) None)))" 4
+    runtime/oslf "$p" '(dia (rule Comm) top)' "(Paid $r (Coin (For (fvar b) None)))" 4
+
+CeTTa's separate rho cost profile can require several signatures to
+cover a reaction. For an example see examples/rho/cost/vending_machine.rho.
+The single-coin layer above only checks location and pays the fixed fee.
+
+World-model observations
+------------------------
+
+Use the WorldModel definition in the MeTTapedia question collection.
+Set LEAN_PROJECT to that project's Lean root. The file is the only
+input needed here. Forecast records two reports, Dawn and Dusk.
+They disagree on rain. Dawn opposes wind and Dusk has zero evidence
+about wind. The zero is an explicit assumption of this closed example.
+
+    wm="$LEAN_PROJECT/artifacts/oslf-languages/world/WorldModel.module"
+    r='(Extract (Revise Dawn Dusk) Rain)'
+    w='(Extract (Revise Dawn Dusk) Wind)'
+    runtime/oslf "$wm" '(reach (Combine Support Oppose))' "$r" 6
+    runtime/oslf "$wm" '(reach (Combine Support Oppose))' "$w" 6
+    runtime/oslf "$wm" '(reach Oppose)' "$w" 6
+    runtime/oslf --ask "$wm" \
+        '(forall q Query (at (Extract (Revise Dawn Dusk) (var q)) (reach (Combine Support Oppose))))' 12
+
+The first and third claims hold. The second fails because wind has
+no positive contribution. Wind is also a counterexample to the final
+universal claim. The first step distributes Extract over Revise.
+Combine retains both pieces of evidence, including two contributions
+of the same kind. A missing row of an open relation would leave an
+obligation. It would not authorize EvidenceZero.
+
+To ask whether adding Dusk reveals a conflict that Dawn alone could
+not expose, keep the same query name in both observations.
+
+    runtime/oslf --ask "$wm" \
+        '(exists q Query (and (at (Extract (Revise Dawn Dusk) (var q)) (reach (Combine Support Oppose))) (at (Extract Dawn (var q)) (not (reach (Combine Support Oppose))))))' 12
+
+Rain witnesses the difference. Nothing in this test requires the
+engine to recognize a particular query name.
 
 C library
 ---------
@@ -62,6 +143,30 @@ source. For a closed catalog of texts, cetta_oslf_open_sources combines
 both steps. The first pair selects the root. Imports resolve only
 against supplied pairs. External tables require the file interface.
 
+Term notation
+-------------
+
+For a theory using externally defined notation, give the reader the
+same definitions that the author supplied to the compiler. For
+example, a definition can introduce a binder around its argument.
+
+    p=tests/tcalc/indexed_folds.module
+    defs='((definition "Delay" ("t") "^x.t"))'
+    runtime/oslf "$p#Notation" '(dia (is (Hold (lam a (lam b a)))))' Start 4 \
+        "library=$GSLT/module" "library=$GSLT/examples" "notation=$defs"
+
+Here GSLT points to MeTTapedia's metta/gslt directory. Start steps to
+a term that selects the outer name, even though the body of Delay
+also names its local x. Replacing the final a by b refutes the claim.
+Term definitions can also call a supplied function, for example
+((definition "Apply" ("f" "x") "?f[x]")). A definition can use the
+earlier ones. The reader checks the expanded clauses under the original
+declarations. The notation text travels with the answer. Supply it
+independently on replay. The C reading takes the text in notation.
+
+Hosted calls
+------------
+
 In a host language the oslf library accepts module text or a sequence
 of (name text) pairs. oslf:decide returns a verdict. oslf:evidence
 returns the whole record, oslf:program the Transform program,
@@ -72,6 +177,8 @@ With declared equations a verdict includes its premises, for example
 declaring theory and equation. The same form is returned by oslf:replay
 and for each member of an oslf:decide-many reply. A presentation without
 equations returns the verdict symbol alone.
+The options (strategy NAME) and (notation TEXT) take strings. For
+the second, TEXT holds the list of definitions above.
 
 For example, in PeTTa
 
@@ -268,12 +375,106 @@ depths, while formulas are evaluated again. work=N gives each formula
 evaluation an allowance for visits and partitions. It separately bounds
 the permutation search for the query and each Transform listing. A
 listing that is longer than 64 bytes for each unit of work ends with the
-status (derivations unfinished (size)), and its first witnesses are kept.
-These
-are different units from the premise fuel and certificate hints in Lean.
-A module can contain Strategy blocks. A strategy selects among the steps
-and derivations of a theory, so the questions here are about the theory
-without it.
+status (derivations unfinished (size)). Only complete witnesses before
+the cut are kept. A cut cannot establish that the list is exhaustive.
+These units differ from the premise fuel and certificate hints in Lean.
+
+An evaluation strategy can forbid a firing or allow inspection inside
+a larger term. A proof-search strategy can leave some inferences out.
+On a module with attached Strategy blocks the ordinary question asks
+about the declared theory. The strategies field gives their number and
+selected is null. A refutation on this relation says nothing by itself
+about execution under a particular strategy.
+
+Select a term evaluation strategy with strategy=NAME. Its key is local
+to the file and the chosen theory. The resulting language contains the
+original declarations and a state sort for the controller. Inspect
+strategies.ports in --ntt for the constructor names. A port at sort T
+typically pairs RunT(t) with ResultT(v). A fresh prefix keeps the names
+separate if the language already uses them.
+
+    p=tests/tcalc/modules/cek/LocalStrategies.module
+    q='(reach (ResultTerm Ok))'
+    t='(RunTerm (App (Lam (lam x Ok)) (App Ok Ok)))'
+    runtime/oslf "$p" "$q" "$t" 8 strategy=ByName
+    runtime/oslf "$p" "$q" "$t" 8 strategy=ByValue
+
+The first answer is established. Beta discards the argument. ByValue
+waits for the argument to become a value, so the second answer is
+refuted. App Ok Ok is stuck here. Observing the selected relation
+requires a control state as the subject. Original guest judgments are
+still available in the extended language.
+
+Eval and Focus define ordered contexts. A step contracts a guest rule
+at the root or in the first demanded field still evaluating. Returning
+a value takes a final step. The label (under Act1_0 (rule Beta)) selects
+the root Beta contraction of the example. Labels are in --ntt.
+When Pair(Value, Value) has no entry in Eval or Focus, its two
+required fields are visited in declaration order. An explicit order
+may permute those fields. It must still visit each of them once.
+
+An instruction list can also try a root twice, visit a field using
+another mode, or test a head with when or unless. For these strategies
+the steps include entering a field, returning its result and continuing
+after a failed root test. The internal states are visible to dia. Use
+reach for a question about the eventual result. A body stays under its
+binders, including while its evaluation is suspended.
+
+    p=tests/tcalc/modules/cek/LocalEvaluationWords.module
+    runtime/oslf "$p" '(reach (ResultTerm (Lam (lam a a))))' \
+        '(RunTerm (Lam (lam x (App (Lam (lam y y)) x))))' 24 strategy=Normal
+    runtime/oslf "$p#data.Before" '(reach (ResultTerm Ok))' \
+        '(RunTerm Tick)' 8 strategy=ReturnTick
+    runtime/oslf "$p#data.Before" '(reach (ResultTerm Ok))' \
+        '(RunTerm Tick)' 8 strategy=TryTick
+
+Normal evaluates the body and returns the identity. Both of the last
+two strategies list Tick as a value. ReturnTick has an empty plan for
+Tick. TryTick attempts the root first. Only the last one reaches Ok.
+For a word without a Value block a completed plan returns the current
+term, including a neutral application such as App Ok Ok.
+
+The word *: root, demanded(root); applies only to constructors with
+no word of their own. Even an empty word overrides it. The controller
+tries the root, visits each ordinary field tested by a constructor in
+a rewrite's left side, and retries the root after each visit. Tests
+inside a larger pattern count. Plain demanded omits the retries. A
+quoted «root» or a guarded field named root visits that field.
+
+    p=tests/tcalc/modules/cek/NestedDemand.module
+    runtime/oslf "$p" '(reach (ResultT Stop))' '(RunT (Or Task Spin))' 26 strategy=Retry
+    runtime/oslf "$p" '(nu X (dia X))' '(RunT (Or Task Spin))' 26 strategy=AllFields
+
+Both hold. Retrying after Task reaches Stop avoids the loop in the
+second field. Visiting both fields first keeps the second one running.
+
+The controller requires instantiated sorts and fixed endpoint sorts.
+Equal constants can share the same controller when their value tests
+and instructions agree. The answer lists the assumed equations. Other
+equations still require invariant field and value tests. For a root
+attempt guarded by external facts, strategies.root_conditions lists
+the tables and their closure status. A row can establish a firing.
+A missing row can only justify moving on if its table is closed.
+A Given block directs proof search. It cannot be selected as a term
+evaluation order. A proof-search cutoff never changes the raw theory.
+
+The question compiler returns (Compiled RULES FRAMES TEXT LEFT).
+LEFT lists the inferences with unresolved premises and their reasons.
+In a compiled question an inference with the single premise ... marks
+an omitted alternative. It produces no answer. A different inference
+can still supply a witness. If no witness is found, the omitted case
+keeps the query undecided wherever its input pattern applies. An
+absence test has to account for every matching branch.
+
+A computation that implies a judgment can miss a proof of that judgment.
+When the strategy replaces a premise in this way, the compiler adds an
+Uncovered: case for the original conclusion. In the example below the
+declared rule NameTyped gives Name the type Text. The selected computation
+knows only about One. The source question still succeeds.
+
+    runtime/oslf tests/tcalc/absent_judgments.module#Kernel \
+        '(judges (runs ? Text))' '(The Name)'
+
 --batch FILE.module reads one question per line on standard input, with
 three fields separated by vertical bars (formula, subject, depth).
 
@@ -436,8 +637,22 @@ supplies rule and constructor names. Representative questions include
     (someOf Coin (box bot))
 
 box is forward universal. alwaysBefore is universal over predecessors,
-the right adjoint of the forward diamond. Fixed-point variables must
-occur positively. A return to the same position in the active binder's
+the right adjoint of the forward diamond.
+
+An incoming step may arrive at an equal spelling. In this example
+Start steps to G(A). The condition A ~> B makes G(A) equal to F(A).
+Both questions are established.
+
+    p=tests/oslf/Directional.module
+    runtime/oslf "$p" '(dia (is (F A)))' Start 4
+    runtime/oslf "$p" '(before (is Start))' '(F A)' 4
+
+Changing the rule Match to B ~> A refutes both. Looking backwards
+changes which end of the step we know. The condition on the equality
+still asks whether A steps to B.
+
+Fixed-point variables must occur positively. A return to the same
+position in the active binder's
 environment closes nu positively and mu negatively. A recursive call
 reinstates its own lexical environment. Other decision methods include
 a constructor absence invariant, totality by unconditional constructor
@@ -480,6 +695,11 @@ The edge index selects the exact proof and target in the preceding
 term's forward observation. shortest is true only when the search has
 excluded all shorter paths. An unresolved frontier can still supply a
 witness. Exhausting the budget alone never certifies absence.
+
+An outer (reach T) uses the same forward search with (is T) as its
+test. When that search is open and the inverse relation is available,
+the observer can also try predecessors from T. A nested reach or a
+list of alternative targets uses a separate path search per target.
 
     (mu X (or P (and (dia top) (box X))))
 
@@ -675,8 +895,32 @@ or be unused. Its sort is ValS. This keeps it separate from a bound
 position of sort ObjS and a predicate variable of sort PredS.
 notHolds:S exchanges establishment and refutation. It leaves an open
 search suspended. The evidence reports the instantiated positive
-judgment in either case. The tests in tests/oslf/predicates.py include
-examples over bags, vectors and typed function arguments.
+judgment in either case. The predicate tests include examples over bags,
+vectors and typed function arguments.
+
+An example with an explicit theory parameter is the Peano specification
+in langdef/mm0/MM0Logic.module. The MM0 theory supplies a judgment over
+an arbitrary sort. Peano adds sorts, binding operations, definitions
+and inferences. Select the application Peano(MM0()) by its declared name.
+
+    p=langdef/mm0/MM0Logic.module#PeanoArithmetic
+    runtime/oslf "$p" '(judges (theorem Wff ?))' '(im tru (im (not tru) tru))' 6 work=2000
+    runtime/oslf "$p" '(holds:Wff (lam p (judges:theorem value:Wff (valueAs:Wff p))))' tru 6 work=2000
+    runtime/oslf "$p" '(is (not (al (lam y (not (eq y zero))))))' '(ex (lam x (eq x zero)))' 6 work=2000
+    runtime/oslf "$p" '(judges (theorem Wff ?))' '(not tru)' 6 work=2000
+
+The first two use the judgment through its direct and generated
+spellings. The third unfolds a definition under a binder. The last
+search ends with an obligation. It has not exhausted all derivations.
+The assuming field lists the six equations used as hypotheses of this
+presentation. The definition explains its treatment of bound names
+and disjoint variables. These questions concern that authored reading
+of the theory and make no claim about arbitrary MM0 proof files.
+
+The subject of a predicate can fall outside its requested fibre.
+For instance (judges (theorem Nat ?)) is false at tru, which is a Wff.
+Writing (rel theorem Nat tru) as a closed application supplies a
+wrongly sorted argument and the reader refuses it.
 
 A premise J(t) or not J(t) is about the term t as it is written, in an
 inference and in the condition of a step. An inference or a condition
@@ -720,6 +964,28 @@ third takes three. The first is false.
 The proof of finish contains the individual rewrites, including the
 change from State to Reply. Use Transform's derive and read-judgment
 commands on the emitted program to obtain and replay the proof.
+
+Parameters that occur only in premises can require a search of their
+own. In tests/oslf/FiniteWitness.module, Token has one constant and ten
+letters. Only the final letter supplies Other. No token supplies Dot.
+
+    p=tests/oslf/FiniteWitness.module
+    runtime/oslf "$p" '(judges (inhabits ?))' Other 4
+    runtime/oslf "$p" '(judges (missing ?))' Dot 4
+    runtime/oslf "$p" '(judges (unbounded ?))' Dot 4 work=6000
+
+The first answer cites the token. The second uses a negative premise
+after covering all eleven tokens. The third searches Natural, whose
+successor constructor never runs out. It suspends at the work limit.
+Adding a natural-number witness for Dot would settle the last question
+without exhausting the sort.
+
+The finite premise search uses ranks in a sum of constructor products.
+The rank chooses a constructor and then a value at each field without
+materializing a table of all tuples. Coverage requires an acyclic part
+of a fixed constructor signature. A recursive sort elsewhere is harmless.
+Active names, custom equality, explicit suggestions and first-answer
+policies keep their ordinary search.
 
 An ordinary typing judgment can also be the predicate.
 
@@ -803,7 +1069,7 @@ A rule that drops the remainder can still reserve a name. For restriction
 with exchange, extrusion and zero, an unconditional parallel rule that
 keeps its untouched outer remainder can fire beside additional processes.
 This follows by enlarging the remainder in the same rule. It creates no
-extra labelled context proof. tests/oslf/readings.py exercises both
+extra labelled context proof. The borrowing examples exercise both
 orders of borrowing two shared resources and the lost-frame case.
 
 A different policy can offer concrete alternatives. For example, place
@@ -896,8 +1162,8 @@ result gives the loop in runtime/oslf-callers/Recheck-MayPoll-2-finish.json.
 
 These are properties of the declared shared semantics. A C hook must
 implement the assumed atomic actions. Eventual scheduling in an
-arbitrary environment requires its own argument. tests/oslf/check.py
-also changes a plan branch and checks that the shared result changes.
+arbitrary environment requires its own argument. The protocol tests
+change a plan branch and check that the shared result changes.
 
 Learning from protocol observations
 -----------------------------------
@@ -925,6 +1191,21 @@ tests/oslf/graph_controls.metta changes ranks, coverage and paths.
 Checks
 ------
 
+For the scoped questions and the two public command lines, run
+
+    make BUILD=core test-oslf-questions METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
+    make BUILD=core test-oslf-matrix METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
+
+The first uses MeTTa to ask questions, check the answers and replay
+evidence. The indexed folds and weather reports use the companion
+sources when present. The second requires both published tables. It
+compares a serial standalone batch with a four-worker hosted batch and
+replays each answer against its original question.
+
+For comparison with the authored compiler and broader regression tests,
+run the appropriate target.
+
+    make BUILD=core test-oslf-declarations
     make BUILD=core test-oslf
     make BUILD=core test-oslf-compiler
     make BUILD=core test-oslf-vocabulary
@@ -952,4 +1233,3 @@ theories. It uses the repository's module directories and the GSLT
 source library at TCALC_GSLT_SOURCE when present. The second counts
 ordinary named selections on self-contained pages. Unresolved imports
 and refusals after resolution have separate counts.
-Use tests/oslf/corpus.py with --show-open to list remaining suspensions.

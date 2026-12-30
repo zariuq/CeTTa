@@ -88,6 +88,7 @@
 !(import! &self "gslt/binding/printing.metta")
 !(import! &self "gslt/binding/abstraction.metta")
 !(import! &self "gslt/formation/signatures.metta")
+!(import! &self "gslt/presentation/profile_data.metta")
 !(import! &self "gslt/presentation/reader.metta")
 !(import! &self "gslt/presentation/concrete_grammar.metta")
 !(import! &self "gslt/presentation/concrete_terms.metta")

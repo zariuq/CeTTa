@@ -149,7 +149,8 @@ static bool scope_inference(Frame *f) {
     }
     for (Implicit *x=f->implicit;x;x=x->next) {
         if (!x->capture || x->mentions) continue;
-        if (index_arrow(x->type) || x->explicit_call) return false;
+        if (index_arrow(x->type))
+            return ce_error(f->o->error,x->at->offset,"ambiguous function below a binder in %s",f->rule);
         for (SortName *slot=x->capture;slot;slot=slot->outer)
             x->type=sort_arrow(f->o->arena,walk_sort(slot->type),x->type);
     }

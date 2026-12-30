@@ -81,6 +81,16 @@ static Truth in_premises(Graph *g, const StepTrace *trace, CeAtom *label) {
     return seen?answer:OPEN;
 }
 
+/* A permission on a collection can have both a named and structural
+ * reading. Match the actual carrier of the occurrence, including the
+ * set address that keeps the selected member in the remainder. */
+static const Constructor *frame_at(Theory *t, const Rule *r, const char *sort) {
+    if (!r->context) return NULL;
+    if (same(r->owner->sort,sort) || !r->owner->kind) return r->owner;
+    const Constructor *raw=sort_carrier(t,sort);
+    return raw && raw->kind==r->owner->kind && rule_pair(r,sort,sort)?raw:NULL;
+}
+
 static Truth along_path(Graph *g, const StepTrace *e, CeAtom *source, const char *sort,
                         CeAtom *l, size_t pos, bool below) {
     Theory *t=&g->o->guest;
@@ -90,6 +100,7 @@ static Truth along_path(Graph *g, const StepTrace *e, CeAtom *source, const char
     --g->remaining;
     bool top=form(l,"rule",1);
     if (below && !fits_label(t,r,l,sort,sort)) return NO;
+    const Constructor *owner=frame_at(t,r,sort);
     Truth direct=NO;
     /* A final choose names a match at this position, not another
      * context around the redex. */
@@ -98,27 +109,29 @@ static Truth along_path(Graph *g, const StepTrace *e, CeAtom *source, const char
     if (pos>=e->at->len || choice) {
         if (same(r->name,e->rule))
             direct=top?YES:r->step_premise?in_premises(g,e,l->items[2]):NO;
-    } else if (r->context && source->len && same(atom_text(source->items[0]),r->owner->representative)) {
+    } else if (owner && source->len &&
+               same(owner->structural?trace_sort(g,source->items[0]):atom_text(source->items[0]),owner->representative)) {
         size_t index;
-        if (!natural(atom_text(e->at->items[pos]),&index) || index>=source->len-1) return OPEN;
-        if (r->owner->each || r->slot==index) {
+        CeAtom *address=e->at->items[pos];
+        if (owner->kind==SET && form(address,"keep",1)) address=address->items[1];
+        if (!natural(atom_text(address),&index) || index>=source->len-1) return OPEN;
+        if (owner->each || r->slot==index) {
             if (top) return YES;
             CeAtom *part=source->items[index+1];
-            Slot slot=r->owner->args[r->owner->each?0:index];
+            Slot slot=owner->args[owner->each?0:index];
             size_t next=pos+1;
             for (size_t d=0;d<slot.levels;++d) {
                 if (!form(part,"lam",1)) return OPEN;
                 part=part->items[1];
                 ++next;
             }
-            const char *child=r->owner->wrapped?r->owner->wrapped->sort:slot.sort;
+            const char *child=owner->wrapped?owner->wrapped->sort:slot.sort;
             direct=along_path(g,e,part,child,l->items[2],next,true);
         }
     }
-    if (direct==YES || !r->context || !r->owner->each || !r->owner->flatten ||
-        !same(sort,r->owner->sort)) return direct;
+    if (direct==YES || !owner || !owner->each || !owner->flatten || !same(sort,owner->sort)) return direct;
     Truth lift=top ? YES : along_path(g,e,source,sort,l->items[2],pos,true);
-    if (lift==YES && r->owner->unit) {
+    if (lift==YES && owner->unit) {
         if (!g->unit_lifts) g->unit_lifts=ce_alloc(&g->arena,t->nrules*sizeof(bool));
         g->unit_lifts[r-t->rules]=true;
     }
@@ -220,7 +233,7 @@ static bool rule_covered(Graph *g, Rule *r, Node *n) {
     if (!r->context) return (r->inverse && !t->laws) || incompatible(t,rule_output_at(r,n->sort),n);
     if (r->owner->boundary) return boundary_absent(t,r->owner,n);
     if (t->nequations || r->owner->unit || r->owner->flatten) return false;
-    if (n->head!=r->owner) return true;
+    if (n->head!=frame_at(t,r,n->sort)) return true;
     return r->inverse && !t->laws && !r->owner->element && !r->owner->args[r->slot].levels &&
            predecessors_covered(g,n->parts[r->slot]);
 }
@@ -242,7 +255,7 @@ static bool predecessors_covered(Graph *g, Node *n) {
 static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
     Theory *t=&g->o->guest;
     if (!f->backward || !l->enumerated || t->explicit_equations) return false;
-    if (!f->label && !f->context) return predecessors_covered(g,n);
+    if ((!f->label || same(atom_text(f->label),"any")) && !f->context) return predecessors_covered(g,n);
     Rule *r=label_rule(t,f->label);
     return r && rule_covered(g,r,n);
 }

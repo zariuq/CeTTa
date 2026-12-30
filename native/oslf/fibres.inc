@@ -32,11 +32,24 @@ static Node *index_witness(Graph *g, const IndexType *type, Node **actual) {
     return application(g,head,args,type->count);
 }
 
+static bool ensure_field_type(Graph *g, const Slot *slot, Node **actual) {
+    const IndexType *type=slot->type;
+    const char *sort=slot->sort;
+    while (type && type->form==INDEX_BUILTIN && type->count==1) {
+        Collection kind=collection_kind(type->name,false);
+        Constructor *carrier=collection_for(g,kind,sort);
+        if (!carrier) return false;
+        type=type->args[0];
+        sort=carrier->element;
+    }
+    return *sort!='(' || (type && index_witness(g,type,actual));
+}
+
 typedef struct {
     Constructor *head;
     Node **chosen, **actual;
     const char **values;
-    Scope *scope;
+    Domain *scope;
 } Fibre;
 
 static bool fibre_product(Graph *g, Fibre *f, size_t i) {
@@ -61,10 +74,10 @@ static bool fibre_product(Graph *g, Fibre *f, size_t i) {
     }
     /* Ensure that an inner family has its own typed code, including
      * those reached only after substituting an outer index. */
-    if (slot.sort[0]=='(' && !index_witness(g,slot.type,f->actual)) return false;
+    if (slot.sort[0]=='(' && !ensure_field_type(g,&slot,f->actual)) return false;
     bool complete=enumerate(g,slot.sort,f->scope);
     for (Node *x=g->nodes;x && g->remaining;x=x->next) {
-        if (x->open || !same(x->sort,slot.sort)) continue;
+        if (!same(x->sort,slot.sort) || !fits_context(x,f->scope->local)) continue;
         f->actual[i]=x;
         f->values[i]=x->text;
         if (!fibre_product(g,f,i+1)) complete=false;
@@ -83,26 +96,32 @@ static Node *sort_code(Graph *g, const char *sort) {
     return NULL;
 }
 
-/* Closed constant functions and the identity have immediate formation
- * witnesses. Other open bodies may exist, so finding these candidates
- * never turns a universal over function space into a finite test. */
-static void arrow_witnesses(Graph *g, const char *sort, Slot slot, Scope *scope) {
-    if (slot.levels!=1 || slot.variadic || !g->remaining) return;
-    const char *domain=slot.domains[0], *result=slot.sort;
-    if (same(domain,result)) {
-        --g->remaining;
-        Node *variable=intern(g,(Node){.text="^0",.bound=true,.open=1,.sort=domain});
-        abstraction(g,sort,variable);
+/* In a free presentation an abstraction is determined by its body
+ * with one additional typed variable. A term constructor returning an
+ * arrow (including a result parameter) could introduce non-lambdas.
+ * A second binding layer could also refer to the first variable. In
+ * either case the examples remain useful without an upper bound. */
+static bool arrow_members(Graph *g, Slot slot, Domain *scope) {
+    if (slot.levels!=1 || slot.variadic || !g->remaining) return false;
+    Theory *t=&g->o->guest;
+    bool exact=!scope->local && !binding_sort(t,scope->sort) && !t->nequations && !t->laws;
+    for (size_t i=0;exact && i<t->nterms;++i) {
+        Constructor *c=t->terms+i;
+        if (same(c->sort,scope->sort) ||
+            (c->telescope && c->telescope->result->form!=INDEX_HEAD)) exact=false;
     }
-    enumerate(g,result,scope);
+    --g->remaining;
+    scope->local=intern(g,(Node){.text="^0",.bound=true,.open=1,.sort=slot.domains[0]});
+    bool covered=enumerate(g,slot.sort,scope);
     for (Node *x=g->nodes;x && g->remaining;x=x->next) {
-        if (x->open || !same(x->sort,result)) continue;
+        if (!same(x->sort,slot.sort) || !fits_context(x,scope->local)) continue;
         --g->remaining;
-        abstraction(g,sort,x);
+        abstraction(g,scope->sort,x);
     }
+    return exact && covered && g->remaining;
 }
 
-static bool fibre_members(Graph *g, Constructor *c, Scope *scope) {
+static bool fibre_members(Graph *g, Constructor *c, Domain *scope) {
     const char *sort=scope->sort;
     const IndexType *result=c->telescope->result;
     bool nominal=result->form==INDEX_HEAD && !result->count;
@@ -116,7 +135,11 @@ static bool fibre_members(Graph *g, Constructor *c, Scope *scope) {
     if (!nominal) {
         Node *code=sort_code(g,sort);
         if (!code) return false;
-        exact=!t->nequations && !t->laws && !t->collections;
+        /* A collection in an ordinary field does not identify any
+         * index constructors. A named collection operation can. */
+        exact=!t->nequations && !t->laws;
+        for (size_t i=0;exact && t->collections && i<t->nterms;++i)
+            if (t->terms[i].element) exact=false;
         Truth matched=match_index(g,result,code,f.chosen);
         if (matched!=YES) return exact && matched==NO;
     }

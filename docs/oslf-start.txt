@@ -1,0 +1,65 @@
+Ask three questions about a language
+====================================
+
+A parcel can arrive or get lost. Can delivery succeed? Is success
+guaranteed? Can the parcel get stuck in the lost state?
+
+From the checkout root, build the standalone program and create a file
+called runtime/Parcel.module. You can paste this block into a shell.
+
+    make BUILD=core oslf
+    cat > runtime/Parcel.module <<'EOF'
+Module Parcel {
+  Theory Delivery {
+    Types { State; }
+    Terms { State ::= "Sent" | "Delivered" | "Lost"; }
+    Rewrites {
+      Arrive: "Sent" ~> "Delivered";
+      Drop:   "Sent" ~> "Lost";
+    }
+  }
+  theory Delivery
+}
+EOF
+
+The terms name the possible states. Each rewrite gives one possible
+step. Both rules apply to Sent. Read the answer field in each JSON
+record. The command keeps a copy of the second record for checking.
+
+    p=runtime/Parcel.module
+    runtime/oslf "$p" '(dia (is Delivered))' Sent 4
+    q='(box (is Delivered))'
+    runtime/oslf "$p" "$q" Sent 4 | tee runtime/delivery.json
+    runtime/oslf "$p" '(dia (and (is Lost) (box bot)))' Sent 4
+
+    Question                                Answer         Why
+    Can the next state be Delivered?        established    Arrive
+    Must every next state be Delivered?     refuted        Drop leads to Lost
+    Can we reach Lost with no way out?      established    No rule leaves Lost
+
+Here dia means some next state and box means every next state.
+Nothing satisfies bot. So box bot means there are no next states.
+At Lost even box (is Delivered) holds, because no next step can
+contradict it. For a guarantee that includes progress, ask for
+(and (dia top) (box (is Delivered))).
+
+Replay the second answer against your own copy of the language and
+question. The command reports refuted because Drop reaches Lost.
+
+    runtime/oslf --replay "$p" "$q" Sent runtime/delivery.json
+
+Delete the Drop rule from your example and repeat the second question.
+It now gives established. Replay rejects the saved refutation
+because its counterexample has disappeared.
+
+The 4 is a bound for recursive formulas. A suspended answer means that
+the engine still needs information or work. Its obligations describe
+what is missing. A malformed request is refused. When the result includes
+assuming, the listed laws are hypotheses of that answer.
+
+For a new language, change the declarations and replace Sent by one
+of your terms. Run runtime/oslf --ntt "$p" to see the generated types.
+With CeTTa installed, cetta --oslf accepts the same questions. See
+docs/oslf.txt for scoped terms, recursion, quantified questions and
+theory applications. See docs/oslf-replay.txt for the evidence format
+and the operations shared by search and replay.

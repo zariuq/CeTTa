@@ -264,6 +264,7 @@ typedef struct {
   size_t answer;
   tr_term variable;
   TcTerm domain;
+  const TcArgumentCover *cover;
   bool apply_to_context;
   tr_term *tried;
   size_t ntried, tried_cap;
@@ -2238,6 +2239,19 @@ static tr_term apply_to_context(run *r, const frame *f, tr_term value) {
 static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
   size_t index = choice->answer;
+  if (choice->cover) {
+    size_t work = r->work;
+    tr_verdict status = choice->cover->member(choice->cover, ctx, index, &work, value);
+    if (work > r->work || status == TR_BUDGET_EXHAUSTED) {
+      r->cut = true;
+      r->work = 0;
+      return false;
+    }
+    r->work = work;
+    uint32_t names;
+    return status == TR_ADMITTED && *value && *value <= tr_ctx_terms(ctx) &&
+           tr_term_closed_scope(ctx, *value, &names) && !names;
+  }
   if (index < hints) {
     *value = tr_term_arg(ctx, r->candidates.values, (uint32_t)index);
     return true;
@@ -2335,14 +2349,14 @@ static void try_value(run *r, work_item item) {
   /* Different grammar spellings and applications of abstractions
    * can propose the same operand. One choice per value in this
    * stream retains distinct inference and premise occurrences. */
-  if (value && r->candidates.derivations) {
+  if (value && r->candidates.derivations && !item.cover) {
     for (size_t j = 0; j < item.ntried; ++j) {
       if (!pay(r) || item.tried[j] == value) { value = TR_NONE; break; }
     }
     if (value) PUSH(item.tried, item.ntried, item.tried_cap, value);
   }
   frame *branch;
-  if (item.answer < hints || enumerating(r)) {
+  if (item.cover ? item.answer < item.cover->count : item.answer < hints || enumerating(r)) {
     if (!value) { propose_later(r, item); return; }
     branch = copy_frame(r, item.caller);
     propose_later(r, item);
@@ -2374,6 +2388,26 @@ static bool supply_operand(run *r, frame *f, tr_term missing) {
   r->undecided = true;
   work_item choice = {.kind = TRY_VALUE, .caller = f, .variable = variable};
   propose_later(r, choice);
+  return true;
+}
+
+/* Resume the same premise for every inhabitant. Do not mix a closed
+ * domain with names introduced by the context, an explicit sequence
+ * of hints, a counted prefix, or first-answer selection. */
+static bool cover_operand(run *r, frame *f, tr_term missing) {
+  const tc_call_rule *rule = &r->rules[f->rule];
+  if (!r->views.cover || !missing || r->cut || rule->admission || !rule->check_parameters ||
+      r->candidates.values || r->candidates.rank || r->views.first || !f->world ||
+      r->requests[f->request].visible || tr_names(f->world) || rule->fresh) return false;
+  tr_term variable = missing_variable(r, f, missing);
+  if (!variable) return false;
+  uint32_t local = tr_term_index(tr_state_ctx(f->world), variable) - tr_vars(r->snapshot);
+  if (local >= rule->parameters || f->locals[local] != variable) return false;
+  const TcArgumentCover *cover = r->views.cover(r->views.data, f->rule, f->world,
+                                                f->locals, local, &r->work);
+  if (!cover) return false;
+  if (!cover->count) drop_frame(r, f);
+  else propose_later(r, (work_item){.kind = TRY_VALUE, .caller = f, .variable = variable, .cover = cover});
   return true;
 }
 
@@ -2459,8 +2493,15 @@ static bool ask(run *r, frame *f, uint32_t judgment, tr_term input_template, con
   size_t ndecls = 0;
   tr_term missing = TR_NONE;
   f->reached = 0;
+  bool prior = r->undecided;
   if (!open_premise(r, f, judgment, input_template, &missing, scopes, nscope, &child,
                     r->own_names && !absent ? &f->reached : NULL, absent ? NULL : &declared, &ndecls)) {
+    if (!absent && !nscope && cover_operand(r, f, missing)) {
+      /* No other part of the call was attempted. This open input
+       * now has an exhaustive continuation, including an empty one. */
+      r->undecided = prior;
+      return true;
+    }
     return !absent && supply_operand(r, f, missing);
   }
   if (f->formed) child.sorts = FORMED;
@@ -2638,6 +2679,9 @@ static bool forward(run *r, frame *f) {
       if (g->as.empty.nfamilies && !g->as.empty.families) { r->undecided = true; return false; }
       if (!lacks_families(r->contexts, r->requests[f->request].context, g)) return false;
       break;
+    case TC_CALL_CUTOFF:
+      r->requests[f->request].doubt = true;
+      return false;
     default:
       r->undecided = true;
       return false;

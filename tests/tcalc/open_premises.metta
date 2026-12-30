@@ -1,0 +1,67 @@
+; A computation that implements only one direction of an inference
+; may find a witness. Failure to find one cannot prove absence.
+!(import! &self tcalc)
+!(import! &self fs)
+!(import! &self system)
+!(import! &self str)
+
+(= (partial:run $program $requests)
+   (let $text (format-args "{}\n{}\n" ($program $requests)) (tcalc:outcomes $text "")))
+(= (partial:verdicts $rows)
+   (map-atom (filter-atom $rows $r (== (car-atom $r) queried)) $q (index-atom $q 2)))
+
+(= (partial:kernel $file)
+   (let* (($base (fs:read-text $file))
+          (((queried inhabited undecided)) (partial:run $base "(query inhabited (\"Base\"))"))
+          ((True True True) (map-atom ("Definition" "Annotation" "Naming") $inference
+             (case (str:find $base (format-args "(infer Uncovered:{} " ($inference)))
+               (((TextNotFound $_) False) ($_ True)))))
+          ($answers (partial:run $base "
+             (query (runs (\"The\" (\"One\") (\"Base\")) (\"Base\")))
+             (query (runs (\"The\" (\"One\") (\"Base\")) (\"Endo\" (\"Base\"))))
+             (query checks (\"One\") (\"Base\"))
+             (query checks (\"One\") (\"Endo\" (\"Endo\" (\"Base\"))))"))
+          ((answered undecided answered refused) (partial:verdicts $answers)))
+      ok))
+
+(= (partial:gap)
+   "(step one)
+(mode p (in $x) (out $y))
+(mode q (in $x))
+(mode miss (in $x))
+(infer Gap ($t) ... --- (p (C $t) green))
+(infer Yes --- (p Good green))
+(infer Other --- (p (C Mixed) blue))
+(infer Since ($x) (p $x green) --- (q $x))
+(infer Missing ($x) (absent (p $x)) --- (miss $x))
+")
+(= (partial:replay $proof)
+   (let $rows (partial:run (partial:gap) (format-args "(read-judgment {})" ($proof)))
+     (index-atom (car-atom $rows) 1)))
+(= (partial:query)
+   (let* (($lines (map-atom ("p" "q" "miss") $head
+             (str:join "\n" (map-atom ("(C Missing)" "(C Mixed)" "Good" "Bad") $x
+               (format-args "(query {} {})" ($head $x))))))
+          ($results (partial:run (partial:gap) (str:join "\n" $lines)))
+          ((undecided undecided answered refused
+            undecided undecided answered refused
+            undecided refused refused answered) (partial:verdicts $results))
+          (((answer p (arguments blue) $_evidence))
+             (filter-atom $results $r (and (== (car-atom $r) answer)
+                                           (== (index-atom $r 2) (arguments blue)))))
+          ($steps (partial:run (partial:gap) "(derive p Good)"))
+          (($proof) (filter-atom $steps $r (== (car-atom $r) derivation)))
+          ($source (repr $proof))
+          ($changed (str:join "(C Missing)" (str:split "Good" $source)))
+          ($forge (str:join "(context)) 0 " (str:split "(context)) 1 " $changed)))
+          (False (== $source $forge))
+          (checked (partial:replay $source))
+          (invalid (partial:replay $forge)))
+     ok))
+
+!(let* ((($file) (system:args))
+        (ok (partial:kernel (str:concat $file "")))
+        (ok (partial:query))
+        ($_ (println! (partial computation parent premises and absence passed))))
+   (system:exit 0))
+!(system:exit 2)

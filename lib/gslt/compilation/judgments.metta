@@ -175,7 +175,8 @@
 
 (= (gslt:read-judgment-premise $mode $lang $declared $context $scope $premise)
    (case $premise
-     (((opening $hint $type $body)
+     ((search-cutoff (if (== $mode source) search-cutoff (token "...")))
+      ((opening $hint $type $body)
        (if (gslt:all-member (gslt:base-sorts $type) (gslt:language-types $lang))
            (let* (($used (gslt:append (gslt:inference-names $context) (gslt:opening-names $scope)))
                   ($name (gslt:transform-name (some $hint) $used))
@@ -673,7 +674,8 @@
 (= (gslt:asked-by (LCons $premise $rest))
    (let $more (gslt:asked-by $rest)
      (case $premise
-       (((judgment $name $arguments) (LCons $name $more))
+       ((search-cutoff $more)
+        ((judgment $name $arguments) (LCons $name $more))
         ((query $name2 $arguments2) (LCons $name2 $more))
         ((absent $call) (gslt:append (gslt:asked-by (LCons $call LNil)) $more))
         ((opening $hint $type $body) (gslt:append (gslt:asked-by $body) $more))
