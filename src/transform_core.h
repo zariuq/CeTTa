@@ -397,6 +397,12 @@ typedef struct {
      * its occurrence is found then too.  Without the module, (part:match P)
      * is an ordinary pattern. */
     bool parts;
+    /* The host can check all of this firing's takes and makes without
+     * waiting on another branch. Keep these checks in the selection step,
+     * so competing consumers see either the original state or the result.
+     * By default the host's admissions run outside the firing's own space
+     * guards, with owned values, before a final validation. */
+    bool admit_in_step;
     /* Optional persistent caller knowledge. Candidate-local extensions are
      * still isolated by the common trail and never mutate this loan. */
     const Bindings *environment;

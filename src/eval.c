@@ -44291,6 +44291,10 @@ static CettaTransformHost eval_transform_host(
         .step_copy = he ? NULL : eval_transform_step_copy,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
+        /* The evaluator checks its own space operations inside the step.
+         * A second branch contending for the same occurrence must find
+         * it taken, without a gap between selection and publication. */
+        .admit_in_step = true,
         .admit_add = eval_transform_admit_add,
         .admit_take = eval_transform_admit_take,
         .admit_makes = eval_transform_admit_makes,
