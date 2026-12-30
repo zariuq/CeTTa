@@ -30874,9 +30874,15 @@ static PettaSpaceAtomSnapshotStatus petta_space_atom_snapshot_capture(
     /* A listing answers a bag, in a priority space as in any other: its
      * atoms by position. */
     CettaIndex *listed = NULL;
+    /* An atom with a native handle is read as a view, which this arena holds
+     * until its reset: space_get_at64 would hold it for the universe's life. */
+    const bool images = tu_has_images(space->native.universe);
     for (CettaIndex index = 0u; index < own_len; index++) {
         CettaIndex position = listed ? listed[index] : imported + index;
-        Atom *stored = space_get_at64(space, position);
+        Atom *stored = images && !tu_entry_has_blob_at(space->native.universe,
+                                     space_get_atom_id_at64(space, position))
+            ? space_view_at64(space, position, arena)
+            : space_get_at64(space, position);
         if (!stored) {
             status = PETTA_SPACE_ATOM_SNAPSHOT_MATERIALIZE_FAILED;
             break;

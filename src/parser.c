@@ -326,7 +326,7 @@ Atom *parser_read_document_term_n(Arena *a, const char *text, size_t text_len,
         return NULL;
     *handled = true;
     Arena persistent;
-    arena_init(&persistent);
+    arena_init_detached(&persistent);
     TermUniverse universe;
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
