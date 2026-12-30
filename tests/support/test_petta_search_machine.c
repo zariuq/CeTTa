@@ -8105,6 +8105,48 @@ static void test_program_transferred_roles(TermUniverse *universe, Arena *arena)
     puts("PASS: transported spaces retain occurrence roles, duplicate equations and types after source retirement");
 }
 
+static void test_private_first_use(TermUniverse *universe, Arena *arena) {
+    Space source;
+    space_init_with_universe(&source, universe);
+    PettaProgram *program = petta_program_new();
+    assert(program && petta_program_enable_plan_revalidation(program));
+    space_add(&source, parse_one(arena, "(= (entry-wrap $x) (entry-later $x))"));
+    assert(petta_program_synchronize_space(program, &source));
+    SymbolId head = symbol_intern_cstr(g_symbols, "entry-wrap");
+    const PettaPlanNode *first = NULL;
+    for (unsigned i = 0; i < 3; i++) {
+        Space *copy = space_heap_clone_shallow(&source);
+        assert(copy);
+        TestPrivateProgramImage image = {&source, copy,
+            petta_program_transaction_catalog_new(program, &source, copy, true)};
+        assert(image.catalog);
+        PettaProgramPrivateScope scope = test_private_program_scope(program, &image);
+        petta_program_private_scope_enter(&scope);
+        if (i == 2)
+            add_compiled_program_equation(program, copy, arena, "(= (entry-later $x) $x)");
+        PettaCandidateSnapshotLease lease = {0};
+        assert(petta_program_candidate_snapshot_lease_profiled(program, copy, head, &lease, NULL));
+        assert(lease.len == 1 && lease.items[0].rhs_plan);
+        const PettaPlanNode *rhs = lease.items[0].rhs_plan;
+        assert(rhs->relation_head_admitted == (i == 2));
+        if (i == 0) first = rhs;
+        if (i == 1) assert(first == rhs);
+        petta_program_candidate_snapshot_lease_release(&lease);
+        petta_program_private_scope_leave(&scope);
+        petta_program_transaction_catalog_free(image.catalog);
+        space_free(copy);
+        free(copy);
+    }
+    PettaCandidateSnapshotLease outside = {0};
+    assert(petta_program_candidate_snapshot_lease_profiled(program, &source, head, &outside, NULL));
+    assert(outside.len == 1 && outside.items[0].rhs_plan &&
+           !outside.items[0].rhs_plan->relation_head_admitted);
+    petta_program_candidate_snapshot_lease_release(&outside);
+    petta_program_free(program);
+    space_free(&source);
+    puts("PASS: private first use shares the plan while its reads hold and leaves private definitions behind");
+}
+
 static void test_private_transient_value_isolation(TermUniverse *universe, Arena *arena) {
     Space source;
     space_init_with_universe(&source, universe);
@@ -16163,6 +16205,7 @@ int main(int argc, char **argv) {
     if (revision_only) {
         test_program_revision_view_transport(&universe, &persistent);
         test_program_private_catalog_scope(&universe, &persistent);
+        test_private_first_use(&universe, &persistent);
         test_program_transferred_roles(&universe, &persistent);
         test_private_transient_value_isolation(&universe, &persistent);
         goto release_owners;
@@ -16323,6 +16366,7 @@ int main(int argc, char **argv) {
     test_program_revision_view_transport(
         &universe, &persistent);
     test_program_private_catalog_scope(&universe, &persistent);
+    test_private_first_use(&universe, &persistent);
     test_program_transferred_roles(&universe, &persistent);
     test_private_transient_value_isolation(&universe, &persistent);
     test_program_annotation_atoms(&universe, &persistent);

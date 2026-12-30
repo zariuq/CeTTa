@@ -267,6 +267,21 @@ size_t petta_program_equation_projection_retained_bytes(
     return bytes + entries * sizeof(PettaEquationSelectionEntry);
 }
 
+/* A transaction can be the first reader of a deferred equation. Its catalog
+ * goes away on rollback, but the syntax and plans belong to the program.
+ * Copies of the same occurrence can try this payload under their own reads. */
+typedef struct {
+    Atom *code;
+    Atom *syntax;
+    const PettaPlanNode *plan;
+    const PettaEquationTemplateC0 *closed;
+    const PettaEquationTemplate *frame;
+    CettaPettaPlanAuthority authority;
+    uint64_t modules;
+    uint32_t variables;
+    bool binds;
+} PettaFirstUse;
+
 typedef struct {
     Atom *equation;
     /* Authored occurrence identity is separate from the syntax used to build
@@ -287,12 +302,12 @@ typedef struct {
     uint64_t plan_program_epoch;
     const PettaEquationTemplateC0 *equation_template_c0;
     const PettaEquationTemplate *equation_template;
+    /* A pending occurrence and its transaction copies share one slot.
+     * Preparing a copy clears only its pointer, leaving its siblings lazy. */
+    PettaFirstUse **deferred;
     uint32_t static_variable_count;
     SymbolId head;
     bool rhs_binds_variables;
-    /* A synchronized occurrence has a permanent identity before its first
-     * live candidate lease. Authored plans retain their original scope. */
-    bool prepare_on_entry;
     bool translating;
 } PettaProgramEquation;
 
@@ -7845,7 +7860,7 @@ static bool petta_program_prepare_record(PettaProgram *program,
     record->equation_template = equation_template;
     record->static_variable_count = static_variable_count;
     record->rhs_binds_variables = petta_program_rhs_binds_variables(lhs, rhs);
-    record->prepare_on_entry = false;
+    record->deferred = NULL;
     return true;
 }
 
@@ -7938,7 +7953,7 @@ static bool petta_program_record_addition(
         return false;
     }
     PettaProgramEquation record = {
-        .equation = atom, .head = head, .prepare_on_entry = on_entry,
+        .equation = atom, .head = head,
         .execution_equation = expanded, .translator_reads = translator_reads,
         .translator_read_len = translator_read_len,
         .translation = transferred ? transferred->translation : NULL,
@@ -7955,7 +7970,11 @@ static bool petta_program_record_addition(
         *initial = (PettaRuleTranslation){.source = closed, .executable = closed};
         record.translation = initial;
     }
-    if (!on_entry && !petta_program_prepare_record(program, &record,
+    if (on_entry) {
+        record.deferred = arena_alloc(&program->plans, sizeof(*record.deferred));
+        if (!record.deferred) return false;
+        *record.deferred = NULL;
+    } else if (!petta_program_prepare_record(program, &record,
             atom->expr.len == 3u && record.translation && !expanded
                 ? record.translation->executable : execution, lhs, rhs, plan))
         return false;
@@ -8319,6 +8338,51 @@ static __attribute__((cold, noinline)) bool petta_program_other_spaces_digest(
     return true;
 }
 
+static bool petta_prepare_first_use(PettaProgram *program,
+        PettaProgramEquation *record, const PettaCallabilityDomain *domain,
+        const CettaPettaPlanAuthority *authority, bool private_image) {
+    Atom *code = record->execution_equation ? record->execution_equation
+        : record->translation ? record->translation->executable : record->equation;
+    PettaFirstUse **slot = record->deferred;
+    PettaFirstUse *prior = *slot;
+    if (prior && prior->code == code && prior->modules == petta_program_session_modules() &&
+        petta_program_plan_authority_eq(&prior->authority, authority)) {
+        bool holds = false;
+        if (!petta_plan_reads_hold(prior->syntax, prior->plan, domain, &holds))
+            return false;
+        if (holds) {
+            record->planning_syntax = prior->syntax;
+            record->plan = prior->plan;
+            record->equation_template_c0 = prior->closed;
+            record->equation_template = prior->frame;
+            record->static_variable_count = prior->variables;
+            record->rhs_binds_variables = prior->binds;
+            record->deferred = NULL;
+            return true;
+        }
+    }
+    Atom *lhs = NULL, *rhs = NULL;
+    const PettaPlanNode *plan = petta_plan_build(program, domain, code);
+    if (!plan || !petta_program_equation_view(program, code, &lhs, &rhs, NULL) ||
+        !petta_program_prepare_record(program, record, code, lhs, rhs, plan))
+        return false;
+    /* The program lock protects this slot. A transaction shares no translator
+     * state or validity epoch with the other copies. */
+    if (private_image) {
+        if (!prior) prior = arena_alloc(&program->plans, sizeof(*prior));
+        if (prior) {
+            *prior = (PettaFirstUse){
+                .code = code, .syntax = record->planning_syntax, .plan = record->plan,
+                .closed = record->equation_template_c0, .frame = record->equation_template,
+                .authority = *authority, .modules = petta_program_session_modules(),
+                .variables = record->static_variable_count, .binds = record->rhs_binds_variables,
+            };
+            *slot = prior;
+        }
+    }
+    return true;
+}
+
 /* Entered equations take plans decided against the current program.  Each
  * plan records the program clock it was decided under: while the clock
  * stands, so does the plan (one load).  Once it has moved, if this head
@@ -8404,7 +8468,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
             if (head != SYMBOL_ID_NONE && record->head != SYMBOL_ID_NONE &&
                 record->head != head)
                 continue;
-            if (!record->prepare_on_entry && record->plan_program_epoch == clock)
+            if (!record->deferred && record->plan_program_epoch == clock)
                 continue;
             checked_any = true;
             if (!domain &&
@@ -8414,17 +8478,9 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
             }
             if (domain == &local && !petta_program_has_private_images(program))
                 decided = 0u;
-            if (record->prepare_on_entry) {
-                /* No earlier lease or captured view can have observed this
-                 * unprepared record. Resolve the whole callability domain,
-                 * including definitions that have never been entered. */
-                Atom *lhs = NULL, *rhs = NULL;
-                Atom *code = record->execution_equation ? record->execution_equation
-                : record->translation ? record->translation->executable : record->equation;
-                const PettaPlanNode *plan = petta_plan_build(program, domain, code);
-                ok = plan && petta_program_equation_view(program, code,
-                        &lhs, &rhs, NULL) &&
-                    petta_program_prepare_record(program, record, code, lhs, rhs, plan);
+            if (record->deferred) {
+                ok = petta_prepare_first_use(program, record, domain, &plan_authority,
+                    petta_program_space_is_private(program, entry->space));
                 if (ok) record->plan_program_epoch = decided;
                 continue;
             }
