@@ -2606,6 +2606,10 @@ static bool ask(run *r, frame *f, uint32_t judgment, tr_term input_template, tr_
   if (!open_premise(r, f, judgment, input_template, &missing, scopes, nscope, &child,
                     r->own_names && !absent ? &f->reached : NULL, absent ? NULL : &declared, &ndecls)) {
     if (absent) return false;
+    /* Searching an input backwards can generate an unbounded family of
+     * contexts. A supplied-only pass must keep this branch inconclusive.
+     * finish_or_repeat clears views.first and reopens the full search. */
+    if (missing && supplied_first(r)) { r->undecided = true; return false; }
     if (missing && !r->cut && asks_with_unknowns(r, judgment)) {
       /* Opening a recursive premise can generate the entire relation
        * under successively larger hypotheses. For a closed goal with an
@@ -3880,7 +3884,7 @@ tc_query_cursor *tc_query_open_views(const tr_state *base, const tc_call_rule *r
 
 static bool attach_stream(tc_query_cursor *cursor, tr_term target, void *data) {
   if (!cursor || cursor->status != TC_QUERY_PAUSED ||
-      cursor->root.turns || enumerating(&cursor->root)) return false;
+      cursor->root.turns || cursor->root.candidate_at || cursor->root.enumerates) return false;
   run *r = &cursor->root;
   uint32_t names;
   tr_ctx *ctx = tr_state_ctx(r->snapshot);

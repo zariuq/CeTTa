@@ -12,7 +12,8 @@
  * a run that chooses values, since a choice goes through all names of the
  * question. */
 
-static bool enumerating(const run *r) { return r->candidate_at || r->enumerates; }
+static bool supplied_first(const run *r) { return r->views.first && r->views.supplied_first; }
+static bool enumerating(const run *r) { return r->candidate_at || (r->enumerates && !supplied_first(r)); }
 
 /* Walks through the terms of an inference. A statement can nest deeply and have
  * very many equal parts: each is looked at once in a walk, by a loop. */

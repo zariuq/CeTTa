@@ -171,6 +171,9 @@ typedef struct {
      * one of those that the question has without this. Where another one could
      * have led elsewhere, a miss is no refutation. */
     bool (*first)(void *data, uint32_t judgment);
+    /* On the first pass, wait for the caller or an earlier premise to
+     * supply each input. A second pass may search for missing values. */
+    bool supplied_first;
     /* The units of a second search, for a question that is still open when the one for first answers has ended, or zero
      * for none. It takes every answer, and the outermost question alone ends with its first one. It has no more units
      * than are left, and what it does not decide stays open, with the answers of both. */

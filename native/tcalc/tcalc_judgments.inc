@@ -16,6 +16,7 @@ typedef struct {
     JudgmentObservation observation;
     bool provider, command, quoted;
     bool first; /* one answer is wanted, the first in the order of the inferences */
+    bool supplied_first;
     uint32_t computed; /* the first way to compute its answers, counted from one, or zero */
 } JudgmentMode;
 
@@ -507,6 +508,8 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
             return fail(r, field->line, field->column, "a computed judgment needs one input and output at the observation's sorts");
     }
     bool first = !provider && form->count > end && form_head(r, item_of(r, form, end), "first");
+    const Form *order = first ? item_of(r, form, end) : NULL;
+    bool supplied = order && order->count > 1 && is_word(r, item_of(r, order, 1), "supplied");
     end += first;
     if (form->count > end) {
         const Form *extra = item_of(r, form, end);
@@ -523,7 +526,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
     modes[program->nmodes++] = (JudgmentMode){
         .name = label, .inputs = inputs, .outputs = outputs, .sorts = sorts,
         .telescope = telescope, .positions = positions,
-        .observation = observation, .provider = provider, .first = first, .quoted = quoted};
+        .observation = observation, .provider = provider, .first = first, .supplied_first = supplied, .quoted = quoted};
     program->first_answers |= first;
     program->check_formation |= sorts != 0 || telescope != 0;
     return true;
@@ -534,7 +537,8 @@ static bool judgment_allowances(Reader *r, TcJudgments *program, const Form *for
     const Form *first = item_of(r, form, form->count - 1);
     if (!form_head(r, first, "first")) return true;
     uint32_t mode = judgment_mode(program, item_of(r, form, 1));
-    for (uint32_t i = 1; i < first->count; ++i) {
+    uint32_t start = mode < program->nmodes && program->modes[mode].supplied_first ? 2 : 1;
+    for (uint32_t i = start; i < first->count; ++i) {
         const Form *entry = item_of(r, first, i);
         const Form *name = entry->kind == F_LIST && entry->count == 2 ? item_of(r, entry, 0) : NULL;
         const Form *units = name ? item_of(r, entry, 1) : NULL;
@@ -6159,6 +6163,10 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
     if (sites->program->listing.source) budget -= budget / 2;
     TcInputViews views = judgment_views(sites);
     views.own_names = query.own_names;
+    /* A strategy belongs to the entry point. Explicit suggestions,
+     * schematic inputs and ranked derivations retain their own search. */
+    views.supplied_first = !query.candidates && !query.unknowns && !query.rank &&
+                           judgment_interface(sites->program, query.mode)->supplied_first;
     views.unknowns = query.unknowns;
     views.expected = query.unknowns ? query.expected : TR_NONE;
     views.refused = query.refused;
