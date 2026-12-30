@@ -137,7 +137,7 @@ def schemes(cmd, folder):
     ask(cmd, PRODUCTS, "(inhabited (Arrow Gate Gate) (body (bound 0)))", "", "established")
     ask(cmd, PRODUCTS, "(forall f (Arrow Gate Gate) (body (bound 0)))", "", "refuted")
     ask(cmd, PRODUCTS, "(countOf 3 f (Arrow Gate Gate) top)", "", "established")
-    ask(cmd, PRODUCTS, "(countOf 4 f (Arrow Gate Gate) top)", "", "suspended")
+    ask(cmd, PRODUCTS, "(countOf 4 f (Arrow Gate Gate) top)", "", "refuted")
     ask(cmd, PRODUCTS, "(countOf 8 p (Pair (HashSet Gate) Shade) top)", "", "established")
     ask(cmd, PRODUCTS, "(countOf 9 p (Pair (HashSet Gate) Shade) top)", "", "refuted")
     for sort, value in (("(HashSet Gate)", "(set Open Shut)"), ("(Arrow Gate Gate)", "(lam x x)"),
@@ -366,7 +366,7 @@ def sentences(cmd, folder):
             ("(countOf:Pair_ 4 value:Shade value:Gate (lam p (equal:Pair_ p p)))", "established"),
             ("(at:AnySubject (valueAs:Gate value:Open) (typed:AnySubject value:Gate))", "established"),
             ("(countOf:AnySubject 3 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "established"),
-            ("(countOf:AnySubject 4 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "suspended"),
+            ("(countOf:AnySubject 4 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "refuted"),
             ("(countOf:AnySubject 4 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))", "established"),
             ("(countOf:AnySubject 5 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))", "refuted"),
             ("(forall:Gate (lam g (rel:agrees value:Gate (valueAs:Gate g) (valueAs:Gate g))))", "established"),

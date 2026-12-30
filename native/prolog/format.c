@@ -24,10 +24,6 @@ typedef struct {
     const PlLocale *locale;
 } Format;
 
-/* The SWI format language limits precision, repeats and the final
- * column independently of the memory available to the query. */
-enum { FORMAT_MAX = 1000000 };
-
 static PlPosition here(Format *f) {
     pl_advance(&f->at, f->out->bytes + f->seen, f->out->len - f->seen);
     f->seen = f->out->len;
@@ -61,8 +57,8 @@ static bool column_stop(Format *f, int64_t n, bool relative) {
     if (at.line != f->line)
         f->stop = 0;
     uint64_t target = n < 0 ? (relative ? 8 : at.column) : (uint64_t)n;
-    if ((relative && __builtin_add_overflow(target, f->stop, &target)) || target > FORMAT_MAX)
-        return pl_error(f->p, "format", "column too large", NULL);
+    if (relative && __builtin_add_overflow(target, f->stop, &target))
+        target = UINT64_MAX;
     if (target > at.column) {
         uint64_t missing = target - at.column;
         if (!f->n_gaps)
@@ -150,17 +146,25 @@ static Name leading(Pl *p, Term *x, int64_t n, int64_t *exponent) {
     }
 }
 static const PlLocale ungrouped = {.point = ".", .separator = "", .grouping = ""},
-                      with_commas = {.point = ".", .separator = ",", .grouping = "\3"},
+                      with_commas = {.point = ".", .separator = ",", .grouping = "3,"},
                       /* as a program could write the number */
-                      with_lines = {.point = ".", .separator = "_", .grouping = "\3"};
+                      with_lines = {.point = ".", .separator = "_", .grouping = "3,"};
+
+/* The next size, or the largest number if it is still larger. */
+static size_t next_group(Name *grouping) {
+    char *end;
+    size_t size = strtoull(*grouping, &end, 10);
+    *grouping = end + 1;
+    return size;
+}
 
 /* Does a group of digits start where RIGHT digits are still to come? */
 static bool grouped(Name grouping, size_t right) {
     size_t size = 0;
-    for (; *grouping; grouping++) {
-        size = (size_t)*grouping;
-        if (size == PL_UNGROUPED)
+    while (*grouping) {
+        if (*grouping == '-')
             return false;
+        size = next_group(&grouping);
         if (right <= size)
             return right == size;
         right -= size;
@@ -213,16 +217,32 @@ static bool put_number(Pl *p, PlText *out, Term *x, char directive, int64_t n,
     char style = capital ? (char)(directive - 'A' + 'a') : directive;
     if (n < 0)
         n = 6;
-    if (n > INT_MAX / 2)
-        return pl_error(p, "format", "argument overflow", NULL);
     if (pl_tag(x) == REAL) {
+        /* No float has as many digits as this. What follows them are zeros. */
+        enum { DIGITS = 1100 };
+        int exact = n < DIGITS ? (int)n : DIGITS;
+        bool number = isfinite(pl_f64(x)), point = style != 'g' && number;
+        if (point && !pl_result_fits(p, out->len, (uint64_t)(n - exact), 1))
+            return false;
         char format[] = {'%', '.', '*', directive, 0};
-        int len = snprintf(NULL, 0, format, (int)n, pl_f64(x));
+        int len = snprintf(NULL, 0, format, exact, pl_f64(x));
         char *text = pl_raw(p->heap, (size_t)len + 1);
-        snprintf(text, (size_t)len + 1, format, (int)n, pl_f64(x));
+        snprintf(text, (size_t)len + 1, format, exact, pl_f64(x));
+        char *power = style == 'e' && number ? strpbrk(text, "eE") : NULL;
+        char mark = power ? *power : 0;
+        if (power)
+            *power = 0;
         put_fixed(out, text, style == 'f' ? locale : &ungrouped);
+        if (point && n > exact)
+            memset(pl_extend_text(out, (size_t)(n - exact)), '0', (size_t)(n - exact));
+        if (power) {
+            pl_put(out, &mark, 1);
+            pl_put(out, power + 1, strlen(power + 1));
+        }
         return true;
     }
+    if (!pl_result_fits(p, out->len, (uint64_t)n, 1))
+        return false;
     if (*exact_text(p, x) == '-')
         pl_put(out, "-", 1);
     bool shortest = style == 'g';
@@ -289,17 +309,19 @@ static bool count(Format *f, Name *text, int64_t *n) {
         Term *t = f->args[f->used++], *value = value_of(p, t);
         if (!value)
             return false;
-        if (pl_tag(value) != INTEGER || pl_i64(value) < 0)
+        bool big = pl_tag(value) == PL_BIGINT;
+        if (big ? *exact_text(p, value) == '-' : pl_tag(value) != INTEGER || pl_i64(value) < 0)
             return wrong(p, '*', value);
-        *n = pl_i64(value);
+        *n = big ? INT64_MAX : pl_i64(value);
         return true;
     }
     bool negative = **text == '-' && (*text)[1] >= '0' && (*text)[1] <= '9';
     *text += negative;
     for (; **text >= '0' && **text <= '9'; ++*text) {
-        *n = 10 * (*n < 0 ? 0 : *n) + (**text - '0');
-        if (*n > INT_MAX)
-            return pl_error(p, "format", "argument overflow", NULL);
+        if (*n < 0)
+            *n = 0;
+        if (__builtin_mul_overflow(*n, 10, n) || __builtin_add_overflow(*n, **text - '0', n))
+            *n = INT64_MAX;
         if (!(*text)[1])
             return unknown(p, **text);
     }
@@ -345,14 +367,6 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
             *handed_on = here(f).column + 1;
             return false;
         }
-    }
-    if (n > FORMAT_MAX) {
-        if (c == 'c' || c == 'n')
-            return pl_error(p, "format", "repeat count too large", NULL);
-        if (c == 's')
-            return pl_error(p, "format", "column too large", NULL);
-        if (c == 'd' || c == 'D')
-            return pl_error(p, "format", "precision too large", NULL);
     }
     switch (c) {
     case '~': pl_put(out, "~", 1); return true;
@@ -431,8 +445,6 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
     x = value_of(p, shortest ? unary(p, "float", t) : t);
     if (!x)
         return false;
-    if (n > FORMAT_MAX && (shortest || strchr("eEfgG", c)))
-        return pl_error(p, "format", "precision too large", NULL);
     if (shortest) {
         char text[700];
         pl_float_string(pl_f64(x), n < 0 ? 3 : n > 320 ? 320 : (int)n, text);
@@ -457,15 +469,17 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
     if (*digits == '-')
         pl_put(out, digits++, 1);
     if (c == 'I') {
-        if (n >= PL_UNGROUPED)
-            return pl_error(p, "format", "invalid digit group size", NULL);
-        char size[] = {n < 0 ? 3 : (char)n, 0};
+        char size[24] = "";
+        if (n)
+            snprintf(size, sizeof(size), "%" PRId64 ",", n < 0 ? 3 : n);
         put_whole(out, digits, strlen(digits),
                   &(PlLocale){.separator = with_lines.separator, .grouping = size});
         return true;
     }
     if (c == 'D')
         locale = colon ? &with_lines : &with_commas;
+    if (n > 0 && !pl_result_fits(p, out->len, (uint64_t)n, 1))
+        return false;
     put_decimal(out, digits, n < 0 ? 0 : (size_t)n, locale);
     return true;
 }
@@ -536,9 +550,11 @@ static bool system_locale(Pl *p, Name name, PlLocale *found) {
     size_t groups = strlen(numbers->grouping);
     while (groups > 1 && numbers->grouping[groups - 1] == numbers->grouping[groups - 2])
         groups--;
-    char *grouping = pl_raw(p->heap, groups + 1);
-    memcpy(grouping, numbers->grouping, groups);
-    grouping[groups] = 0;
+    /* A byte for each size. The largest one says that no more groups follow. */
+    char *grouping = pl_raw(p->heap, 5 * groups + 1), *end = grouping;
+    *end = 0;
+    for (size_t i = 0; i < groups; ++i)
+        end += numbers->grouping[i] == CHAR_MAX ? sprintf(end, "-") : sprintf(end, "%d,", numbers->grouping[i]);
     *found = (PlLocale){.point = system_text(p, numbers->decimal_point),
                         .separator = system_text(p, numbers->thousands_sep),
                         .grouping = intern(p, grouping)};
@@ -593,28 +609,40 @@ static bool read_groups(Pl *p, Atom *list, Name *grouping) {
         if ((repeats = pl_has(v, "repeat", 1)))
             item = pl_part(p, v, 0);
         ok = pl_int_argument(p, item, &size) &&
-             ((size > 0 && size < PL_UNGROUPED) || pl_atom_domain(p, "digit_group_size", item));
+             (size > 0 || pl_atom_domain(p, "digit_group_size", item));
         if (!ok)
             break;
-        put_code(&sizes, (uint32_t)size);
+        char digits[24];
+        const Atom *number = pl_value(p, item);
+        Name whole = pl_is_bigint(number) ? pl_exact_text(p, number, &p->scratch) : digits;
+        snprintf(digits, sizeof(digits), "%" PRId64, size);
+        pl_put(&sizes, whole, strlen(whole));
+        pl_put(&sizes, ",", 1);
     }
     if (ok && part != PL_LIST_END)
         ok = pl_atom_type(p, "list", walk.rest);
     if (ok && walk.count && !repeats)
-        put_code(&sizes, PL_UNGROUPED);
+        pl_put(&sizes, "-", 1);
     pl_put(&sizes, "", 1);
     *grouping = intern(p, sizes.bytes);
     pl_drop(sizes.bytes);
     return ok;
 }
 static Atom *groups(Pl *p, Name grouping) {
-    size_t n = strlen(grouping), sizes = n && grouping[n - 1] == PL_UNGROUPED ? n - 1 : n;
-    Atom **items = pl_raw(&p->scratch, (sizes + 1) * sizeof(*items));
-    for (size_t i = 0; i < sizes; ++i)
-        items[i] = pl_integer_atom(p, grouping[i]);
-    if (n && sizes == n)
+    Atom **items = pl_raw(&p->scratch, (strlen(grouping) + 1) * sizeof(*items));
+    size_t n = 0;
+    while (*grouping && *grouping != '-') {
+        size_t width = strcspn(grouping, ",");
+        char *digits = pl_raw(&p->scratch, width + 1);
+        memcpy(digits, grouping, width);
+        digits[width] = 0;
+        items[n++] = width < 19 ? pl_integer_atom(p, strtoll(digits, NULL, 10))
+                                : pl_require_atom(atom_bigint(&p->run.scan->terms, digits));
+        grouping += width + 1;
+    }
+    if (n && !*grouping)
         items[n - 1] = pl_term(p, "repeat", items[n - 1]);
-    return pl_atom_list(p, items, sizes, NULL);
+    return pl_atom_list(p, items, n, NULL);
 }
 static Atom *parts(Pl *p, const PlLocale *l) {
     return pl_term(p, "$locale", pl_symbol_atom(p, l->point), pl_symbol_atom(p, l->separator),

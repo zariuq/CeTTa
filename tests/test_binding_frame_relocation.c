@@ -33,7 +33,7 @@ static void prepare(Bindings *bindings, Arena *arena, CettaFrameIdentity epoch) 
           "publish a foreign slot value");
 }
 
-static BindingsFrameIndexEntry *frame(Bindings *bindings, CettaFrameIdentity epoch) {
+static const BindingsFrameIndexEntry *frame(Bindings *bindings, CettaFrameIdentity epoch) {
     return bindings_frame_index_find_frame(bindings->frame_index, epoch);
 }
 
@@ -46,9 +46,12 @@ static void shared_images(void) {
     bindings_init(&first); bindings_init(&second);
     CHECK(bindings_copy(&first, &original) && bindings_copy(&second, &original),
           "two images retain the original backing");
-    CHECK(bindings_frame_index_detach(&second), "detach only a view directory");
-    frame(&second, epoch)->activation_write_boundary = 37u;
-    frame(&second, epoch)->has_activation_write_boundary = true;
+    BindingsFrameIndexEntry *own = bindings_frame_index_own_frame(&second, epoch);
+    CHECK(own && own != frame(&original, epoch) && frame(&first, epoch) == frame(&original, epoch) &&
+          own->storage_references == frame(&original, epoch)->storage_references,
+          "an image gets a frame of its own, the others keep theirs and all share the slots");
+    own->activation_write_boundary = 37u;
+    own->has_activation_write_boundary = true;
     BindingsFrameIndexEntry before_first = *frame(&first, epoch);
     BindingsFrameIndexEntry before_second = *frame(&second, epoch);
     Atom *old_value = before_first.values[0].skeleton;
@@ -56,7 +59,7 @@ static void shared_images(void) {
     CHECK(bindings_promote_logical_atoms_with_session(&first, session) &&
           bindings_promote_logical_atoms_with_session(&second, session),
           "promote separately named binding images in one episode");
-    BindingsFrameIndexEntry *left = frame(&first, epoch), *right = frame(&second, epoch);
+    const BindingsFrameIndexEntry *left = frame(&first, epoch), *right = frame(&second, epoch);
     CHECK(left->storage_references == right->storage_references && left->schema == right->schema,
           "aliased source backing has one shared relocation image");
     CHECK(left->storage_references != before_first.storage_references &&
@@ -99,6 +102,82 @@ static void shared_images(void) {
     bindings_free(&first); bindings_free(&second);
     arena_free(&destination); cetta_frame_identity_release(epoch);
     CHECK(!cetta_frame_identity_retain(epoch), "all relocation identity holds are released");
+}
+
+/* Many frames, some of them far apart. Copies differ in what was changed or
+ * taken back after the copy and in nothing else, and enumerating lists each
+ * frame once in the order of the handles. */
+enum { FRAMES = 3000 };
+static int64_t held(Bindings *b, CettaFrameIdentity epoch) {
+    BindingValue v = bindings_lookup_value_id(b, var_epoch_id(var_id_from_base(1u), epoch));
+    return v.skeleton ? v.skeleton->ground.ival : -1;
+}
+static void directory(void) {
+    static CettaFrameIdentity epochs[2 * FRAMES], gaps[2 * FRAMES];
+    static BindingsBuilder builder;
+    static Bindings copies[6];
+    static uint32_t marks[6];
+    Arena arena;
+    arena_init(&arena);
+    VarId id = var_id_from_base(1u);
+    for (uint32_t i = 0u; i < 2 * FRAMES; i++) {
+        epochs[i] = fresh();
+        gaps[i] = fresh(); /* leaves the handles with gaps of different sizes */
+        if (i % 7u) cetta_frame_identity_release(gaps[i]);
+    }
+    CHECK(bindings_builder_init(&builder, NULL), "a builder");
+    uint32_t len = 0u;
+    for (uint32_t k = 0u; k < 6u; k++) {
+        marks[k] = bindings_builder_save(&builder);
+        for (uint32_t end = len + FRAMES / 6u; len < end; len++)
+            CHECK(bindings_builder_register_contextual_frame(&builder, &id, 1u, epochs[len]) &&
+                  bindings_builder_add_id_fresh(&builder, var_epoch_id(id, epochs[len]), SYMBOL_ID_NONE,
+                                                atom_int(&arena, len)), "a frame with a value");
+        bindings_init(&copies[k]);
+        CHECK(bindings_clone(&copies[k], &builder.current), "a copy");
+    }
+    for (uint32_t k = 6u; k-- > 0u;) {
+        for (uint32_t i = 0u; i < 2 * FRAMES; i++) {
+            bool there = i < (k + 1u) * (FRAMES / 6u);
+            CHECK(held(&copies[k], epochs[i]) == (there ? (int64_t)i : -1), "a copy keeps its frames");
+            CHECK(held(&builder.current, epochs[i]) == (there ? (int64_t)i : -1), "so does the builder");
+        }
+        uint32_t seen = 0u, before = 0u;
+        BINDINGS_EACH_FRAME(f, copies[k].frame_index) {
+            CHECK(!seen || cetta_frame_handle(f->epoch) > before, "in the order of the handles");
+            before = cetta_frame_handle(f->epoch);
+            seen++;
+        }
+        CHECK(seen == bindings_frame_count(&copies[k]) && seen == (k + 1u) * (FRAMES / 6u), "each frame once");
+        if (k % 2u) { /* new values in every fourth frame of the copy, seen by nobody else */
+            for (uint32_t i = 0u; i < seen; i += 4u) {
+                BindingsFrameIndexEntry *f = bindings_frame_index_own_frame(&copies[k], epochs[i]);
+                CHECK(f && bindings_frame_index_entry_detach(f) &&
+                      bindings_frame_index_replace_slot_value(copies[k].frame_index, f, 0u,
+                          binding_value_from_atom(atom_int(&arena, -5))), "a changed frame");
+            }
+            for (uint32_t i = 0u; i < seen; i++)
+                CHECK(held(&copies[k], epochs[i]) == (i % 4u ? (int64_t)i : -5) &&
+                      held(&builder.current, epochs[i]) == (int64_t)i, "the others stay");
+        }
+        bindings_builder_rollback(&builder, marks[k]);
+        CHECK(bindings_frame_count(&builder.current) == k * (FRAMES / 6u), "a rollback takes its frames back");
+        if (k % 3u) bindings_free(&copies[k]);
+    }
+    /* Other frames take the places of the removed ones. */
+    for (uint32_t i = FRAMES; i < 2 * FRAMES; i++)
+        CHECK(bindings_builder_register_contextual_frame(&builder, &id, 1u, epochs[i]), "a new frame");
+    CHECK(bindings_frame_count(&builder.current) == FRAMES && held(&copies[3], epochs[FRAMES / 2 + 1]) == FRAMES / 2 + 1 &&
+          !bindings_frame_index_find_frame(copies[3].frame_index, epochs[FRAMES]), "a copy never sees them");
+    bindings_free(&copies[0]);
+    bindings_free(&copies[3]);
+    bindings_builder_free(&builder);
+    for (uint32_t i = 0u; i < 2 * FRAMES; i++) {
+        cetta_frame_identity_release(epochs[i]);
+        CHECK(!cetta_frame_identity_retain(epochs[i]), "nobody holds the frame any more");
+        if (i % 7u == 0u) cetta_frame_identity_release(gaps[i]);
+    }
+    arena_free(&arena);
 }
 
 static void image_outlives_first_view(void) {
@@ -323,6 +402,7 @@ int main(void) {
     SymbolTable symbols; symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms); g_symbols = &symbols; g_hashcons = NULL;
     VarInternTable vars; var_intern_init(&vars); g_var_intern = &vars;
+    directory();
     shared_images(); image_outlives_first_view(); exclusive_image_stays_in_place();
     distinct_occurrences_and_episodes();
     failed_episode(false); failed_episode(true);

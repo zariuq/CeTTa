@@ -213,9 +213,13 @@ struct CettaCodeTreeCursor {
 };
 
 static bool cursor_prepare(CettaCodeTreeCursor *cursor, const CettaCodeTree *tree) {
-    return grow((void **)&cursor->marks, &cursor->mark_capacity,
-                tree->occurrence_capacity, sizeof(*cursor->marks)) &&
-           grow((void **)&cursor->output, &cursor->output_capacity,
+    uint32_t previous = cursor->mark_capacity;
+    if (!grow((void **)&cursor->marks, &cursor->mark_capacity,
+              tree->occurrence_capacity, sizeof(*cursor->marks)))
+        return false;
+    if (cursor->mark_capacity > previous)
+        memset(cursor->marks + previous, 0, cursor->mark_capacity - previous);
+    return grow((void **)&cursor->output, &cursor->output_capacity,
                 tree->occurrence_capacity, sizeof(*cursor->output)) &&
            grow((void **)&cursor->stack, &cursor->stack_capacity,
                 tree->coordinate_count + 1u, sizeof(*cursor->stack));
@@ -251,8 +255,7 @@ bool cetta_code_tree_select_observed(const CettaCodeTree *tree,
     if (!tree || !cursor || !out || !count ||
         (tree->coordinate_count && !observe) || !cursor_prepare(cursor, tree))
         return false;
-    if (tree->occurrence_capacity)
-        memset(cursor->marks, 0, tree->occurrence_capacity);
+    uint32_t written = 0u;
     uint32_t depth = 1u;
     cursor->stack[0] = (TraversalFrame){.node = tree->root};
     while (depth) {
@@ -263,15 +266,23 @@ bool cetta_code_tree_select_observed(const CettaCodeTree *tree,
             if (stats) stats->node_visits++;
             if (node->depth == tree->coordinate_count) {
                 if (stats) stats->leaf_visits++;
-                for (uint32_t i = 0u; i < node->id_len; i++)
-                    cursor->marks[node->ids[i]] = 1u;
+                for (uint32_t i = 0u; i < node->id_len; i++) {
+                    uint32_t id = node->ids[i];
+                    if (!cursor->marks[id]) {
+                        cursor->marks[id] = 1u;
+                        cursor->output[written++] = id;
+                    }
+                }
                 depth--;
                 continue;
             }
             if (!observe(context, node->depth, &frame->observation) ||
                 (!frame->observation.all_tags && frame->observation.count &&
-                 !frame->observation.tags))
+                 !frame->observation.tags)) {
+                while (written)
+                    cursor->marks[cursor->output[--written]] = 0u;
                 return false;
+            }
         }
         uint32_t child = NODE_NONE;
         if (frame->observation.all_tags) {
@@ -301,9 +312,29 @@ bool cetta_code_tree_select_observed(const CettaCodeTree *tree,
             cursor->stack[depth++] = (TraversalFrame){.node = child};
         }
     }
-    uint32_t written = 0u;
-    for (uint32_t i = 0u; i < tree->occurrence_capacity; i++)
-        if (cursor->marks[i]) cursor->output[written++] = i;
+    /* A sparse query touches only the ids it reached. Keep source order
+     * by moving each id past its inversions. If that would cost a full
+     * scan, the marks still contain the exact set in source order. */
+    uint32_t budget = tree->occurrence_capacity;
+    for (uint32_t i = 1u; i < written; i++) {
+        uint32_t id = cursor->output[i], j = i;
+        while (j && cursor->output[j - 1u] > id) {
+            if (!budget) {
+                uint32_t position = 0u;
+                for (uint32_t k = 0u; k < tree->occurrence_capacity; k++)
+                    if (cursor->marks[k])
+                        cursor->output[position++] = k;
+                goto ordered;
+            }
+            --budget;
+            cursor->output[j] = cursor->output[j - 1u];
+            --j;
+        }
+        cursor->output[j] = id;
+    }
+ordered:
+    for (uint32_t i = 0u; i < written; ++i)
+        cursor->marks[cursor->output[i]] = 0u;
     *out = cursor->output;
     *count = written;
     return true;

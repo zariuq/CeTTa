@@ -116,6 +116,277 @@ static void check_visible_declaration(Arena *arena, TermUniverse *universe) {
     space_free(&left);
 }
 
+static void compare_rule_reads(Space *actual, Space *rebuilt, Arena *arena,
+                               Atom *query) {
+    SymbolId head = atom_head_symbol_id(query);
+    SpaceEquationCursor left, right;
+    assert(space_equation_cursor_init(actual, head, &left));
+    assert(space_equation_cursor_init(rebuilt, head, &right));
+    for (;;) {
+        SpaceEquationOccurrence a, b;
+        SpaceEquationCursorStep step = space_rule_cursor_read(&left, &a);
+        assert(step == space_rule_cursor_read(&right, &b));
+        if (step == SPACE_EQUATION_CURSOR_END)
+            break;
+        assert(step == SPACE_EQUATION_CURSOR_ITEM);
+        assert(a.id.logical_index == b.id.logical_index);
+        assert(atom_eq(a.equation, b.equation));
+    }
+    QueryResults a, b;
+    query_results_init(&a);
+    query_results_init(&b);
+    query_equations(actual, query, arena, &a);
+    query_equations(rebuilt, query, arena, &b);
+    assert(a.len == b.len);
+    for (CettaIndex i = 0u; i < a.len; ++i)
+        assert(atom_eq(a.items[i].result, b.items[i].result));
+    query_results_free(&a);
+    query_results_free(&b);
+}
+
+static void check_few_rules(Arena *arena, TermUniverse *universe) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    const unsigned forms = CETTA_RULE_SYNTAX_ORDINARY;
+    Atom *f = atom_symbol(arena, "f"), *g = atom_symbol(arena, "g");
+    Atom *x = atom_var(arena, "x");
+    Atom *key = atom_expr2(arena, g, atom_int(arena, 7));
+    Atom *call = atom_expr2(arena, f, key);
+    Atom *data = atom_symbol(arena, "padding");
+    space_add(&s, data);
+    for (int i = 0; i < 60; ++i)
+        space_add(&s, equation(arena, "=", atom_int(arena, i), i));
+    assert(space_equations_may_match_known_head(&s, f->sym_id));
+    CettaRuleDescriptor rules[16] = {0};
+    size_t count = 99u;
+    assert(space_rule_few_candidates(&s, call, forms, NULL, 0u, &count) && count == 0u);
+    assert(!space_rule_few_candidates(&s, atom_expr2(arena, f, x), forms, rules, 16u, &count));
+    Atom *nested = equation(arena, "=", atom_expr2(arena, g, x), 11);
+    Atom *literal = equation(arena, "=", key, 22);
+    space_add(&s, nested);
+    space_add(&s, literal);
+    space_add(&s, equation(arena, "=", x, 33));
+    space_add(&s, literal);
+    assert(space_rule_few_candidates(&s, call, forms, rules, 4u, &count));
+    const int initial[] = {11, 22, 33, 22};
+    assert(count == 4u);
+    for (size_t i = 0u; i < count; ++i)
+        assert(rules[i].body->ground.ival == initial[i]);
+    assert(!space_rule_few_candidates(&s, call, forms, rules, 3u, &count));
+    assert(count == 0u);
+    assert(!space_rule_single_candidate(&s, call, forms, &rules[0]));
+
+    /* The last literal takes the place of the data at the front. A
+     * cursor opened before the postings refresh must keep its place. */
+    assert(space_remove(&s, data));
+    assert(!s.native.eq_idx_dirty);
+    assert(space_rule_few_candidates(&s, call, forms, rules, 4u, &count));
+    const int moved[] = {22, 11, 22, 33};
+    assert(count == 4u);
+    for (size_t i = 0u; i < count; ++i)
+        assert(rules[i].body->ground.ival == moved[i]);
+    SpaceEquationCursor cursor;
+    SpaceEquationOccurrence row;
+    assert(space_equation_cursor_init(&s, f->sym_id, &cursor));
+    assert(space_rule_cursor_read(&cursor, &row) == SPACE_EQUATION_CURSOR_ITEM);
+    assert(row.id.logical_index == 0u && atom_eq(row.equation, literal));
+    Space reference;
+    space_init_with_universe(&reference, universe);
+    for (CettaIndex i = 0u; i < space_length64(&s); ++i)
+        space_add_atom_id(&reference, space_get_atom_id_at64(&s, i));
+    space_mark_derived_state_dirty(&reference);
+    compare_rule_reads(&s, &reference, arena, atom_expr2(arena, f, x));
+    assert(space_rule_cursor_read(&cursor, &row) == SPACE_EQUATION_CURSOR_ITEM);
+    assert(row.id.logical_index == 1u);
+    space_free(&reference);
+    assert(space_mark_imported_prefix(&s));
+    for (int i = 0; i < 10; ++i)
+        space_add(&s, equation(arena, "=", key, 40 + i));
+    assert(space_equations_may_match_known_head(&s, f->sym_id));
+    assert(space_rule_few_candidates(&s, call, forms, rules, 16u, &count));
+    assert(count == 14u);
+    for (size_t i = 0u; i < count; ++i)
+        assert(rules[i].body->ground.ival == (i < 10u ? 40 + (int)i : moved[i - 10u]));
+    space_free(&s);
+
+    /* A list with a rest can fit more than one length. Its stored shape
+     * alone can never justify an exact choice or a negative answer. */
+    space_init_with_universe(&s, universe);
+    for (int i = 0; i < 60; ++i)
+        space_add(&s, equation(arena, "=", atom_int(arena, i), i));
+    Atom *elements[] = {atom_int(arena, 1), atom_int(arena, 2), atom_int(arena, 3)};
+    Atom *list = atom_list(arena, elements, 3u);
+    Atom *rest = atom_list_with_rest(arena, &x, 1u, atom_var(arena, "tail"));
+    space_add(&s, equation(arena, "=", list, 70));
+    space_add(&s, equation(arena, "=", rest, 71));
+    assert(space_equations_may_match_known_head(&s, f->sym_id));
+    call = atom_expr2(arena, f, list);
+    assert(!space_rule_single_candidate(&s, call, forms, &rules[0]));
+    assert(!space_rule_few_candidates(&s, call, forms, rules, 16u, &count));
+    Answers answers = run(&s, arena, list, forms);
+    assert(answers.length == 2u && answers.values[0] == 70 && answers.values[1] == 71);
+    answers = run(&s, arena, atom_list(arena, elements, 2u), forms);
+    assert(answers.length == 1u && answers.values[0] == 71);
+    space_free(&s);
+}
+
+/* A write settles admission. A later complete inquiry must still read
+ * the other dependency, including when it starts from the same head. */
+static void check_effect_demand(Arena *arena, TermUniverse *universe) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    Atom *eq = atom_symbol(arena, "="), *self = atom_symbol(arena, "&self");
+    Atom *item = atom_symbol(arena, "item");
+    Atom *read = atom_expr2(arena, atom_symbol(arena, "read-one"), item);
+    Atom *write = atom_expr2(arena, atom_symbol(arena, "write-one"), item);
+    Atom *outer = atom_expr2(arena, atom_symbol(arena, "call-both"), item);
+    Atom *query[] = {atom_symbol(arena, "match"), self, item, item};
+    Atom *put = atom_expr3(arena, atom_symbol(arena, "add-atom"), self, item);
+    Atom *body[] = {atom_symbol(arena, "let"), atom_var(arena, "ignore"), put, read};
+    Atom *writer = atom_expr3(arena, eq, write, atom_expr(arena, body, 4u));
+    space_add(&s, atom_expr3(arena, eq, read, atom_expr(arena, query, 4u)));
+    space_add(&s, writer);
+    space_add(&s, atom_expr3(arena, eq, outer, write));
+    SymbolId head = atom_head_symbol_id(outer);
+    unsigned forms = CETTA_RULE_SYNTAX_ORDINARY;
+    bool defined, dynamic;
+    assert(space_preparation_effect(&s, head, forms, &defined) ==
+           CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE && defined);
+    assert(space_query_static_effect_for_head(&s, head, forms, &defined, &dynamic) ==
+           (CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE | CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY));
+    assert(defined && !dynamic);
+    assert(space_preparation_effect(&s, head, forms, &defined) ==
+           CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE && defined);
+    assert(space_remove(&s, writer));
+    space_add(&s, atom_expr3(arena, eq, write, read));
+    assert(space_preparation_effect(&s, head, forms, &defined) ==
+           CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY && defined);
+    space_free(&s);
+}
+
+static void check_arity_reads(Arena *arena, TermUniverse *universe) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    Atom *f = atom_symbol(arena, "f");
+    Atom *equal = atom_symbol(arena, "=");
+    Atom *rhs = atom_int(arena, 10);
+    for (int i = 1; i <= 12; ++i)
+        space_add(&s, equation(arena, "=", atom_int(arena, i), i));
+    CettaExprLen low, high;
+    bool exact;
+    assert(space_equation_head_arity_bounds(&s, f->sym_id, &low, &high, &exact, 1u));
+    assert(low == 1u && high == 1u && exact);
+    /* A bare symbol is no application. The range alone cannot tell
+     * whether an intermediate arity is defined. */
+    space_add(&s, atom_expr3(arena, equal, f, rhs));
+    Atom *items[] = {f, rhs, rhs, rhs};
+    Atom *three = atom_expr3(arena, equal, atom_expr(arena, items, 4u), rhs);
+    space_add(&s, three);
+    for (CettaExprLen n = 0u; n <= 4u; n++) {
+        assert(space_equation_head_arity_bounds(&s, f->sym_id, &low, &high, &exact, n));
+        assert(low == 1u && high == 3u && exact == (n == 1u || n == 3u));
+    }
+    assert(space_remove(&s, three));
+    assert(!s.native.eq_idx_dirty);
+    assert(space_equation_head_arity_bounds(&s, f->sym_id, &low, &high, &exact, 3u));
+    assert(low == 1u && high == 1u && !exact);
+    space_free(&s);
+}
+
+static void check_rigid_rules(Arena *arena, TermUniverse *universe,
+                              SpaceKind kind, bool stable) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    s.kind = kind;
+    Atom *padding = atom_int(arena, -1);
+    if (space_occurrences_in_kind_order(&s))
+        space_add(&s, padding);
+    const unsigned ordinary = CETTA_RULE_SYNTAX_ORDINARY;
+    Atom *f = atom_symbol(arena, "f");
+    Atom *g = atom_symbol(arena, "carry");
+    Atom *equal = atom_symbol(arena, "=");
+    Atom *variable = atom_var(arena, "index");
+    Atom *items[48];
+    CettaRuleDescriptor chosen;
+    for (int i = 0; i < 48; ++i) {
+        items[i] = equation(arena, "=", atom_int(arena, i), i + 100);
+        space_add(&s, items[i]);
+    }
+    for (int i = 0; i < 3; ++i)
+        space_add(&s, atom_expr3(arena, equal,
+            atom_expr2(arena, g, atom_int(arena, i)), atom_int(arena, 10 + i)));
+    Atom *query = items[7]->expr.elems[1];
+    assert(space_equations_may_match_known_head(&s, f->sym_id));
+    assert(space_rule_single_candidate(&s, query, ordinary, &chosen));
+    assert(chosen.body->ground.ival == 107);
+    SpaceEquationCursor saved;
+    assert(space_equation_cursor_init(&s, f->sym_id, &saved));
+    for (int i = 0; i < 11; ++i) {
+        int erased = (i * 13 + 5) % 31;
+        SpaceTheoryToken before = space_theory_token(&s);
+        if (stable) {
+            uint8_t mask[64] = {0};
+            CettaCount size = space_length64(&s), removed;
+            assert(size <= sizeof(mask));
+            for (CettaIndex k = 0u; k < size; k++)
+                mask[k] = atom_eq(space_get_at64(&s, k), items[erased]);
+            assert(space_remove_occurrence_mask_stable(&s, mask, size, &removed));
+            assert(removed == 1u);
+        } else {
+            assert(space_remove(&s, items[erased]));
+        }
+        assert(!s.native.eq_idx_dirty);
+        assert(!space_theory_token_is_current(before));
+        SpaceEquationOccurrenceId stale;
+        assert(space_equation_cursor_next(&saved, &stale) == SPACE_EQUATION_CURSOR_INVALIDATED);
+        assert(!space_rule_single_candidate(&s, items[erased]->expr.elems[1], ordinary, &chosen));
+
+        if (space_occurrences_in_kind_order(&s) && i == 2) {
+            /* Contracting a data occurrence moves every surviving rule
+             * past the earlier holes without reviving an erased one. */
+            assert(space_remove(&s, padding));
+            space_settle_marks(&s);
+            assert(!s.native.eq_idx_dirty);
+        }
+        Space rebuilt;
+        space_init_with_universe(&rebuilt, universe);
+        rebuilt.kind = kind;
+        for (CettaIndex j = 0u; j < space_length64(&s); ++j)
+            space_add_atom_id(&rebuilt, space_get_atom_id_at64(&s, j));
+        space_mark_derived_state_dirty(&rebuilt);
+        compare_rule_reads(&s, &rebuilt, arena, atom_expr2(arena, f, variable));
+        compare_rule_reads(&s, &rebuilt, arena, atom_expr2(arena, g, variable));
+        for (int j = 0; j < 48; j++) {
+            Atom *call = items[j]->expr.elems[1];
+            CettaRuleDescriptor expected;
+            bool present = space_rule_single_candidate(&rebuilt, call, ordinary, &expected);
+            assert(space_rule_single_candidate(&s, call, ordinary, &chosen) == present);
+            if (present)
+                assert(atom_eq(chosen.body, expected.body));
+            QueryResults answers;
+            query_results_init(&answers);
+            query_equations(&s, call, arena, &answers);
+            assert(answers.len == (present ? 1u : 0u));
+            if (present) assert(atom_eq(answers.items[0].result, expected.body));
+            query_results_free(&answers);
+        }
+        space_free(&rebuilt);
+    }
+    space_add(&s, items[5]);
+    assert(space_rule_single_candidate(&s, items[5]->expr.elems[1], ordinary, &chosen));
+    space_add(&s, items[5]);
+    assert(!space_rule_single_candidate(&s, items[5]->expr.elems[1], ordinary, &chosen));
+    assert(space_remove(&s, items[5]));
+    assert(space_equations_may_match_known_head(&s, f->sym_id));
+    assert(space_rule_single_candidate(&s, items[5]->expr.elems[1], ordinary, &chosen));
+    space_add(&s, equation(arena, "=%", variable, 2));
+    assert(!space_rule_single_candidate(&s, items[5]->expr.elems[1],
+        ordinary | CETTA_RULE_SYNTAX_DIRECTIONAL, &chosen));
+    space_add(&s, equation(arena, "=", variable, 1));
+    assert(!space_rule_single_candidate(&s, items[5]->expr.elems[1], ordinary, &chosen));
+    space_free(&s);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -127,6 +398,13 @@ int main(void) {
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &arena);
     check_visible_declaration(&arena, &universe);
+    check_few_rules(&arena, &universe);
+    check_rigid_rules(&arena, &universe, SPACE_KIND_ATOM, false);
+    check_rigid_rules(&arena, &universe, SPACE_KIND_ATOM, true);
+    check_rigid_rules(&arena, &universe, SPACE_KIND_QUEUE, false);
+    check_rigid_rules(&arena, &universe, SPACE_KIND_STACK, false);
+    check_arity_reads(&arena, &universe);
+    check_effect_demand(&arena, &universe);
     Space space, dependency;
     space_init_with_universe(&space, &universe);
     space_init_with_universe(&dependency, &universe);

@@ -27,6 +27,15 @@ def check(source, expected, machine, heap, quiet=False, time_locale=None, extend
 
 
 with tempfile.TemporaryDirectory() as work:
+    # Identify the foreign interface independently of the answers under
+    # test. Explicit native databases are available in either build.
+    probe = Path(work) / "provider.metta"
+    probe.write_text("!(import! &self lib_prolog)\n!(prolog:available?)\n")
+    availability = subprocess.run([BIN, "--lang", "he", probe], cwd=ROOT, check=True,
+                                  text=True, capture_output=True, timeout=30)
+    assert availability.stdout in ("[()]\n[True]\n", "[()]\n[False]\n"), availability
+    foreign = availability.stdout == "[()]\n[True]\n"
+
     source = Path(work) / "text.metta"
     source.write_text("""!(collapse (let $_ (translatePredicate (atom_concat $l $r ab)) ($l $r)))
 !(collapse (let $_ (translatePredicate (atom_codes λ $codes)) $codes))
@@ -122,12 +131,22 @@ observed(L) :- findall(X,touched(X),L).
 !(println! (collapse (let* (($a (joined $x)) ($x yes)) $a)))
 !(println! (observed))
 """)
+    # Native suspensions are goals. The SWI adapter exports the full
+    # attribute graph without calling attribute_goals//1. The two sides of
+    # dif share their variables, and the private freeze is independent.
+    if foreign:
+        suspended = (
+            "(Error (private_wait) (undecided ((put_attrs $V0 (att freeze (: user (assertz (touched $V0))) ())))))\n"
+            "(Error (mixed $V0) (undecided ((put_attrs $V0 (att dif (vardif ((- $V1 ban)) ()) ())) "
+            "(put_attrs $V1 (att dif (node ((= $V0 ban))) ())) (put_attrs $V2 (att freeze (: user fail) ())))))\n"
+            "(Error (both) (undecided (: system undefined) ((put_attrs $V0 (att freeze (: user fail) ())))))\n")
+    else:
+        suspended = (
+            "(Error (private_wait) (undecided ([|] (freeze $V0 (: user (assertz (touched $V0)))) ([]))))\n"
+            "(Error (mixed $V0) (undecided ([|] (dif $V0 ban) ([|] (freeze $V1 (: user fail)) ([])))))\n"
+            "(Error (both) (undecided (: system undefined) ([|] (freeze $V0 (: user fail)) ([]))))\n")
     for setting in "01":
-        check(source,
-              "(Error (private_wait) (undecided ([|] (freeze $V0 (: user (assertz (touched $V0)))) ([]))))\n"
-              "(Error (mixed $V0) (undecided ([|] (dif $V0 ban) ([|] (freeze $V1 (: user fail)) ([])))))\n"
-              "(Error (both) (undecided (: system undefined) ([|] (freeze $V0 (: user fail)) ([]))))\n"
-              "ok\nok\nok\n()\n(ok)\n(link)\n", setting, "1", True)
+        check(source, suspended + "ok\nok\nok\n()\n(ok)\n(link)\n", setting, "1", True)
 
 # An application owns both hooks. Reading a suspended result must not
 # run the description hook. Its later unification runs once per branch.

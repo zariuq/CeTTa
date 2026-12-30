@@ -462,12 +462,29 @@ static inline Cell *delay(Observation *o, LeanTerm code, Cell *env) {
 
 static Cell *evaluate(Observation *, LeanTerm, Cell *, Cell *);
 
+static Cell *force(Observation *o, Cell *v);
+
+typedef struct {
+    Observation *o;
+    Cell *v;
+    Cell *out;
+} ObserveForceHop;
+
+static void observe_force_hop_run(void *ctx) {
+    ObserveForceHop *h = (ObserveForceHop *)ctx;
+    h->out = force(h->o, h->v);
+}
+
 /* Forcing borrows a suspension and returns one owned value. The update
  * forgets its old scope, including the branches it did not demand. */
 static Cell *force(Observation *o, Cell *v) {
     if (!v || o->k->status || v->kind == UNKNOWN || v->kind == BUSY) return NULL;
     if (v->kind == READY) return keep(v->arg);
     if (v->kind != DELAYED) return keep(v);
+    if (lean_stack_low(o->k)) {
+        ObserveForceHop hop = {o, v, NULL};
+        return lean_stack_hop(o->k, observe_force_hop_run, &hop) ? hop.out : NULL;
+    }
     if (!lean_tick(o->k)) return NULL;
     v->kind = BUSY;
     Cell *scope = v->arg;
@@ -1050,9 +1067,26 @@ void lean_end_evaluation(LeanKernel *k) {
  * fixes the type of the next. Omit only fields whose formation proof
  * gives level zero unconditionally. Closed Sort/Pi terms carry their
  * exact syntax term on UNKNOWN; open neutrals carry 0 and never match. */
+static bool same_data(Observation *o, Cell *a, Cell *b);
+
+typedef struct {
+    Observation *o;
+    Cell *a, *b;
+    bool out;
+} ObserveSameDataHop;
+
+static void observe_same_data_hop_run(void *ctx) {
+    ObserveSameDataHop *h = (ObserveSameDataHop *)ctx;
+    h->out = same_data(h->o, h->a, h->b);
+}
+
 static bool same_data(Observation *o, Cell *a, Cell *b) {
     LeanKernel *k = o->k;
     if (!lean_tick(k)) return false;
+    if (lean_stack_low(k)) {
+        ObserveSameDataHop hop = {o, a, b, false};
+        return lean_stack_hop(k, observe_same_data_hop_run, &hop) && hop.out;
+    }
     const Cell *p = a, *q = b;
     while (p && p->kind == READY) p = p->arg;
     while (q && q->kind == READY) q = q->arg;

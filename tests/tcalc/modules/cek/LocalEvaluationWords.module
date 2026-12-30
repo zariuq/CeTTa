@@ -15,6 +15,9 @@ Module LocalEvaluationWords {
   Strategy Short for bools.Bool {}
   Strategy Eager for bools.Bool { And: left, right, root; }
   Strategy Early for bools.Bool { And: left, root, right, root; }
+  Strategy RootFirst for bools.Bool { *: root, demanded(root); }
+  Strategy FreezeAnd for bools.Bool { *: root, demanded(root); And: ; }
+  Strategy DemandFirst for bools.Bool { *: demanded, root; }
   Strategy Data for data.Before {
     Value { Ok; Pair(Value, Value); Envelope(Value, _); }
     Pick: root;

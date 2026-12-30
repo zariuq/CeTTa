@@ -188,7 +188,7 @@ static Atom *outcome(Pl *p, int status) {
                              : pl_term(p, "killed", pl_integer_atom(p, WTERMSIG(status)));
 }
 static bool process_number(Pl *p, Atom *x, int64_t *pid) {
-    return pl_int_argument(p, x, pid) && (*pid > 0 || pl_atom_domain(p, "not_less_than_one", x));
+    return pl_system_int(p, x, pid) && (*pid > 0 || pl_atom_domain(p, "not_less_than_one", x));
 }
 /* Only the wait may be retried. Launch, the process identity and the
  * absolute deadline survive a handoff, collection or interruption. */
@@ -271,7 +271,7 @@ static bool signal_number(Pl *p, Atom *x, int *number) {
 bool pl_exit_status(Pl *p, Atom *x, int64_t *status) {
     const Atom *v = pl_value(p, x);
     if (!pl_swi(p) || v->kind != ATOM_SYMBOL)
-        return pl_int_argument(p, x, status);
+        return pl_system_int(p, x, status);
     int number = SIGABRT;
     if (!pl_has(v, "abort", 0) && !signal_number(p, x, &number))
         return false;
@@ -415,7 +415,7 @@ static bool read_start(Pl *p, Atom *options, Start *s) {
             s->inherits = k == ADDED;
             break;
         case PRIORITY:
-            ok = pl_int_argument(p, v, &s->priority) &&
+            ok = pl_system_int(p, v, &s->priority) &&
                  ((s->priority >= -20 && s->priority < 20) || s->priority == SAME_PRIORITY ||
                   pl_atom_domain(p, "priority_option", v));
             break;
@@ -987,7 +987,7 @@ static bool stack_parameter(Pl *p, const PlCall *call) {
     } else {
         if (factor) {
             int64_t value;
-            if (!pl_int_argument(p, call->args[2], &value))
+            if (!pl_system_int(p, call->args[2], &value))
                 return false;
             s.factor = (int)value;
         } else if (!pl_size_argument(p, call->args[2], field))

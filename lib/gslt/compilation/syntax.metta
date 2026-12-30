@@ -189,7 +189,7 @@
 (= (gslt:transform-rest object $side $scope $path (some $name))
    (LCons (gslt:bad "object contains a collection rest" $name) LNil))
 (= (gslt:transform-rest inference $side $scope $path (some $name))
-   (LCons (gslt:bad "a collection remainder in an inference needs a collection premise" $name) LNil))
+   (gslt:rest-form (gslt:transform-variable inference $side $scope $path $name)))
 (= (gslt:transform-rest (schema $rule) $side $scope $path (some $name))
    (gslt:rest-form (gslt:transform-variable (schema $rule) $side $scope $path $name)))
 (= (gslt:transform-rest (lexical $parameter $binder $depth $locals $parent) $side $scope $path (some $name))

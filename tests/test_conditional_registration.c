@@ -12,9 +12,9 @@ CettaDelayService *__real_cetta_delay_service_new(void);
 CettaDelayService *__wrap_cetta_delay_service_new(void) {
     return refuse_service ? NULL : __real_cetta_delay_service_new();
 }
-bool __real_cetta_delay_suspend(CettaDelayService *, uint32_t, CettaDelayClient,
+bool __real_cetta_delay_suspend(CettaDelayService *, CettaDelayMark, CettaDelayClient,
     Atom *, const VarId *, uint32_t, bool);
-bool __wrap_cetta_delay_suspend(CettaDelayService *service, uint32_t mark,
+bool __wrap_cetta_delay_suspend(CettaDelayService *service, CettaDelayMark mark,
         CettaDelayClient client, Atom *goal, const VarId *vars,
         uint32_t count, bool bound) {
     suspend_attempts++;
@@ -179,7 +179,7 @@ static void registration_history(Space *space, Arena *arena) {
         assert(failure == PETTA_MACHINE_STEP_EXHAUSTED && live_goals(service) == copies);
         assert(cetta_delay_has_woken(service) == (bound != 0u));
         if (!bound) assert(cetta_delay_bound(service,
-            bindings_builder_history_mark(builder), x->var_id));
+            bindings_builder_history_mark(builder), x->var_id, NULL));
         for (unsigned at = 0u; at < copies; at++) {
             CettaDelayGoal goal;
             assert(cetta_delay_take_woken(service,
@@ -190,11 +190,11 @@ static void registration_history(Space *space, Arena *arena) {
             if (duplicate_vars) assert(var_id_eq(goal.vars[2], x->var_id));
         }
         assert(!cetta_delay_has_woken(service));
-        assert(cetta_delay_bound(service, bindings_builder_history_mark(builder), y->var_id));
+        assert(cetta_delay_bound(service, bindings_builder_history_mark(builder), y->var_id, NULL));
         assert(!cetta_delay_has_woken(service));
         bindings_builder_rollback(builder, mark);
         assert(live_goals(service) == 1u && cetta_delay_watches(service, x->var_id));
-        assert(cetta_delay_bound(service, bindings_builder_history_mark(builder), x->var_id));
+        assert(cetta_delay_bound(service, bindings_builder_history_mark(builder), x->var_id, NULL));
         CettaDelayGoal restored;
         assert(cetta_delay_take_woken(service,
             bindings_builder_history_mark(builder), &restored));

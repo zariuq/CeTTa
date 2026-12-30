@@ -1,0 +1,13 @@
+(cesta record-visitors/1
+ (owner atoms) (owner slots) (owner episode)
+ (visitor atom (owner atoms) (type "Atom *") (call move_atom) (argument address)
+   (effects write) (obligation "Copies shared/cyclic atoms and updates its borrowed slot; retains no frame/context."))
+ (visitor span (owner slots) (type "Atom **") (call move_span) (argument value) (counted)
+   (effects write) (obligation "Visits exactly the valid borrowed pointer slots; retains no frame/context."))
+ (record "Frame" (function trace_frame) (context "TraceContext") (receiver write)
+  (field left (borrow read nullable) (owner atoms) (visit atom))
+  (field right (borrow read nullable) (owner atoms) (visit atom))
+  (field items (borrow write nullable) (owner slots) (visit span) (count len) (when active))
+  (field len value)
+  (field episode (borrow read) (owner episode) (keep "Retained by the outer episode and excluded from atom evacuation."))
+  (field active value)))

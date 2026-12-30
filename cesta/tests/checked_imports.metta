@@ -1,0 +1,142 @@
+; A caller depends on the checked interface of every imported module.
+; Verify ownership transfer, exact export plans and rebuilt projects.
+!(import! &self "cesta_test.metta")
+!(import! &self "checked_test.metta")
+!(import! &self "native_cases.metta")
+
+(= (imports:names) ("PackedWords" "FormatBytes" "ByteViews"))
+(= (imports:library)
+   (let* (($_dir (ct:mkdir (ct:file "lib")))
+          ($modules (append (imports:names) ("Owners"))))
+     (sort-atom (map-atom $modules $name
+         (ck:save (format-args "lib/{}.cesta" ($name)) (ct:read (ck:example $name)))))))
+
+(= (imports:pipeline)
+   (let $body (ct:read (ck:example "ClientPipeline"))
+     (foldl-atom (imports:names) $body $text $name
+       (let $file (str:concat $name ".cesta")
+         (ct:replace-once $text (json:stringify $file) (json:stringify (str:concat "lib/" $file)))))))
+
+(= (imports:plan $source $options)
+   (let* (($path (ct:file "exported.plan"))
+          (($plan $_err) (ct:run ((ct:cesta) "checked" "plan" $source) 0))
+          ($head ((ct:cesta) "export-c" "--plan" $path $source))
+          ($_export (ct:run (append $head (append $options ("--"))) 0)))
+     (ct:require (== (ct:read $path) $plan) (ExportPlanChanged $source))))
+
+(= (imports:compiler $cc $sources $host $pipeline)
+   (let* (($cesta (ct:cesta))
+          ($ccmd ($cesta "cc" "--cc" $cc))
+          ($_links (map-atom ("-O0" "-O2") $opt
+                     (let* (($program (ct:file (str:concat $cc $opt)))
+                            ($flags (append ("-std=c11" $opt) (ck:strict)))
+                            ($_build (ck:compile $ccmd $flags $sources $host $program)))
+                        (fixture:run (ct:work) ($program)))))
+          ($object (ct:file (str:concat $cc ".o")))
+          ($_compile (ct:run (append $ccmd ("-std=c11" "-MMD" "-MP" "-c" $pipeline "-o" $object)) 0))
+          ($deps (ct:read (ct:file (str:concat $cc ".d"))))
+          ($_headers (map-atom (imports:names) $name
+                         (ct:require (ct:contains $deps (str:concat $name ".cesta")) (DependencyMissing $name $deps))))
+          ($_native (ct:require (not (ct:contains $deps "cesta-generated")) (GeneratedPath $deps)))
+          ($poison ("-Dcesta_result=other_result" "-c" $pipeline "-o" (ct:file "poison.o"))))
+     (ct:refuse (append $ccmd $poison) "preprocessor macro")))
+
+(= (imports:manifest)
+   (str:join "\n" (
+      "(cesta project/1 (out \"out\")"
+      "  (profile local (flags \"-std=c11\" \"-O2\" \"-Wall\" \"-Wextra\" \"-Wpedantic\" \"-Werror\"))"
+      "  (target client (profile local) (sources \"ClientPipeline.cesta\" \"Owned.cesta\" \"lib/*.cesta\" \"host.c\") (include \".\")))")))
+
+(= (imports:stamp)
+   (let* (($file (ct:file "out/client/obj/ClientPipeline.cesta.o"))
+          ($info (fs:stat $file no-follow))
+          ($_valid (ct:require (and (== (size-atom $info) 13) (== (car-atom $info) fs:stat))
+                               (MissingTimestamp $file $info))))
+     (index-atom $info 7)))
+
+(= (imports:update $file)
+   (let* (($old (ct:read $file))
+          ($one "(module packed_words)")
+          ($two "(module packed_words_v2)")
+          ($next (if (ct:contains $old $one) (ct:replace-once $old $one $two)
+                                            (ct:replace-once $old $two $one))))
+     (ct:write $file $next)))
+
+(= (imports:project $cc $library)
+   (let* (($cmd ((ct:cesta) "build" "--cc" $cc "-j4"))
+          ($work (ct:work))
+          ($_build (fixture:run $work $cmd))
+          ($_first (fixture:run $work ("./out/client/client")))
+          ($before (imports:stamp))
+          ($_modify (imports:update $library))
+          ($_rebuild (fixture:run $work $cmd))
+          ($_next (fixture:run $work ("./out/client/client")))
+          ($_changed (ct:require (> (imports:stamp) $before) (StaleImportedInterface $cc)))
+          ($name (str:concat "exported-" $cc))
+          ($dir (ct:file $name))
+          ($_export (fixture:run $work (append $cmd ("--export-c" $name))))
+          ($_make (fixture:run $dir ("make" "-s" "-j4" (str:concat "CC=" $cc)))))
+     (fixture:run $dir ("./out/client/client"))))
+
+(= (imports:changes $owned $text)
+   (("different_allocators" $owned "(allocator owners_allocate owners_release)"
+                                  "(allocator other_allocate other_release)" "same allocator")
+    ("missing_module" $text "lib/PackedWords.cesta" "absent.cesta" "cannot open")
+    ("duplicate_prefix" $text "as Format" "as Words" "duplicate checked import prefix")
+    ("word_width" $text "(module client_pipeline)" "(module client_pipeline) (word-bits 32)" "word-bits differs")
+    ("colliding_alias" $text "(fn decimal_word" "(fn Words_load_le64" "collides with an existing function")))
+
+(= (imports:reject ($name $source $from $to $message))
+   (let* (($text (ct:replace-once $source $from $to))
+          ($path (ck:save (str:concat $name ".cesta") $text))
+          ($why (ct:refuse ((ct:cesta) "checked" "check" $path) $message))
+          ($_loc (ct:require (and (ct:contains $why "error:") (ct:contains $why "| ")) (NoExcerpt $name $why))))
+     $name))
+
+(= (imports:cycle $a $b)
+   (ck:save $a (format-args "(cesta checked-c/1 (module loop) (failure fail) (import {} as Cycle))\n"
+                             ((json:stringify $b)))))
+
+(= (imports:negative $owned $pipeline $library)
+   (let* (($cesta (ct:cesta))
+          ($changes (imports:changes (ct:read $owned) (ct:read $pipeline)))
+          ($refused (map-atom $changes $item (imports:reject $item)))
+          ($a (imports:cycle "cycle_a.cesta" "cycle_b.cesta"))
+          ($_b (imports:cycle "cycle_b.cesta" "cycle_a.cesta"))
+          ($_loop (ct:refuse ($cesta "checked" "check" $a) "import cycle"))
+          ($original (ct:read $library))
+          ($aliases (("checked" "header" $pipeline "-o" $library)
+                     ("export-c" $pipeline "-o" $library "--")
+                     ("export-c" "--plan" $library $pipeline "--")))
+          ($_preserved (map-atom $aliases $args
+                         (let $_no (ct:run (cons-atom $cesta $args) nonzero)
+                           (ct:require (== (ct:read $library) $original) (OverwroteDependency $args))))))
+     (append $refused ("cycle" "header-alias" "C-alias" "plan-alias" "CPP-capture"))))
+
+(= (imports:main)
+   (let* (($libraries (imports:library))
+          ($pipeline (ck:save "ClientPipeline.cesta" (imports:pipeline)))
+          ($owned (ck:copy "Owned.cesta"))
+          ($host (ck:save "host.c" (ct:read (ck:fixture "imports_main.c"))))
+          ($_ph (ck:output $pipeline "header" "Pipeline.h"))
+          ($_oh (ck:output $owned "header" "Owned.h"))
+          ($plain (ct:file "lib/PackedWords.cesta"))
+          ($_plan (imports:plan $pipeline ("-o" (ct:file "exported.c"))))
+          ($_direct (imports:plan $owned ()))
+          ($_plain (imports:plan $plain ()))
+          ($all (append ($pipeline $owned) $libraries))
+          ($compilers ("gcc" "clang"))
+          ($_ccs (map-atom $compilers $cc (imports:compiler $cc $all $host $pipeline)))
+          ($_project (ck:save "cesta.project" (imports:manifest)))
+          ($_rebuilds (map-atom $compilers $cc (imports:project $cc $plain)))
+          ($failures (imports:negative $owned $pipeline $plain))
+          ($_summary (ck:summary "imports" false (
+              (JsonPair "native_compilers" (JsonArray $compilers))
+              (JsonPair "cross_module_ownership" true)
+              (JsonPair "actual_export_plan_equal" true)
+              (JsonPair "incremental_import_rebuilds" true)
+              (JsonPair "refusals" (JsonArray $failures))))))
+     (Passed "GCC and Clang preserved checked imports, ownership transfers, exported plans and incremental dependencies.")))
+
+!(ct:begin "checked-imports")
+!(ct:check (collapse (imports:main)))

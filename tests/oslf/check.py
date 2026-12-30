@@ -555,8 +555,8 @@ def module_checks(binary, folder):
 
     verify(dispatch, "(Poll Visitor Off)", "(dia (rule Queue) top)", "refuted")
     verify(dispatch, "(Poll Timer Off)", "(dia (rule Queue) top)", "suspended", "work=1")
-    # A negative question cannot establish itself, even via the rule
-    # whose applicability the computed judgment is observing.
+    # A source theory cannot ask for absence on a cycle, even via the
+    # rule whose applicability the computed judgment is observing.
     cyclic = folder / "Cyclic.module"
     for conditions in [
         "Judgments { can(A); } Inferences { Loop(a:A): if not can(a) then can(a); }",
@@ -568,8 +568,8 @@ def module_checks(binary, folder):
         cyclic.write_text('Module Cycle { Theory T { Types { A; } Terms { A ::= "Go" | "Stop"; } '
                           + conditions + ' } theory T }')
         for question in ("(judges (can ?))", "(not (judges (can ?)))"):
-            record = verify(cyclic, "Go", question, "suspended", "work=1600")
-            assert "judgment-search" in record["limits"]
+            message = run(*binary, cyclic, question, "Go", "work=1600", ok=False)
+            assert "depends on its caller" in message, message
     step = verify(dispatch, "(Poll Timer Off)", "(dia (rule Queue) top)", "established")
     [edge] = step["observations"][0]["edges"]
     assert "(derivation " in edge and "(computed " in edge and "(judgment " in edge

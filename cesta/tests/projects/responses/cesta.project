@@ -1,0 +1,6 @@
+(cesta project/1 (out "out")
+      (profile local (flags "@outer.rsp") (link "@link.rsp"))
+      (profile unused (flags "@absent.rsp"))
+      (target app (profile local) (sources "main.c"))
+      (target values (profile local) (kind archive) (sources "value.c"))
+      (target not_selected (profile unused) (sources "value.c")))

@@ -9,8 +9,9 @@ static const char *infer_ownership_kind(const char *message) {
     if (strstr(message,"was released or moved") || strstr(message,"already ended")) return "use-after-release";
     if (strstr(message,"uninitialized or moved")) return "use-after-move";
     if (strstr(message,"not released") || strstr(message,"unconsumed") || strstr(message,"live owner")) return "resource-leak";
+    if (strstr(message,"only borrowed") || strstr(message,"may be shared")) return "permission-violation";
     if (strstr(message,"outlives") || strstr(message,"non-static borrow") || strstr(message,"escapes")) return "lifetime-escape";
-    if (strstr(message,"branches") || strstr(message,"backedge")) return "join-mismatch";
+    if (strstr(message,"branches") || strstr(message,"backedge") || strstr(message,"paths that meet")) return "join-mismatch";
     if (strstr(message,"checked body or an explicit foreign obligation")) return "unchecked-call";
     if (strstr(message,"null") || strstr(message,"nullable")) return "nullability-error";
     return "ownership-error";
@@ -62,6 +63,7 @@ unsigned ce_own_text_line(CeText text, size_t offset) {
    the interface file that supplied it. */
 bool ce_own_malformed(Ownership *o, const CeAtom *site, const char *message) {
     o->contract_error = true;
+    if (o->contract) message = ce_format(o->arena,"%.*s: %s",(int)o->contract->name.len,(const char *)o->contract->name.data,message);
     for (size_t i = 0; i < o->ninterfaces; ++i) if (atom_within(o->interfaces[i].root,site)) {
         unsigned line = ce_own_text_line(o->interfaces[i].text,site->offset);
         if (o->diag && !o->diag->present) {
@@ -96,8 +98,9 @@ View *ce_own_view(Ownership *o, const CeType *type) {
     return NULL;
 }
 bool ce_own_reference_type(Ownership *o, const CeType *type) { return pointer(type) || ce_own_view(o,type); }
+/* A counted object may have other holders, whatever C's qualifiers say. */
 bool ce_own_reference_read_only(Ownership *o, const CeType *type) {
-    View *v = ce_own_view(o,type); return v ? !v->write : read_only(type);
+    View *v = ce_own_view(o,type); return v ? !v->write : read_only(type) || ce_own_counted(o,type);
 }
 bool ce_own_view_origin_compatible(Ownership *o, const CeType *target, const CeType *source) {
     View *to = ce_own_view(o,target), *from = ce_own_view(o,source);
@@ -201,6 +204,33 @@ bool ce_own_plain_elements(Ownership *o, const CeType *element) {
         !ce_own_view(o,element) && !ce_own_capability(o,element) && !ce_own_contains_capability(o,element,0);
 }
 
+/* A reference-bearing row can be traversed as a single frozen extent
+   only when every pointer it exposes is a declared shared borrow. There
+   is no per-index proof of exclusive access or transfer of authority. */
+static bool shared_elements(Ownership *o, const CeType *type, unsigned depth) {
+    if (!type || depth > 64 || !ce_type_complete(type) ||
+        (type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))) return false;
+    if (type->kind == CE_T_ARRAY)
+        return type->length > 0 && shared_elements(o,type->base,depth+1);
+    if (ce_own_plain_elements(o,type)) return true;
+    View *view = ce_own_view(o,type);
+    if (view) return !view->family && !view->write;
+    if (type->kind != CE_T_STRUCT || !ce_own_record_spec(o,type)) return false;
+    CeRecord *layout = type->tag->record;
+    for (size_t i = 0; i < layout->nmembers; ++i) {
+        CeMember *member = &layout->members[i];
+        if (member->bitfield || member->anonymous) return false;
+        if (!pointer(member->type)) {
+            if (!shared_elements(o,member->type,depth+1)) return false;
+            continue;
+        }
+        FieldSpec *field = ce_own_field_spec(o,type,member->name);
+        if (!field || field->write || field->family || field->opaque || field->callback ||
+            field->is_static || !ce_own_plain_elements(o,member->type->base)) return false;
+    }
+    return true;
+}
+
 CeEntity *ce_own_typedef_named(Ownership *o, CeText name) {
     for (size_t j = 0; j < o->sema->nentities; ++j) {
         CeEntity *e = o->sema->entities[j];
@@ -241,6 +271,52 @@ static bool one_contract(const CeAtom *a, const CeAtom *b) {
     return true;
 }
 
+/* What a function type states by a typedef name of parameter J, or of the
+   result, which comes after the parameters. */
+static const Convention *convention(const Ownership *o, const CeType *function, size_t j) {
+    bool result = j == function->nparameters;
+    const CeType *type = result ? function->base : function->parameters[j];
+    for (size_t i = 0; type->alias && i < o->nconventions; ++i)
+        if (o->conventions[i].entity == type->alias && o->conventions[i].result == result) return &o->conventions[i];
+    return NULL;
+}
+/* What all declarations of F together state of it. */
+static const Convention *stated(const Ownership *o, Function *f, size_t j) {
+    const CeType *type = f->entity->type; const Convention *c = convention(o,type,j);
+    for (size_t i = 0; i < o->sema->nredeclarations; ++i) {
+        const CeRedeclaration *r = &o->sema->redeclarations[i];
+        if (r->entity != f->entity || r->type->nparameters != type->nparameters) continue;
+        const Convention *here = convention(o,r->type,j);
+        if (!here) continue;
+        bool free = c && (c->is == CE_IS_UNCOUNTED || here->is == CE_IS_UNCOUNTED);   /* nothing is owed */
+        if (c && !f->contradicted && (free ? c->is && here->is && c->is != here->is :
+            here->owned != c->owned || here->unshared != c->unshared || here->family != c->family)) f->contradicted = r->node;
+        if (!c || here->is > c->is) c = here;
+    }
+    return c;
+}
+/* The ownership that the declarations of F state of its counted pointers. A
+   borrowed result comes from the one parameter that they borrow. Of other
+   pointers a declaration states nothing. */
+static void declared_ownership(Ownership *o, Function *f) {
+    CeType *ft = f->entity->type; int lender = -1; size_t lenders = 0;
+    f->unstated = ft->variadic || !ft->prototype;
+    for (size_t j = 0; j < ft->nparameters; ++j) {
+        CeType *type = ft->parameters[j];
+        const Convention *c = ce_own_counted(o,type) ? stated(o,f,j) : NULL;
+        if (!c) { f->unstated |= pointer(type) || ce_own_reference_record(type,0); continue; }
+        f->typed[j] = true; f->unshared[j] = c->unshared;
+        if (c->owned) { f->modes[j] = 2; f->families[j] = c->family; }
+        else { lender = (int)j; ++lenders; }
+    }
+    if (!ce_own_counted(o,ft->base)) { f->unstated |= pointer(ft->base) || ce_own_reference_record(ft->base,0); return; }
+    const Convention *c = stated(o,f,ft->nparameters);
+    if (!c || (!c->owned && lenders != 1)) { f->unstated = true; return; }
+    f->result_typed = true;
+    f->result_is = c->is;
+    if (c->owned) f->result_family = c->family; else f->result_from = lender;
+}
+
 static void function_init(Ownership *o, Function *f, CeEntity *entity) {
     *f = (Function){.name=entity->name,.entity=entity,.result_from=-1,.allocation_count=-1};
     size_t n = entity->type->nparameters;
@@ -268,6 +344,13 @@ static void function_init(Ownership *o, Function *f, CeEntity *entity) {
     memset(f->reallocates,0,(n ? n : 1)*sizeof(*f->reallocates));
     f->initializes = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->initializes));
     memset(f->initializes,0,(n ? n : 1)*sizeof(*f->initializes));
+    f->shares = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->shares)); memset(f->shares,0,(n ? n : 1)*sizeof(*f->shares));
+    f->share_counts = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->share_counts));
+    f->unshared = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->unshared)); memset(f->unshared,0,(n ? n : 1)*sizeof(*f->unshared));
+    f->reads = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->reads)); memset(f->reads,0,(n ? n : 1)*sizeof(*f->reads));
+    f->tests = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->tests)); memset(f->tests,0,(n ? n : 1)*sizeof(*f->tests));
+    f->objects = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->objects)); memset(f->objects,0,(n ? n : 1)*sizeof(*f->objects));
+    f->typed = ce_alloc(o->arena,(n ? n : 1)*sizeof(*f->typed)); memset(f->typed,0,(n ? n : 1)*sizeof(*f->typed));
     memset(f->nullable,0,(n ? n : 1)*sizeof(*f->nullable));
     memset(f->buffers,0,(n ? n : 1)*sizeof(*f->buffers));
     memset(f->elements,0,(n ? n : 1)*sizeof(*f->elements));
@@ -279,10 +362,18 @@ static void function_init(Ownership *o, Function *f, CeEntity *entity) {
     f->global_roots = ce_alloc(o->arena,o->sema->nentities*sizeof(*f->global_roots));
     memset(f->global_roots,0,o->sema->nentities*sizeof(*f->global_roots));
     for (size_t j = 0; j < n; ++j) {
-        f->stores[j] = -1;
+        f->stores[j] = -1; f->share_counts[j] = -1;
         f->modes[j] = pointer(entity->type->parameters[j]) && !read_only(entity->type->parameters[j]);
         f->families[j] = 0;
     }
+    declared_ownership(o,f);
+}
+
+static bool signature(Ownership *o, Function *f, const CeAtom *spec) {
+    o->contract = f;
+    if (!ce_own_signature(o,f,spec)) return false;
+    o->contract = NULL;
+    return true;
 }
 
 static const char *pp_invocation_file(const CePPOrigin *origin) {
@@ -300,6 +391,69 @@ static bool function_in_unit(const Ownership *o, const CeTree *def, const CeTree
     const char *body_file = pp_invocation_file(ce_pp_origin(o->pp,body->offset));
     return (def_file && ce_same_file(def_file,o->identity)) ||
            (body_file && ce_same_file(body_file,o->identity));
+}
+
+/* (header "NAME" (obligation "...")): what NAME declares and no item names is
+   native under the ownership that its declaration states. A declaration that
+   leaves the ownership of a pointer open gives a caller nothing to go by, so a
+   checked body cannot call it. */
+static bool in_header(const Ownership *o, const CeTree *site, CeText name) {
+    const CePPOrigin *origin = site ? ce_pp_origin(o->pp,site->offset) : NULL;
+    size_t length = origin && origin->file ? strlen(origin->file) : 0;
+    return length >= name.len && !memcmp(origin->file+length-name.len,name.data,name.len) &&
+        (length == name.len || origin->file[length-name.len-1] == '/');
+}
+static bool trusted_headers(Ownership *o) {
+    for (size_t i = 1; i < o->declaration->len; ++i) {
+        const CeAtom *spec = o->declaration->items[i];
+        if (!head(spec,"header")) continue;
+        if (spec->len != 3 || spec->items[1]->kind != CE_ATOM_TEXT || !spec->items[1]->text.len || !head(spec->items[2],"obligation") ||
+            spec->items[2]->len != 2 || spec->items[2]->items[1]->kind != CE_ATOM_TEXT || !spec->items[2]->items[1]->text.len)
+            return ce_own_malformed(o,spec,"header requires the end of a header's path and an obligation");
+        for (size_t j = 0; j < o->nfunctions; ++j) {
+            Function *f = &o->functions[j];
+            if (f->spec || !in_header(o,f->entity->declaration,spec->items[1]->text) ||
+                (f->body && !in_header(o,f->body,spec->items[1]->text))) continue;
+            f->checked = false;
+            if (f->unstated) continue;
+            f->implied = f->foreign = true; f->unchecked = f->body != NULL;
+            f->obligation = spec->items[2]->items[1]->text;
+        }
+    }
+    return true;
+}
+/* (static NAME (obligation "...")): the pointer object NAME always refers to
+   static storage. In the records a read of it is a call that returns that
+   reference, under the obligation. */
+static bool static_object(Ownership *o, const CeAtom *spec, bool beside_header) {
+    CeEntity *e = NULL;
+    if (spec->len != 3 || spec->items[1]->kind != CE_ATOM_SYMBOL || !head(spec->items[2],"obligation") ||
+        spec->items[2]->len != 2 || spec->items[2]->items[1]->kind != CE_ATOM_TEXT || !spec->items[2]->items[1]->text.len)
+        return ce_own_malformed(o,spec,"static requires a pointer object and an obligation");
+    for (size_t j = 0; j < o->sema->nentities; ++j) {
+        CeEntity *candidate = o->sema->entities[j];
+        if (candidate->kind == CE_ENTITY_OBJECT && candidate->scope == CE_SCOPE_FILE && same(candidate->name,spec->items[1]->text)) e = candidate;
+    }
+    if (!e && beside_header) return true;
+    if (!e || !pointer(e->type) || o->statics[e->id-1] || o->global_owners[e->id-1].len)
+        return ce_own_malformed(o,spec,"static names one file-scope pointer object without another contract");
+    CeType *read = ce_type_new(o->sema,CE_T_FUNCTION); read->base = e->type; read->prototype = true;
+    CeEntity *entity = ce_alloc(o->arena,sizeof(*entity));
+    *entity = (CeEntity){.kind=CE_ENTITY_FUNCTION,.scope=CE_SCOPE_FILE,.linkage=CE_LINKAGE_EXTERNAL,.type=read,
+                         .name=ce_cstr(o->arena,ce_format(o->arena,"@static/%.*s",(int)e->name.len,(const char *)e->name.data))};
+    Function *f = &o->functions[o->nfunctions++]; function_init(o,f,entity);
+    f->spec = spec; f->foreign = f->interface_callable = true; f->imported = beside_header;
+    f->result_static = true; f->result_family = 0; f->result_from = -1;
+    f->obligation = spec->items[2]->items[1]->text;
+    o->statics[e->id-1] = f;
+    return true;
+}
+/* The functions and static objects that a checked body names. */
+static void mark_named(Ownership *o, const CeTree *t) {
+    CeEntity *e = named_variable(o,t);
+    Function *f = e && e->kind == CE_ENTITY_FUNCTION ? ce_own_function_named(o,e->name) : e && e->id ? o->statics[e->id-1] : NULL;
+    if (f) f->named = true;
+    for (size_t i = 0; i < t->len; ++i) mark_named(o,t->children[i]);
 }
 
 static bool check(Ownership *o, const CeTree *tree) {
@@ -339,14 +493,18 @@ static bool check(Ownership *o, const CeTree *tree) {
             return ce_own_malformed(o,spec,"callback requires a nonvariadic function-pointer prototype typedef");
         o->callbacks[o->ncallbacks++] = (Callback){.name=spec->items[1]->text,.type=type,.spec=spec,.anchor=anchor};
     }
+    o->unit = tree;
     o->global_owners = ce_alloc(o->arena,o->sema->nentities*sizeof(*o->global_owners));
     memset(o->global_owners,0,o->sema->nentities*sizeof(*o->global_owners));
+    o->statics = ce_alloc(o->arena,o->sema->nentities*sizeof(*o->statics));
+    memset(o->statics,0,o->sema->nentities*sizeof(*o->statics));
     o->capabilities = ce_alloc(o->arena,o->declaration->len*sizeof(*o->capabilities));
     for (size_t i = 1; i < o->declaration->len; ++i) {
         const CeAtom *spec = o->declaration->items[i];
         if (!head(spec,"capability")) continue;
-        if (spec->len != 3 || spec->items[1]->kind != CE_ATOM_SYMBOL || spec->items[2]->kind != CE_ATOM_SYMBOL)
-            return ce_own_malformed(o,spec,"capability requires a structure typedef and an authority family");
+        bool counted = spec->len == 4 && symbol(spec->items[3],"counted");
+        if ((spec->len != 3 && !counted) || spec->items[1]->kind != CE_ATOM_SYMBOL || spec->items[2]->kind != CE_ATOM_SYMBOL)
+            return ce_own_malformed(o,spec,"capability requires a structure typedef and an authority family, and may be counted");
         CeType *type = NULL;
         for (size_t j = 0; j < o->sema->nentities; ++j) {
             CeEntity *e = o->sema->entities[j];
@@ -358,7 +516,27 @@ static bool check(Ownership *o, const CeTree *tree) {
             return ce_own_malformed(o,spec,"capability requires a distinct complete structure typedef");
         unsigned brand = ce_own_family(o,spec->items[2]->text);
         if (ce_own_capability_family(o,brand)) return ce_own_malformed(o,spec,"distinct capability types require distinct authority families");
-        o->capabilities[o->ncapabilities++] = (Capability){type,brand};
+        o->capabilities[o->ncapabilities++] = (Capability){type,brand,counted};
+    }
+    o->conventions = ce_alloc(o->arena,o->declaration->len*sizeof(*o->conventions));
+    for (size_t i = 1; i < o->declaration->len; ++i) {
+        const CeAtom *spec = o->declaration->items[i]; bool result = head(spec,"result");
+        if (!result && !head(spec,"parameter")) continue;
+        CeEntity *named = spec->len > 1 && spec->items[1]->kind == CE_ATOM_SYMBOL ? ce_own_typedef_named(o,spec->items[1]->text) : NULL;
+        if (!named && imported(o,i)) continue;
+        unsigned family = named ? ce_own_counted(o,named->type) : 0;
+        const CeAtom *states = spec->len == 3 ? spec->items[2] : NULL;
+        unsigned char is = result && states && states->kind == CE_ATOM_LIST && states->len == 3 ? ce_own_result_is(states->items[2]) : 0;
+        bool owned = states && head(states,result ? "returns-own" : "owns") && states->len == (is ? 3 : 2) &&
+            states->items[1]->kind == CE_ATOM_SYMBOL && family == ce_own_family(o,states->items[1]->text);
+        bool unshared = states && !result && head(states,"unshared") && states->len == 1;
+        bool borrowed = states && head(states,result ? "returns-borrow" : "borrows") && states->len == 1;
+        if (!family || (!owned && !unshared && !borrowed)) return ce_own_malformed(o,spec,result ?
+            "result names a pointer typedef of a counted object and states (returns-own FAMILY [object | uncounted]) or (returns-borrow)" :
+            "parameter names a pointer typedef of a counted object and states (owns FAMILY), (unshared) or (borrows)");
+        for (size_t j = 0; j < o->nconventions; ++j) if (o->conventions[j].entity == named && o->conventions[j].result == result)
+            return ce_own_malformed(o,spec,"one typedef states one ownership");
+        o->conventions[o->nconventions++] = (Convention){named,result,owned,unshared,family,is};
     }
     o->views = ce_alloc(o->arena,o->declaration->len*sizeof(*o->views));
     for (size_t i = 1; i < o->declaration->len; ++i) {
@@ -446,7 +624,7 @@ static bool check(Ownership *o, const CeTree *tree) {
             FieldSpec *f = &r->fields[j]; *f = (FieldSpec){.name=part->items[1]->text};
             for (size_t k = 0; k < type->tag->record->nmembers; ++k) {
                 CeMember *m = &type->tag->record->members[k];
-                if (same(m->name,f->name)) f->type = m->type;
+                if (same(m->name,f->name)) { f->type = m->type; f->member_offset = m->offset; }
             }
             if (!pointer(f->type)) return ce_own_malformed(o,part,"field contract must name a pointer member");
             for (size_t k = 0; k < j; ++k) if (same(f->name,r->fields[k].name))
@@ -493,13 +671,16 @@ static bool check(Ownership *o, const CeTree *tree) {
             } else if (part->len == 4) {   /* (count FIELD): a counted buffer */
                 const CeAtom *count = part->items[3];
                 size_t scale = 1;
+                bool rows = head(count,"count") && count->len == 3 && symbol(count->items[2],"retained");
                 if (!head(count,"count") || (count->len != 2 && count->len != 3) ||
                     count->items[1]->kind != CE_ATOM_SYMBOL ||
-                    (count->len == 3 && (!ce_own_natural(count->items[2],&scale) || !scale)))
+                    (count->len == 3 && !rows && (!ce_own_natural(count->items[2],&scale) || !scale)))
                     return ce_own_malformed(o,count,"a buffer field names its extent as (count FIELD [positive-scale])");
                 if (f->is_static || f->opaque || ce_own_view(o,f->type))
                     return ce_own_malformed(o,count,"a counted buffer is a borrowed or owning pointer field");
-                if (!ce_own_plain_elements(o,f->type->base))
+                if (rows && !f->family)
+                    return ce_own_malformed(o,count,"a retained record array requires an owning field");
+                if (!rows && !ce_own_plain_elements(o,f->type->base))
                     return ce_own_malformed(o,count,"counted buffer elements must be plain data without references");
                 const CeMember *counter = NULL;
                 for (size_t k = 0; k < type->tag->record->nmembers; ++k)
@@ -508,6 +689,9 @@ static bool check(Ownership *o, const CeTree *tree) {
                 if (!counter || counter->bitfield || !ce_type_integer(counter->type) || pointer(counter->type))
                     return ce_own_malformed(o,count,"a buffer's count must be an integer member of the same record");
                 f->counted = true; f->count = count->items[1]->text; f->count_scale = scale;
+                f->retained_rows = rows;
+                f->count_offset = counter->offset;
+                f->count_width = ce_type_size(o->sema,counter->type);
             }
         }
         for (size_t k = 0; k < type->tag->record->nmembers; ++k) {
@@ -521,10 +705,23 @@ static bool check(Ownership *o, const CeTree *tree) {
             }
         }
     }
+    for (size_t i = 0; i < o->nrecords; ++i) {
+        RecordSpec *record = &o->records[i];
+        for (size_t k = 0; k < record->len; ++k) if (record->fields[k].retained_rows) {
+            CeType *row = record->fields[k].type->base;
+            if (!ce_own_reference_record(row,0) || !shared_elements(o,row,0))
+                return ce_own_malformed(o,o->declaration,"retained array elements require declared records with only shared borrowed fields");
+            o->related = true;
+        }
+    }
     for (size_t i = 0; i < o->sema->nentities; ++i) {
         CeEntity *e = o->sema->entities[i]; if (e->kind != CE_ENTITY_FUNCTION) continue;
         Function *f = &o->functions[o->nfunctions++];
         function_init(o,f,e);
+        if (f->contradicted) {
+            o->function = f;
+            return ce_own_fail(o,f->contradicted,"two declarations state its ownership differently");
+        }
     }
     bool all = false, unit_only = false;
     for (size_t i = 1; i < o->declaration->len; ++i) {
@@ -552,7 +749,8 @@ static bool check(Ownership *o, const CeTree *tree) {
     }
     for (size_t i = 1; i < o->declaration->len; ++i) {
         const CeAtom *spec = o->declaration->items[i];
-        if (head(spec,"view") || head(spec,"record") || head(spec,"capability") || head(spec,"callback")) continue;
+        if (head(spec,"view") || head(spec,"record") || head(spec,"capability") || head(spec,"callback") ||
+            head(spec,"parameter") || head(spec,"result") || head(spec,"header")) continue;
         if ((head(spec,"check-all") || head(spec,"check-unit")) && spec->len == 1) continue;
         if (head(spec,"abi-fingerprint")) {
             if (o->expected_abi.len || spec->len != 2 || spec->items[1]->kind != CE_ATOM_TEXT || spec->items[1]->text.len != 64)
@@ -574,6 +772,10 @@ static bool check(Ownership *o, const CeTree *tree) {
                 return ce_own_malformed(o,spec,"reference-bearing globals require field lifetime contracts");
             if (o->global_owners[global->id-1].len) return ce_own_malformed(o,spec,"global object has more than one declared owner");
             o->global_owners[global->id-1] = owner->name;
+            continue;
+        }
+        if (head(spec,"static")) {
+            if (!static_object(o,spec,imported(o,i))) return false;
             continue;
         }
         /* (allocator FAMILY ALLOC RELEASE (obligation ...)): ALLOC is one
@@ -653,8 +855,8 @@ static bool check(Ownership *o, const CeTree *tree) {
                 if (!f || (!f->body && !imported(o,i))) continue;
                 if (f->spec && one_contract(f->spec,spec)) continue;
                 if (f->spec) return ce_own_malformed(o,spec,"duplicate function ownership contract");
-                f->foreign = true; f->unchecked = f->body != NULL; f->checked = false;
-                if (!ce_own_signature(o,f,spec)) return false;
+                f->foreign = true; f->unchecked = f->body != NULL; f->checked = false; f->imported = imported(o,i);
+                if (!signature(o,f,spec)) return false;
             }
             continue;
         }
@@ -671,6 +873,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         if (!f) return ce_own_malformed(o,spec,"function contract has no C declaration");
         if (f->spec && one_contract(f->spec,spec)) continue;
         if (f->spec) return ce_own_malformed(o,spec,"duplicate function ownership contract");
+        f->imported = imported(o,i);
         if (imported(o,i) && !f->body && !head(spec,"foreign")) {
             /* The definition is in another unit, held to this same text.
                Here the function is called under the contract. */
@@ -682,7 +885,7 @@ static bool check(Ownership *o, const CeTree *tree) {
                 f->obligation = ce_text(o->arena,(const unsigned char *)text,(size_t)n);
             }
             f->foreign = true;
-            if (!ce_own_signature(o,f,spec)) return false;
+            if (!signature(o,f,spec)) return false;
             continue;
         }
         /* An unchecked definition keeps its body out of the check. Its callers
@@ -691,9 +894,10 @@ static bool check(Ownership *o, const CeTree *tree) {
         f->foreign = head(spec,"foreign") || f->unchecked;
         if (f->unchecked) f->checked = false;
         else if (!f->foreign) f->checked = true;
-        if (!ce_own_signature(o,f,spec)) return false;
+        if (!signature(o,f,spec)) return false;
     }
     if (!all && !unit_only) return ce_own_malformed(o,o->declaration,"ownership currently requires check-all or check-unit; no unmarked body is silently trusted");
+    if (!trusted_headers(o)) return false;
     for (size_t i = 0; i < o->ncallbacks; ++i) {
         Callback *callback = &o->callbacks[i];
         if (!head(callback->spec->items[2],"field")) continue;
@@ -711,7 +915,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         spec->items[0] = ce_atom_new(o->arena,CE_ATOM_SYMBOL,ce_cstr(o->arena,"foreign"),0);
         spec->items[1] = ce_atom_new(o->arena,CE_ATOM_SYMBOL,entity->name,0);
         for (size_t j = 3; j < callback->spec->len; ++j) spec->items[j-1] = callback->spec->items[j];
-        if (!ce_own_signature(o,prototype,spec)) return false;
+        if (!signature(o,prototype,spec)) return false;
         callback->prototype = prototype;
     }
     for (size_t i = 0; i < o->nfunctions; ++i) {
@@ -814,6 +1018,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         }
         for (size_t j = 0; j < f->nresults; ++j)
             if (!ce_own_resolve_post_origin(o,f,&f->results[j])) return false;
+        if (!ce_own_resolve_retention(o,f)) return false;
         if (f->nresults && !ce_own_complete_record_result(o,f,
             f->pointer_results ? f->entity->type->base->base : f->entity->type->base,0)) return false;
         for (size_t j = 0; f->record_posts && j < f->entity->type->nparameters; ++j) if (f->record_posts[j]) {
@@ -877,7 +1082,8 @@ static bool check(Ownership *o, const CeTree *tree) {
         interfaces |= o->callbacks[i].prototype != NULL;
         closed_callbacks |= o->callbacks[i].prototype == NULL;
     }
-    if (o->plan) fprintf(o->plan,"(Ownership \"cesta-ownership/%u\"\n",interfaces ? 7u : post_test ? 6u : o->ncallbacks ? 5u : whole_units ? 4u : 3u);
+    if (o->plan) fprintf(o->plan,"(Ownership \"cesta-ownership/%u\"\n",o->related ? 8u :
+        interfaces ? 7u : post_test ? 6u : o->ncallbacks ? 5u : whole_units ? 4u : 3u);
     if (!ce_own_abi_record(o)) return false;
     if (o->plan && closed_callbacks) {
         fputs(" (callbacks",o->plan);
@@ -900,10 +1106,13 @@ static bool check(Ownership *o, const CeTree *tree) {
         }
         fputs(")\n",o->plan);
     }
+    for (size_t i = 0; o->plan && i < o->nfunctions; ++i)
+        if (o->functions[i].checked && o->functions[i].body) mark_named(o,o->functions[i].body);
     if (o->plan) for (size_t i = 0; i < o->nfunctions; ++i) if (o->functions[i].foreign) {
         Function *f = &o->functions[i];
-        if (f->unchecked && ce_own_reference_type(o,f->entity->type->base) && !f->result_static &&
-            f->result_from < 0 && !f->result_family) continue;  /* no checked call can use it */
+        if ((f->implied || f->imported) && !f->named) continue;   /* a header may hold many more than the unit uses */
+        if ((f->unchecked || f->implied) && ce_own_reference_type(o,f->entity->type->base) && !f->result_static &&
+            f->result_from < 0 && !f->result_family && !f->region) continue;  /* no checked call can use it */
         fprintf(o->plan," (foreign %.*s",(int)f->name.len,f->name.data);
         if (!ce_own_write_signature(o,o->plan,f)) return false;
         fputs(" (obligation ",o->plan);
@@ -927,7 +1136,8 @@ static bool check(Ownership *o, const CeTree *tree) {
             fprintf(record,"%s\t%.*s\t%s\n",o->identity,(int)f->name.len,f->name.data,o->error->message);
             if (fclose(record)) return ce_error(o->error,o->declaration->offset,"cannot write the ownership survey %s",survey);
             o->function = NULL; o->loops = o->loop_scope = o->switches = o->switch_scope = 0;
-            o->loop_entry = o->loop_exits = o->loop_latch = o->switch_entry = NULL; o->loop_step = NULL; o->switch_exit = NULL;
+            o->loop_entry = o->loop_exits = o->loop_latch = o->switch_entry = o->switch_target = NULL; o->loop_step = NULL;
+            o->switch_again = o->loop_again = NULL; o->heads = NULL; o->one_body = o->two_bodies = false;
             ++refused;
             continue;
         }
@@ -937,7 +1147,7 @@ static bool check(Ownership *o, const CeTree *tree) {
         return ce_error(o->error,o->declaration->offset,"ownership survey: %zu of %zu function bodies refused; see %s",
                         refused,refused+checked,survey);
     size_t named = 0;
-    for (size_t i = 0; i < o->nfunctions; ++i) named += o->functions[i].unchecked;
+    for (size_t i = 0; i < o->nfunctions; ++i) named += o->functions[i].unchecked && !o->functions[i].implied;
     if (!checked && !named) return ce_own_malformed(o,o->declaration,"ownership declaration checked no function bodies");
     if (o->plan && interfaces) {
         bool any = false;
@@ -952,6 +1162,14 @@ static bool check(Ownership *o, const CeTree *tree) {
             }
             fputs(")\n",o->plan);
         }
+    }
+    /* No code runs for it: where paths meet, a share goes on under one name. */
+    for (size_t i = 0; o->plan && o->renames && i < o->ncapabilities; ++i) if (o->capabilities[i].counted) {
+        const Capability *c = &o->capabilities[i]; CeText family = o->families[c->family-1];
+        fprintf(o->plan," (foreign @share/%.*s (signature (parameters (optional-owned %llu %u)) (variadic none)"
+                        " (result owned %u nullable) (fields)) (obligation \"Gives a share, or a value that is no counted"
+                        " object, the name under which the paths that meet go on.\"))\n",
+                (int)family.len,(const char *)family.data,ce_type_size(o->sema,c->type),c->family,c->family);
     }
     if (o->plan) fputs(")\n",o->plan);
     return true;
@@ -990,7 +1208,7 @@ bool ce_ownership_check(CeArena *arena, const CeAtom *declaration, CeText text,
     if (!sema.abi) { ce_error(error,declaration->offset,"ownership has no ABI model for the selected compiler target"); goto done; }
     if (!ce_bind(&sema,tree,error) || !ce_elaborate(&sema,tree,error)) goto done;
     Ownership o = {.arena=arena,.persistent=arena,.sema=&sema,.pp=&pp,.declaration=declaration,.identity=identity,.error=error,.diag=diag,
-                   .contract_file=contract_file,.contract_source=contract_source,.plan=plan,
+                   .contract_file=contract_file,.contract_source=contract_source,.plan=plan,.recorded=plan != NULL,
                    .unit_items=declaration->len};
     if (!ce_own_read_interfaces(arena,&pp,identity,declaration,&o.interfaces,&o.ninterfaces,&o.declaration,error)) goto done;
     if (result && o.ninterfaces) {

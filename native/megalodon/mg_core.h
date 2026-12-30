@@ -155,6 +155,7 @@ typedef struct MgTm MgTm;
 struct MgTm {
     uint8_t tag;
     uint8_t facts;
+    uint32_t id;       /* dense monotonic term id for shared MAM tables (0 = unassigned) */
     uint32_t n;        /* DB index, PRIM index, NAME id */
     uint32_t hash;
     uint32_t fv;       /* 1 + greatest free term index (Scoped d iff fv <= d) */
@@ -302,6 +303,7 @@ typedef struct {
     /* substitution memo (instantiate at 0) */
     void *subst_memo;
     uint32_t memo_epoch;     /* subst_memo entries of an earlier epoch are stale */
+    uint32_t next_tm_id;     /* monotonic dense id source for MgTm nodes */
     /* Marks (mg_store_mark): while one is open, every node interned and
      * every cache written is logged, so that the store can return to it. */
     uint32_t marks;
@@ -331,6 +333,16 @@ bool mg_store_release(MgStore *s, MgStoreMark *m);
  * again after it, as the canonical nodes of the same structure (*PROOF
  * then points to them; NULL if there was no room to remake them). */
 bool mg_store_release_keeping(MgStore *s, MgStoreMark *m, MgPf **proof);
+
+/* Store-scoped epoch-stamped operation memo (invalidated on mg_store_release). */
+enum {
+    MG_MEMO_MGE_SHIFT = 8,
+    MG_MEMO_MGE_SUBST = 9,
+};
+void *mg_store_memo_get(MgStore *s, uint8_t op, const void *a, const void *b,
+                        uint32_t param, int32_t amount);
+void mg_store_memo_put(MgStore *s, uint8_t op, const void *a, const void *b,
+                       uint32_t param, int32_t amount, void *result);
 
 /* The write barrier of every cache on a node or declaration: before an
  * 8-byte field (a pointer or revision) changes inside a mark, its old value

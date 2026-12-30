@@ -48,20 +48,11 @@ no
 (one 1)
 (got 1)
 (one 1)
-(got 1)
-(one 1)
-((1 a) (2 a) more)
 ((1 a) (2 a) more)
 ((1 a) (2 a) more)
 ((1 a))
-((1 a))
 done
-done
-(evalc metta)
-(1 one)
-(2 two)
-(1 one)
-(2 two)
+(evalc)
 (1 one)
 (2 two)
 (1 one)
@@ -71,7 +62,6 @@ done
 2
 (2 3)
 (got 0)
-0
 0
 0
 0
@@ -85,7 +75,8 @@ done
 done
 done
 done
-done
 ()
 done
 done
+(metta one %Undefined% 3)
+((metta 1 %Undefined% &self) (metta 2 %Undefined% &self))

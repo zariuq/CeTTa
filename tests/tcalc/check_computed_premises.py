@@ -5,7 +5,8 @@ Typing says which types a term has, up to an equation. Checking computes
 types. The compiler reads the inferences of Typing so that their premises
 ask for these computations. A reader written here from the inferences of
 Typing says which types a program has. The compiled page has to find them
-all, and to refuse a program without a type. A search that takes the first
+all. A one-way computation alone cannot certify that list complete or
+refute a declarative judgment. A search that takes the first
 answer finds fewer, and a search that ends early says so. Both dialects
 have to write the same program."""
 
@@ -48,23 +49,19 @@ COMPILED = [
 
 def compile_page(binary, work, dialect, jobs, module="computed_premises.module"):
     """Write the program of each strategy. Return what was left out, or the refusal."""
-    driver = work / f"compile-{dialect}.metta"
-    lines = [f"!(import! &self {json.dumps(str(HERE.parents[1] / 'lib/tcalc_gslt_computed.metta'))})"]
+    groups = {}
     for theory, strategy, _ in jobs:
-        target = work / f"{theory}-{strategy}-{dialect}.tcalc"
-        target.unlink(missing_ok=True)
-        call = f"(gslt:compile-computing {json.dumps(str(HERE / module))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
-        lines.append(f"""!(case {call}
-          (((Compiled $rules $frames $text $left)
-            (let $written (fs:write {json.dumps(str(target))} $text) (compiled "{theory}" "{strategy}" $left)))
-           ($refused (refused "{theory}" "{strategy}" $refused))))""")
-    driver.write_text("\n".join(lines) + "\n")
+        groups.setdefault(theory, []).append(strategy)
+        (work / f"{theory}-{strategy}-{dialect}.tcalc").unlink(missing_ok=True)
+    entries = [",".join([theory, *names]) for theory, names in groups.items()]
+    driver = HERE / "compute_entries.metta"
     answers = {}
-    for line in run(binary, "--lang", dialect, driver).splitlines():
+    for line in run(binary, "--no-results", "--lang", dialect, driver, HERE / module, work, dialect, *entries).splitlines():
         found = re.search(r'\((compiled|refused) "(\w+)" "(\w+)" ', line)
         if found:
             reasons = r'\("(\w+)" \(gslt:bad "([^"]*)"' if found[1] == "compiled" else r'\(gslt:refused "([^"]*)"'
             given = re.findall(reasons, line)
+            assert found[1] == "compiled" or given, line[:300]
             answers[found[2], found[3]] = dict(given) if found[1] == "compiled" else given[0]
     return answers
 
@@ -189,6 +186,7 @@ def main():
     for name in ("Kernel-Answers", "Unassumed-Answers", "Backwards-Answers", "Applied-Answers", "Patience-Patient"):
         texts = [(work / f"{name}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]
         assert texts[0] == texts[1], name
+    run(binary, "--no-results", "--lang", "petta", HERE / "open_premises.metta", work / "Kernel-Answers-petta.tcalc")
 
     rng = random.Random(20261224)
     identity = "Fun", ("Endo", BASE), ("x", "x")
@@ -205,7 +203,9 @@ def main():
     assert [len(kinds) for kinds in expected[:9]] == [1, 2, 0, 1, 1, 0, 0, 1, 0], expected[:9]
     for program, kinds, (answers, verdict) in zip(programs, expected, ask(binary, work, "Answers", programs)):
         assert set(answers) == kinds, (display(written(program)), answers, kinds)
-        assert verdict == ("answered" if kinds else "refused"), (display(written(program)), verdict)
+        # All three program forms use a computation in place of typed.
+        # The independent model checks every value even for an open list.
+        assert verdict == "undecided", (display(written(program)), verdict)
 
     # The first type of a constant need not fit. What is then not found is not refused.
     hasty = ask(binary, work, "Hasty", programs)
@@ -227,8 +227,8 @@ def main():
     chosen, last = programs[:9], [None] * 9
     for budget in (1, *(16 << i for i in range(12))):
         verdicts = [verdict for _, verdict in ask(binary, work, "Answers", chosen, budget)]
-        assert all(new == old if old not in (None, "incomplete") else new == "incomplete" or new == ("answered" if kinds else "refused")
-                   for new, old, kinds in zip(verdicts, last, expected)), (budget, verdicts, last)
+        assert all(new == old if old not in (None, "incomplete") else new in ("incomplete", "undecided")
+                   for new, old in zip(verdicts, last)), (budget, verdicts, last)
         assert budget > 1 or set(verdicts) == {"incomplete"}, verdicts
         last = verdicts
     assert "incomplete" not in last, last

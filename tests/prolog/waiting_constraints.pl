@@ -30,6 +30,19 @@ law(( [X, Y, Z] ins 1..3, member(G, [all_different([X, Y, Z]), all_distinct([X, 
 law(( B #<==> X #= Y, X = Y ), B, [1]).
 law(( X #= Y, X == Y, Y #= 3 ), X, [3]).
 
+/* Unknowns can cancel, at once or when two variables become one. What is left without unknowns is decided where
+ * it is met, for there is no domain in which its failure could show later. */
+decided(G, R) :- catch(( G -> R = yes ; R = no ), error(E, _), R = E).
+law(( member(G, [0*X + 0*Y + 1 #\= 1, 0*X + 0*Y + 2 #\= 1, ( 0*X + 0*Y + Z #\= 1, Z = 1 ), ( 0*X + 0*Y + Z #\= 1, Z = 2 ), X #\= X]), decided(G, R) ), R,
+    [no, yes, no, yes, no]).
+law(( member(G, [( X #\= Y, X = Y ), ( X #\= Y, Y = X ), ( X - Y + Z #\= 1, X = Y, Z = 1 ), ( X - Y + Z #\= 1, X = Y, Z = 2 ), ( X - Y #\= 0, X = Y ), ( X - Y #= 1, X = Y ),
+     ( X - Y + 1 #= 1, X = Y ), ( X #< Y, X = Y ), ( X #=< Y, X = Y )]), decided(G, R) ), R, [no, no, no, yes, no, no, yes, no, yes]).
+/* They add up as well. */
+law(( member(G, [( X + Y #\= 6, X = Y, X = 3 ), ( X + Y #\= 5, X = Y, X = 3 ), ( X + Y #= 5, X = Y )]), decided(G, R) ), R, [no, yes, no]).
+law(( member(G, [1 #< 0, 1 #= 2, 3 #\= 3, ( X + Y #< Z, X = 1, Y = 2, Z = 3 ), ( X + Y #< Z, X = 1, Y = 2, Z = 4 )]), decided(G, R) ), R, [no, no, no, no, yes]).
+/* An unknown that has cancelled is still an integer. */
+law(( member(G, [( 0*X #= 0, X = a ), ( X - X #= 0, X = a )]), decided(G, R) ), R, [type_error(integer, a), type_error(integer, a)]).
+
 /* A failure takes everything back. */
 law(( [X, Y] ins 0..9, X #< Y, ( member(G, [X #> 5, Y #< 3, X = 8, X = Y, sum([X, Y], #=, 3), X #= 2*Y, tuples_in([[X, Y]], [[1, 2]]), label([X, Y])]), once(G), fail ; true ),
       domains([X, Y], Ds), X = 8 ), Ds-Y, [[0..8, 1..9]-9]).
@@ -61,6 +74,13 @@ above_others([Y|Ys], X) :- ( X == Y -> true ; X #> Y ), above_others(Ys, X).
 law(( X #= 2*Y, Y #= X, ( X #> 0, X in 1..100 -> R = yes ; R = no ) ), R, [no]).
 law(( X*X #< X, ( X in -5..5 -> R = yes ; R = no ) ), R, [no]).
 
+/* One constraint alone can go round as well, with numbers that outgrow every memory: 1, 2, 4, 16, 65536 and so on.
+ * It stays open, and a bound decides it. */
+law(( member(G, [X #= 2^X, X #= X*X*X+1, ( X #= 2^Y, Y #= 2^X ), ( X #= Y*Y, Y #= X*X+1 ), ( X #= 2*Y, Y #= 2*X-1, X #\= Y )]), X #>= 2, G,
+      ( X #=< 1000 -> R = yes ; R = no ) ), R, [no, no, no, no, no]).
+law(( X #= X*X, X in -9..9, label([X]) ), X, [0, 1]).
+law(( X #= 2^X-2, X #>= 1, X #=< 1000, label([X]) ), X, [2]).
+
 /* Reading the state. */
 law(( fd_var(_) -> R = yes ; R = no ), R, [no]).
 law(( X #> 3, fd_inf(X, A), fd_sup(X, B), fd_size(X, C), fd_dom(X, D), ( fd_var(X) -> E = yes ; E = no ) ), [A, B, C, D, E], [[4, sup, sup, 4..sup, yes]]).
@@ -76,6 +96,7 @@ law(( member(G, [_ #= 2, #(_) #= 2, ( X in 1..3, X #= 2 ), ( Y in 1..3, Y #= _ )
      chain([_, _], #<), _ #> 3, element(_, [1, 2], _), ?(_) #= 2, ( Z = 1+1, #(Z) #= 2 )]), marked(G, R) ), R,
     [instantiation_error, yes, yes, instantiation_error, instantiation_error, yes, instantiation_error, yes, instantiation_error, yes, yes, instantiation_error, yes, yes, type_error(integer, 1+1)]).
 law(( marked(( #(X) #= #(Y)+ #(Z), copy_term([X, Y, Z], [A, B, C], Gs), maplist(call, Gs), A = 5, B = 2 ), yes) ), C-Gs, [3-[clpfd:(#(2)+ #(3) #= #(5))]]).
+law(( marked(( #(P) #<==> ( #(X) #> #(Y) #\/ #(X) #= 3 ), copy_term([P, X, Y], [B, U, V], Gs), maplist(call, Gs), B = 0, U = 2 ), yes), fd_dom(V, D) ), D, [2..sup]).
 
 /* A program can define constraints of its own, as the manual shows. */
 :- multifile clpfd:run_propagator/2.

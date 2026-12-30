@@ -186,6 +186,13 @@ typedef struct {
      * variable pattern meets.  The machine's case is PeTTa's, where such a
      * key fails, so a case with a variable arm stays with the host. */
     bool case_switches_on_empty;
+    /* Use the occurrence analysis on the program being compiled. Any
+     * opaque host effect analysis still depends on the whole program. */
+    bool named_program_effects;
+    /* Borrowed under the session's cache lock. The provider has already
+     * rechecked the language, space, profile and host reads. A compiled
+     * caller takes its own reference only when it imports a body. */
+    CettaOpenEquationProgram *shared_bodies;
 } CettaOpenEquationHost;
 
 /* Term carriers the compiled region interprets. Sharing is visited once;
@@ -246,6 +253,11 @@ bool cetta_open_equation_program_refresh(
  * authority revision around this read-only check. No code is recompiled. */
 bool cetta_open_equation_program_host_reads_current(
     const CettaOpenEquationProgram *program, const CettaOpenEquationHost *host);
+/* A closed image of ordinary evaluated bodies can serve multiple callers.
+ * The size is zero for a refusal, a lexical or ready entry, or a program
+ * that already borrows bodies. */
+uint32_t cetta_open_equation_program_shareable_size(
+    const CettaOpenEquationProgram *program);
 /* The relations the program holds, in first-entry order: the entry relation
  * first, then every relation its equations call. */
 uint32_t cetta_open_equation_program_relation_count(
@@ -532,9 +544,12 @@ typedef struct {
     bool (*may_share_result)(void *context, Space *space, SymbolId head, uint32_t arity);
     /* A stable compilation refusal, owned and revalidated by the callee's
      * program cache. Read before resolving operands. Input-specific or
-     * observer refusals cannot disable this relation for other calls. */
-    bool (*pure_relation_declined)(void *context, Space *space,
-                                   SymbolId head, CettaExprLen arity);
+     * observer refusals cannot disable this relation for other calls. The
+     * number of calls, this one among them and at most `most`, that the
+     * caller need not offer; zero for a call to be offered now. */
+    uint32_t (*pure_relation_declined)(void *context, Space *space,
+                                       SymbolId head, CettaExprLen arity,
+                                       uint32_t most);
     /* A lexical body with choices or effects, compiled into this same
      * continuation machine. Comes retained; NULL declines before execution. */
     CettaOpenEquationProgram *(*compile_callable)(void *context, Space *space,

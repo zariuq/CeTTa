@@ -20,8 +20,9 @@ bool tisa_print_stmt(FILE *f, TcIsaTextStyle style, const TcIsaStmt *s);
 
 /* The statement each span of the image realizes, as child indices joined by
  * '.' ("" is the root): SEQ first 0, second 1; IF then 1, else 2; loop body 0;
- * "-" for the wrapper and handler spans. paths holds code->nspans entries.
- * Returns code->nspans, or 0 if a span's statement is not the program's. */
+ * funded loop pause 1. "-" for the wrapper and handler spans. paths holds code->nspans entries.
+ * Returns code->nspans, or 0 on failure, including when a path does not
+ * fit a caller's slot. The image writer handles longer paths directly. */
 size_t tisa_span_paths(const TcIsaProgram *p, const TcIsaX86 *code, char (*paths)[256]);
 
 /* One record for the HOL image prover (hol/tisa_x86_image.ml):

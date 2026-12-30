@@ -28,7 +28,7 @@
  * likewise. */
 #include "prepared_pure_native.h"
 
-#include "../native/tcalc/tisa/tisa_ref.h"
+#include "../native/tcalc/tisa/tisa_builder.h"
 #include "../native/tcalc/tisa/tisa_x86.h"
 
 #include <stdio.h>
@@ -83,10 +83,8 @@ enum { PPN_CODE_ANSWER = 0, PPN_CODE_EMPTY, PPN_CODE_DECLINE, PPN_CODE_ROOM,
 enum { R1 = 1, R2, R3, R4, R_PC, R_GO, R_I, R_N, R_FRAME, R_STATE, R_FRAMES };
 
 struct PpnImage {
-    TcIsaProgram program;
+    TcIsaProgram entry; /* only the region and argument declarations survive compilation */
     TcIsaX86 code;
-    TcIsaStmt **chunks;
-    size_t chunk_len, chunk_used;
     uint32_t frame_bytes;
     uint32_t root_code, root_registers, root_argument_base, root_arguments;
     uint32_t piece_results;
@@ -125,106 +123,58 @@ struct PpnImage {
 
 static bool heap_reserve(PpnHeap *heap, size_t words);
 
+/* Materialized arguments and constants already have storage. Only these
+ * two operations can request more space and resume in the middle of a run. */
+static bool may_grow_heap(const PpnImage *im) {
+    return im->block_words != 0u || im->open != NULL;
+}
+
 /* ---- statements ---------------------------------------------------------- */
 
-typedef struct {
-    PpnImage *image;
-    bool failed;
-} Builder;
+typedef TcIsaArena Builder;
 
-static TcIsaStmt *node(Builder *b) {
-    PpnImage *im = b->image;
-    enum { CHUNK = 1024 };
-    if (b->failed)
-        return NULL;
-    if (im->chunk_len == 0u || im->chunk_used == CHUNK) {
-        TcIsaStmt **chunks = realloc(im->chunks, sizeof(*chunks) * (im->chunk_len + 1u));
-        TcIsaStmt *chunk = chunks ? calloc(CHUNK, sizeof(*chunk)) : NULL;
-        if (!chunk) {
-            if (chunks)
-                im->chunks = chunks;
-            b->failed = true;
-            return NULL;
-        }
-        im->chunks = chunks;
-        im->chunks[im->chunk_len++] = chunk;
-        im->chunk_used = 0u;
-    }
-    return &im->chunks[im->chunk_len - 1u][im->chunk_used++];
-}
-
-static const TcIsaStmt *instr(Builder *b, TcIsaInstr ins) {
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_INSTR;
-    s->u.instr = ins;
-    return s;
-}
-
+/* Short forms for nested t-ISA blocks. */
 static const TcIsaStmt *seq(Builder *b, const TcIsaStmt *x, const TcIsaStmt *y) {
-    if (!x)
-        return y;
-    if (!y)
-        return x;
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_SEQ;
-    s->u.seq.first = x;
-    s->u.seq.second = y;
-    return s;
+    return tisa_stmt_seq(b, x, y);
 }
 
 static const TcIsaStmt *when(Builder *b, uint8_t cond, const TcIsaStmt *then_b,
                              const TcIsaStmt *else_b) {
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_IF;
-    s->u.if_cond.cond_reg = cond;
-    s->u.if_cond.then_branch = then_b;
-    s->u.if_cond.else_branch = else_b;
-    return s;
+    return tisa_stmt_if(b, cond, then_b, else_b);
 }
 
 static const TcIsaStmt *leave(Builder *b, uint64_t code) {
-    TcIsaStmt *r = node(b);
-    if (!r)
-        return NULL;
-    r->kind = TISA_CTRL_RETURN;
-    r->u.ret.outcome = TISA_OUTCOME_FIRED;
-    r->u.ret.ret_reg = R1;
-    return seq(b, instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
-                                        .dst = R1, .imm64 = code}), r);
+    return seq(b, tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
+                                                  .dst = R1, .imm64 = code}),
+               tisa_stmt_return(b, TISA_OUTCOME_FIRED, R1));
 }
 
 static const TcIsaStmt *imm(Builder *b, uint8_t dst, uint64_t value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .imm64 = value});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .imm64 = value});
 }
 
 static const TcIsaStmt *imm_bool(Builder *b, uint8_t dst, bool value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_BOOL,
-                                 .dst = dst, .imm64 = value ? 1u : 0u});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_BOOL,
+                                           .dst = dst, .imm64 = value ? 1u : 0u});
 }
 
 static const TcIsaStmt *mov(Builder *b, uint8_t dst, uint8_t src) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_MOV, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .src1 = src});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_MOV, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .src1 = src});
 }
 
 static const TcIsaStmt *bin(Builder *b, TcIsaBinOp op, TcIsaValType ty,
                             uint8_t dst, uint8_t x, uint8_t y) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
-                                 .ty = ty, .dst = dst, .src1 = x, .src2 = y});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
+                                           .ty = ty, .dst = dst, .src1 = x, .src2 = y});
 }
 
 static const TcIsaStmt *shift(Builder *b, TcIsaShiftOp op, uint8_t dst,
                               uint8_t src, uint8_t by) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_SHIFT, .subop = (uint8_t)op,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = src,
-                                 .bit_width = by});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_SHIFT, .subop = (uint8_t)op,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = src,
+                                           .bit_width = by});
 }
 
 static const TcIsaStmt *shl(Builder *b, uint8_t dst, uint8_t src, uint8_t by) {
@@ -241,65 +191,65 @@ static const TcIsaStmt *shrs(Builder *b, uint8_t dst, uint8_t src, uint8_t by) {
 
 static const TcIsaStmt *pick(Builder *b, uint8_t dst, uint8_t cond,
                              uint8_t if_true, uint8_t if_false) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_SELECT, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .src3 = cond, .src1 = if_true,
-                                 .src2 = if_false});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_SELECT, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .src3 = cond, .src1 = if_true,
+                                           .src2 = if_false});
 }
 
 static const TcIsaStmt *cmp(Builder *b, TcIsaCmpCond cond, uint8_t dst,
                             uint8_t x, uint8_t y) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
-                                 .src2 = y});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
+                                           .src2 = y});
 }
 
 static const TcIsaStmt *cmp_imm(Builder *b, TcIsaCmpCond cond, uint8_t dst,
                                 uint8_t x, uint64_t k) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
-                                 .bit_width = 1u, .imm64 = k});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
+                                           .bit_width = 1u, .imm64 = k});
 }
 
 static const TcIsaStmt *base(Builder *b, uint8_t dst, uint8_t region) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_PTR,
-                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
-                                 .dst = dst, .src1 = TISA_V0,
-                                 .disp32 = (int32_t)(16u * region)});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_PTR,
+                                           .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                           .dst = dst, .src1 = TISA_V0,
+                                           .disp32 = (int32_t)(16u * region)});
 }
 
 static const TcIsaStmt *length(Builder *b, uint8_t dst, uint8_t region) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
-                                 .dst = dst, .src1 = TISA_V0,
-                                 .disp32 = (int32_t)(16u * region + 8u)});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                           .dst = dst, .src1 = TISA_V0,
+                                           .disp32 = (int32_t)(16u * region + 8u)});
 }
 
 static const TcIsaStmt *fuel_used(Builder *b, uint8_t dst) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
-                                 .dst = dst, .src1 = TISA_V0,
-                                 .disp32 = (int32_t)offsetof(TcIsaRuntimeFrame, fuel_used)});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                           .dst = dst, .src1 = TISA_V0,
+                                           .disp32 = (int32_t)offsetof(TcIsaRuntimeFrame, fuel_used)});
 }
 
 static const TcIsaStmt *addr(Builder *b, uint8_t region, uint8_t dst,
                              uint8_t base_reg, uint8_t index, int32_t disp) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_ADDR, .ty = TISA_TYPE_PTR,
-                                 .region_id = region, .dst = dst, .src1 = base_reg,
-                                 .src2 = index, .scale_lg2 = 0u, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_ADDR, .ty = TISA_TYPE_PTR,
+                                           .region_id = region, .dst = dst, .src1 = base_reg,
+                                           .src2 = index, .scale_lg2 = 0u, .disp32 = disp});
 }
 
 static const TcIsaStmt *load(Builder *b, uint8_t region, uint8_t dst,
                              uint8_t ptr, int32_t disp) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = region,
-                                 .dst = dst, .src1 = ptr, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = region,
+                                           .dst = dst, .src1 = ptr, .disp32 = disp});
 }
 
 static const TcIsaStmt *store(Builder *b, uint8_t region, uint8_t ptr,
                               int32_t disp, uint8_t value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = region,
-                                 .src1 = ptr, .src2 = value, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = region,
+                                           .src1 = ptr, .src2 = value, .disp32 = disp});
 }
 
 /* A Bool register's value as a word. */
@@ -2005,12 +1955,10 @@ static const TcIsaStmt *self_tail_arm(Gen *g, uint32_t e,
     if (info->clobbers_r4)
         body = seq(b, frame_pointer(g), body);
     g->in_self_tail = false;
-    TcIsaStmt *fund = node(b);
-    TcIsaStmt *inner = node(b);
+    TcIsaStmt *fund = tisa_stmt_new(b, TISA_CTRL_FUND);
+    TcIsaStmt *inner = tisa_stmt_new(b, TISA_CTRL_EARLY_EXIT_LOOP);
     if (fund && inner) {
-        fund->kind = TISA_CTRL_FUND;
         fund->u.fund.units = 1u;
-        inner->kind = TISA_CTRL_EARLY_EXIT_LOOP;
         inner->u.early_exit_loop.idx_reg = R_FRAME;
         inner->u.early_exit_loop.bound_reg = R_N;
         inner->u.early_exit_loop.cont_reg = R_GO;
@@ -2038,7 +1986,7 @@ static const TcIsaStmt *yield_at_pc(Builder *b) {
 
 static bool generate(PpnImage *im, const PpnView *v, const Types *t,
                      uint32_t width, char *why, size_t why_size) {
-    Builder b = {.image = im};
+    Builder b = {0};
     bool *leader = calloc(v->code_len + 1u, sizeof(*leader));
     SelfTailInfo *self_tail = calloc(v->equation_len + 1u, sizeof(*self_tail));
     if (!leader || !self_tail) {
@@ -2108,10 +2056,9 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     free(ids);
     free(arms);
     free(self_tail);
-    TcIsaStmt *fund = node(&b);
-    TcIsaStmt *loop = node(&b);
+    TcIsaStmt *fund = tisa_stmt_new(&b, TISA_CTRL_FUND);
+    TcIsaStmt *loop = tisa_stmt_new(&b, any_self_tail ? TISA_CTRL_COUNT_LOOP : TISA_CTRL_EARLY_EXIT_LOOP);
     if (fund && loop) {
-        fund->kind = TISA_CTRL_FUND;
         fund->u.fund.units = 1u;
         const TcIsaStmt *turn = seq(&b, fund, seq(&b, frame_pointer(&g), dispatch));
         if (any_self_tail) {
@@ -2123,13 +2070,11 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
                 seq(&b, fuel_used(&b, R1),
                 seq(&b, cmp_imm(&b, TISA_CMP_ULT, R3, R1, PPN_SLICE),
                     when(&b, R3, NULL, yield_at_pc(&b))));
-            loop->kind = TISA_CTRL_COUNT_LOOP;
             loop->u.count_loop.idx_reg = R_I;
             loop->u.count_loop.bound_reg = R_N;
             loop->u.count_loop.max_iters = PPN_SLICE;
             loop->u.count_loop.body = seq(&b, slice_check, turn);
         } else {
-            loop->kind = TISA_CTRL_EARLY_EXIT_LOOP;
             loop->u.early_exit_loop.idx_reg = R_I;
             loop->u.early_exit_loop.bound_reg = R_N;
             loop->u.early_exit_loop.cont_reg = R_GO;
@@ -2146,11 +2091,7 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
         seq(&b, any_self_tail ? NULL : imm_bool(&b, R_GO, true),
         seq(&b, loop, yield_at_pc(&b))))))));
     free(leader);
-    if (b.failed || !root) {
-        snprintf(why, why_size, "the program could not be lowered");
-        return false;
-    }
-    TcIsaProgram *p = &im->program;
+    TcIsaProgram *p = &im->entry;
     memset(p, 0, sizeof *p);
     p->name = "prepared_pure_native";
     p->nregions = 3u;
@@ -2160,14 +2101,18 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
                                       .min_byte_len = im->state_len,
                                       .align_bytes = 8u, .name = "state"};
     p->regions[2] = (TcIsaRegionDecl){.region_id = PPN_REGION_HEAP, .mode = TISA_CAP_RW,
-                                      .min_byte_len = 8u, .align_bytes = 8u, .name = "heap"};
-    p->root = root;
-    TcIsaAdmission admission;
-    if (!tisa_admit(p, &admission, why, why_size))
-        return false;
-    if (!tisa_x86_emit(p, &im->code, why, why_size))
-        return false;
-    return tisa_x86_load(&im->code, why, why_size);
+                                      .min_byte_len = may_grow_heap(im) ? 8u : 0u,
+                                      .align_bytes = 8u, .name = "heap"};
+    bool ok = false;
+    if (b.failed || !root) {
+        snprintf(why, why_size, "the program could not be lowered");
+    } else {
+        p->root = root;
+        ok = tisa_x86_compile(p, &im->code, why, why_size);
+        p->root = NULL;
+    }
+    tisa_arena_free(&b);
+    return ok;
 }
 
 #ifdef CETTA_PREPARED_TERM_LOANS
@@ -2259,17 +2204,11 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         .head_of = calloc(v->equation_len + 1u, sizeof(uint32_t)),
     };
     PpnImage *im = calloc(1u, sizeof(*im));
-    if (im) {
-        im->live_words = (width + 63u) / 64u;
-        im->live = calloc((v->code_len + 1u) * im->live_words, sizeof(*im->live));
-    }
-    bool ok = im && im->live && t.params && t.results && t.regs && t.body_of && t.head_of;
+    bool ok = im && t.params && t.results && t.regs && t.body_of && t.head_of;
     if (!ok)
         snprintf(why, why_size, "out of memory");
     if (ok && !(ok = assign_bodies(v, t.body_of)))
         snprintf(why, why_size, "code shared by two bodies, or out of range");
-    if (ok)
-        find_live(v, t.body_of, width, im->live, im->live_words);
     if (ok)
         assign_heads(v, t.head_of);
     if (ok && !(ok = infer(&t)))
@@ -2288,8 +2227,11 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
                 t.regs[(size_t)v->equation_len * width + v->root_argument_base + i];
         im->width = width;
         im->code_len = v->code_len;
-        ok = heap_reserve(&im->heap, v->constants.len + 512u);
-        if (ok && v->constants.len > 0u)
+        if (v->constants.len && !heap_reserve(&im->heap, v->constants.len)) {
+            snprintf(why, why_size, "out of memory");
+            ok = false;
+        }
+        if (ok && v->constants.len)
             memcpy(im->heap.words, v->constants.words, 8u * v->constants.len);
         im->heap.len = im->constant_words = v->constants.len;
         im->open = v->open;
@@ -2297,6 +2239,18 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
             im->capture_prefix = v->capture_prefix;
         im->most_bytes = v->most_bytes;
         ok = ok && generate(im, v, &t, width, why, why_size);
+        /* Only building a record or opening a loan can request collection.
+         * Their continuations need the live registers and their types. */
+        if (ok && may_grow_heap(im)) {
+            im->live_words = (width + 63u) / 64u;
+            im->live = calloc((v->code_len + 1u) * im->live_words, sizeof(*im->live));
+            if (!im->live) {
+                snprintf(why, why_size, "out of memory");
+                ok = false;
+            } else {
+                find_live(v, t.body_of, width, im->live, im->live_words);
+            }
+        }
         if (ok) {
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
             im->tail_arities = v->head_len ? malloc(v->head_len * sizeof(*im->tail_arities)) : NULL;
@@ -2313,7 +2267,8 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
 #ifdef CETTA_PREPARED_TERM_LOANS
             im->transports_expressions = transports_expressions(v);
 #endif
-            /* the collector reads the types the code was lowered by */
+        }
+        if (ok && im->live) {
             im->body_types = t.regs;
             im->body_of = t.body_of;
             t.regs = NULL;
@@ -2336,9 +2291,6 @@ void ppn_free(PpnImage *im) {
     if (!im)
         return;
     tisa_x86_free(&im->code);
-    for (size_t i = 0u; i < im->chunk_len; i++)
-        free(im->chunks[i]);
-    free(im->chunks);
     free(im->frames);
     free(im->state);
     ppn_heap_free(&im->heap);
@@ -2686,7 +2638,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         if (!im->state)
             return PPN_RUN_DECLINED;
     }
-    if (!heap_reserve(&im->heap, im->heap.len + 512u))
+    if (may_grow_heap(im) && !heap_reserve(&im->heap, im->heap.len + 512u))
         return PPN_RUN_DECLINED;
     /* The root's frame: its registers clear, the entry arguments above its
      * locals. */
@@ -2728,7 +2680,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         f.s2_len = 8u * im->heap.cap;
         f.fuel_budget = UINT64_MAX;
         regs[0] = (uint64_t)(uintptr_t)&f;
-        TcIsaOutcome outcome = tisa_x86_run(&im->program, &im->code, &f, regs);
+        TcIsaOutcome outcome = tisa_x86_run(&im->entry, &im->code, &f, regs);
         im->heap.len = (size_t)(state[PPN_STATE_HEAP_TOP / 8u] / 8u);
         im->turns += f.fuel_used;
         if (outcome == TISA_OUTCOME_OVERFLOW) {

@@ -46,14 +46,23 @@ static bool character_argument(Pl *p, Atom *x, uint32_t *c) {
     return pl_is_character(p, pl_value(p, x), c) || pl_atom_type(p, "character", x);
 }
 static const size_t ANY = PL_ANY_COUNT, MANY = PL_ANY_COUNT - 1;
+static bool pl_is_negative(Pl *p, const Atom *big) {
+    return *pl_exact_text(p, big, &p->scratch) == '-';
+}
+/* An integer. One that needs more than 64 bits is too much or too little wherever it stands, like the
+ * nearest that does not. */
 bool pl_int_argument(Pl *p, Atom *x, int64_t *n) {
     Atom *v = pl_scan_resolve(p, x);
-    *n = pl_is_int64(v) ? v->ground.ival : 0;
-    if (pl_swi(p) && (pl_is_bigint(v) || *n != (int)*n))
-        return pl_unrepresentable(p, "int", x);
-    return pl_is_int64(v) || pl_atom_type(p, "integer", x);
+    bool big = pl_is_bigint(v);
+    *n = pl_is_int64(v) ? v->ground.ival : big ? (pl_is_negative(p, v) ? INT64_MIN : INT64_MAX) : 0;
+    return big || pl_is_int64(v) || pl_atom_type(p, "integer", x);
 }
-bool pl_natural(Pl *p, Atom *x, size_t *n) {
+/* An integer that the operating system takes. */
+bool pl_system_int(Pl *p, Atom *x, int64_t *n) {
+    return pl_int_argument(p, x, n) && (!pl_swi(p) || *n == (int)*n || pl_unrepresentable(p, "int", x));
+}
+/* A number of things, ANY for a variable. MANY stands for each number that is too large to reach. */
+bool pl_count_argument(Pl *p, Atom *x, size_t *n) {
     Atom *v = pl_scan_resolve(p, x);
     bool big = pl_is_bigint(v);
     *n = ANY;
@@ -61,24 +70,12 @@ bool pl_natural(Pl *p, Atom *x, size_t *n) {
         return true;
     if (!big && !pl_is_int64(v))
         return pl_atom_type(p, "integer", x);
-    if (big ? *pl_exact_text(p, v, &p->scratch) == '-' : v->ground.ival < 0)
+    if (big ? pl_is_negative(p, v) : v->ground.ival < 0)
         return pl_atom_domain(p, "not_less_than_zero", x);
     *n = big ? MANY : (size_t)v->ground.ival;
     return true;
 }
-bool pl_count_argument(Pl *p, Atom *x, size_t *n) {
-    if (!pl_natural(p, x, n))
-        return false;
-    if (*n != MANY || !pl_swi(p))
-        return true;
-    Name digits = pl_exact_text(p, pl_scan_resolve(p, x), &p->scratch);
-    size_t width = strlen(digits);
-    return width < 20 || (width == 20 && strcmp(digits, "18446744073709551615") <= 0) ||
-           pl_unrepresentable(p, "size_t", x);
-}
-
-/* A host setting must retain the exact size. A list bound may use
- * the same sentinel for every count too large to reach. */
+/* A setting keeps the exact size as long as there can be so much. */
 bool pl_size_argument(Pl *p, Atom *x, size_t *n) {
     Atom *v = pl_value(p, x);
     if (v->kind == ATOM_VAR)
@@ -739,11 +736,9 @@ bool pl_string_code(Pl *p, const PlCall *call) {
     uint32_t c, wanted, width;
     if (!pl_argument_text(p, args[1], inside ? PL_TEXT_NUMBER | PL_TEXT_LIST : PL_TEXT_LIST, "string", &t))
         return false;
-    if (inside && pl_is_bigint(index))
-        return pl_unrepresentable(p, "int64_t", args[0]);
-    if (inside && pl_is_int64(index)) {
+    if (inside && (pl_is_int64(index) || pl_is_bigint(index))) {
         size_t n = cetta_text_length(t);
-        if (index->ground.ival < 1 || (uint64_t)index->ground.ival > n)
+        if (pl_is_bigint(index) || index->ground.ival < 1 || (uint64_t)index->ground.ival > n)
             return pl_fault(p, binary(p, "domain_error",
                                       binary(p, "range", integer(p, 1), integer(p, (int64_t)n)),
                                       pl_fault_culprit(p, args[0])));

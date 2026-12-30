@@ -330,18 +330,20 @@ static Truth asks_goal(Graph *g, Judgment *j, const char *goal) {
  * The judgment holds of the classes if it holds of one spelling of each.
  * Without a whole class a failure at the known ones proves nothing. */
 static Truth asks_spellings(Graph *g, Judgment *j, Node **args, size_t at, const char *goal) {
+    if (g->failed || !g->remaining) return suspended(g,LIMIT_WORK|LIMIT_JUDGMENT);
     if (at==j->arity) {
-        if (!g->remaining) return suspended(g,LIMIT_WORK|LIMIT_JUDGMENT);
         --g->remaining;
         return asks_goal(g,j,ce_format(&g->arena,"%s)",goal));
     }
+    /* Reflexivity needs no enumeration. A written proof is usable even
+     * when conversion search cannot enumerate the whole class. */
+    Truth found=asks_spellings(g,j,args,at+1,ce_format(&g->arena,"%s %s",goal,args[at]->text));
+    if (found==YES || g->failed) return found;
     Conversion *set=conversions(g,args[at]);
-    if (!set) {
-        Truth truth=asks_spellings(g,j,args,at+1,ce_format(&g->arena,"%s %s",goal,args[at]->text));
-        return truth==NO?suspended(g,LIMIT_EQUATION|LIMIT_JUDGMENT):truth;
-    }
-    Truth found=set->members.complete?NO:OPEN;
-    for (Edge *e=set->members.edges;e && !g->failed;e=e->next) {
+    if (!set || !set->members.complete) found=OPEN;
+    for (Edge *e=set?set->members.edges:NULL;e && !g->failed;e=e->next) {
+        if (e->target==args[at]) continue;
+        if (!g->remaining) return suspended(g,LIMIT_WORK|LIMIT_JUDGMENT);
         Truth truth=asks_spellings(g,j,args,at+1,ce_format(&g->arena,"%s %s",goal,e->target->text));
         if (truth==YES) return YES;
         if (truth==OPEN) found=OPEN;

@@ -1,0 +1,8 @@
+(view Read data len read {element}) (view Write data len write {element})
+          (record Payload) (record Event)
+          (function identity (returns-borrow 0)) (function writer (returns-borrow 0))
+          (function capture (returns-record ((firing bytes) (borrow 0))))
+          (function event_view (returns-borrow 0 firing bytes))
+          (function store (stores-record 1 ((firing bytes) (borrow 0))))
+          (foreign whole_access_get (obligation "Checked span read; retains no reference."))
+          (foreign whole_access_set (obligation "Checked span write; retains no reference."))

@@ -248,8 +248,8 @@ static bool diag_opaque_nat_disagrees(FastKernel *k, FExpr a, FExpr b) {
     return disagrees;
 }
 
-static const char *classify_residual(FastKernel *k, DiagState *st, FExpr a, FExpr b, uint32_t depth) {
-    if (!a || !b || a == b || depth > 64u || !fk_tick(k)) return NULL;
+static const char *classify_residual(FastKernel *k, DiagState *st, FExpr a, FExpr b) {
+    if (!a || !b || a == b || !fk_tick(k)) return NULL;
     if (!diag_pair_mark(&st->cls, a, b)) return NULL;
     FastExpr va = *fk_node(k, a), vb = *fk_node(k, b);
     uint8_t ta = va.tag, tb = vb.tag;
@@ -308,7 +308,7 @@ static const char *classify_residual(FastKernel *k, DiagState *st, FExpr a, FExp
                     bool eq = fk_def_eq(k, fk_node(k, exp)->b, fk_node(k, other)->b, NULL);
                     k->diag_recording = false;
                     if (!eq && k->diag_lhs && k->diag_rhs)
-                        return classify_residual(k, st, k->diag_lhs, k->diag_rhs, depth + 1u);
+                        return classify_residual(k, st, k->diag_lhs, k->diag_rhs);
                 }
             }
         }
@@ -395,12 +395,12 @@ static const char *diag_mismatch(FastKernel *k, DiagState *st, FExpr a, FExpr b)
     if (eq || k->status) return NULL;
     FExpr ra = k->diag_lhs ? k->diag_lhs : a;
     FExpr rb = k->diag_rhs ? k->diag_rhs : b;
-    return classify_residual(k, st, ra, rb, 0u);
+    return classify_residual(k, st, ra, rb);
 }
 
-static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FExpr expected, uint32_t depth) {
+static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FExpr expected) {
     for (;;) {
-        if (!term || depth > 256u || !fk_tick(k)) return NULL;
+        if (!term || !fk_tick(k)) return NULL;
         FExpr ty = fk_infer(k, term, NULL);
         if (k->status) return NULL;
         if (ty) {
@@ -445,12 +445,12 @@ static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FE
             continue;
         }
         case FE_PI: case FE_LAM: case FE_LET: {
-            const char *why = diag_requirement(k, st, nd.a, 0, depth + 1u);
+            const char *why = diag_requirement(k, st, nd.a, 0);
             if (why || k->status) return why;
             FExpr dom_ty = fk_infer(k, nd.a, NULL);
             if (!dom_ty) return NULL;
             if (nd.tag == FE_LET) {
-                why = diag_requirement(k, st, nd.b, nd.a, depth + 1u);
+                why = diag_requirement(k, st, nd.b, nd.a);
                 if (why || k->status) return why;
                 if (!fk_check(k, nd.b, nd.a, NULL)) return NULL;
             }
@@ -459,7 +459,7 @@ static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FE
             FExpr fve = fk_mk_fvar(k, fv);
             FExpr raw_body = nd.tag == FE_LET ? nd.extra : nd.b;
             FExpr body = fk_inst1(k, raw_body, fve);
-            why = diag_requirement(k, st, body, 0, depth + 1u);
+            why = diag_requirement(k, st, body, 0);
             fk_pop_local(k, fv);
             return why;
         }
@@ -491,7 +491,7 @@ static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FE
             if (!srt || !fk_gives_proofs_only_pub(k, fk_node(k, srt)->a)) return NULL;
             if (dep != UINT32_MAX) {
                 FExpr prev = fk_mk_proj(k, nd.a, dep, obj, 1);
-                const char *pwhy = diag_requirement(k, st, prev, 0, depth + 1u);
+                const char *pwhy = diag_requirement(k, st, prev, 0);
                 if (pwhy) return pwhy;
             }
             FExpr u = fk_infer(k, field, NULL);
@@ -512,7 +512,7 @@ bool fk_diagnose(FastKernel *k, FExpr term, FExpr expected) {
     k->diag_failed_exp = fbits;
     k->diag_failed_len = fbits ? flen : 0u;
     DiagState st = {0};
-    const char *why = diag_requirement(k, &st, term, expected, 0u);
+    const char *why = diag_requirement(k, &st, term, expected);
     free(st.mm.keys);
     free(st.cls.keys);
     free(fbits);

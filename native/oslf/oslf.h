@@ -40,6 +40,8 @@ typedef struct {
      * installation must leave its definition file argument NULL. */
     const char *definition_text;
     CettaGsltLibrary library;
+    const char *strategy;
+    const char *notation;
 } CettaOslfReading;
 typedef CettaGsltSource CettaOslfSource;
 /* The first text is the entry document. Additional texts supply imports
@@ -112,6 +114,11 @@ bool cetta_oslf_decide_many(const CettaOslf *theory, const CettaOslfQuestion *qu
  * of any supplied definitions. One worker also serves interactive pipes. */
 bool cetta_oslf_batch(const CettaOslf *theory, FILE *input, size_t work,
                       const char *definitions, uint32_t workers, FILE *out, FILE *err);
+/* Read FORMULA | TERM | ROUNDS | EVIDENCE records, one per line.
+ * The receiver supplies the first three fields independently of the
+ * article. As in batch queries, only the checked prefix is published. */
+bool cetta_oslf_replay_batch(const CettaOslf *theory, FILE *input, size_t work,
+                             const char *definitions, uint32_t workers, FILE *out, FILE *err);
 void cetta_oslf_close(CettaOslf *theory);
 int cetta_oslf_main(int argc, char **argv);
 

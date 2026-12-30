@@ -1,0 +1,7 @@
+done
+(v 80)
+((reader 3 done) (reader 5 done) (worker 1 done) (worker 2 done) (worker 4 done))
+(40 40 40)
+((v 7))
+((reader 7 done) (remover 1 done) (remover 2 done) (worker 6 done))
+(0 0 40 40)

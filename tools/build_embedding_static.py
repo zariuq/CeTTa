@@ -14,12 +14,15 @@ def main():
     parser.add_argument('--ar', default='ar')
     parser.add_argument('--nm', default='nm')
     parser.add_argument('--objcopy', default='objcopy')
-    parser.add_argument('--header', type=Path, required=True, action='append')
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument('--header', type=Path, action='append')
+    output.add_argument('--internal-test-object', action='store_true',
+                        help='link the allocation owner for an internal test before hiding runtime symbols')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--allocator', type=Path, required=True)
     parser.add_argument('objects', nargs='+')
     args = parser.parse_args()
-    public = {name for header in args.header for name in
+    public = {name for header in (args.header or []) for name in
               re.findall(r'\b(cetta_embed(?:ding)?_[a-zA-Z0-9_]+)\s*\(', header.read_text())}
     with tempfile.TemporaryDirectory(prefix='.cetta-static-', dir=args.output.parent) as temporary:
         directory = Path(temporary)
@@ -36,6 +39,9 @@ def main():
         subprocess.run(shlex.split(args.objcopy) + rename + [str(core)], check=True)
         subprocess.run(shlex.split(args.cc) + ['-nostdlib', '-no-pie', '-r', '-o', str(combined),
                                                str(core), str(args.allocator)], check=True)
+        if args.internal_test_object:
+            combined.replace(args.output)
+            return
         symbols = subprocess.check_output(shlex.split(args.nm) +
             ['-P', '--defined-only', '--extern-only', str(combined)], text=True)
         defined = {line.split()[0] for line in symbols.splitlines() if line.strip()}

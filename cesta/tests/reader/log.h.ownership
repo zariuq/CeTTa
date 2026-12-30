@@ -1,0 +1,2 @@
+(cesta ownership-interface/1
+  (foreign log_value (obligation "Writes the value to standard error.")))

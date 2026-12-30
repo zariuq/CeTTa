@@ -131,8 +131,8 @@ typedef struct TmCallCensus {
     TmCallInput *offered;
 } TmCallCensus;
 
-/* Below this many copied frames a collection is not worth its search. */
-enum { TM_FRAME_ALLOWANCE = 4096 };
+/* Fewer new frames than this are not worth the search of a collection. */
+enum { TM_FRAME_ALLOWANCE = 256 };
 
 /* A check on an already evaluated operand or result. The enclosing
  * continuation owns the value and the program pins own the declaration. */
@@ -216,9 +216,7 @@ struct TmBranch {
     CettaDelayService *delay;
     TmCallCensus *census;
     TmCallCensus *producer;
-    /* Frames copied since the last collection, and the number after which
-     * the next one pays for itself. */
-    uint64_t carried;
+    /* The number of frames from which a collection pays for itself. */
     uint64_t allowance;
     TmBranch *next;
     TmBranch *allocated_next;
@@ -950,7 +948,6 @@ static TmBranch *fork_branch(TmMachine *machine, TmBranch *source, Bindings *sol
                              SpaceMatchStream *stream) {
     TmBranch *branch = allocate_branch(machine);
     if (!branch) return NULL;
-    source->carried += bindings_frame_count(&source->bindings);
     *branch = *source;
     if (machine->live) {
         *branch->seen = *source->seen;
@@ -1233,13 +1230,12 @@ static bool answer_image(TmMachine *machine, const TmBranch *branch, Bindings *i
     return ok;
 }
 
-/* A call that has returned leaves its frame in the substitution. Nothing
- * can ask for its names again, but every alternative carries them on. Keep
- * what the branch can still reach, and what the collections it works for
- * expect from it. Without a complete view everything stays. */
+/* A call that has returned leaves its frame in the substitution, and
+ * nothing can ask for its names again. Keep what the branch can still reach,
+ * and what the collections it works for expect from it. Without a complete
+ * view everything stays. */
 static void release_frames(TmMachine *machine, TmBranch *branch) {
-    branch->carried = 0;
-    branch->allowance = TM_FRAME_ALLOWANCE;
+    branch->allowance = bindings_frame_count(&branch->bindings) + TM_FRAME_ALLOWANCE;
     if (machine->escaped_locals || machine->transaction ||
         (machine->answer_use == TM_WITH_BINDINGS && !machine->exports) ||
         branch->bindings.eq_len || branch->bindings.prime_ext || branch->retry_constraints ||
@@ -1257,8 +1253,9 @@ static void release_frames(TmMachine *machine, TmBranch *branch) {
     }
     Bindings kept;
     if (reach_project(&reach, &branch->bindings, &kept)) bindings_replace(&branch->bindings, &kept);
-    uint64_t cost = 4u * ((uint64_t)reach.len + bindings_frame_count(&branch->bindings));
-    if (cost > branch->allowance) branch->allowance = cost;
+    /* The next one waits for as many new frames as this one has looked at. */
+    uint64_t kept_frames = bindings_frame_count(&branch->bindings);
+    branch->allowance = 2u * kept_frames + reach.len + TM_FRAME_ALLOWANCE;
     reach_close(&reach);
 }
 
@@ -2399,13 +2396,14 @@ static bool contract_current(TmMachine *m, TmBranch *b, TmAwaitType *wait) {
     if (arrival && wait->prior_unresolved) return false;
     /* A sole new fixed arrow at the missing name needs no other
      * declaration comparisons, even when the head set overflowed. */
+    SpaceHeadSetStamp declarations = wait->declarations;
     bool single = unchanged && arrival && !arrival->dependent && !arrival->schema &&
         arrival->next == UINT32_MAX &&
         m->program->token.declaration_revision == rules->token.declaration_revision + 1 &&
         same_arrow(m->space, arrival);
     if (!single && (!wait->declarations.active || rules->modules != space_module_dependency_epoch(m->space) ||
         !space_theory_head_set_clock_current(m->space, rules->heads + 1,
-            wait->declarations.head_count, &wait->declarations) ||
+            declarations.head_count, &declarations) ||
         !tm_same_typing_context(wait->source, m->program))) return false;
     return observations_current(m, b, wait, unchanged);
 }
@@ -4017,7 +4015,9 @@ static int scalar_equation(TmMachine *machine, TmBranch *branch,
     const TmEquation *equation, Atom *call) {
     if (call->expr.len != equation->left->expr.len)
         return 0;
-    if (equation->projection) {
+    /* The Relay interpreter substitutes ready scalar operands directly.
+     * TMeTTa keeps its normal fresh frame when a compiled call declines. */
+    if (machine->query.relay && equation->projection) {
         TmScope *scope;
         if (can_rotate(machine, branch)) {
             scope = rotate_arguments(machine, equation, call);
@@ -4894,14 +4894,17 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         /* A shared word is data in a module, though the program define it. */
         if (written->shared) named = named_end;
         bool single = scalar && named_end - named == 1 && wildcard == wildcard_end;
-        if (program->relay && !arrows && named < named_end && wildcard == wildcard_end) {
+        /* Native TMeTTa passes unmarked operands as syntax. Only its eager
+         * profile and Relay have the demand used by this lowering. */
+        if ((program->relay || machine->eager) && !arrows &&
+            named < named_end && wildcard == wildcard_end) {
             bool handled, warming = false;
             size_t ordinal = program->by_head[named].ordinal;
             if (single && program->equations[ordinal]->scalar_pattern) {
-                if (!relay_auto_apply(machine, branch, ordinal, call, &handled, &warming)) return false;
+                if (!tm_auto_apply(machine, branch, ordinal, call, &handled, &warming)) return false;
                 if (handled) return true;
             }
-            if (!warming) {
+            if (program->relay && !warming) {
                 if (!relay_pure_apply(machine, branch, call, &handled)) return false;
                 if (handled) return true;
             }
@@ -5648,8 +5651,8 @@ static SpaceMatchCursorStatus select_stream(TmMachine *m, TmBranch *branch,
     }
     SpaceMatchScanStep step = space_match_stream_peek(stream);
     if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
-        if (step == SPACE_MATCH_SCAN_INVALIDATED)
-            m->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
+        if (step != SPACE_MATCH_SCAN_END)
+            m->episode.completion = space_match_scan_incompletion(step);
         release_read_suffix(suffix);
         return step == SPACE_MATCH_SCAN_END ? SPACE_MATCH_CURSOR_READY : SPACE_MATCH_CURSOR_FAILED;
     }
@@ -5820,8 +5823,9 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             SpaceMatchScanStep next = space_match_scan_next(
                 &scan, NULL, select_occurrence, &selection, NULL);
             if (next == SPACE_MATCH_SCAN_OCCURRENCE) continue;
-            if (next == SPACE_MATCH_SCAN_INVALIDATED)
-                machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
+            /* The matcher tells the cause of its own failure. */
+            if (next != SPACE_MATCH_SCAN_END && next != SPACE_MATCH_SCAN_FAILED)
+                machine->episode.completion = space_match_scan_incompletion(next);
             ok = next == SPACE_MATCH_SCAN_END;
             break;
         }
@@ -7217,8 +7221,7 @@ static void machine_advance(TmMachine *machine, CettaIndex stop,
         if (branch->suffix) {
             SpaceMatchScanStep step = split_selection(machine, branch);
             if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
-                machine->episode.completion = step == SPACE_MATCH_SCAN_INVALIDATED
-                    ? CETTA_EVAL_INCOMPLETE_INVALIDATED : CETTA_EVAL_INCOMPLETE_CAPACITY;
+                machine->episode.completion = space_match_scan_incompletion(step);
                 break;
             }
         }
@@ -7226,7 +7229,8 @@ static void machine_advance(TmMachine *machine, CettaIndex stop,
         if (!machine->pending) machine->pending_tail = NULL;
         branch->next = NULL;
         machine->active = branch;
-        if (branch->carried > branch->allowance) release_frames(machine, branch);
+        if (bindings_frame_count(&branch->bindings) > branch->allowance)
+            release_frames(machine, branch);
         TmBranch saved = *branch;
         uint32_t fixed_count = machine->live ? branch->seen->rules.fixed.count : 0;
         bool fixed_broad = machine->live && branch->seen->rules.fixed.broad;
@@ -7236,7 +7240,6 @@ static void machine_advance(TmMachine *machine, CettaIndex stop,
         TmBranch *pending = machine->pending;
         TmBranch *suspended = machine->suspended;
         bool checkpoint = !preserves_bindings_on_failure(machine, branch);
-        if (checkpoint) branch->carried += bindings_frame_count(&branch->bindings);
         if (checkpoint && !bindings_clone(&saved_bindings, &branch->bindings)) {
             bindings_free(&saved_bindings);
             schedule(machine, branch);

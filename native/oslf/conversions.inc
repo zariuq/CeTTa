@@ -25,10 +25,9 @@ static Conversion *conversions(Graph *g, Node *value) {
         if (n->literal && !supplied_literal(t,n->literal))
             extra=ce_format(a,"%s(result-sort %s %s)\n",extra,quote(a,n->literal),quote(a,n->sort));
     members->parameters=extra;
-    members->program=ce_format(a,"%s%s%s",t->program,g->body_program?g->body_program:"",extra);
-    const char *query=ce_format(a,"%s(representatives %s %s)\n",members->program,
-        wire_sort(a,t,value->sort),value->text);
-    read_listing(g,members,query,false);
+    members->program=g->body_program || *extra?
+        ce_format(a,"%s%s%s",t->program,g->body_program?g->body_program:"",extra):t->program;
+    read_at(g,members,value,false);
     bool reflexive=false;
     for (Edge *e=members->edges;e;e=e->next) {
         if (e->target==value) reflexive=true;
@@ -50,20 +49,71 @@ static bool class_covered(Graph *g, Node *value) {
     return set && set->members.complete;
 }
 
-/* A table names written terms. States are related if one spelling of
- * each of them is in a line. The complement is taken of this answer. */
-static Truth related(Graph *g, External *base, Node **args, size_t at, const char *values) {
-    if (at==base->arity) {
-        if (!g->remaining) return OPEN;
+/* Transpose the rewrite, keeping both surrounding conversions in the
+ * original theory. Always try the actual subject, even if a partial
+ * class did not return its reflexive proof. A negative answer needs
+ * all spellings and the complete inverse at each of them. */
+static void inverse_class(Graph *g, Node *n, Listing *out) {
+    Conversion *set=conversions(g,n);
+    out->asked=true;
+    out->complete=out->enumerated=set && set->members.complete;
+    Edge **tail=&out->edges;
+    InverseSource **sources=&out->sources;
+    size_t count=0;
+    Edge *more=set?set->members.edges:NULL;
+    if (!out->complete) waiting_for(g,(ObligationSite){.why=LIMIT_EQUATION,.op="before",
+                                                       .sort=n->sort,.term=n->text});
+    for (Node *subject=n;subject && !g->failed;) {
+        if (!g->remaining) {
+            out->complete=out->enumerated=false;
+            suspended(g,LIMIT_WORK);
+            break;
+        }
         --g->remaining;
-        for (Tuple *row=base->first;row;row=row->next) if (same(row->values,values)) return YES;
-        return base->closed?NO:OPEN;
+        Listing part={.program=out->program};
+        read_at(g,&part,subject,true);
+        if (g->failed) return;
+        out->complete&=part.complete;
+        out->enumerated&=part.enumerated;
+        InverseSource *entry=ce_alloc(&g->arena,sizeof(*entry));
+        *entry=(InverseSource){.node=subject,.status=part.status};
+        *sources=entry;
+        sources=&entry->next;
+        ++count;
+        *tail=part.edges;
+        while (*tail) { ++entry->count; tail=&(*tail)->next; }
+        while (more && more->target==n) more=more->next;
+        subject=more?more->target:NULL;
+        if (more) more=more->next;
     }
-    Truth found=related(g,base,args,at+1,ce_format(&g->arena,"%s %s",values,args[at]->text));
-    Conversion *set=found==YES?NULL:conversions(g,args[at]);
-    for (Edge *e=set?set->members.edges:NULL;e && found!=YES;e=e->next) if (e->target!=args[at])
-        found=either(found,related(g,base,args,at+1,ce_format(&g->arena,"%s %s",values,e->target->text)));
-    return found==NO && !class_covered(g,args[at])?OPEN:found;
+    out->status=ce_format(&g->arena,"(inverse %s (sources %zu))",out->complete?"complete":"unfinished",count);
+}
+
+/* A row witnesses the relation when each column is a spelling of the
+ * corresponding argument. Test the supplied rows directly. Enumerating
+ * the product of the spelling classes can take exponential space even
+ * on an empty table. An unknown column only matters in a possible row. */
+static Truth related(Graph *g, const External *base, Node **args, const char *values) {
+    if (!g->remaining) return suspended(g,LIMIT_WORK);
+    --g->remaining;
+    for (const Tuple *row=base->first;row;row=row->next)
+        if (same(row->values,values)) return YES;
+    Truth found=base->closed?NO:OPEN;
+    if (!g->o->guest.explicit_equations) return found;
+    for (const Tuple *row=base->first;row && !g->failed;row=row->next) {
+        Truth match=YES;
+        for (size_t i=0;i<base->arity && match!=NO;++i) {
+            if (same(args[i]->text,row->columns[i])) continue;
+            Conversion *set=conversions(g,args[i]);
+            Truth column=set && set->members.complete?NO:OPEN;
+            for (Edge *e=set?set->members.edges:NULL;e;e=e->next)
+                if (same(e->target->text,row->columns[i])) { column=YES; break; }
+            match=both(match,column);
+        }
+        if (match==YES) return YES;
+        found=either(found,match);
+    }
+    return found;
 }
 
 static Truth term_equality(Graph *g, Node *left, Node *right) {

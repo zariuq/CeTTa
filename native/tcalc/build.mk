@@ -83,7 +83,7 @@ native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_computed.inc native/tcalc/tcalc_natural.h native/tcalc/tcalc_sessions.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h native/tcalc/tcalc_contexts.h native/tcalc/tcalc_numbers.h native/tcalc/tcalc_names.h native/tcalc/tcalc_conclusions.h native/tcalc/tcalc_construct.h native/tcalc/tcalc_closed.h
 TCALC_PLACE_HEADERS := native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h
-TCALC_READER_HEADERS := $(TCALC_PLACE_HEADERS) native/mam/cetta_mam_decimal.h
+TCALC_READER_HEADERS := $(TCALC_PLACE_HEADERS) native/mam/cetta_mam_decimal.h native/tcalc/tcalc_finite_parameters.inc
 native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h $(TCALC_READER_HEADERS)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
@@ -97,7 +97,7 @@ endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h tcalc_actions.h \
 	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_domains.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
-	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
+	tcalc_finite_parameters.inc tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
 	native/kernel/kernel.h native/kernel/tcalc_bridge.h native/kernel/batch.h native/open_memstream_v1.h \
@@ -113,9 +113,8 @@ ifeq ($(CESTA_BUILD),1)
 # The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
 # the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
 # and a change of any of them exports (and checks) the core again.
-TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
-	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
-	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+CESTA_TOOL_INPUTS := $(addprefix $(CESTA_SOURCE)/,$(shell tools/cesta_tool.sh inputs "$(CESTA_SOURCE)"))
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) $(CESTA_TOOL_INPUTS)
 $(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \

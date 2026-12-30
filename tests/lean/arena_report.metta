@@ -48,12 +48,12 @@
 !(write "b" "rev" "rejected" 1 "correct" "" "(lean:refused \"mismatch\")\n")
 !(expect 0 "(accepted 1) (rejected 1)")
 ; A plausible status with the wrong evidence must not certify a negative.
-!(write-row "cetta-transform" "a" "rev" "accepted" 0 "correct"
+!(write-row "cetta-derived" "a" "rev" "accepted" 0 "correct"
             "(Checked (Stated 4) (asked 4) (computed 0) (axioms ()) (aside ()))\n" "")
 (= (diagnosis $why $code $part)
    (let* (($text (str:join "" ("(Checked (Refused 3 98 " $why ") (asked 4) (computed 0) (axioms ()) (aside ()))\n")))
-          ($_write (write-row "cetta-transform" "b" "rev" "rejected" 1 "correct" $text "")))
-     (expect-checker "cetta-transform" $code $part)))
+          ($_write (write-row "cetta-derived" "b" "rev" "rejected" 1 "correct" $text "")))
+     (expect-checker "cetta-derived" $code $part)))
 !(diagnosis "(Limit (publish (of in 2) (of made 9)) budget)" 3 "(inconsistent 1)")
 !(diagnosis "(NoProof (also (of made 3)) undecided)" 3 "(inconsistent 1)")
 !(diagnosis "(TypeMismatch ())" 3 "(inconsistent 1)")

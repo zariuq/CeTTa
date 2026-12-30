@@ -1,0 +1,8 @@
+(cesta project/1 (compiler gcc) (out "out")
+  (target data (kind generator) (inputs "value.metta" "value.txt" "Makefile")
+    (outputs "gen/value.h" "gen/value.c")
+    (command "HOST" "--quiet" "--no-results" "--lang" "petta" "value.metta" "--local"))
+  (target app (flags "-std=c11" "-O2" "-Wall" "-Werror") (depends data)
+    (compile-inputs "extra.txt")
+    (sources "main.c") (source "gen/value.c" (define "SPECIAL=3") (include "gen")))
+  (target unselected (kind generator) (outputs "unused") (command "false")))

@@ -1,0 +1,4 @@
+(cesta native-c/1 compact-c/2
+  (unit
+    (ownership (check-all))
+    (native "#include <stdint.h>\n#ifndef CESTA_SCALE\n#define CESTA_SCALE 3ULL\n#endif\n#ifndef CESTA_BIAS\n#define CESTA_BIAS 5ULL\n#endif\nuint64_t affine_mix(uint64_t a, uint64_t b) {\n    uint64_t x = a * (uint64_t)(CESTA_SCALE) + b + (uint64_t)(CESTA_BIAS);\n    return (x ^ (x >> 13)) * 2654435761ULL;\n}\n")))

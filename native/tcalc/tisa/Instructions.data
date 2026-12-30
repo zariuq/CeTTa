@@ -1,0 +1,167 @@
+; Stable wire numbers and the two shapes of a binary right operand.
+; Cesta checks the keys, source order, field roles and references.
+; Generate tisa_rows.h with cesta tables header Instructions.data -o tisa_rows.h.
+(cesta-tables/1
+ (Table TISA_TYPE
+  (Columns (Column id Nat) (Column code Identifier) (Column name Identifier))
+  (Key id) (Unique code) (Unique name) (Dense id)
+  (Rows
+   (Row 0 UNINIT NoType)
+   (Row 1 U64    TyU64)
+   (Row 2 U32Z   TyU32Z)
+   (Row 3 I32S   TyI32S)
+   (Row 4 BOOL   TyBool)
+   (Row 5 PTR    TyPtr)))
+
+ ; BITWISE also accepts two canonical booleans. CHECKED requires U64
+ ; and exits on signed overflow. Other integer results are modular.
+ (Table TISA_BIN
+  (Columns (Column id Nat) (Column code Identifier) (Column name Identifier)
+           (Column domain (Enum INTEGER BITWISE CHECKED)) (Column commutes Bool))
+  (Key code) (Unique id) (Unique name)
+  (Rows
+   (Row 0 ADD      BinAdd     INTEGER true)
+   (Row 1 SUB      BinSub     INTEGER false)
+   (Row 2 AND      BinAnd     BITWISE true)
+   (Row 3 OR       BinOr      BITWISE true)
+   (Row 4 XOR      BinXor     BITWISE true)
+   (Row 5 MULLO    BinMulLo   INTEGER true)
+   (Row 6 SADD_CHK BinSAddChk CHECKED true)
+   (Row 7 SSUB_CHK BinSSubChk CHECKED false)))
+
+ (Table TISA_SHIFT
+  (Columns (Column id Nat) (Column code Identifier) (Column name Identifier))
+  (Key id) (Unique code) (Unique name) (Dense id)
+  (Rows (Row 0 SHL ShiftLeft) (Row 1 SHRU ShiftRightU) (Row 2 SHRS ShiftRightS)))
+
+ (Table TISA_CMP
+  (Columns (Column id Nat) (Column code Identifier) (Column name Identifier))
+  (Key id) (Unique code) (Unique name) (Dense id)
+  (Rows
+   (Row 0 EQ CondEq) (Row 1 NE CondNe) (Row 2 ULT CondUlt)
+   (Row 3 ULE CondUle) (Row 4 SLT CondSlt) (Row 5 SLE CondSle)))
+
+ ; Requirements and observable effects of an admitted primitive.
+ ; INHERIT permits a move to inherit its source type. The FRAME form
+ ; reads the frame itself and does not read a declared data region.
+ (Table TISA_OP
+  (Columns (Column id Nat) (Column code Identifier)
+           (Column result (Enum TYPED INHERIT POINTER BOOLEAN NONE))
+           (Column access (Enum NONE ADDRESS READ WRITE))
+           (Column failure (Enum NEVER IF_CHECKED INVALID_INPUT)))
+  (Key code) (Unique id)
+  (Rows
+   (Row 0 IMM     TYPED   NONE    NEVER)
+   (Row 1 MOV     INHERIT NONE    NEVER)
+   (Row 2 BIN     TYPED   NONE    IF_CHECKED)
+   (Row 3 SHIFT   TYPED   NONE    NEVER)
+   (Row 4 EXTRACT TYPED   NONE    NEVER)
+   (Row 5 ADDR    POINTER ADDRESS INVALID_INPUT)
+   (Row 6 LOAD    TYPED   READ    INVALID_INPUT)
+   (Row 7 STORE   NONE    WRITE   INVALID_INPUT)
+   (Row 8 CMP     BOOLEAN NONE    NEVER)
+   (Row 9 SELECT  TYPED   NONE    NEVER)))
+
+ ; Slots describe a field's representation, register demand and position.
+ ; The special address index and comparison operand may omit a register.
+ (Table TISA_SLOT
+  (Columns (Column slot Identifier) (Column demand (Enum NONE X Y Z INDEX OPERAND FRAME)))
+  (Key slot)
+  (Rows
+   (Row END NONE) (Row TYPE NONE) (Row DST NONE) (Row SRC1 X) (Row SRC2 Y) (Row SRC3 Z)
+   (Row BIN NONE) (Row SHIFT NONE) (Row CMP NONE) (Row WORD NONE) (Row OPERAND OPERAND)
+   (Row AMOUNT NONE) (Row LSB NONE) (Row BITS NONE) (Row INDEX INDEX) (Row SCALE NONE)
+   (Row REGION NONE) (Row DISP NONE) (Row WIDTH NONE) (Row FRAME FRAME)))
+
+ (Table TISA_FORM
+  (Columns (Column name Identifier) (Column op (Ref TISA_OP code))
+           (Column variant (Enum ONLY REGISTER IMMEDIATE REGION FRAME))
+           (Column a (Ref TISA_SLOT slot)) (Column b (Ref TISA_SLOT slot))
+           (Column c (Ref TISA_SLOT slot)) (Column d (Ref TISA_SLOT slot))
+           (Column e (Ref TISA_SLOT slot)) (Column f (Ref TISA_SLOT slot)))
+  (Key name) (Unique op variant)
+  (Rows
+   (Row TImm       IMM     ONLY      TYPE   DST   WORD   END   END     END)
+   (Row TMov       MOV     ONLY      TYPE   DST   SRC1   END   END     END)
+   (Row TBin       BIN     REGISTER  BIN    TYPE  DST    SRC1  SRC2    END)
+   (Row TBinImm    BIN     IMMEDIATE BIN    TYPE  DST    SRC1  WORD    END)
+   (Row TShift     SHIFT   ONLY      SHIFT  TYPE  DST    SRC1  AMOUNT  END)
+   (Row TExtract   EXTRACT ONLY      TYPE   DST   SRC1   LSB   BITS    END)
+   (Row TAddr      ADDR    ONLY      REGION DST   SRC1   INDEX SCALE   DISP)
+   (Row TLoad      LOAD    REGION    TYPE   WIDTH REGION DST   SRC1    DISP)
+   (Row TLoadFrame LOAD    FRAME     TYPE   DST   FRAME  END   END     END)
+   (Row TStore     STORE   ONLY      WIDTH  REGION SRC1  DISP  SRC2    END)
+   (Row TCmp       CMP     ONLY      CMP    TYPE  DST    SRC1  OPERAND END)
+   (Row TSelect    SELECT  ONLY      TYPE   DST   SRC3   SRC1  SRC2    END)))
+
+ ; Structured fields refer to the public statement union. The path number
+ ; counts children in evidence, including the condition at IF position 0.
+ (Table TISA_PART
+  (Columns (Column part Identifier) (Column format (Enum END INSTR REG CAP PRICE OUTCOME CHILD))
+           (Column arm Identifier) (Column field Identifier) (Column path Nat))
+  (Key part)
+  (Rows
+   (Row END     END     none            none        0)
+   (Row INSTR   INSTR   instr           none        0)
+   (Row FIRST   CHILD   seq             first       0)
+   (Row SECOND  CHILD   seq             second      1)
+   (Row COND    REG     if_cond         cond_reg    0)
+   (Row YES     CHILD   if_cond         then_branch 1)
+   (Row NO      CHILD   if_cond         else_branch 2)
+   (Row IDX     REG     count_loop      idx_reg     0)
+   (Row BOUND   REG     count_loop      bound_reg   0)
+   (Row CAP     CAP     count_loop      max_iters   0)
+   (Row BODY    CHILD   count_loop      body        0)
+   (Row EIDX    REG     early_exit_loop idx_reg     0)
+   (Row EBOUND  REG     early_exit_loop bound_reg   0)
+   (Row CONT    REG     early_exit_loop cont_reg    0)
+   (Row ECAP    CAP     early_exit_loop max_iters   0)
+   (Row EBODY   CHILD   early_exit_loop body        0)
+   (Row OUTCOME OUTCOME ret             outcome     0)
+   (Row VALUE   REG     ret             ret_reg     0)
+   (Row UNITS   PRICE   fund            units       0)
+   (Row PRICE   PRICE   funded_loop     units       0)
+   (Row REPEAT  CHILD   funded_loop     body        0)
+   (Row PAUSE   CHILD   funded_loop     pause       1)))
+
+ ; A paid back edge repeats on fall-through. PAUSE has no debit and
+ ; no iteration. LEAVE binds to the innermost REPEAT body.
+ (Table TISA_CTRL
+  (Columns (Column id Nat) (Column code Identifier) (Column name Identifier)
+           (Column charge (Enum NONE EXHAUST PAUSE))
+           (Column a (Ref TISA_PART part)) (Column b (Ref TISA_PART part))
+           (Column c (Ref TISA_PART part)) (Column d (Ref TISA_PART part))
+           (Column e (Ref TISA_PART part)))
+  (Key id) (Unique code) (Unique name) (Dense id)
+  (Rows
+   (Row 0 INSTR           TInstr      NONE    INSTR   END    END    END  END)
+   (Row 1 SEQ             TSeq        NONE    FIRST   SECOND END    END  END)
+   (Row 2 IF              TIf         NONE    COND    YES    NO     END  END)
+   (Row 3 COUNT_LOOP      TCountLoop  NONE    IDX     BOUND  CAP    BODY END)
+   (Row 4 EARLY_EXIT_LOOP TEarlyLoop  NONE    EIDX    EBOUND CONT   ECAP EBODY)
+   (Row 5 RETURN          TReturn     NONE    OUTCOME VALUE  END    END  END)
+   (Row 6 FUND            TFund       EXHAUST UNITS   END    END    END  END)
+   (Row 7 FUNDED_LOOP     TFundedLoop PAUSE   PRICE   REPEAT PAUSE  END  END)
+   (Row 8 LEAVE           TLeave      NONE    END     END    END    END  END)))
+
+ ; Target choices. Direct immediates sign-extend from the shortest
+ ; matching field. Otherwise the register form uses a private scratch.
+ ; Checked arithmetic must consume OF before any flag-writing operation.
+ (Table TISA_X86_BIN
+  (Columns (Column op (Ref TISA_BIN code)) (Column family (Enum ALU PRODUCT))
+           (Column registerOpcode Nat) (Column immediateExtension Nat))
+  (Key op)
+  (Rows
+   (Row ADD      ALU       1 0)
+   (Row SUB      ALU      41 5)
+   (Row AND      ALU      33 4)
+   (Row OR       ALU       9 1)
+   (Row XOR      ALU      49 6)
+   (Row MULLO    PRODUCT 175 0)
+   (Row SADD_CHK ALU       1 0)
+   (Row SSUB_CHK ALU      41 5)))
+
+ (Table TISA_X86_LITERAL
+  (Columns (Column bits (Enum I8 I32)) (Column alu Nat) (Column product Nat))
+  (Key bits)
+  (Rows (Row I8 131 107) (Row I32 129 105))))

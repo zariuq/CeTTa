@@ -2,6 +2,7 @@
 #include "atom.h"
 #include "integer_payload.h"
 #include "arena_inline.h"
+#include "native_memory.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #pragma weak state_cell_lease_into
@@ -539,7 +540,8 @@ static void arena_stock_key_init(void) {
 /* A thread's stock is released when the thread exits. */
 static void arena_retire_block(ArenaBlock *block, bool recycle) {
     if (!recycle || block->capacity != ARENA_BLOCK_SIZE ||
-        g_arena_stock_len >= ARENA_THREAD_STOCK_BLOCKS) {
+        g_arena_stock_len >= ARENA_THREAD_STOCK_BLOCKS ||
+        !cetta_native_memory_can_cache(block)) {
         free(block);
         return;
     }
@@ -573,8 +575,8 @@ static ArenaBlock *arena_stock_take(void) {
  * so the claim path of small arenas stays as short as before. */
 static __attribute__((noinline)) ArenaBlock *arena_block_alloc(
     size_t capacity, bool recycle, bool fallible) {
-    if (cetta_native_memory_limited && cetta_native_memory_limited()) recycle = false;
-    ArenaBlock *block = recycle && capacity == ARENA_BLOCK_SIZE
+    ArenaBlock *block = recycle && capacity == ARENA_BLOCK_SIZE &&
+                         cetta_native_memory_can_reuse()
         ? arena_stock_take() : NULL;
     if (block)
         return block;
@@ -595,7 +597,6 @@ static __attribute__((noinline)) ArenaBlock *arena_block_alloc(
 }
 
 static void arena_free_block_list(ArenaBlock *head, bool recycle) {
-    if (cetta_native_memory_limited && cetta_native_memory_limited()) recycle = false;
     while (head) {
         ArenaBlock *next = head->next;
         arena_retire_block(head, recycle);
@@ -3333,13 +3334,16 @@ typedef struct {
 
 static __thread VarIdBlockCache g_var_base_block_cache = {0};
 
-static bool fresh_var_base_try(uint64_t *base_out) {
+/* COUNT bases in a row. A block that is too short for them is given up, so
+ * that whatever is minted later is above them. */
+static bool fresh_var_bases_try(uint32_t count, uint64_t *base_out) {
     if (!base_out)
         return false;
 
-    if (g_var_base_block_cache.remaining > 0u) {
-        *base_out = g_var_base_block_cache.next++;
-        g_var_base_block_cache.remaining--;
+    if (g_var_base_block_cache.remaining >= count) {
+        *base_out = g_var_base_block_cache.next;
+        g_var_base_block_cache.next += count;
+        g_var_base_block_cache.remaining -= count;
         return true;
     }
 
@@ -3354,8 +3358,11 @@ static bool fresh_var_base_try(uint64_t *base_out) {
         if (start == 0u || start == UINT64_MAX)
             return false;
         available = UINT64_MAX - start;
-        block_size = available < VAR_ID_BLOCK_SIZE
-            ? available : VAR_ID_BLOCK_SIZE;
+        if (available < count)
+            return false;
+        block_size = count > VAR_ID_BLOCK_SIZE ? count : VAR_ID_BLOCK_SIZE;
+        if (available < block_size)
+            block_size = available;
         after = start + block_size;
         if (!atomic_compare_exchange_weak_explicit(
                 &g_var_base_counter, &start, after,
@@ -3363,8 +3370,12 @@ static bool fresh_var_base_try(uint64_t *base_out) {
             continue;
         g_var_base_block_cache.next = start;
         g_var_base_block_cache.remaining = (uint32_t)block_size;
-        return fresh_var_base_try(base_out);
+        return fresh_var_bases_try(count, base_out);
     }
+}
+
+static bool fresh_var_base_try(uint64_t *base_out) {
+    return fresh_var_bases_try(1u, base_out);
 }
 
 uint64_t fresh_var_base_watermark(void) {
@@ -3382,6 +3393,16 @@ bool fresh_var_id_try(VarId *id_out) {
         return false;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_FRESH_VAR_BASE_MINT);
     *id_out = var_id_from_base(base);
+    return true;
+}
+
+bool fresh_var_ids_try(uint32_t count, VarId *first) {
+    uint64_t base;
+
+    if (!first || !fresh_var_bases_try(count, &base))
+        return false;
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_FRESH_VAR_BASE_MINT, count);
+    *first = var_id_from_base(base);
     return true;
 }
 
@@ -8869,13 +8890,34 @@ double cetta_number_value_double(const Atom *atom) {
     return value;
 }
 
+/* Whether NUMBER, no float itself, equals VALUE, the double it converts to. */
+static bool atom_number_is_double(const Atom *number, double value) {
+    if (number->ground.gkind == GV_INT)
+        return float_is_int64(value, number->ground.ival);
+#if CETTA_BUILD_WITH_GMP
+    if (number->ground.gkind == GV_BIGINT && isfinite(value)) {
+        mpz_srcptr integer = atom_bigint_mpz_view(number);
+        if (integer)
+            return mpz_cmp_d(integer, value) == 0;
+    }
+#endif
+    Atom nearest;
+    atom_scalar_leaf_float(&nearest, value);
+    return atom_numbers_value_eq((Atom *)number, &nearest);
+}
+
 /* A number hashed by its value as a double, with the two zeros folded.  Two
  * numbers of equal value always convert to the same double, whatever their
- * kinds, so they hash alike; numbers that only round alike merely collide. */
+ * kinds, so they hash alike.  A number that no float equals goes by its own
+ * digits, or all long integers with one nearest float would collide; where
+ * numbers of different kinds compare after rounding, they have to. */
 static uint32_t atom_number_value_hash(const Atom *atom) {
     if (!atom_is_number(atom))
         return atom_hash((Atom *)atom);
     double value = cetta_number_value_double(atom);
+    if (atom->ground.gkind != GV_FLOAT && !atom_he_rounds_mixed_numbers() &&
+        !atom_number_is_double(atom, value))
+        return atom_hash((Atom *)atom);
     uint32_t h = value_hash_mix(5381u, (uint32_t)ATOM_GROUNDED);
     if (isnan(value))
         return value_hash_mix(h, 3u);
@@ -8917,8 +8959,8 @@ uint32_t atom_lane_hash(Atom *a) {
     if (!a)
         return 0u;
     return eval_current_language_id &&
-           eval_current_language_id() == CETTA_LANGUAGE_HE
-        ? atom_value_hash(a) : atom_hash(a);
+           eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        ? atom_hash(a) : atom_value_hash(a);
 }
 
 static __attribute__((noinline)) bool atom_value_eq_walk(

@@ -24,3 +24,4 @@ true
 true
 ((Results (Triple local first file) (Triple local first state) (Triple local second now)))
 (Results ((Triple old r 1) (Triple old g 1) (Triple old b 1)) ((Triple new u 2) (Triple new v 2) (Triple new w 2)) ((Triple old r 3) (Triple old g 3) (Triple old b 3)))
+((Results (Packet A 7 0) (Packet A 7 1) (Packet A 7 after)) (Results (Packet B 7 0) (Packet B 7 1) (Packet B 7 after)) (Results (Packet A 7 0) (Packet A 7 1) (Packet A 7 after)))

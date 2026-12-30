@@ -515,8 +515,7 @@ def main():
     check(r"flag(k(one),N,N+1),N==0,flag(k(two),1,old),flag(k,0,9),flag(k(_),old,2.5),"
           r"\+flag(k(_),wrong,7),flag(k(_),2.5,2),flag(7,0,word),flag(7,word,1),"
           r"flag(inc,0,2^12),flag(inc,4096,4096),"
-          r"catch(flag(inc,_,1<<90),error(representation_error(int64_t(_)),_),true),"
-          r"flag(inc,4096,100)")
+          r"flag(inc,_,1<<90),flag(inc,X,X+1),X=:=1<<90,flag(inc,Y,100),Y=:=X+1")
     check(r"forall(fail,fail),forall(member(X,[a,b]),assertz(item(X))),var(X),"
           r"\+forall(member(N,[1,2]),N<2),findall(K,item(K),[a,b])")
     check(r"findall(X,with_mutex(file,with_mutex(file,(X=a;X=b))),[a]),"
@@ -952,10 +951,12 @@ def main():
           r"call_in_thread(T,(sleep(1),assertz(done(late))),[timeout(0.01),on_timeout(true)]),"
           r"call_in_thread(T,thread_self(A)),T==A,thread_send_message(T,done),"
           r"thread_join(T),\+done(late)", waiting)
-    # call/N takes any number of arguments here, and up to eight in ISO.
+    # A goal takes any number of further arguments. The strict profile has
+    # call/1 to call/8 as the standard lists them.
     many = "last(_,_,_,_,_,_,_,_,_,X,X). run(X) :- call(last,1,2,3,4,5,6,7,8,9,10,X)."
     check("run(10),call(last,1,2,3,4,5,6,7,8,9,10,X),X==10", many)
-    check("run(10)", many, profile="iso", error="existence_error(procedure,/(call,12))")
+    check("run(10)", many, profile="iso")
+    check("run(10)", many, profile="iso-strict", error="existence_error(procedure,/(call,12))")
     # Ordinary proofs keep duplicates. Opt-in tabled calls have one
     # result per variant, including missing answers on a recursive edge.
     check(r"findall(X,edge(a,X),[b,b]),findall(Y,reach(a,Y),Xs),msort(Xs,[a,b,c]),"
@@ -1360,9 +1361,9 @@ def main():
           """atom_codes("ab",[97,98]),atom_chars(A,"ab"),A==ab,atom_codes(B,"ab"),B==ab,"""
           """catch(char_code("a",_),error(type_error(character,"a"),_),true)""")
     for profile in ("iso", "iso-strict"):
-        check(r'current_prolog_flag(bounded,true),"a"=[97],'
+        check(r'current_prolog_flag(bounded,false),"a"=[97],'
               r'catch((db_snapshot_scope(_,true),fail),error(existence_error(procedure,_),_),true),'
-              r'catch((X is 9223372036854775807+1,fail),error(evaluation_error(int_overflow),_),true)',
+              r'X is 9223372036854775807+1,X==9223372036854775808',
               profile=profile)
         check("a =@= a", profile=profile, error="syntax_error")
         check("true *-> true", profile=profile, error="syntax_error")

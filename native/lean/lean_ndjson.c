@@ -11,6 +11,8 @@
 
 #include <inttypes.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #if !defined(NDJSON_STRICT_ISO_C11) && (defined(__GNUC__) || defined(__clang__))
 #define NDJSON_LIKELY(x)   __builtin_expect(!!(x), 1)
@@ -89,6 +91,27 @@ static void stream_hash_update(StreamHash *h, const uint8_t *data, size_t len) {
         memcpy(h->tail, data, len);
         h->carry = (uint8_t)len;
     }
+}
+
+/* Whoever writes to an ordinary file moves its times. This holds if the last writing was not just now, for the times
+ * go by ticks of the clock. Otherwise, and for other streams, the bytes themselves are compared. */
+typedef struct { struct stat file; bool counts; } FileTimes;
+
+static FileTimes file_times(FILE *f) {
+    FileTimes now = {0};
+    struct timespec clock;
+    int file = fileno(f);
+    now.counts = file >= 0 && !fstat(file, &now.file) && S_ISREG(now.file.st_mode) &&
+        !clock_gettime(CLOCK_REALTIME, &clock) && now.file.st_mtim.tv_sec < clock.tv_sec - 1 &&
+        now.file.st_ctim.tv_sec < clock.tv_sec - 1;
+    return now;
+}
+
+static bool same_times(const FileTimes *a, FILE *f) {
+    struct stat b;
+    return !fstat(fileno(f), &b) && a->file.st_size == b.st_size &&
+        a->file.st_mtim.tv_sec == b.st_mtim.tv_sec && a->file.st_mtim.tv_nsec == b.st_mtim.tv_nsec &&
+        a->file.st_ctim.tv_sec == b.st_ctim.tv_sec && a->file.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
 }
 
 static uint64_t stream_hash_mix(uint64_t x) {
@@ -171,6 +194,7 @@ static bool may_demand(const ProofUses *uses, uint64_t name) {
  * checked. A document that this pass cannot follow keeps them all. */
 typedef struct {
     ProofUses uses;
+    FileTimes times;
     StreamHash hash;
     uint64_t *later;  /* one bit per expression, by position */
     size_t words;
@@ -1045,6 +1069,7 @@ static bool look_ahead(Document *d, FILE *f) {
     if (!buf) return false;
     size_t have = 0;
     LookAhead la = {.doc = d};
+    d->times = file_times(f);
     stream_hash_init(&d->hash);
     bool first_line = true, ok = true;
     for (;;) {
@@ -1062,7 +1087,7 @@ static bool look_ahead(Document *d, FILE *f) {
         }
         size_t got = fread(buf + have, 1, LA_BUF, f);
         if (!got) break;
-        stream_hash_update(&d->hash, buf + have, got);
+        if (!d->times.counts) stream_hash_update(&d->hash, buf + have, got);
         have += got;
         const uint8_t *p = buf, *end = buf + have;
         if (first_line) {
@@ -1535,7 +1560,7 @@ static bool read_lines(LeanSource *s) {
         if ((ok = lean_reserve(k, (void **)&bytes, &room, have + READ_SIZE, 1))) {
             size_t got = fread(bytes + have, 1, READ_SIZE, s->input);
             if (!got) break;
-            if (l->document.known) stream_hash_update(&p2_hash, bytes + have, got);
+            if (l->document.known && !l->document.times.counts) stream_hash_update(&p2_hash, bytes + have, got);
             if (s->digest) cetta_native_sha256_update(s->digest, bytes + have, got);
             have += got;
             const uint8_t *p = bytes, *end = bytes + have;
@@ -1576,7 +1601,8 @@ static bool read_lines(LeanSource *s) {
     if (ok && l->unsupported_header) ok = lean_fail(k, LEAN_DECLINE, "export version");
     if (ok && l->document.known) {
         stream_hash_finish(&p2_hash);
-        if (p2_hash.bytes != l->document.hash.bytes ||
+        if (l->document.times.counts ? !same_times(&l->document.times, s->input) :
+            p2_hash.bytes != l->document.hash.bytes ||
             p2_hash.h0 != l->document.hash.h0 ||
             p2_hash.h1 != l->document.hash.h1)
             ok = lean_fail(k, LEAN_FAULT, "export changed while reading");

@@ -58,14 +58,42 @@ DkTerm dk_value_of(DkKernel *k, DkTerm t, uint32_t depth, const uint32_t *bound,
  * For a symbol c that is associative and commutative, c a b is a sum. Its
  * parts are those of a and those of b, in any order, and the unit is none. */
 
-static bool parts(DkKernel *k, const DkSymbol *c, DkTerm t) {
-    if (!t || !dk_tick(k) || !(t = dk_weak(k, t))) return false;
+static bool is_call_of(const DkKernel *k, const DkSymbol *c, DkTerm t) {
     uint32_t n;
     DkTerm head = dk_head(k, t, &n);
-    if (n == 2 && dk_tag(k, head) == DK_CONST && dk_part(k, head, 1) == c->module && dk_part(k, head, 2) == c->name)
-        return parts(k, c, dk_part(k, dk_part(k, t, 1), 2)) && parts(k, c, dk_part(k, t, 2));
-    if (c->unit && dk_same(k, t, c->unit)) return true;
+    return n == 2 && dk_tag(k, head) == DK_CONST && dk_part(k, head, 1) == c->module && dk_part(k, head, 2) == c->name;
+}
+
+/* The rules for a sum find what they rewrite anywhere in it. So what stands
+ * BELOW another sum does not have to be computed as a sum of its own. It may
+ * be, unless the rules contradict each other. */
+static bool parts(DkKernel *k, const DkSymbol *c, DkTerm t, bool below) {
+    if (!t || !dk_tick(k) || !(t = dk_weak_part(k, t, below && k->every_way && k->strict ? c : NULL))) return false;
+    if (is_call_of(k, c, t)) return parts(k, c, dk_part(k, dk_part(k, t, 1), 2), true) && parts(k, c, dk_part(k, t, 2), true);
+    if (c->unit && dk_same(k, t, c->unit) &&
+        (!k->every_way || dk_alike(k, t, c->unit) || !dk_choose(k, 2))) return true;
     return k->status == DK_ACCEPTED && dk_push(k, t);
+}
+
+/* The place on the stack, from FROM up to TO, of a term that is the same as
+ * T, or TO if there is none. Those with a mark are left out: MARKS says where
+ * the marks stand, or NONE. Where rules contradict each other, two terms can
+ * be the same as T and not the same as each other. So each of them is a way. */
+#define NONE SIZE_MAX
+static size_t partner(DkKernel *k, DkTerm t, size_t from, size_t to, size_t marks) {
+    const size_t base = k->top;
+    for (int other = 0; other < 2 && (k->every_way || k->top == base); ++other)
+        for (size_t j = from; j < to && k->status == DK_ACCEPTED && (k->every_way || k->top == base); ++j) {
+            const DkTerm x = k->stack[j];
+            if ((x != t) != other || (marks != NONE && k->stack[marks+j-from]) || !dk_same(k, x, t)) continue;
+            size_t i = base;
+            while (i < k->top && !dk_alike(k, k->stack[from + k->stack[i]], x)) ++i;
+            if (i == k->top) (void)dk_push(k, (DkTerm)(j - from));
+        }
+    const uint32_t many = (uint32_t)(k->top - base);
+    const size_t place = many ? from + k->stack[base + (many > 1 ? dk_choose(k, many) : 0)] : to;
+    k->top = base;
+    return k->status == DK_ACCEPTED ? place : to;
 }
 
 /* Those on the stack, or the unit where there is none. Zero if c has no unit. */
@@ -78,13 +106,11 @@ static DkTerm sum_of(DkKernel *k, const DkSymbol *c, size_t from, size_t to) {
 
 bool dk_same_sum(DkKernel *k, const DkSymbol *c, DkTerm a, DkTerm b) {
     size_t base = k->top;
-    bool yes = parts(k, c, a);
+    bool yes = parts(k, c, a, true);
     size_t middle = k->top;
-    yes = yes && parts(k, c, b) && k->top - middle == middle - base;
+    yes = yes && parts(k, c, b, true) && k->top - middle == middle - base;
     for (size_t i = base; yes && i < middle; ++i) {
-        size_t j = middle;
-        while (j < k->top && k->stack[i] != k->stack[j]) ++j;
-        if (j == k->top) for (j = middle; j < k->top && !dk_same(k, k->stack[i], k->stack[j]);) ++j;
+        size_t j = partner(k, k->stack[i], middle, k->top, NONE);
         if ((yes = j < k->top)) k->stack[j] = k->stack[--k->top];
     }
     k->top = base;
@@ -99,7 +125,7 @@ static int by_number(const void *a, const void *b) {
 DkTerm dk_normal_sum(DkKernel *k, const DkSymbol *c, DkTerm a, DkTerm b) {
     size_t base = k->top;
     DkTerm t = 0;
-    if (parts(k, c, a) && parts(k, c, b)) {
+    if (parts(k, c, a, true) && parts(k, c, b, true)) {
         bool good = true;
         for (size_t i = base; good && i < k->top; ++i) {
             DkTerm n = dk_normal(k, k->stack[i]);
@@ -120,7 +146,7 @@ DkTerm dk_normal_sum(DkKernel *k, const DkSymbol *c, DkTerm a, DkTerm b) {
  * none yet. A sum gives its parts to its patterns in any way that fits. So
  * what is still to match is kept, and each choice goes on with it. */
 
-typedef struct { DkTerm term; uint32_t arity; } Result;
+typedef struct { DkTerm term; uint32_t arity; const DkRule *rule; } Result;
 typedef struct {
     DkKernel *k;
     const DkSymbol *symbol;
@@ -148,19 +174,23 @@ typedef struct Arguments {
     const Binders *binders;
 } Arguments;
 
-/* The parts on the stack from FROM up to TO are for the patterns of a sum
- * that are not DONE. */
+/* The parts on the stack from FROM up to TO are for those patterns of a sum
+ * that have no mark. The marks stand on the stack from DONE on. */
 typedef struct Sum {
     const struct Sum *next;
     const DkPattern *p;
-    size_t from, to;
-    uint64_t done;
+    size_t from, to, done;
     const Binders *binders;
     bool whole;                     /* the rule rewrites this very sum, and nothing is taken yet */
 } Sum;
 
 static bool match(Match *m, const Arguments *a, const Sum *s);
 static bool fits(Match *m);
+
+static bool no_marks(DkKernel *k, uint32_t count) {
+    while (count && dk_push(k, 0)) --count;
+    return !count;
+}
 
 static DkTerm *value_at(const Match *m, uint32_t slot) { return m->k->stack + m->values + slot; }
 
@@ -225,8 +255,9 @@ static bool matches(Match *m, const DkPattern *p, DkTerm t, const Binders *binde
             for (; n > 2; --n, t = dk_part(k, t, 1)) if (!dk_push(k, dk_part(k, t, 2))) return false;
         }
         Arguments rest = {a, p->arguments + p->count, k->top - 1, p->more, binders};
-        size_t from = k->top;
-        yes = parts(k, c, t) && match(m, &rest, &(Sum){s, p, from, k->top, 0, binders, false});
+        size_t done = k->top, from = done + p->count;
+        yes = no_marks(k, p->count) && parts(k, c, t, false) &&
+              match(m, &rest, &(Sum){s, p, from, k->top, done, binders, false});
     }
     }
     k->top = base;
@@ -238,11 +269,9 @@ static DkTerm decided(Match *m, const DkPattern *p, uint32_t depth) {
     DkKernel *k = m->k;
     DkTerm value = *value_at(m, p->slot);
     if (p->kind == DK_P_GUARD) {
-        uint32_t range = 0, slots = 0;
         value = m->rule->guards[p->slot];
-        if (!tc_loose_indices(k->terms, value, &range, &slots)) return 0;
-        for (uint32_t i = 0; i < range && i < m->rule->slots; ++i)
-            if ((slots >> i % 32 & 1) && !*value_at(m, m->rule->slots - 1 - i)) return 0;
+        for (uint32_t i = 0; i < m->rule->slots; ++i)
+            if (!*value_at(m, m->rule->slots - 1 - i) && dk_has_index(k, value, i)) return 0;
         value = dk_fill(k, m->rule, value, m->values);
     } else if (value) {
         DkTerm few[32], *arguments = p->count <= 32 ? few : malloc(p->count * sizeof *arguments);
@@ -279,14 +308,14 @@ enum {
 static unsigned next_part(Match *m, const Sum *s, uint32_t *which) {
     unsigned least = EMPTY;
     for (uint32_t i = 0; i < s->p->count; ++i) {
-        if (s->done >> i & 1) continue;
+        if (m->k->stack[s->done+i]) continue;
         const DkPattern *q = s->p->arguments[i];
         unsigned rank = q->kind == DK_P_PLACE || q->kind == DK_P_GUARD ? LATER : RIGID;
         if (rank == LATER && decided(m, q, depth_of(s->binders))) rank = DECIDED;
         else if (q->kind == DK_P_PLACE) {
             bool others = false;
             for (uint32_t j = 0; !others && j < s->p->count; ++j)
-                others = !(s->done >> j & 1) && !same_place(q, s->p->arguments[j]);
+                others = !m->k->stack[s->done+j] && !same_place(q, s->p->arguments[j]);
             rank = !others ? LAST : !q->one ? MANY_PARTS : q->free ? ANY_REST : ONE_PART;
         }
         if (least == EMPTY || rank < least) { least = rank; *which = i; }
@@ -301,9 +330,19 @@ typedef struct {
     const DkPattern *q;
     const DkSymbol *symbol;
     uint32_t times;
-    uint64_t done;
+    size_t done;
     size_t marks;                   /* one for each part, on the stack */
 } Choice;
+
+/* COPIES more parts that are the same as T get the mark. */
+static bool copied(DkKernel *k, DkTerm t, uint32_t copies, size_t from, size_t to, size_t marks, uint32_t mark) {
+    for (; copies; --copies) {
+        size_t j = partner(k, t, from, to, marks);
+        if (j == to) return false;
+        k->stack[marks+j-from] = mark;
+    }
+    return true;
+}
 
 static bool choose(Choice *c, uint32_t from, uint32_t more, uint32_t level) {
     DkKernel *k = c->m->k;
@@ -327,14 +366,9 @@ static bool choose(Choice *c, uint32_t from, uint32_t more, uint32_t level) {
         bool again = k->stack[c->marks+i] != 0;
         for (uint32_t j = from; j < i && !again; ++j) again = !k->stack[c->marks+j] && k->stack[at+j] == k->stack[at+i];
         if (again) continue;
-        uint32_t copies = 1;
         k->stack[c->marks+i] = 2*level + 1;
-        for (uint32_t j = 0; j < n && copies < c->times; ++j)
-            if (!k->stack[c->marks+j] && dk_same(k, k->stack[at+j], k->stack[at+i])) {
-                k->stack[c->marks+j] = 2*level + 2;
-                ++copies;
-            }
-        if (copies == c->times && choose(c, i + 1, more - 1, level + 1)) return true;
+        if (copied(k, k->stack[at+i], c->times - 1, at, c->s->to, c->marks, 2*level + 2) &&
+            choose(c, i + 1, more - 1, level + 1)) return true;
         for (uint32_t j = 0; j < n; ++j)
             if (k->stack[c->marks+j] == 2*level + 1 || k->stack[c->marks+j] == 2*level + 2) k->stack[c->marks+j] = 0;
     }
@@ -352,29 +386,32 @@ static bool take(Match *m, const Sum *s, const Sum *others, uint32_t i, unsigned
     const DkSymbol *c = dk_find(k, dk_part(k, s->p->head, 1), dk_part(k, s->p->head, 2));
     Sum left = *s;
     left.next = others;
-    left.done |= UINT64_C(1) << i;
+    left.done = base;
     left.whole = false;
+    for (uint32_t j = 0; j < s->p->count; ++j) if (!dk_push(k, j == i || k->stack[s->done+j])) return false;
+    const size_t behind = k->top;
     if (rank == RIGID) {
         for (uint32_t j = 0; !yes && j < n && k->status == DK_ACCEPTED; ++j) {
-            left.from = base;
+            left.from = behind;
             for (uint32_t l = 0; l < n; ++l) if (l != j && !dk_push(k, k->stack[s->from+l])) return false;
             left.to = k->top;
             yes = matches(m, q, k->stack[s->from+j], s->binders, NULL, &left);
-            k->top = base;
+            k->top = behind;
         }
         left.from = s->from;
         left.to = s->to;
-        return yes || (c->unit && matches(m, q, c->unit, s->binders, NULL, &left));
+        yes = yes || (c->unit && matches(m, q, c->unit, s->binders, NULL, &left));
+        k->top = base;
+        return yes;
     }
     if (rank == DECIDED) {
         DkTerm value = decided(m, q, depth_of(s->binders)), before = *value_at(m, q->slot);
         for (uint32_t j = 0; j < n; ++j) if (!dk_push(k, k->stack[s->from+j])) return false;
-        left.from = base;
+        left.from = behind;
         left.to = k->top;
-        yes = parts(k, c, value);
-        for (size_t w = base + n; yes && w < k->top; ++w) {
-            size_t j = left.from;
-            while (j < left.to && !dk_same(k, k->stack[j], k->stack[w])) ++j;
+        yes = parts(k, c, value, false);
+        for (size_t w = behind + n; yes && w < k->top; ++w) {
+            size_t j = partner(k, k->stack[w], left.from, left.to, NONE);
             if ((yes = j < left.to)) k->stack[j] = k->stack[--left.to];
         }
         if (yes) {
@@ -389,30 +426,22 @@ static bool take(Match *m, const Sum *s, const Sum *others, uint32_t i, unsigned
         k->top = base;
         return yes;
     }
-    Choice choice = {.m = m, .s = s, .others = others, .q = q, .symbol = c, .done = s->done, .marks = base};
+    Choice choice = {.m = m, .s = s, .others = others, .q = q, .symbol = c, .times = 1, .done = base, .marks = behind};
     for (uint32_t j = 0; j < s->p->count; ++j)
-        if (j == i || (!(s->done >> j & 1) && same_place(q, s->p->arguments[j]))) {
-            choice.done |= UINT64_C(1) << j;
-            ++choice.times;
-        }
+        if (!k->stack[base+j] && same_place(q, s->p->arguments[j])) k->stack[base+j] = 1, ++choice.times;
     if (rank == LAST && !n && q->optional) {
-        left.done = choice.done;
-        return match(m, NULL, &left);
+        yes = match(m, NULL, &left);
+        k->top = base;
+        return yes;
     }
-    for (uint32_t j = 0; j < n; ++j) if (!dk_push(k, 0)) return false;
+    if (!no_marks(k, n)) return false;
     if (rank == LAST) {
         /* All that is left. Each part of the variable stands there as often as the variable. */
         yes = n % choice.times == 0;
         for (uint32_t j = 0; yes && j < n; ++j) {
             if (k->stack[choice.marks+j]) continue;
-            uint32_t copies = 1;
             k->stack[choice.marks+j] = 1;
-            for (uint32_t l = j + 1; l < n && copies < choice.times; ++l)
-                if (!k->stack[choice.marks+l] && dk_same(k, k->stack[s->from+l], k->stack[s->from+j])) {
-                    k->stack[choice.marks+l] = 2;
-                    ++copies;
-                }
-            yes = copies == choice.times;
+            yes = copied(k, k->stack[s->from+j], choice.times - 1, s->from, s->to, choice.marks, 2);
         }
         yes = yes && (n || c->unit) && choose(&choice, 0, 0, 0);
     } else {
@@ -486,19 +515,28 @@ static DkTerm result_of(Match *m) {
 }
 
 /* The rule fits with these values. The search goes on if all results are
- * asked for, and this one is kept if it differs from the others. */
+ * asked for, and this one is kept if it differs from the others. Two rules
+ * COMPETE if they fit one term. The ways of one rule to fit a sum do not. */
 static bool keep_result(Match *m, DkTerm t, uint32_t arity) {
-    for (uint32_t i = 0; t && i < m->count; ++i)
-        if (m->results[i].arity == arity && dk_same_by_first(m->k, m->results[i].term, t)) return false;
-    if (!t || m->k->status != DK_ACCEPTED) return false;
+    DkKernel *k = m->k;
+    for (uint32_t i = 0; t && i < m->count; ++i) {
+        const Result *one = &m->results[i];
+        if (one->term == t && one->arity == arity) return false;
+        if (one->arity == arity && dk_alike(k, one->term, t)) {
+            k->compete |= one->rule != m->rule && !m->symbol->ac;
+            return false;
+        }
+        k->compete = true;
+    }
+    if (!t || k->status != DK_ACCEPTED) return false;
     if (m->count == m->room) {
         uint32_t room = m->room ? 2 * m->room : 8;
         Result *grown = realloc(m->results, room * sizeof *grown);
-        if (!grown) { dk_fail(m->k, DK_LIMIT, "memory"); return false; }
+        if (!grown) { dk_fail(k, DK_LIMIT, "memory"); return false; }
         m->results = grown;
         m->room = room;
     }
-    m->results[m->count++] = (Result){t, arity};
+    m->results[m->count++] = (Result){t, arity, m->rule};
     return false;
 }
 static bool fits(Match *m) { return !m->k->every_way || keep_result(m, result_of(m), m->rule->arity); }
@@ -524,7 +562,9 @@ static const DkRule *first_rule(DkKernel *k, const DkSymbol *symbol, size_t base
 
 DkTerm dk_fire(DkKernel *k, const DkSymbol *symbol, size_t base) {
     const size_t top = k->top;
+    const bool perhaps = k->perhaps;
     Match m = {.k = k, .symbol = symbol};
+    k->perhaps = false;
     if (symbol->unit && top - base >= 2)
         for (size_t i = 1; i <= 2; ++i)
             if (dk_same(k, k->stack[top-i], symbol->unit)) {
@@ -533,28 +573,48 @@ DkTerm dk_fire(DkKernel *k, const DkSymbol *symbol, size_t base) {
                 k->top = top - 2;
                 return other;
             }
+    /* The parts of a sum are computed once, for all of its rules. */
+    size_t to = top;
+    bool split = false;
     const DkRule *rule = first_rule(k, symbol, base);
     for (; rule && k->status == DK_ACCEPTED; rule = symbol->mixed ? rule->next : rule->alike) {
         const DkPattern *p = rule->left;
         const bool sum = p->kind == DK_P_SUM;
         if (rule->arity > top - base) continue;
-        for (uint32_t i = 0; i <= rule->slots; ++i) if (!dk_push(k, 0)) return 0;
+        if (sum && !split) {
+            if (!parts(k, symbol, k->stack[top-1], true) || !parts(k, symbol, k->stack[top-2], true)) break;
+            split = true;
+            to = k->top;
+        }
         m.rule = rule;
-        m.values = top;
-        size_t from = k->top;
-        bool yes = !sum || (parts(k, symbol, k->stack[top-1]) && parts(k, symbol, k->stack[top-2]));
+        m.values = to;
+        const size_t done = to + rule->slots + 1;
         Arguments rest = {NULL, p->arguments + (sum ? p->count : 0), top - (sum ? 3 : 1), sum ? p->more : p->count, NULL};
-        Sum all = {NULL, p, from, k->top, 0, NULL, true};
-        DkTerm result = yes && match(&m, &rest, sum ? &all : NULL) ? result_of(&m) : 0;
-        k->top = top;
+        Sum all = {NULL, p, top, to, done, NULL, true};
+        const bool room = no_marks(k, rule->slots + 1 + (sum ? p->count : 0));
+        DkTerm result = room && match(&m, &rest, sum ? &all : NULL) ? result_of(&m) : 0;
+        k->top = to;
         if (result) { k->top = top - rule->arity; return result; }
     }
     DkTerm result = 0;
-    if (m.count && k->status == DK_ACCEPTED) {
-        Result one = m.results[m.count > 1 ? dk_choose(k, m.count) : 0];
-        k->top = top - one.arity;
-        result = one.term;
+    size_t left = top;
+    if (k->status == DK_ACCEPTED) {
+        if (split && k->every_way && to - top < 2) keep_result(&m, sum_of(k, symbol, top, to), 2);
+        /* A rule that fits by a choice only does not have to fire. */
+        const uint32_t ways = m.count + (m.count && k->perhaps), which = ways > 1 ? dk_choose(k, ways) : 0;
+        if (which < m.count) {
+            left = top - m.results[which].arity;
+            result = m.results[which].term;
+        } else if (split && k->every_way) {
+            /* The parts stay as they were chosen, in one order. */
+            qsort(k->stack + top, to - top, sizeof *k->stack, by_number);
+            DkTerm others = sum_of(k, symbol, top + 1, to);
+            k->stack[top-1] = k->stack[top];
+            k->stack[top-2] = others;
+        }
     }
+    k->top = left;
+    k->perhaps = perhaps;
     free(m.results);
     return result;
 }
@@ -741,10 +801,8 @@ static bool mark(DkKernel *k, DkRule *rule, const DkTerm *values, DkTerm right) 
     if (!good) dk_fail(k, DK_LIMIT, "memory");
     else {
         for (uint32_t i = 0; i < rule->slots; ++i) {
-            uint32_t range = 0, slots = 0;
-            if (!rule->guards[i] || !tc_loose_indices(k->terms, rule->guards[i], &range, &slots)) continue;
-            for (uint32_t j = 0; j < range && j < rule->slots; ++j)
-                if (slots >> j % 32 & 1) asked[rule->slots - 1 - j] = true;
+            for (uint32_t j = 0; rule->guards[i] && j < rule->slots; ++j)
+                if (dk_has_index(k, rule->guards[i], j)) asked[rule->slots - 1 - j] = true;
         }
         for (uint32_t i = 0; i < n; ++i) least[i] = UINT32_MAX;
         good = dk_fewest(k, right, least);
@@ -790,8 +848,6 @@ static DkRule *one_rule(DkKernel *k, const DkSymbol *s, const DkPattern *left, u
             if (s->ac && left->count == 2) rule->rest = DK_SUM_AROUND;
             rule->left = prepared(k, left);
         }
-        if (rule->left && rule->left->kind == DK_P_SUM && rule->left->count >= 64)
-            dk_fail(k, DK_LIMIT, "a pattern with 64 parts of a sum");
         if (k->status == DK_ACCEPTED && mark(k, rule, values, right)) return rule;
     }
     dk_free_rules(rule);
@@ -819,6 +875,8 @@ void dk_compute_anew(DkKernel *k) {
         tc_stamped_memo_clear(&both[i]->normal);
         tc_stamped_memo_clear(&both[i]->compared);
     }
+    dk_forget_results(k);
+    k->strict = k->compete = false;
 }
 
 /* What was computed before may compute further now. The types stay right. */

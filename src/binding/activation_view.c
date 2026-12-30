@@ -26,7 +26,7 @@ bool bindings_activation_view_borrow(
         (frame->len > 0u && (!frame->source_ids || !frame->source_variables)))
         return false;
     const BindingsFrameIndexEntry *authority =
-        bindings_frame_index_find_ref_const(bindings->frame_index, frame->authority_ref);
+        bindings_frame_index_find_ref(bindings->frame_index, frame->authority_ref);
     if (frame->len > 0u && !authority)
         return false;
     *read_out = (BindingsActivationRead){frame, authority};
@@ -116,7 +116,7 @@ bool bindings_activation_view_prepare(
         }
     }
     BindingsFrameRef authority_ref = {0};
-    BindingsFrameIndexEntry *authority = NULL;
+    const BindingsFrameIndexEntry *authority = NULL;
     if (variable_count == 0u) {
         authority = bindings_frame_index_find_frame(
             bindings->frame_index, epoch);
@@ -174,7 +174,7 @@ bool bindings_activation_view_prepare_schema(
     }
 
     BindingsFrameIndex *index = bindings->frame_index;
-    BindingsFrameIndexEntry *authority =
+    const BindingsFrameIndexEntry *authority =
         bindings_frame_index_find_frame(index, epoch);
     BindingsFrameRef authority_ref = bindings_frame_ref_from_entry(
         index, authority);

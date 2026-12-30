@@ -4,6 +4,7 @@
 #   make cetta-lean               Lean's kernel, with its proofs for Metamath Zero
 #   make cetta-proofs             the kernels of Lean, MM0, HOL Light, Megalodon and Dedukti
 #   make test-proof-programs      the same answers as cetta on right and wrong files
+#   make lean-frontend            Lean's own front end with our kernel, for ordinary Lean files
 #
 # If a kernel comes to need another file, the link fails until the file stands here.
 LEAN_PROGRAM_SRC = native/proof_main.c $(filter-out native/lean/lean_cetta_module.c,$(filter native/lean/%,$(SRC))) \
@@ -23,6 +24,26 @@ cetta-proofs: $(call proof_program_objects,$(PROOF_PROGRAM_SRC))
 cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 	$(CC) $(CFLAGS) -o $@ $(filter-out %.a,$^) $(TCALC_ARCHIVE) -lm -pthread $(GMP_LDFLAGS)
 -include $(patsubst %.o,%.d,$(call proof_program_objects,native/proof_main.c))
+
+# Ordinary Lean files. The program is Lean's own front end, from the libraries of a release, with our kernel in the
+# place of Lean's. It takes the options of `lean`, and it stands in a toolchain with which Lake builds projects.
+#
+#   make lean-frontend LEAN_TOOLCHAIN=DIR        DIR is a release of Lean 4.36 to 4.38, as elan installs it
+#   make test-lean-frontend LEAN_TOOLCHAIN=DIR
+LEAN_FRONTEND_DIR ?= runtime/lean-frontend
+LEAN_FRONTEND = $(LEAN_FRONTEND_DIR)/toolchain/bin/lean
+.PHONY: lean-frontend test-lean-frontend
+lean-frontend: $(LEAN_FRONTEND)
+$(LEAN_FRONTEND): $(addprefix native/lean/frontend/,CettaKernel.lean host.c judge.c objects.c objects.h compare.c \
+		facts.c facts.h link.sh) \
+		$(call proof_program_objects,$(LEAN_PROGRAM_SRC)) $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
+	sh native/lean/frontend/link.sh "$(LEAN_TOOLCHAIN)" $(LEAN_FRONTEND_DIR) "$(CC)" $(filter %.o,$^) $(TCALC_ARCHIVE)
+test-lean-frontend: $(LEAN_FRONTEND)
+	@python3 -B tests/lean/frontend/check_frontend.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_objects.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_revisions.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_server.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+
 .PHONY: test-proof-programs
 test-all: test-proof-programs
 test-proof-programs: cetta-lean cetta-proofs $(BIN)
@@ -226,12 +247,14 @@ test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 test-all: test-dedukti-profiles
 test-dedukti-profiles: dedukti-profiles
 	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+	@python3 -B tests/dedukti/check_reductions.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))/dedukti.tcalc"
 
 # Dedukti's kernel and the checkers that are computed from the definition, on small theories.
 .PHONY: test-dedukti-kernel
 test-all: test-dedukti-kernel
 test-dedukti-kernel: cetta-proofs dedukti-profiles
 	@python3 -B tests/dedukti/check_kernel.py "$(abspath cetta-proofs)" "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+	@python3 -B tests/dedukti/check_random_systems.py "$(abspath cetta-proofs)"
 
 .PHONY: test-dedukti-comparison
 test-all: test-dedukti-comparison

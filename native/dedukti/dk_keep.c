@@ -9,6 +9,7 @@
 #include "native/dedukti/dk_kernel.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     DkPattern *place;               /* a stands at this place and has the type b. Otherwise they are the same */
@@ -117,19 +118,47 @@ static DkTerm typed(Check *c, DkPattern *p, DkTerm context, uint32_t depth, DkTe
     return *type ? t : 0;
 }
 
+/* Room for the indices of bound variables. */
+typedef struct { uint32_t few[32], *at; size_t room; } Bound;
+
+static bool make_room(DkKernel *k, Bound *b, size_t n) {
+    if (!b->at) { b->at = b->few; b->room = sizeof b->few / sizeof *b->few; }
+    if (n <= b->room) return true;
+    uint32_t *more = malloc(n * sizeof *more);
+    if (!more) return dk_fail(k, DK_LIMIT, "memory");
+    if (b->at != b->few) free(b->at);
+    b->at = more;
+    b->room = n;
+    return true;
+}
+
+static void leave_room(Bound *b) { if (b->at != b->few) free(b->at); }
+
+static int by_index(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
 /* A variable of the rule at different bound variables, where it has no value
  * yet. It can have one for more arguments. */
-static DkSymbol *place(DkKernel *k, DkTerm t, uint32_t depth, uint32_t *bound, uint32_t *count) {
+static DkSymbol *place(DkKernel *k, DkTerm t, uint32_t depth, Bound *bound, uint32_t *count) {
     DkTerm head = dk_head(k, t, count);
-    if (*count > 32 || dk_tag(k, head) != DK_CONST || dk_part(k, head, 1) != k->rule_module) return NULL;
+    if (dk_tag(k, head) != DK_CONST || dk_part(k, head, 1) != k->rule_module) return NULL;
     DkSymbol *s = &k->variables[tc_value(k->terms, dk_part(k, head, 2))];
-    if (s->value && *count >= s->needs) return NULL;
+    if ((s->value && *count >= s->needs) || *count > depth || !make_room(k, bound, *count)) return NULL;
     for (uint32_t i = *count; i; --i, t = dk_part(k, t, 1)) {
         DkTerm x = dk_part(k, t, 2);
-        if (dk_tag(k, x) != DK_VAR || (bound[i-1] = dk_index(k, x)) >= depth) return NULL;
-        for (uint32_t j = i; j < *count; ++j) if (bound[j] == bound[i-1]) return NULL;
+        if (dk_tag(k, x) != DK_VAR || (bound->at[i-1] = dk_index(k, x)) >= depth) return NULL;
     }
-    return s;
+    Bound sorted = {0};
+    bool different = make_room(k, &sorted, *count);
+    if (different && *count) {
+        memcpy(sorted.at, bound->at, *count * sizeof *sorted.at);
+        qsort(sorted.at, *count, sizeof *sorted.at, by_index);
+        for (uint32_t i = 1; different && i < *count; ++i) different = sorted.at[i-1] != sorted.at[i];
+    }
+    if (sorted.at) leave_room(&sorted);
+    return different ? s : NULL;
 }
 
 /* The product over the bound variables, in the order of the arguments. */
@@ -186,14 +215,50 @@ static bool keeps(DkKernel *k, DkTerm t, DkTerm variable, uint32_t inner, uint32
 
 /* One of the bound variables cannot disappear from B, and A does not have it. */
 static bool misses(DkKernel *k, DkTerm a, DkTerm b, uint32_t depth) {
-    for (uint32_t i = 0; i < depth; ++i) {
-        uint32_t range = 0, slots = 0;
-        if (!tc_loose_indices(k->terms, a, &range, &slots) || (range > i && (slots >> i % 32 & 1))) continue;
-        uint32_t others[32], n = 0;
-        for (uint32_t j = 0; j < depth && j < 33; ++j) if (j != i && n < 32) others[n++] = j;
-        if (depth <= 32 && keeps(k, b, 0, 0, depth, others, n)) return true;
+    Bound others = {0};
+    bool missing = false;
+    if (!make_room(k, &others, depth)) return false;
+    for (uint32_t i = 0; !missing && i < depth; ++i) {
+        if (dk_has_index(k, a, i)) continue;
+        uint32_t n = 0;
+        for (uint32_t j = 0; j < depth; ++j) if (j != i) others.at[n++] = j;
+        missing = keeps(k, b, 0, 0, depth, others.at, n);
     }
-    return false;
+    leave_room(&others);
+    return missing;
+}
+
+/* If V is a variable of the rule that can have W for its value, it gets it.
+ * Says 1 then, 0 if V is none, and -1 if the equation cannot hold. */
+static int give_value(Check *c, const Fact *f, DkTerm v, DkTerm w, Bound *bound) {
+    DkKernel *k = c->k;
+    uint32_t m, n;
+    DkSymbol *s = place(k, v, f->depth, bound, &n);
+    if (!s) return k->status == DK_ACCEPTED ? 0 : -1;
+    /* The normal form has the values of the other variables in it. So no
+     * variable gets a value that leads back to itself. */
+    DkTerm normal = dk_normal(k, w), head = dk_head(k, v, &m);
+    DkTerm value = normal && !mentions(k, normal, head) ? dk_function_of(k, normal, f->depth, bound->at, n) : 0;
+    if (k->status != DK_ACCEPTED) return -1;
+    if (!value && dk_head(k, normal, &m) != head && keeps(k, normal, head, 0, f->depth, bound->at, n) && !never(c)) return -1;
+    if (!value) return 0;
+    /* Without eta the equation says nothing of the variable with fewer
+     * arguments. What was known of it with more of them has to agree. */
+    DkTerm known = s->value, before = known;
+    uint32_t more = s->needs;
+    s->value = value;
+    s->needs = k->profile.eta ? 0 : n;
+    dk_compute_anew(k);
+    if (known) {
+        DkTerm call = value, inner = k->nil;
+        for (uint32_t i = 0; known && i < more; ++i) known = dk_body(k, known);
+        for (uint32_t i = more; call && i; --i) call = dk_app(k, call, dk_var(k, i-1));
+        for (uint32_t i = 0; inner && i < more; ++i) inner = dk_extend(k, inner, k->type);
+        if (!before || !fact(c, NULL, inner, more, call, known)) return -1;
+    }
+    /* What waited can go on now. */
+    while (c->waits) if (!keep(c, &c->facts, &c->count, &c->room, c->waiting[--c->waits])) return -1;
+    return 1;
 }
 
 /* Takes one equation apart. New facts go behind the others and come next. */
@@ -202,36 +267,12 @@ static bool split(Check *c, Fact f) {
     DkTerm x = dk_weak(k, f.a), y = dk_weak(k, f.b);
     if (!x || !y) return false;
     if (x == y) return true;
-    uint32_t bound[32], m, n;
-    for (int side = 0; side < 2; ++side) {
-        DkTerm v = side ? y : x, w = side ? x : y;
-        DkSymbol *s = place(k, v, f.depth, bound, &n);
-        if (!s) continue;
-        /* The normal form has the values of the other variables in it. So no
-         * variable gets a value that leads back to itself. */
-        DkTerm normal = dk_normal(k, w), head = dk_head(k, v, &m);
-        DkTerm value = normal && !mentions(k, normal, head) ? dk_function_of(k, normal, f.depth, bound, n) : 0;
-        if (k->status != DK_ACCEPTED) return false;
-        if (!value && dk_head(k, normal, &m) != head && keeps(k, normal, head, 0, f.depth, bound, n) && !never(c)) return false;
-        if (!value) continue;
-        /* Without eta the equation says nothing of the variable with fewer
-         * arguments. What was known of it with more of them has to agree. */
-        DkTerm known = s->value, before = known;
-        uint32_t more = s->needs;
-        s->value = value;
-        s->needs = k->profile.eta ? 0 : n;
-        dk_compute_anew(k);
-        if (known) {
-            DkTerm call = value, inner = k->nil;
-            for (uint32_t i = 0; known && i < more; ++i) known = dk_body(k, known);
-            for (uint32_t i = more; call && i; --i) call = dk_app(k, call, dk_var(k, i-1));
-            for (uint32_t i = 0; inner && i < more; ++i) inner = dk_extend(k, inner, k->type);
-            if (!before || !fact(c, NULL, inner, more, call, known)) return false;
-        }
-        /* What waited can go on now. */
-        while (c->waits) if (!keep(c, &c->facts, &c->count, &c->room, c->waiting[--c->waits])) return false;
-        return true;
-    }
+    Bound bound = {0};
+    int given = give_value(c, &f, x, y, &bound);
+    if (!given) given = give_value(c, &f, y, x, &bound);
+    leave_room(&bound);
+    if (given) return given > 0;
+    uint32_t m, n;
     DkTag op = dk_tag(k, x), other = dk_tag(k, y);
     if (op == DK_TYPE || op == DK_KIND || other == DK_TYPE || other == DK_KIND) return never(c);
     if (op == other && (op == DK_PI || op == DK_LAM)) {
@@ -263,11 +304,13 @@ static bool solve(Check *c) {
     while (c->count) {
         Fact f = c->facts[--c->count];
         if (!f.place) { if (!split(c, f)) return false; continue; }
-        uint32_t bound[32], n;
+        uint32_t n;
         DkTerm head = dk_head(k, f.a, &n), t = f.a;
-        if (n > 32) continue;
-        for (uint32_t i = n; i; --i, t = dk_part(k, t, 1)) bound[i-1] = dk_index(k, dk_part(k, t, 2));
-        DkTerm type = type_over(k, f.context, f.b, f.depth, bound, n);
+        Bound bound = {0};
+        if (!make_room(k, &bound, n)) return false;
+        for (uint32_t i = n; i; --i, t = dk_part(k, t, 1)) bound.at[i-1] = dk_index(k, dk_part(k, t, 2));
+        DkTerm type = type_over(k, f.context, f.b, f.depth, bound.at, n);
+        leave_room(&bound);
         if (k->status != DK_ACCEPTED) return false;
         if (!type) continue;
         f.place->typed = true;

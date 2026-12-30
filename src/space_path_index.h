@@ -330,6 +330,8 @@ bool space_head_index_select_heads_from(const CettaSpaceHeadIndex *index,
     CettaIndex **occurrences_out, CettaCount *count_out);
 /* The cursor's next occurrence below `ceiling` that `marks` (a bitmap over
  * [0, mark_occurrences), NULL when none) does not mark; false at the end. */
+/* How many occurrences the cursor has not passed yet, removed ones among them. */
+CettaCount space_head_index_left(const CettaSpaceHeadCursor *cursor);
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
                            const uint64_t *marks, CettaIndex mark_occurrences,
                            CettaIndex *occurrence_out);

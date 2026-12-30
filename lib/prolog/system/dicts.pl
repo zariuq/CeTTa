@@ -8,7 +8,7 @@
 
 /* A dict is a compound whose functor belongs to dicts alone. Its first
  * argument is the tag. Then each value comes before its key, in the standard
- * order of the keys, which are atoms and small integers. */
+ * order of the keys, which are atoms and integers. */
 is_dict(Term) :-
     compound(Term), arg(1, Term, _), functor(Term, 'C\'dict\'', Arity), Arity /\ 1 =:= 1.
 is_dict(Term, Tag) :- is_dict(Term), arg(1, Term, Tag).
@@ -18,9 +18,7 @@ parts(Dict, Tag, Parts) :- Dict =.. [_, Tag|Parts].
 dict(Tag, Parts, Dict) :- Dict =.. ['C\'dict\'', Tag|Parts].
 
 key(Key) :- var(Key), !, instantiation_error(Key).
-key(Key) :- atom(Key), !.
-key([]) :- !.
-key(Key) :- integer(Key), Key >= -36028797018963968, Key =< 36028797018963967, !.
+key(Key) :- ( atom(Key) -> true ; integer(Key) -> true ; Key == [] ), !.
 key(Key) :- type_error('dict-key', Key).
 
 must_be_dict(Term) :- is_dict(Term), !.

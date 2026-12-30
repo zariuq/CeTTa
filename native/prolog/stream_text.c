@@ -288,15 +288,25 @@ static bool tab(Pl *p, const PlCall *call) {
     Atom *n = s ? pl_evaluated(p, call->args[arity - 1]) : NULL;
     if (!n)
         return false;
-    if (pl_is_bigint(n))
-        return pl_error(p, "evaluation_error", "int_overflow", NULL);
-    if (!pl_is_int64(n))
+    int64_t left;
+    if (!pl_is_int64(n) && !pl_is_bigint(n))
         return pl_atom_type(p, "integer_expression", n);
-    char blanks[64];
-    memset(blanks, ' ', sizeof(blanks));
-    for (int64_t left = n->ground.ival; left > 0; left -= (int64_t)sizeof(blanks))
-        if (!pl_put_bytes(p, s, blanks, left < 64 ? (size_t)left : sizeof(blanks)))
+    pl_int_argument(p, n, &left);
+    char blanks[4096];
+    memset(blanks, ' ', left < (int64_t)sizeof(blanks) ? (size_t)(left > 0 ? left : 0) : sizeof(blanks));
+    for (int64_t written = 0; left > 0;) {
+        const size_t part = left < (int64_t)sizeof(blanks) ? (size_t)left : sizeof(blanks);
+        if (!pl_put_bytes(p, s, blanks, part))
             return false;
+        left -= (int64_t)part;
+        written += (int64_t)part;
+        /* A long one gives way to signals and other threads, and the rest is a call of its own. */
+        if (left > 0 && (p->run.emissions || p->run.worker || p->workers || pl_waiting_event(p))) {
+            Atom *rest = pl_term(p, "-", n, pl_integer_atom(p, written));
+            return pl_replace_call(p, call, arity == 2 ? pl_term(p, "tab", call->args[0], rest)
+                                                       : pl_term(p, "tab", rest));
+        }
+    }
     return true;
 }
 bool pl_give_character(Pl *p, const PlCall *call) {
@@ -622,12 +632,10 @@ static bool copy_data(Pl *p, const PlCall *call) {
     Stream *to = from ? pl_select_stream(p, call->args[1], false, -1) : NULL;
     size_t left = SIZE_MAX, n;
     if (to && call->signature->arity == 3) {
-        const Atom *length = pl_value(p, call->args[2]);
-        if (pl_is_bigint(length))
-            return pl_unrepresentable(p, "int64_t", call->args[2]);
-        if (!pl_is_int64(length))
-            return pl_atom_type(p, "integer", call->args[2]);
-        left = length->ground.ival < 0 ? 0 : (size_t)length->ground.ival;
+        int64_t length;
+        if (!pl_int_argument(p, call->args[2], &length))
+            return false;
+        left = length < 0 ? 0 : (size_t)length;
     }
     if (!to || !pl_begin_reading(p, from, call->args[0], false))
         return false;

@@ -1064,6 +1064,10 @@ static bool constructor_room(TcProgram *p) {
 }
 
 TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
+    /* The permission concerns the member places of this whole carrier.
+     * A numbered port, binder body or congruence cannot grant it. */
+    if (port.once && (port.port != UINT32_MAX || port.equational || port.body || port.binder_sort || port.sort))
+        return TC_DECIDED_DECLINED;
     for (uint32_t i = p->port_slots ? p->port_slot[tc_head_place(port.head, p->port_slots)] : 0; i; i = p->port_link[i - 1]) {
         TcContextPort known = p->port[i - 1];
         if (known.head != port.head || known.equational != port.equational) continue;
@@ -1073,7 +1077,7 @@ TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
          * ports selected by 'each'. A plain context can separately
          * license a descent into the body or into the whole field. */
         if (known.body != port.body && !port.equational) continue;
-        if (known.body != port.body || known.sort != port.sort ||
+        if (known.body != port.body || known.once != port.once || known.sort != port.sort ||
             (known.binder_sort != port.binder_sort &&
              (port.equational || (known.binder_sort && port.binder_sort))))
             return TC_DECIDED_DECLINED;

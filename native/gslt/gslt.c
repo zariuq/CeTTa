@@ -27,10 +27,13 @@ CettaGslt *cetta_gslt_open_checked(GsltInput input, CettaGsltReading reading,
     atomic_init(&l->users,1);
     if (reading.allocate) l->reading.allocate=ce_format(&l->arena,"%s",reading.allocate);
     if (reading.reflect) l->reading.reflect=ce_format(&l->arena,"%s",reading.reflect);
+    if (reading.strategy) l->reading.strategy=ce_format(&l->arena,"%s",reading.strategy);
+    if (reading.notation) l->reading.notation=ce_format(&l->arena,"%s",reading.notation);
     CeError error={0};
     input.library=reading.library;
     GsltReader reader={.arena=&l->arena,.grammar=&l->grammar,.error=&error,.collect_obligations=discharge!=NULL,
-                       .allocate=l->reading.allocate,.reflect=l->reading.reflect};
+                       .allocate=l->reading.allocate,.reflect=l->reading.reflect,
+                       .strategy=l->reading.strategy,.notation=l->reading.notation};
     if (cetta_gslt_grammar(&l->grammar,&l->arena,&error) &&
         cetta_gslt_read(&reader,&l->theory,input) && (!discharge || discharge(l,&error))) return l;
     fprintf(err,"gslt: refused at byte %zu: %s\n",error.offset,error.message);

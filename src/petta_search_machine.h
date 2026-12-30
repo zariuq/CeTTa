@@ -826,6 +826,18 @@ typedef struct {
         void *context, Space *space, SymbolId head,
         PettaCandidateSnapshotLease *lease,
         PettaCandidateSnapshotStats *stats);
+    /* The few candidates of a closed call of a function that keeps changing;
+     * false asks for all (petta_program_call_candidate_lease). */
+    bool (*function_changes)(void *context, Space *space, SymbolId head);
+    /* Whether leaving out the goals of an occurrence could be noticed
+     * (petta_program_occurrence_is_observable). */
+    bool (*occurrence_is_observable)(void *context, Space *space, Atom *source,
+                                     const PettaPlanNode *plan);
+    /* An open one counts, and takes them all. */
+    void (*count_open_call)(void *context, Space *space, SymbolId head);
+    bool (*call_candidate_lease)(
+        void *context, Space *space, Atom *call,
+        PettaCandidateSnapshotLease *lease);
     /* Optional evidence interpretation for a relational call.  The first
      * callback creates one branch-independent call occurrence; the second
      * appends evidence for a successfully matched equation to a branch-local

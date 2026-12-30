@@ -1,7 +1,6 @@
 true
-(NormalWords () ())
-(NormalWords () ((word "App" (LCons (using "function" "ByValue") (LCons (guard "unless" "function" "Lam" (field "function")) (LCons (field "argument") (LCons root LNil))))) (word "Lam" (LCons (field "body") LNil))))
-(ValuedWords (("Ok" 0) ("Pair" 2 (requires (0 1))) ("Envelope" 2 (requires (0)))) ((word "Same" (LCons root (LCons (field "item") (LCons root LNil))))))
+((NormalWords () ()) (NormalWords () ((word "App" (LCons (using "function" "ByValue") (LCons (guard "unless" "function" "Lam" (field "function")) (LCons (field "argument") (LCons root LNil))))) (word "Lam" (LCons (field "body") LNil)))) (ValuedWords (("Ok" 0) ("Pair" 2 (requires (0 1))) ("Envelope" 2 (requires (0)))) ((word "Same" (LCons root (LCons (field "item") (LCons root LNil)))))) (NormalWords () ((word fallback (LCons root (LCons (demanded root) LNil))))))
+((some (LCons root (LCons (field "root") (LCons root LNil)))) (some (LCons root (LCons (field "left") (LCons root (LCons (field "right") (LCons root LNil)))))) (some (LCons (field "left") (LCons (field "right") (LCons root LNil)))) (some (LCons (field "root") (LCons root LNil))) (some (LCons (guard "when" "right" "Other" (field "root")) (LCons root LNil))))
 (tcalc:strategy-needs-lowering "calculus.Lambda" "ByName" normal-form-completion)
 (tcalc:strategy-needs-lowering "data.Before" "Retry" (at "Same" (LCons root (LCons (field "item") (LCons root LNil)))))
 (observed yes)

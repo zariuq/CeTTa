@@ -53,7 +53,20 @@ native/dedukti is a second checker, written by hand. It never asks the one
 that is computed from the definition, and it needs no PROGRAM. It is the
 one for whole libraries. The options have the same meaning and defaults.
 --eta true stands for the eta program, and --type-lhs and --guards need no
-other program. --steps N limits the work for a file.
+other program. --steps N limits the work for a file. Without it there is no
+limit but the memory, and a computation without end has none here either.
+
+Two rules can contradict each other. Then a term is the same as every result
+of theirs, and two terms are the same if a term can be reached from both. Here
+c is the same as 0 and as S 0, but 0 is not the same as S 0:
+
+  def c : N. [] c --> 0. [] c --> S 0.
+
+In the logic itself such rules make 0 and S 0 equal, too, by way of c. Neither
+checker goes this way.
+
+make test-dedukti-kernel also asks about random theories of this kind and
+compares the answers with all the terms that can be reached.
 
 There is one line for each file: (dk:accepted "FILE" N) with the number of
 its entries, or (dk:refused "FILE" "WHY") with the line of the entry that

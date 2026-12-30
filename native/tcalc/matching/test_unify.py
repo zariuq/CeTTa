@@ -270,7 +270,7 @@ def main() -> None:
     repo = here.parent
     work = args.work.resolve()
     work.mkdir(parents=True,exist_ok=False)
-    runner = (args.tisarun or repo/"tisa/text/build/tisarun").resolve()
+    runner = (args.tisarun or repo.parents[1]/"runtime/tisarun").resolve()
 
     def run(label: str, command: list[str|Path], status: int = 0) -> str:
         result = subprocess.run(list(map(str,command)),cwd=repo,capture_output=True,text=True)
@@ -280,13 +280,41 @@ def main() -> None:
         return output
 
     program,notes = work/"unify_prog.txt",work/"unify.notes"
-    run("author",[args.cetta,"--no-results",here/"unify.metta",program,notes])
+    run("author",[args.cetta,"--lang","petta","--no-results",here/"unify.metta",program,notes])
     assert program.read_bytes()==(here/"native_unify_prog.txt").read_bytes(), "stale packaged program"
     rng = random.Random(args.seed)
     cases = fixed_cases()+[random_case(rng,i) for i in range(args.cases)]
     fixture(cases,work/"cases.runs")
     baseline = run("native",[runner,"--image",work/"native_unify.hol","native_unify",program,work/"cases.runs"])
     assert f"{len(cases)} SAME, 0 DIFF" in baseline and "0 missed" in baseline.splitlines()[-1]
+    # A bad fixture must never look like a mutation caught by the oracle.
+    # Neither a malformed comparison nor a missed expectation publishes
+    # the requested image over a previously accepted one.
+    trial, prior = work/"trial.runs", work/"prior.hol"
+    first = (work/"cases.runs").read_text().split("\nrun\n", 1)[0] + "\nrun\n"
+    bad = [first.removesuffix("run\n"), first + "broken\n", "",
+           first.replace("region 0 128", "region 9 128"),
+           first.replace("region 0 128", "region 0 128\nregion 0 128"),
+           first.replace("words 0 0", "words 0 128"),
+           first.replace("\nfill 3", " trailing\nfill 3"),
+           first.replace("arg0 1", "arg0 -1"),
+           first.replace("fill 8 170", "fill 8 256"),
+           first.replace("fill 8 170", "fill 8 170\x00ignored"),
+           first.replace("region 5 2048\n", ""),
+           first.replace("expect ", "expect UNKNOWN "),
+           first.replace("run\n", "want 1 0 7\nrun\n")]
+    prior.write_text("keep")
+    for i, contents in enumerate(bad):
+        assert contents != first
+        trial.write_text(contents)
+        run(f"bad-fixture-{i}", [runner,"--image",prior,"sample",program,trial], 2)
+        assert prior.read_text() == "keep"
+    trial.write_text(first.replace("run\n", "want 0 0 1\nrun\n"))
+    assert "1 missed" in run("wrong-word", [runner,"--image",prior,"sample",program,trial], 1)
+    assert prior.read_text() == "keep"
+    trial.write_text(first)
+    run("alias", [runner,"--image",trial,"sample",program,trial], 2)
+    assert trial.read_text() == first
     actual = {name:(out,int(pay),int(used)) for name,out,pay,used in re.findall(
         r"(?m)^([^/\n]+)/1 SAME expected (\w+) ret=(\d+) used=(\d+)$",baseline)}
     assert len(actual) == len(cases)
@@ -339,7 +367,7 @@ def main() -> None:
         authored = work/(name+".metta")
         authored.write_text(text)
         mutant = work/(name+".txt")
-        run(name+"-author",[args.cetta,"--no-results",authored,mutant,work/(name+".notes")])
+        run(name+"-author",[args.cetta,"--lang","petta","--no-results",authored,mutant,work/(name+".notes")])
         caught[name] = run(name,[runner,"--quiet",mutant,work/"controls.runs"],1).splitlines()[-1]
     encoded = re.findall(r'"([0-9a-f]{64,})"',(work/"native_unify.hol").read_text())
     assert len(encoded)==1

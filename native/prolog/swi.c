@@ -69,7 +69,7 @@ static bool trace_mask(Pl *p, const PlCall *call) {
     int *mask = call->signature->variant ? &p->trace.leash : &p->trace.visible;
     int64_t bits;
     if (!meet(p, call->args[0], pl_integer_atom(p, *mask)) ||
-        !pl_int_argument(p, call->args[1], &bits))
+        !pl_system_int(p, call->args[1], &bits))
         return false;
     *mask = (int)bits;
     return true;
@@ -235,7 +235,23 @@ static const PlSignature extra[] = {
     {"$table_clauses", 2, PL_PAUSES, .holds = pl_table_entry},
     {"$abolish_table", 1, PL_COMMAND, .holds = pl_table_abolish},
     {"$dif", 2, PL_SUSPENDS},
-    {"$clpfd", 1, PL_SUSPENDS},
+    {"$constrain", 1, PL_SUSPENDS},
+    {"$consider", 1, PL_SUSPENDS},
+    {"$distinct", 2, PL_SUSPENDS},
+    {"$table", 2, PL_SUSPENDS},
+    {"$tell", 2, PL_SUSPENDS},
+    {"$in", 2, PL_SUSPENDS},
+    {"$ins", 2, PL_SUSPENDS},
+    {"$propagation", 1, PL_SUSPENDS},
+    {"$later", 1, PL_SUSPENDS},
+    {"$fd_set", 2, PL_COMMAND, .holds = pl_ask_set},
+    {"$fd_ends", 3, PL_COMMAND, .holds = pl_ask_set, .variant = 1},
+    {"$fd_size", 2, PL_COMMAND, .holds = pl_ask_set, .variant = 2},
+    {"$fd_known", 1, PL_COMMAND, .holds = pl_ask_known},
+    {"$fd_verdict", 3, PL_COMMAND, .holds = pl_ask_verdict},
+    {"$fd_degree", 2, PL_COMMAND, .holds = pl_ask_degree},
+    {"$fd_select", 4, PL_COMMAND, .holds = pl_ask_selected},
+    {"$fd_queued", 1, PL_COMMAND, .holds = pl_ask_queued},
     {"$distinct_domains", 3, PL_COMMAND, .holds = pl_distinct_domains},
     {"$notify", 2, PL_SUSPENDS},
     {"$suspend", 2, PL_SUSPENDS},
@@ -777,7 +793,7 @@ static Term *placed(Pl *p, Term *t, PlInside *in, void *data) {
     Term *call = pl_named(p, name, arity);
     for (unsigned i = 0; i < arity; i++) {
         Term *x = raw_arg(t, i);
-        bool own = i < 64 && pred->meta_arguments >> i & 1 && !has(deref(x), ":", 2);
+        bool own = pl_next_meta_argument(pred, i) == i && !has(deref(x), ":", 2);
         *pl_arg_slot(call, i) = own ? binary(p, ":", atom(p, module), x) : x;
     }
     Term *qualified = binary(p, ":", atom(p, lookup ? lookup : "user"), call);
@@ -1056,7 +1072,7 @@ static Atom *hash_property(Pl *p, const Postings *index, Atom *arguments, Atom *
             links += n;
             /* Shape postings share the table. They cost space, but
              * each occurrence contributes only once to the estimate. */
-            if ((b->key >> 32) >= PL_MAX_ARITY)
+            if (b->key & PL_DEEP_KEY)
                 continue;
             if (!(uint32_t)b->key)
                 wild += n;

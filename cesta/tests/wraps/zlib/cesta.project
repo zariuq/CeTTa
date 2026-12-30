@@ -1,0 +1,9 @@
+(cesta project/1 (out "out")
+  (profile hosted (flags "-std=c11" "-O2" "-Wall" "-Werror"))
+  (package zlib
+    (include "packages/zlib")
+    (headers "packages/zlib/cesta_zlib.h" "packages/zlib/cesta_zlib_abi.h")
+    (sources "packages/zlib/cesta_zlib.c")
+    (link "-lz"))
+  (target app (profile hosted) (use zlib)
+    (sources "src/main.c" "packages/zlib/cesta_zlib.c")))

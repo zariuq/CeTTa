@@ -58,7 +58,11 @@
 (= (gslt:slot-depths $terms $here $field $p)
    (case $p
      (((fvar $n) (LCons (slot $n $here $field) LNil))
-      ((apply invoke (LCons (fvar $n) $args)) (gslt:slot-args $terms $here LNil $args))
+      ; An explicit application already lists its arguments. Record
+      ; that fact here, so a later test using a bare function cannot
+      ; supply extra binders to this occurrence.
+      ((apply invoke (LCons (fvar $n) $args))
+       (LCons (slot $n 0 0) (gslt:slot-args $terms $here LNil $args)))
       ((apply open-body (LCons (fvar $n) $args)) (gslt:slot-args $terms $here LNil $args))
       ((apply $l $args) (gslt:slot-args $terms $here (gslt:params-of $l $terms) $args))
       ((lambda $o $b) (gslt:slot-depths $terms (+ $here 1) (gslt:pred $field) $b))
@@ -104,6 +108,19 @@
 ; telescope from its field. An explicitly declared formal has its own type.
 ; Substitution opens only the binders missing at the use.
 (= (gslt:opening-width LNil $name $role $here) none)
+; A step or path on a captured body answers below the body's
+; binders. Its answer can in turn be another premise's source.
+; Resolve the places only when a substitution needs this information.
+(= (gslt:opening-width (from-calls $terms $left $ps $types $sites) $name $role $here)
+   (let $ordinary (gslt:opening-width $sites $name $role $here)
+     (if (or (not (== $role open-body)) (not (== $ordinary (some 0)))) $ordinary
+         (let* (($parts (place:parts $ps $ps))
+                ($lhs (gslt:eta $terms (slots $sites 0 $types) 0 $left))
+                ($known (place:pattern answer (place:side left) LNil $lhs))
+                ($seen (place:settled LNil (gslt:dedup (place:subjects $parts)) $parts
+                         (gslt:append $known (place:derived LNil LNil $parts)))))
+           (case (place:decisive LNil $name $seen)
+             (((some $slots) (some (- (gslt:length $slots) $here))) (none $ordinary)))))))
 (= (gslt:opening-width (LCons (slot $n $depth $field) $rest) $name $role $here)
    (let $other (gslt:opening-width $rest $name $role $here)
      (if (== $n $name)
@@ -146,9 +163,10 @@
                         (gslt:further-slots (gslt:premise-slots $terms call $ps) (gslt:premise-slots $terms test $ps))) 0 $c)
          (equation $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
       ((rewrite $n $c $ps $l $r $b)
-       (let $x (slots (gslt:further-slots (gslt:slot-depths $terms 0 0 $l)
-                        (gslt:further-slots (gslt:premise-slots $terms call $ps)
-                          (gslt:further-slots (gslt:slot-depths $terms 0 0 $r) (gslt:premise-slots $terms test $ps)))) 0 $c)
+       (let* (($sites (gslt:further-slots (gslt:slot-depths $terms 0 0 $l)
+                         (gslt:further-slots (gslt:premise-slots $terms call $ps)
+                           (gslt:further-slots (gslt:slot-depths $terms 0 0 $r) (gslt:premise-slots $terms test $ps)))))
+              ($x (slots (if (== $ps LNil) $sites (from-calls $terms $l $ps $c $sites)) 0 $c)))
          (rewrite $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
       ($other $other))))
 (= (gslt:further-slots $slots $more)

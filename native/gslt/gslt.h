@@ -19,6 +19,10 @@ typedef struct {
     const char *allocate;
     const char *reflect;
     CettaGsltLibrary library;
+    /* Local to the entry module and the selected theory. */
+    const char *strategy;
+    /* A list of term abbreviations in the selected signature. */
+    const char *notation;
 } CettaGsltReading;
 
 /* Empty theory selects the module's entry. A catalog of texts is closed

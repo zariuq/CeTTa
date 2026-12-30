@@ -1,0 +1,24 @@
+(cesta ownership-unit/1
+  (check-unit)
+
+  (foreign cetta_lean_judge (initializes 2) (initializes 3) (returns-static nullable)
+    (obligation "Reads the blocks during the call, adds no share of them and keeps none. Writes both results before it does anything else. The reason stays in place until the next call."))
+  (foreign cetta_lean_compare (buffer 1) (returns-static nullable)
+    (obligation "Reads the blocks and the text during the call, adds no share of them and keeps none. The answer stays in place until the next call."))
+  (foreign cetta_kernel_add_decl (obligation "Exported by CettaKernel.lean: takes a share of every object."))
+  (foreign cetta_kernel_report (obligation "Exported by CettaKernel.lean: returns a string."))
+  (foreign cetta_kernel_remember (returns-own lean uncounted)
+    (obligation "Exported by CettaKernel.lean, a BaseIO function without an answer: returns the plain unit value."))
+  (function failed (owns 0 lean) (object 0 known))
+
+  (allocator heap malloc free (obligation "The allocator of the C library."))
+  (foreign strlen (buffer 0) (obligation "Reads the bytes up to the first zero byte."))
+  (foreign snprintf (buffer 0) (variadic-read)
+    (obligation "Writes at most as many bytes as its second argument says, reads the others during the call and keeps none."))
+  (foreign fprintf (opaque 0) (variadic-read) (obligation "Reads its arguments during the call and keeps none."))
+  (static stderr (obligation "Names the standard error stream for the whole program."))
+
+  (unchecked run
+    (obligation "Not checked: argv is an array of pointers, for which there is no contract, and options is a changeable global object."))
+  (unchecked main
+    (obligation "Not checked: argv, optarg and options are changeable global objects or arrays of pointers, for which there is no contract.")))

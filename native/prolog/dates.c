@@ -260,7 +260,7 @@ static bool civil(Pl *p, Atom *date, double *stamp, struct tm *tm) {
         else if (i == 5) {
             if (!pl_float_argument(p, f, "float", &seconds))
                 return false;
-        } else if (!pl_int_argument(p, f, &n))
+        } else if (!pl_system_int(p, f, &n))
             return false;
         else if (n < INT_MIN + 1900)
             return pl_unrepresentable(p, "int", f);

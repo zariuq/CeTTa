@@ -55,12 +55,9 @@ law(with_output_to(string(T), (format("abcdef~2|"),format("~8|x"))), T, ["abcdef
 law((text("a~3c~3s~2n", [0, "x"], T), string_codes(T, Codes)), Codes,
     [[97,0,0,0,120,32,32,10,10]]).
 law((text("a~0t~4|b", [], T), string_codes(T, Codes)), Codes, [[97,0,0,0,98]]).
-law(text("~1000001c", [97], _), x, raises(format('repeat count too large'))).
-law(text("~1000001n", [], _), x, raises(format('repeat count too large'))).
-law(text("~1000001s", ["hi"], _), x, raises(format('column too large'))).
-law(text("~3|~999998+", [], _), x, raises(format('column too large'))).
-law(text("~1000001d", [bad], _), x, raises(format('precision too large'))).
-law(text("~1000001g", [1.0], _), x, raises(format('precision too large'))).
+% No count, column or precision is too large.
+law((member(F-A, ["~1000001c"-[97], "~1000001n"-[], "~1000001s"-["hi"], "~3|~999998+"-[], "~1000001d"-[5], "~1000001g"-[1.0]]),
+     text(F, A, T), string_length(T, N)), N, [1000001, 1000001, 1000001, 1000001, 1000003, 1]).
 law(text("~@", [(member(X, [1, 2, 3]), X > 1, write(X))], T), T, ["2"]).
 law(text("~@", [(true, !, write(x) ; write(y))], T), T, ["x"]).
 law(text("~@", [lists:(append(_, [X], [1, 2]), write(X))], T), T, ["2"]).

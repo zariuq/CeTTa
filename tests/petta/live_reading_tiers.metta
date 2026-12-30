@@ -134,3 +134,73 @@
 (= (nat98) Z)
 (= (nat98) (let $n (nat98) (S $n)))
 !(Nat (let Z (nat98) yes))
+
+; Separate callers of a shared definition keep independent choices. The
+; pending call finishes its old alternatives. A call in its continuation
+; observes a rule added after the first answer.
+(= (row99 $x) (left $x))
+(= (row99 $x) (right $x))
+(= (read99 $x) (row99 $x))
+(= (first99 $x) (read99 $x))
+(= (again99 $x) (read99 $x))
+!(Before99 (collapse (first99 a)))
+!(During99 (collapse
+   (let $old (again99 a)
+     (let $_ (if (== $old (left a))
+                 (add-atom &self (= (row99 $v) (later $v))) ())
+       (pair $old (again99 b))))))
+!(remove-atom &self (= (row99 $x) (left $x)))
+!(After99 (collapse (first99 c)))
+!(Demand99 (collapse (let (left d) (again99 d) stale)))
+
+; The first field of Pair was known to leave the program unchanged.
+; A new alternative two calls away can now define the second field.
+; Reusing the old output projection would discard the demanded answer
+; before the new alternative gets to run.
+(= (secret100 $x) ok)
+(= (read100 $x) (secret100 $x))
+(= (caller100 $x) (read100 $x))
+(= (apply100 $x) (Pair (read100 $x) (later100 $x)))
+(= (ask100 $x) (let (Pair $z seen) (apply100 $x) yes))
+!(Prime100 (caller100 a))
+!(add-atom &self (= (outside100 $x) independent))
+!(Primed100 (caller100 b))
+!(Miss100 (collapse (ask100 a)))
+!(add-atom &self (= (other100 $x) ($x held)))
+!(Still100 (collapse (ask100 a)))
+!(add-atom &self (= (secret100 $y) (add-atom &self (= (later100 $y) seen))))
+!(After100 (collapse (ask100 a)))
+!(Visible100 (later100 a))
+
+; cons and cons-atom evaluate the second operand once for each answer
+; of the first. A mismatch on the finished list cannot undo a write.
+; The data result (done) in data101 can rule out that clause on entry.
+!(bind! &events101 (new-space))
+(= (write101 $x) (let $_ (add-atom &events101 (wrote101 $x)) $x))
+(= (from-left101 $x) (write101 (left $x)))
+(= (from-left101 $x) (write101 (right $x)))
+(= (both101 $x) (cons (from-left101 $x) (write101 (suffix101 $x))))
+(= (again101 $x) (cons-atom (from-left101 $x) (write101 (suffix101 $x))))
+(= (before101 $x) (let $_ (write101 (before $x)) (cons done ())))
+(= (data101 $x) (let $_ (write101 (payload101 $x)) (done)))
+!(Before101 (collapse (let (miss) (before101 a) stale)))
+!(Data101 (collapse (let (miss) (data101 b) stale)))
+!(Miss101 (collapse (let (miss) (both101 c) stale)))
+!(Again101 (collapse (let (miss) (again101 d) stale)))
+!(Kept101 (collapse (let ((right e) suffix101 e) (both101 e) kept)))
+!(Writes101 (collapse (match &events101 (wrote101 $which) $which)))
+
+; The requested head binds $x only after the tail has read it.
+; A written data result exposes $x on entry.
+(= (probe102 $x) (cons $x (cons (is-var $x) (cons (== $x a) ()))))
+(= (prior102 $x) (let $v (is-var $x) (let $e (== $x a) (cons-atom $x ($v $e)))))
+(= (literal102 $x) (let $v (is-var $x) (let $e (== $x a) (Tag102 $x $v $e))))
+!(Tail102 (collapse (let (a $v $e) (probe102 $x) (seen $v $e))))
+!(Prior102 (collapse (let (a $v $e) (prior102 $x) (seen $v $e))))
+!(Literal102 (collapse (let (Tag102 a $v $e) (literal102 $x) (seen $v $e))))
+
+; Conversely, asking for a singleton cannot close the tail before the head runs.
+(= (p103 $x) (cons (is-var $x) $x))
+(= (q103 $x) (cons-atom (== $x ()) $x))
+!(Var103 (collapse (let ($v) (p103 $x) $v)))
+!(Eq103 (collapse (let ($e) (q103 $x) $e)))

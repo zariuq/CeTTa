@@ -190,6 +190,7 @@ void cetta_prolog_free(Pl *p) {
     pl_free_sources(p);
     free(p->assigned.items);
     free(p->directives);
+    pl_free_counters(p);
     cetta_u64_index_free(&p->kinds);
     cetta_u64_index_free(&p->functions);
     pl_space_free(p);
@@ -831,9 +832,9 @@ static void note_uses(Pred *pred, Name uses) {
     pred->meta_arguments = 0;
     if (!uses)
         return;
-    for (unsigned i = 0; i < pred->arity && i < 64; ++i)
+    for (unsigned i = 0; i < pred->arity; ++i)
         if (strchr("0123456789:^/", uses[i]))
-            pred->meta_arguments |= UINT64_C(1) << i;
+            pred->meta_arguments |= UINT64_C(1) << (i < 63 ? i : 63);
 }
 /* meta_predicate/1 */
 static bool declare_uses(Pl *p, Name module, Atom *d) {
@@ -852,8 +853,6 @@ static bool declare_uses(Pl *p, Name module, Atom *d) {
         if (!goal && strcmp(use, "//") && (strlen(use) != 1 || !strchr("?+-@*:^", *use)))
             return pl_atom_domain(p, "meta_argument_specifier", a);
         uses[i] = goal ? (char)('0' + a->ground.ival) : *use;
-        if (i >= 64 && (goal || strchr(":^/", *use)))
-            return pl_error(p, "representation_error", "max_arity", NULL);
     }
     Pred *pred = pl_pred_in(p, module, name, arity, true);
     if ((pred->imported || pred->promised) && !(pred = pl_definition(p, module, name, arity)))
@@ -1064,22 +1063,10 @@ static bool stays_inside(Name path) {
 }
 /* A file name as a text or as a term such as directory/name. NULL if SPEC is
  * neither, or with an error. */
-static Name written_name(Pl *p, Term *spec, unsigned depth) {
-    if (depth > 64)
-        return NULL;
+static Name written_part(Pl *p, Term *spec) {
     if (pl_tag(spec) == VARIABLE) {
         pl_instantiation(p);
         return NULL;
-    }
-    if (has(spec, "/", 2)) {
-        Name left = written_name(p, arg(spec, 0), depth + 1);
-        Name right = left ? written_name(p, arg(spec, 1), depth + 1) : NULL;
-        if (!right)
-            return NULL;
-        size_t n = strlen(left) + strlen(right) + 2;
-        char *joined = pl_raw(p->heap, n);
-        snprintf(joined, n, "%s/%s", left, right);
-        return joined;
     }
     if (!is_atom(spec) && pl_tag(spec) != PL_TEXT_STRING)
         return NULL;
@@ -1090,8 +1077,34 @@ static Name written_name(Pl *p, Term *spec, unsigned depth) {
     }
     return name;
 }
+static Name written_name(Pl *p, Term *spec) {
+    if (!has(spec, "/", 2))
+        return written_part(p, spec);
+    Term **todo = NULL;
+    size_t n = 0, cap = 0;
+    PlText path = {0};
+    Name part = "";
+    PUSH_TEMP(todo, n, cap, spec);
+    while (n && part) {
+        Term *t = deref(todo[--n]);
+        if (has(t, "/", 2)) {
+            PUSH_TEMP(todo, n, cap, arg(t, 1));
+            PUSH_TEMP(todo, n, cap, arg(t, 0));
+        } else if ((part = written_part(p, t))) {
+            if (path.len)
+                pl_put(&path, "/", 1);
+            pl_put_text(&path, part, strlen(part));
+        }
+    }
+    char *whole = part ? pl_raw(p->heap, path.len + 1) : NULL;
+    if (whole)
+        memcpy(whole, path.bytes, path.len), whole[path.len] = 0;
+    pl_drop(todo);
+    pl_drop(path.bytes);
+    return whole;
+}
 static Name library_name(Pl *p, Term *spec) {
-    Name name = written_name(p, spec, 0);
+    Name name = written_name(p, spec);
     return name && stays_inside(name) ? name : NULL;
 }
 static FILE *open_text(Name path) {
@@ -1239,7 +1252,6 @@ typedef struct {
 typedef struct PlLoad {
     struct PlLoad *outer;
     uint64_t request; /* the goal that asked for this, or 0 for the program's text */
-    unsigned depth;
     Arena kept;    /* lives as long as this */
     Arena passing; /* the awaited goal and the sentences that wait */
     Awaited awaited;
@@ -1328,11 +1340,6 @@ bool pl_tell(Pl *p, Name kind, Term *message) {
     return true;
 }
 static Load *push_load(Pl *p, uint64_t request) {
-    unsigned depth = p->loading ? p->loading->depth + 1 : 0;
-    if (depth > 256) {
-        pl_error(p, "resource_error", "include_depth", NULL);
-        return NULL;
-    }
     Load *l = calloc(1, sizeof(*l));
     if (!l)
         pl_exhausted();
@@ -1347,7 +1354,6 @@ static Load *push_load(Pl *p, uint64_t request) {
     }
     l->outer = p->loading;
     l->request = request;
-    l->depth = depth;
     return p->loading = l;
 }
 /* The initializers of a text, and what follows it, see the context of who
@@ -2108,7 +2114,7 @@ static Name file_named(Pl *p, const Loading *asked, Term **spec, bool *lib) {
         pl_type(p, "string", *spec);
         return NULL;
     }
-    return written_name(p, *spec, 0);
+    return written_name(p, *spec);
 }
 /* Alias(Path) stands for a file in one of the places of the alias. */
 static bool has_alias(Pl *p, Term *spec) {
@@ -3518,7 +3524,7 @@ void pl_end_load(Pl *p, ArenaMark mark) {
 
 static FILE *open_provider(Pl *p, const Autoload *a, Name *path) {
     bool lib = has(a->spec, "library", 1);
-    Name name = !lib              ? written_name(p, a->spec, 0)
+    Name name = !lib              ? written_name(p, a->spec)
                 : p->library_root ? library_name(p, arg(a->spec, 0))
                                   : NULL;
     return name ? open_source(p, a->origin, name, lib, path) : NULL;
@@ -3806,7 +3812,7 @@ bool pl_find_library(Pl *p, const PlCall *call) {
         return false;
     bool indexed = false;
     Autoload *a = next_library(p, catalog(p), &indexed);
-    while (a && (arity < 0 || !declares(p, a->exports, name, (unsigned)arity)))
+    while (a && (arity < 0 || arity > PL_MAX_ARITY || !declares(p, a->exports, name, (unsigned)arity)))
         a = next_library(p, a->next, &indexed);
     Name file = a && a->defines ? library_file(p, a) : NULL;
     if (!file)

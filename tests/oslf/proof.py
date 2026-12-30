@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from corpus import questions
 from structural import run
 
 
@@ -411,19 +410,6 @@ def hosted_refinement(binary):
     print("HE, PeTTa and Relay replay refinements across label, assumption and guarded body edits")
 
 
-def corpus(cmd, directory):
-    checked = 0
-    for (name, flags), rows in questions(directory).items():
-        src = directory / name
-        data = "".join(f"{formula}|{term}|{depth}\n" for _, _, formula, term, depth, _ in rows)
-        out = run(cmd, "--batch", src, *flags, data=data)
-        for (_, _, formula, term, _, _), line in zip(rows, out.splitlines(), strict=True):
-            replay(cmd, src, formula, term, line, *flags)
-            checked += 1
-    assert checked >= 1094
-    print(f"Checked both polarities of {checked} complete native formula answers.")
-
-
 def tree_bases(cmd, folder):
     source = "examples/oslf/Trees.module"
     painted = "(mu X (or (built Leaf (or (is Red) (is Blue))) (built Fork X X)))"
@@ -548,7 +534,6 @@ def main():
     parser = ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--host", action="store_true")
-    parser.add_argument("--corpus", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
     cmd = [binary] + (["--oslf"] if args.host else [])
@@ -562,8 +547,6 @@ def main():
     if args.host:
         hosted(binary)
         hosted_refinement(binary)
-    if args.corpus:
-        corpus(cmd, args.corpus)
     print("Formula evidence passed graph, coverage, scope, rank, lasso and mutation controls.")
 
 

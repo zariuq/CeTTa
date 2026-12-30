@@ -199,6 +199,15 @@ static const char *premise_name(CeArena *a, const char *name) {
     return name;
 }
 
+static Judgment *inference_head(Frame *f, CeTree *call) {
+    if (!tag(f->o,call,"JSigned")) return judgment(f->theory,name_of(f->o,child(call,0)));
+    CeTree *args=child(call,0);
+    if (args->len<2) return NULL;
+    return signed_meaning(f->signs,sign_text(f->o,child(args,1)),args->len-1);
+}
+
+#include "absence.inc"
+
 static const char *inference_call(Frame *f, CeTree *call, Judgment **result, bool negative) {
     GsltReader *o=f->o;
     Judgment *j;
@@ -208,7 +217,7 @@ static const char *inference_call(Frame *f, CeTree *call, Judgment **result, boo
     if (infix) {
         args=child(call,0);
         count=args->len-1;
-        j=signed_meaning(f->signs,sign_text(o,child(args,1)),count);
+        j=inference_head(f,call);
         if (negative && j) {
             for (size_t i=j->inputs-prefix_count(j->telescope);i<count;++i) {
                 CeTree *p=child(args,i?i+1:0);
@@ -220,7 +229,7 @@ static const char *inference_call(Frame *f, CeTree *call, Judgment **result, boo
             count=j->inputs-prefix_count(j->telescope);
         }
     } else if (tag(o,call,"JApply") || tag(o,call,"PrQuery") || tag(o,call,"PrNamedQuery")) {
-        j=judgment(f->theory,name_of(o,child(call,0)));
+        j=inference_head(f,call);
         args=child(call,1);
         count=args->len;
     } else {
@@ -259,6 +268,7 @@ static const char *premise(Frame *f, CeTree *p) {
     if (tag(o,p,"JPCall")) return inference_call(f,child(p,0),NULL,false);
     bool step=tag(o,p,"JPStep") || tag(o,p,"JPStepBetween");
     bool path=tag(o,p,"JPPath") || tag(o,p,"JPPathBetween");
+    if (step || path) f->theory->judgment_steps=true;
     bool apart=tag(o,p,"JPApart");
     if (step || path || apart || tag(o,p,"JPEquation")) {
         Slot left={0}, right={0};
@@ -363,6 +373,7 @@ static const char *inference_spelling(GsltReader *o, CeTree *p) {
 }
 
 static const char *unnamed_inference(GsltReader *o, CeTree *row) {
+    if (row->spelling.len) return (const char *)row->spelling.data;
     const char *text=inference_spelling(o,child(row,row->len-1));
     if (!text || row->len==1) return text;
     CeTree *ps=child(row,0);
@@ -424,6 +435,7 @@ static bool inference_row(GsltReader *o, Theory *t, CeTree *row, CeTree *head, S
     if (!result) return false;
     if (conclusion->observation)
         return ce_error(o->error,row->offset,"a computed judgment cannot have an inference");
+    if (!check_inference_questions(&f,ps,child(row,row->len-1),conclusion)) return false;
     const char *token=strpbrk(name," \t\r\n\f\v()\";")?quote(o->arena,name):name;
     const char *line=ce_format(o->arena,"(infer %s%s%s --- %s)\n",token,vars,needs,result);
     add_inference(o,t,(Inference){.name=name,.text=line,.conclusion=conclusion,.premises=ps?ps->len:0,
@@ -443,19 +455,32 @@ static Judgment *absence_guard(GsltReader *o, Theory *t, CeTree *premise) {
     }
     const char *neg=ce_format(o->arena,"not:%s",name);
     Judgment *j=judgment(t,neg);
-    if (j) return j;
+    if (j) {
+        if (same(j->absence_of,name)) return j;
+        ce_error(o->error,premise->offset,"a judgment shadows the absence test for %s",name);
+        return NULL;
+    }
     const char *args="", *inputs="", *params="", *sorts="";
+    const char **actuals=positive->telescope?ce_alloc(o->arena,positive->inputs*sizeof(*actuals)):NULL;
     for (size_t i=0;i<positive->inputs;++i) {
-        const char *type=slot_type(o->arena,positive->ports[i],0,t);
+        Slot port=gslt_instance_slot(o->arena,t,positive->ports[i],actuals,NULL);
+        const char *type=slot_type(o->arena,port,0,t);
+        const char *variable=actuals?ce_format(o->arena,"$%s",port.name):ce_format(o->arena,"$index%zu",i);
+        if (actuals) actuals[i]=variable;
         inputs=ce_format(o->arena,"%s $p%zu",inputs,i);
-        args=ce_format(o->arena,"%s $index%zu",args,i);
-        params=ce_format(o->arena,"%s%s($index%zu %s)",params,i?" ":" (",i,type);
+        args=ce_format(o->arena,"%s %s",args,variable);
+        params=ce_format(o->arena,"%s%s(%s %s)",params,i?" ":" (",variable,type);
         sorts=ce_format(o->arena,"%s %s",sorts,type);
     }
     if (*params) params=ce_format(o->arena,"%s)",params);
     j=&t->judgments[t->njudgments++];
     *j=(Judgment){.name=neg,.ports=positive->ports,.inputs=positive->inputs,.arity=positive->inputs,.absence_of=name,
         .mode=ce_format(o->arena,"(mode %s (in%s) (out) (sorts%s))\n",neg,inputs,sorts)};
+    if (positive->telescope && j->arity) {
+        index_mode(o->arena,j);
+        j->telescope->hidden=positive->telescope->hidden;
+        j->telescope->scheme=positive->telescope->scheme;
+    }
     const char *text=ce_format(o->arena,"(infer %s%s (absent (%s%s)) --- (%s%s))\n",
                                neg,params,premise_name(o->arena,name),args,neg,args);
     add_inference(o,t,(Inference){.name=neg,.text=text,.conclusion=j,.premises=1});
@@ -472,6 +497,8 @@ static bool judgment_guard(Frame *f, CeTree *pr, Judgment *j, const char **when)
     if (hidden) use_sort_arguments(f,pr,true);
     if (args->len+hidden!=j->arity || same(o->allocate,j->name) || (hidden && !actuals))
         return ce_error(o->error,pr->offset,"wrong arity or competing providers for %s",j->name);
+    asks(o,f->theory,NULL,j->absence_of?judgment(f->theory,j->absence_of):j,
+         pr,f->rule,j->absence_of!=NULL);
     PremiseView *view=f->guard?f->guard->view:NULL;
     if (view && !j->telescope) {
         view->negative=j->absence_of!=NULL;
@@ -502,6 +529,10 @@ static bool judgment_guard(Frame *f, CeTree *pr, Judgment *j, const char **when)
         if (inputs) inputs[i]=arg.text;
     }
     *when=ce_format(o->arena,"(relation %s (sorts%s)%s)",quote(o->arena,j->name),types,values);
+    if (f->guard && f->theory->control && f->theory->control->graph) {
+        f->guard->relation=j;
+        f->guard->arguments=values;
+    }
     return true;
 }
 
@@ -518,7 +549,11 @@ static bool judgment_signatures(GsltReader *o, Theory *t, const ModuleValue *bod
     return true;
 }
 
-static bool compile_judgments(GsltReader *o, Theory *t, const ModuleValue *body) {
+/* A reference to the declarations themselves is kept for guarded inverse
+ * rules. Their labels and term strings are arbitrary guest data. */
+typedef struct { const char *carriers, *declarations; } JudgmentProgram;
+
+static bool compile_judgments(GsltReader *o, Theory *t, const ModuleValue *body, JudgmentProgram *result) {
     t->families="";
     /* Generated tests precede the authored modes in the source
      * elaboration. Their positions are observable in derivations. */
@@ -547,6 +582,7 @@ static bool compile_judgments(GsltReader *o, Theory *t, const ModuleValue *body)
     }
     for (DerivedLaw *law=t->conversions;law;law=law->next)
         add_inference(o,t,law->reading);
+    if (!check_question_order(o,t)) return false;
     /* A declared program always carries its object signature. When an
      * observation has its own vocabulary or relation provider, the caller
      * supplies those declarations while installing the observation. */
@@ -561,12 +597,13 @@ static bool compile_judgments(GsltReader *o, Theory *t, const ModuleValue *body)
         if (token) carriers=ce_format(o->arena,"%s (Token %s %s)",carriers,quote(o->arena,sort),token->table);
     }
     const char *prologue=ce_format(o->arena,"(object-signature%s)\n",carriers);
-    if (*carriers) t->reverse=ce_format(o->arena,"%s%s",t->reverse,prologue);
+    if (*carriers) result->carriers=prologue;
     size_t bytes=strlen(t->program)+strlen(prologue)+strlen(t->families);
     for (size_t i=0;i<t->njudgments;++i) bytes+=strlen(t->judgments[i].mode);
     for (size_t i=0;i<t->ninferences;++i) bytes+=strlen(t->inferences[i].text);
     char *start=ce_alloc(o->arena,bytes+1), *p=start;
     p=stpcpy(p,t->program);
+    result->declarations=p;
     p=stpcpy(p,prologue);
     for (size_t i=t->njudgments-tests;i<t->njudgments;++i) p=stpcpy(p,t->judgments[i].mode);
     for (size_t i=0;i<t->njudgments-tests;++i) p=stpcpy(p,t->judgments[i].mode);

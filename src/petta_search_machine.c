@@ -6729,162 +6729,205 @@ static bool petta_machine_delay_holds(const PettaMachineImpl *machine) {
     return cetta_delay_holds(machine->delay);
 }
 
-/* The variables of `atom`, as ids, each at least once. */
-static bool petta_machine_var_ids(Atom *atom, VarId **ids, uint32_t *len,
-                                  uint32_t *cap) {
-    Atom *inline_stack[32];
-    Atom **stack = inline_stack;
-    size_t depth = 0u, depth_cap = 32u;
-    bool ok = true;
-    if (atom && atom_has_vars(atom))
-        stack[depth++] = atom;
-    while (ok && depth > 0u) {
-        Atom *at = stack[--depth];
-        if (at->kind == ATOM_VAR) {
-            if (*len == *cap) {
-                uint32_t next = *cap ? *cap * 2u : 16u;
-                VarId *grown = cetta_realloc(*ids, sizeof(*grown) * next);
-                if (!grown) {
-                    ok = false;
-                    break;
-                }
-                *ids = grown;
-                *cap = next;
-            }
-            (*ids)[(*len)++] = at->var_id;
-            continue;
-        }
-        if (at->kind != ATOM_EXPR)
-            continue;
-        for (CettaExprIndex index = 0u; index < at->expr.len; index++) {
-            Atom *child = at->expr.elems[index];
-            if (!child || !atom_has_vars(child))
-                continue;
-            if (depth == depth_cap) {
-                size_t next = depth_cap * 2u;
-                Atom **grown = stack == inline_stack
-                    ? cetta_malloc(sizeof(*grown) * next)
-                    : cetta_realloc(stack, sizeof(*grown) * next);
-                if (!grown) {
-                    ok = false;
-                    break;
-                }
-                if (stack == inline_stack)
-                    memcpy(grown, inline_stack, sizeof(*grown) * depth);
-                stack = grown;
-                depth_cap = next;
-            }
-            stack[depth++] = child;
-        }
-    }
-    if (stack != inline_stack)
-        free(stack);
-    return ok;
+/* Delayed terms and memo keys can be graphs. Collect one representative
+ * of each logical variable, in first-occurrence order, across all roots. */
+static bool petta_variable_record_failed(const Atom *atom, void *context) {
+    CettaVarMap *names = context;
+    return atom->kind == ATOM_VAR &&
+        !cetta_var_map_lookup(names, atom->var_id) &&
+        !cetta_var_map_add(names, atom->var_id, (Atom *)atom);
 }
 
-/* One delayed goal as a component (goal var...) in `arena`, its variables
- * each once, in the order met. */
-static Atom *petta_machine_delay_component(Arena *arena,
+static bool petta_collect_variable_names(CettaVarMap *names, const Atom *term) {
+    if (!term || !atom_has_vars(term)) return true;
+    bool complete = false;
+    return !atom_graph_any_checked(term, petta_variable_record_failed,
+        atom_is_closed, names, SIZE_MAX, &complete) && complete;
+}
+
+static bool petta_machine_var_ids(Atom *term, CettaVarMap *names, VarId **ids) {
+    if (!petta_collect_variable_names(names, term)) return false;
+    if (!names->len) return true;
+    if (!cetta_expr_len_mul_fits_size(names->len, sizeof(**ids))) return false;
+    *ids = cetta_malloc(sizeof(**ids) * names->len);
+    if (!*ids) return false;
+    for (uint32_t i = 0u; i < names->len; ++i)
+        (*ids)[i] = names->items[i].source_id;
+    return true;
+}
+
+/* A component is (goal var...). Its variables follow the written goal. */
+static Atom *petta_machine_delay_component(PettaMachineImpl *machine, Arena *arena,
                                            const CettaDelayGoal *goal) {
-    Atom *copied = atom_deep_copy(arena, goal->goal);
-    VarId *ids = NULL;
-    uint32_t len = 0u, cap = 0u;
-    if (!copied || !petta_machine_var_ids(copied, &ids, &len, &cap)) {
-        free(ids);
-        return NULL;
+    Atom *copied = goal->client >= CETTA_DELAY_CLIENT_SET
+        ? petta_clpfd_statement(arena, machine->delay, goal) : atom_deep_copy(arena, goal->goal);
+    CettaVarMap vars = {0};
+    Atom *draft = copied && petta_collect_variable_names(&vars, copied)
+        ? atom_expr_builder_begin(arena, (CettaExprLen)vars.len + 1u) : NULL;
+    if (draft) {
+        draft->expr.elems[0] = copied;
+        for (uint32_t i = 0u; i < vars.len; ++i)
+            draft->expr.elems[i + 1u] = vars.items[i].mapped_var;
     }
-    Atom **elems = arena_alloc(arena, sizeof(*elems) * ((size_t)len + 1u));
-    uint32_t count = 0u;
-    elems[count++] = copied;
-    /* The variable atoms themselves, found again by id. */
-    Atom *inline_stack[32];
-    Atom **stack = inline_stack;
-    size_t depth = 0u, depth_cap = 32u;
-    bool ok = true;
-    stack[depth++] = copied;
-    while (ok && depth > 0u) {
-        Atom *at = stack[--depth];
-        if (at->kind == ATOM_VAR) {
-            bool seen = false;
-            for (uint32_t i = 1u; i < count && !seen; i++)
-                seen = var_id_eq(elems[i]->var_id, at->var_id);
-            if (!seen && count <= len)
-                elems[count++] = at;
-            continue;
-        }
-        if (at->kind != ATOM_EXPR)
-            continue;
-        for (CettaExprIndex index = at->expr.len; index > 0u; index--) {
-            Atom *child = at->expr.elems[index - 1u];
-            if (!child || !atom_has_vars(child))
-                continue;
-            if (depth == depth_cap) {
-                size_t next = depth_cap * 2u;
-                Atom **grown = stack == inline_stack
-                    ? cetta_malloc(sizeof(*grown) * next)
-                    : cetta_realloc(stack, sizeof(*grown) * next);
-                if (!grown) {
-                    ok = false;
-                    break;
-                }
-                if (stack == inline_stack)
-                    memcpy(grown, inline_stack, sizeof(*grown) * depth);
-                stack = grown;
-                depth_cap = next;
-            }
-            stack[depth++] = child;
-        }
-    }
-    if (stack != inline_stack)
-        free(stack);
-    free(ids);
-    return ok ? atom_expr(arena, elems, count) : NULL;
+    cetta_var_map_free(&vars);
+    return draft ? atom_expr_builder_finish(arena, draft) : NULL;
 }
 
-/* A term copy takes the restrictions of its variables. Returning a
- * proof also carries the local obligations hidden by its projection. */
-static bool petta_machine_delay_components(PettaMachineImpl *machine,
-                                           Atom *answer, Arena *arena, bool proof,
-                                           Atom **reached) {
+/* The carried roots are precisely the variables watched by the components.
+ * Give the projection its own order, then append hidden witnesses in goal
+ * order. Exchanging the sides of an equality must not move an answer's
+ * variable behind the variables needed to describe it. */
+static Atom *petta_delay_answer_roots(Arena *arena, const CettaVarMap *projection,
+                                       const Atom *components) {
+    CettaVarMap watches = {0};
+    bool ok = true;
+    for (CettaExprIndex i = 0u; ok && i < components->expr.len; ++i) {
+        const Atom *component = components->expr.elems[i];
+        for (CettaExprIndex j = 1u; ok && j < component->expr.len; ++j)
+            ok = !petta_variable_record_failed(component->expr.elems[j], &watches);
+    }
+    Atom *draft = ok ? atom_expr_builder_begin(arena, watches.len) : NULL;
+    if (draft) {
+        uint32_t next = 0u;
+        for (uint32_t i = 0u; i < projection->len; ++i) {
+            Atom *var = cetta_var_map_lookup(&watches, projection->items[i].source_id);
+            if (var) draft->expr.elems[next++] = var;
+        }
+        for (uint32_t i = 0u; i < watches.len; ++i) {
+            const CettaVarMapEntry *var = &watches.items[i];
+            if (!cetta_var_map_lookup(projection, var->source_id))
+                draft->expr.elems[next++] = var->mapped_var;
+        }
+        assert(next == watches.len);
+    }
+    cetta_var_map_free(&watches);
+    return draft ? atom_expr_builder_finish(arena, draft) : NULL;
+}
+
+/* A term copy takes the restrictions of its variables. Returning a proof
+ * also carries local obligations hidden by the projection and identifies
+ * the caller's watches that those components replace. */
+static bool petta_machine_delay_payload(PettaMachineImpl *machine,
+                                         Atom *answer, Arena *arena, bool proof,
+                                         Atom **reached) {
     *reached = NULL;
     if (!petta_machine_delay_holds(machine) || !answer ||
         (!proof && !atom_has_vars(answer)))
         return true;
+    CettaVarMap projection = {0};
     VarId *ids = NULL;
-    uint32_t len = 0u, cap = 0u;
     const CettaDelayGoal **goals = NULL;
     uint32_t count = 0u;
-    bool ok = petta_machine_var_ids(answer, &ids, &len, &cap) &&
-              (proof ? cetta_delay_answer_goals(machine->delay, ids, len, &goals, &count)
-                     : cetta_delay_reach(machine->delay, ids, len, &goals, &count));
+    bool ok = petta_machine_var_ids(answer, &projection, &ids) &&
+        (proof ? cetta_delay_answer_goals(machine->delay, ids, projection.len, &goals, &count)
+               : cetta_delay_reach(machine->delay, ids, projection.len, &goals, &count));
     free(ids);
-    if (!ok || count == 0u) {
-        free(goals);
-        return ok;
-    }
-    Atom **components = arena_alloc(arena, sizeof(*components) * count);
-    ok = components != NULL;
-    for (uint32_t index = 0u; ok && index < count; index++) {
-        components[index] = petta_machine_delay_component(arena, goals[index]);
-        ok = components[index] != NULL;
+    if (ok && count) {
+        Atom *parts = atom_expr_builder_begin(arena, count);
+        ok = parts != NULL;
+        for (uint32_t i = 0u; ok && i < count; ++i) {
+            parts->expr.elems[i] = petta_machine_delay_component(machine, arena, goals[i]);
+            ok = parts->expr.elems[i] != NULL;
+        }
+        Atom *components = ok ? atom_expr_builder_finish(arena, parts) : NULL;
+        if (proof && components) {
+            Atom *carried = petta_delay_answer_roots(arena, &projection, components);
+            *reached = carried ? atom_expr2(arena, carried, components) : NULL;
+        } else {
+            *reached = components;
+        }
+        ok = *reached != NULL;
     }
     free(goals);
-    if (ok)
-        *reached = atom_expr(arena, components, count);
-    return ok && *reached;
+    cetta_var_map_free(&projection);
+    return ok;
 }
 
 static bool petta_machine_delay_reached(PettaMachineImpl *machine, Atom *answer,
                                         Arena *arena, Atom **reached) {
-    return petta_machine_delay_components(machine, answer, arena, false, reached);
+    return petta_machine_delay_payload(machine, answer, arena, false, reached);
+}
+
+static Atom *petta_machine_apply_bindings(PettaMachineImpl *machine,
+    const Bindings *bindings, Arena *arena, Atom *atom);
+static bool petta_machine_unify(PettaMachineImpl *machine, Atom *left, Atom *right);
+
+static Atom *petta_machine_fresh_name(void *context) {
+    return petta_fresh_variable(context);
+}
+/* The branch's part in one change of its constraints; without a service when
+ * memory ran out. */
+static PettaClpfdTurn petta_machine_clpfd_turn(PettaMachineImpl *machine) {
+    CettaDelayService *service = petta_machine_delay_service(machine);
+    uint32_t mark = service ? petta_machine_delay_mark(machine) : UINT32_MAX;
+    return (PettaClpfdTurn){.service = mark == UINT32_MAX ? NULL : service, .mark = mark,
+        .arena = &machine->heap, .fresh = petta_machine_fresh_name, .context = machine};
+}
+
+/* The propagation has left one value to a variable, or has found that two are
+ * one: the branch binds them, and goes on from there as after any binding. */
+static bool petta_machine_bind_found(PettaMachineImpl *machine, PettaMachineStep *failure) {
+    CettaDelayFound found;
+    *failure = PETTA_MACHINE_STEP_EXHAUSTED;
+    for (;;) {
+        uint32_t mark = petta_machine_delay_mark(machine);
+        if (mark == UINT32_MAX)
+            break;
+        if (!cetta_delay_take_found(machine->delay, mark, &found))
+            return true;
+        CettaIntegers n = {&machine->heap, false};
+        Atom *var = atom_var_with_id(&machine->heap, "_", found.var);
+        Atom *value = found.same ? atom_var_with_id(&machine->heap, "_", found.other)
+                                 : cetta_end_atom(&n, found.value);
+        if (!var || !value)
+            break;
+        if (!petta_machine_unify(machine, var, value))
+            return false;
+    }
+    *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return false;
+}
+
+/* The parts of a conjunction that are constraints about integers are laws of
+ * the branch's service from now on.  *REST is what remains, NULL for nothing;
+ * what it waits for are its own variables. */
+static bool petta_machine_take_constraints(PettaMachineImpl *machine, Atom *goal,
+        Atom **rest, PettaMachineStep *failure) {
+    Atom *body = NULL, *left = NULL, *right = NULL;
+    *rest = goal;
+    if (petta_clpfd_is_constraint(goal)) {
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        Atom *culprit = NULL, *now = petta_machine_apply_bindings(machine,
+            search_context_bindings(&machine->search), &machine->heap, goal);
+        PettaClpfdTurn turn = petta_machine_clpfd_turn(machine);
+        CettaSettled said = now && turn.service ? petta_clpfd_take(&turn, now, &culprit) : CETTA_NO_MEMORY;
+        *rest = NULL;
+        if (said != CETTA_NO_MEMORY)
+            *failure = PETTA_MACHINE_STEP_EXHAUSTED;
+        return said == CETTA_SETTLED;
+    }
+    if (!petta_libpl_predicate_body(goal, &body) || body->kind != ATOM_EXPR || body->expr.len != 3u ||
+        !atom_is_symbol(body->expr.elems[0], ","))
+        return true;
+    if (!petta_machine_take_constraints(machine, body->expr.elems[1], &left, failure) ||
+        !petta_machine_take_constraints(machine, body->expr.elems[2], &right, failure))
+        return false;
+    if (left && right) {
+        if (left != body->expr.elems[1] || right != body->expr.elems[2])
+            *rest = petta_clpfd_compound(&machine->heap, ",", left, right);
+    } else
+        *rest = left ? left : right;
+    *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return *rest || !left || !right;
 }
 
 /*
  * A conditional answer (CETTA_CALL_SUSPENDED) holds while its delayed goals
  * do: the goals its call carried in are withdrawn, and each of the answer's
  * components is suspended on its variables, or woken at once when one of
- * them is already bound (ConstraintPropagation.table_suspend_bound).  The
- * payload is (carried components), each component (goal var...).
+ * them is already bound (ConstraintPropagation.table_suspend_bound).
+ * Constraints about integers become laws.  The payload is (carried
+ * components), each component (goal var...).
  */
 static bool petta_machine_delay_install(PettaMachineImpl *machine,
         Atom *payload, PettaMachineStep *failure) {
@@ -6935,27 +6978,39 @@ static bool petta_machine_delay_install(PettaMachineImpl *machine,
                                   carried->expr.elems[index]->var_id))
             return false;
     }
-    Bindings *current = &builder->current;
     for (CettaExprIndex index = 0u; index < components->expr.len; index++) {
-        Atom *component = components->expr.elems[index];
-        CettaExprLen var_len = component->expr.len - 1u;
-        VarId *vars = var_len
-            ? arena_alloc(&machine->heap, sizeof(*vars) * var_len) : NULL;
-        bool bound_now = false;
-        for (CettaExprLen v = 0u; v < var_len; v++) {
-            vars[v] = component->expr.elems[v + 1u]->var_id;
-            bound_now = bound_now ||
-                bindings_lookup_value_id(current, vars[v]).skeleton != NULL;
+        Atom *component = components->expr.elems[index], *goal = NULL;
+        if (!petta_machine_take_constraints(machine, component->expr.elems[0], &goal, failure))
+            return false;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        if (!goal)
+            continue;
+        VarId *vars = NULL;
+        uint32_t var_len = 0u;
+        bool bound_now = false, ok = true;
+        if (goal == component->expr.elems[0]) {
+            var_len = (uint32_t)component->expr.len - 1u;
+            vars = var_len ? cetta_malloc(sizeof(*vars) * var_len) : NULL;
+            ok = !var_len || vars;
+            for (uint32_t v = 0u; ok && v < var_len; v++)
+                vars[v] = component->expr.elems[v + 1u]->var_id;
+        } else {
+            CettaVarMap names = {0};
+            ok = petta_machine_var_ids(goal, &names, &vars);
+            var_len = names.len;
+            cetta_var_map_free(&names);
         }
+        for (uint32_t v = 0u; ok && v < var_len; v++)
+            bound_now = bound_now ||
+                bindings_lookup_value_id(&builder->current, vars[v]).skeleton != NULL;
         uint32_t mark = bindings_builder_history_mark(builder);
-        if (mark == UINT32_MAX ||
-            !cetta_delay_suspend(service, mark, CETTA_DELAY_CLIENT_PROLOG,
-                                 component->expr.elems[0], vars, var_len,
-                                 bound_now))
+        ok = ok && mark != UINT32_MAX &&
+             cetta_delay_suspend(service, mark, CETTA_DELAY_CLIENT_PROLOG, goal, vars, var_len, bound_now);
+        free(vars);
+        if (!ok)
             return false;
     }
-    *failure = PETTA_MACHINE_STEP_EXHAUSTED;
-    return true;
+    return petta_machine_bind_found(machine, failure);
 }
 
 typedef struct {
@@ -6965,10 +7020,11 @@ typedef struct {
 
 static bool petta_machine_delay_visit(void *context, VarId var) {
     PettaDelayScan *scan = context;
-    if (!cetta_delay_watches(scan->service, var))
+    if (!cetta_delay_concerns(scan->service, var))
         return true;
     uint32_t mark = bindings_builder_history_mark(scan->builder);
-    return mark != UINT32_MAX && cetta_delay_bound(scan->service, mark, var);
+    BindingValue value = bindings_lookup_value_id(&scan->builder->current, var);
+    return mark != UINT32_MAX && cetta_delay_bound(scan->service, mark, var, value.skeleton);
 }
 
 /* The goals waiting on a variable bound since the last scan are woken, each
@@ -7008,32 +7064,50 @@ static void petta_machine_delay_collected(PettaMachineImpl *machine,
 }
 
 /*
- * Before the next goal, and before an answer: after the scan, the oldest
- * woken goal is pushed to run next.  A machine with no delayed goal does
- * none of this.
+ * Before the next goal, and before an answer: after the scan, the woken have
+ * their turn, the oldest first.  A cell meets the value of its variable here,
+ * with all that follows from it, and any other goal is pushed to run next.  A
+ * machine with no delayed goal does none of this.
  */
-static bool petta_machine_delay_step(PettaMachineImpl *machine) {
+static bool petta_machine_delay_step(PettaMachineImpl *machine, PettaMachineStep *failure) {
     CettaDelayService *service = machine->delay;
     BindingsBuilder *builder = search_context_builder(&machine->search);
-    if (!petta_machine_delay_scan(machine))
-        return false;
-    if (!cetta_delay_has_woken(service))
+    *failure = PETTA_MACHINE_STEP_EXHAUSTED;
+    while (petta_machine_delay_scan(machine)) {
+        if (!cetta_delay_has_woken(service))
+            return true;
+        CettaDelayGoal woken;
+        uint32_t mark = bindings_builder_history_mark(builder);
+        if (mark == UINT32_MAX ||
+            !cetta_delay_take_woken(service, mark, &woken))
+            break;
+        if (woken.client == CETTA_DELAY_CLIENT_SET) {
+            Atom *var = atom_var_with_id(&machine->heap, "_", woken.vars[0]);
+            Atom *value = var ? petta_machine_apply_bindings(machine,
+                search_context_bindings(&machine->search), &machine->heap, var) : NULL;
+            CettaSettled said = value ? cetta_delay_meet(service, mark, woken.vars[0], value) : CETTA_NO_MEMORY;
+            if (said == CETTA_NO_MEMORY)
+                break;
+            /* A value of another kind refutes this candidate. */
+            if (said != CETTA_SETTLED || !petta_machine_bind_found(machine, failure))
+                return false;
+            continue;
+        }
+        Atom *goal = atom_deep_copy(&machine->heap, woken.goal);
+        uint32_t barrier = machine->goal_len > 0u
+            ? machine->goals[machine->goal_len - 1u].barrier : 0u;
+        if (!goal ||
+            !petta_goal_push(machine,
+                             &(PettaGoal){
+                                 .kind = PETTA_GOAL_DELAY_WAKE,
+                                 .barrier = barrier,
+                                 .first = goal,
+                             }))
+            break;
         return true;
-    CettaDelayGoal woken;
-    uint32_t mark = bindings_builder_history_mark(builder);
-    if (mark == UINT32_MAX ||
-        !cetta_delay_take_woken(service, mark, &woken))
-        return false;
-    Atom *goal = atom_deep_copy(&machine->heap, woken.goal);
-    uint32_t barrier = machine->goal_len > 0u
-        ? machine->goals[machine->goal_len - 1u].barrier : 0u;
-    return goal &&
-           petta_goal_push(machine,
-                           &(PettaGoal){
-                               .kind = PETTA_GOAL_DELAY_WAKE,
-                               .barrier = barrier,
-                               .first = goal,
-                           });
+    }
+    *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return false;
 }
 
 typedef struct {
@@ -8269,6 +8343,7 @@ typedef struct {
     Atom **items;
     size_t len;
     size_t cap;
+    Arena *names; /* for the variables of waiting goals */
 } PettaBindingRoots;
 
 typedef struct {
@@ -8510,10 +8585,96 @@ static bool petta_binding_roots_add(
     return true;
 }
 
+/* A lexical scope stores row numbers, so visiting the goal or closure
+ * alone does not visit the atoms in the rows. Check the original goals
+ * before copying them, including the saved goals of a live alternative. */
+static uint32_t petta_machine_rooted_places(
+        const PettaMachineImpl *machine, size_t goals) {
+    uint32_t used = machine->place_state.env.used;
+    if (!used || machine->place_state.has_live_pclosure)
+        return used;
+    for (size_t i = 0u; i < goals; i++)
+        if (machine->goals[i].place_scope)
+            return used;
+    if (machine->choice_len)
+        for (size_t i = 0u; i < machine->goal_trail_len; i++)
+            if (machine->goal_trail[i].previous.place_scope)
+                return used;
+    return 0u;
+}
+
+static Atom *petta_machine_place_value(
+        const PettaMachineImpl *machine, uint32_t index) {
+    return (Atom *)(uintptr_t)machine->place_state.env.frames[index].value.syntax;
+}
+
+static bool petta_binding_roots_add_places(
+        PettaBindingRoots *roots, const PettaMachineImpl *machine, uint32_t count) {
+    for (uint32_t i = 0u; i < count; i++) {
+        Atom *value = petta_machine_place_value(machine, i);
+        if (atom_has_vars(value) && !petta_binding_roots_add(roots, value))
+            return false;
+    }
+    return true;
+}
+
+/* Stage new addresses in the same forwarding session as the bindings.
+ * The environment keeps its original values until the whole copy commits. */
+typedef struct {
+    uint32_t count;
+    Atom **values;
+    Atom *local[64];
+} PettaPlaceCopies;
+
+static bool petta_copy_places(PettaPlaceCopies *copies, PettaMachineImpl *machine,
+                              uint32_t count, AtomDeepCopySession *session) {
+    copies->count = count;
+    copies->values = copies->local;
+    if (count > sizeof copies->local / sizeof *copies->local) {
+        if (SIZE_MAX / count < sizeof *copies->values)
+            return false;
+        copies->values = cetta_malloc(count * sizeof *copies->values);
+        if (!copies->values)
+            return false;
+    }
+    for (uint32_t i = 0u; i < count; i++) {
+        copies->values[i] = atom_deep_copy_session_copy(
+            session, petta_machine_place_value(machine, i));
+        if (!copies->values[i])
+            return false;
+    }
+    return true;
+}
+
+static void petta_finish_place_copy(PettaPlaceCopies *copies, PettaMachineImpl *machine) {
+    if (machine && !copies->count && machine->place_state.env.used) {
+        cetta_mam_place_env_reset(&machine->place_state.env);
+        for (size_t i = 0u; i < machine->choice_len; i++) {
+            machine->choices[i].place_base = machine->place_state.env.base;
+            machine->choices[i].place_used = 0u;
+            machine->choices[i].place_has_pclosure = false;
+        }
+    } else if (machine) {
+        for (uint32_t i = 0u; i < copies->count; i++)
+            machine->place_state.env.frames[i].value.syntax = (uintptr_t)copies->values[i];
+    }
+    if (copies->values != copies->local)
+        free(copies->values);
+}
+
 /* A delayed goal still to run is a root: the bindings it reads stay. */
 static bool petta_machine_delay_root(void *context,
                                      const CettaDelayGoal *goal) {
-    return petta_binding_roots_add(context, goal->goal);
+    PettaBindingRoots *roots = context;
+    if (goal->client < CETTA_DELAY_CLIENT_SET)
+        return petta_binding_roots_add(roots, goal->goal);
+    /* The variable of a cell is in use, so that its name is not given again,
+     * and one that has been woken still needs its value. Each variable of a law
+     * has a cell. */
+    if (goal->client == CETTA_DELAY_CLIENT_LAW)
+        return true;
+    Atom *var = atom_var_with_id(roots->names, "_", goal->vars[0]);
+    return var && petta_binding_roots_add(roots, var);
 }
 
 static bool petta_binding_root_visit(void *context, Atom *root) {
@@ -8857,7 +9018,7 @@ static bool petta_machine_collect_choice_bindings(
         return true;
     if (!petta_goal_trail_compact_at_collection(machine))
         return false;
-    PettaBindingRoots roots = {0};
+    PettaBindingRoots roots = {.names = &machine->heap};
     PettaActivationRoots activation_roots = {0};
     bool ok =
         petta_binding_roots_add(&roots, machine->query) &&
@@ -8875,6 +9036,8 @@ static bool petta_machine_collect_choice_bindings(
         petta_activation_roots_free(&activation_roots);
         return false;
     }
+    ok = ok && petta_binding_roots_add_places(
+        &roots, machine, petta_machine_rooted_places(machine, rooted_goal_len));
     for (size_t i = 0u; ok && i < rooted_goal_len; i++)
         ok = petta_binding_roots_add_goal(
             &roots, &activation_roots,
@@ -8900,6 +9063,18 @@ static bool petta_machine_collect_choice_bindings(
                                       petta_machine_delay_root, &roots) &&
               cetta_delay_visit_owned_roots(machine->delay,
                                            petta_binding_root_visit, &roots);
+    for (uint32_t i = 0u; ok && i < machine->place_state.env.used; i++) {
+        Atom *val = (Atom *)(uintptr_t)
+            machine->place_state.env.frames[i].value.syntax;
+        if (val)
+            ok = petta_binding_roots_add(&roots, val);
+    }
+    for (uint32_t i = 0u; ok && i < machine->hoist_len; i++) {
+        if (machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
+            machine->hoist_slots[i].cached_value)
+            ok = petta_binding_roots_add(&roots,
+                                         machine->hoist_slots[i].cached_value);
+    }
     if (!ok) {
         free(roots.items);
         petta_activation_roots_free(&activation_roots);
@@ -9365,24 +9540,6 @@ static bool petta_machine_collect_choice_heap(
     PettaVisibleVariable *next_visible = machine->visible_len
         ? cetta_malloc(machine->visible_len * sizeof(*next_visible))
         : NULL;
-    uint32_t place_used = machine->place_state.env.used;
-    bool place_live = machine->place_state.has_live_pclosure;
-    if (place_used > 0u && !place_live) {
-        for (size_t i = 0u; i < rooted_goal_len && !place_live; i++) {
-            if (next_goals[i].place_scope != 0u)
-                place_live = true;
-        }
-        for (size_t i = 0u; i < machine->goal_trail_len && !place_live; i++) {
-            if (next_goal_trail[i].previous.place_scope != 0u)
-                place_live = true;
-        }
-    }
-    bool place_can_reset = place_used > 0u && !place_live;
-    uint32_t place_copy_count = place_can_reset ? 0u : place_used;
-    uint64_t inline_place_values[64];
-    uint64_t *next_place_values = place_copy_count <= 64u
-        ? inline_place_values
-        : cetta_malloc(place_copy_count * sizeof(*next_place_values));
     uint32_t hoist_len = machine->hoist_len;
     uint32_t hoist_live_end = 0u;
     uint8_t inline_hoist_live[64];
@@ -9398,8 +9555,6 @@ static bool petta_machine_collect_choice_heap(
             free(next_goal_trail);
             free(next_choices);
             free(next_visible);
-            if (next_place_values != inline_place_values)
-                free(next_place_values);
             return false;
         }
         memset(hoist_live, 0, hoist_len * sizeof(*hoist_live));
@@ -9434,8 +9589,6 @@ static bool petta_machine_collect_choice_heap(
                 free(next_goal_trail);
                 free(next_choices);
                 free(next_visible);
-                if (next_place_values != inline_place_values)
-                    free(next_place_values);
                 return false;
             }
             memset(next_hoist_values, 0,
@@ -9460,8 +9613,6 @@ static bool petta_machine_collect_choice_heap(
             free(next_goal_trail);
             free(next_choices);
             free(next_visible);
-            if (next_place_values != inline_place_values)
-                free(next_place_values);
             if (hoist_live && hoist_live != inline_hoist_live)
                 free(hoist_live);
             if (next_hoist_values && next_hoist_values != inline_hoist_values)
@@ -9486,8 +9637,6 @@ static bool petta_machine_collect_choice_heap(
             next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
         if (hoist_live && hoist_live != inline_hoist_live)
             free(hoist_live);
         if (next_hoist_values && next_hoist_values != inline_hoist_values)
@@ -9528,8 +9677,6 @@ static bool petta_machine_collect_choice_heap(
             next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
         if (hoist_live && hoist_live != inline_hoist_live)
             free(hoist_live);
         if (next_hoist_values && next_hoist_values != inline_hoist_values)
@@ -9548,13 +9695,10 @@ static bool petta_machine_collect_choice_heap(
         next_visible[i].variable = petta_copy_optional_atom(
             session, next_visible[i].variable, &ok);
     }
-    for (uint32_t i = 0u; ok && i < place_copy_count; i++) {
-        Atom *val = (Atom *)(uintptr_t)
-            machine->place_state.env.frames[i].value.syntax;
-        Atom *copied = petta_copy_optional_atom(session, val, &ok);
-        if (ok)
-            next_place_values[i] = (uint64_t)(uintptr_t)copied;
-    }
+    PettaPlaceCopies places;
+    if (!petta_copy_places(&places, machine,
+            petta_machine_rooted_places(machine, rooted_goal_len), session))
+        ok = false;
     for (uint32_t i = 0u; ok && i < hoist_live_end; i++) {
         if (hoist_live[i] &&
             machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
@@ -9595,8 +9739,7 @@ static bool petta_machine_collect_choice_heap(
             &machine->host, next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
+        petta_finish_place_copy(&places, NULL);
         if (hoist_live && hoist_live != inline_hoist_live)
             free(hoist_live);
         if (next_hoist_values && next_hoist_values != inline_hoist_values)
@@ -9683,20 +9826,7 @@ static bool petta_machine_collect_choice_heap(
         memcpy(machine->visible, next_visible,
                machine->visible_len * sizeof(*next_visible));
     }
-    if (place_can_reset) {
-        cetta_mam_place_env_reset(&machine->place_state.env);
-        for (size_t i = 0u; i < machine->choice_len; i++) {
-            machine->choices[i].place_base = machine->place_state.env.base;
-            machine->choices[i].place_used = 0u;
-            machine->choices[i].place_has_pclosure = false;
-        }
-    } else {
-        for (uint32_t i = 0u; i < place_copy_count; i++) {
-            machine->place_state.env.frames[i].value.syntax = next_place_values[i];
-        }
-    }
-    if (next_place_values != inline_place_values)
-        free(next_place_values);
+    petta_finish_place_copy(&places, machine);
     if (hoist_len > 0u) {
         for (uint32_t i = 0u; i < hoist_live_end; i++) {
             if (hoist_live[i]) {
@@ -11565,35 +11695,85 @@ static bool petta_machine_collect_deterministic_heap(
         return true;
     uint64_t collection_started_ns =
         petta_machine_monotonic_ns();
-    if (machine->goal_len > (SIZE_MAX - 2u - machine->visible_len) / 4u)
-        return false;
-    size_t root_count =
-        2u + machine->visible_len + machine->goal_len * 4u;
-    /* The delayed goals still to run are roots too. */
-    PettaBindingRoots delayed_roots = {0};
-    if (!cetta_delay_visit_live(machine->delay, petta_machine_delay_root,
-                                &delayed_roots) ||
-        !cetta_delay_visit_owned_roots(machine->delay, petta_binding_root_visit,
-                                       &delayed_roots) ||
-        delayed_roots.len > SIZE_MAX - root_count) {
-        free(delayed_roots.items);
+    uint32_t hoist_len = machine->hoist_len;
+    uint32_t hoist_live_end = 0u;
+    uint8_t inline_hoist_live[64];
+    uint8_t *hoist_live = NULL;
+    size_t hoist_root_count = 0u;
+    if (hoist_len > 0u) {
+        hoist_live = hoist_len <= 64u
+            ? inline_hoist_live
+            : cetta_malloc(hoist_len * sizeof(*hoist_live));
+        if (!hoist_live)
+            return false;
+        memset(hoist_live, 0, hoist_len * sizeof(*hoist_live));
+        for (size_t i = 0u; i < machine->goal_len; i++) {
+            PettaGoalKind k = machine->goals[i].kind;
+            if ((k == PETTA_GOAL_HOIST_PROBE || k == PETTA_GOAL_HOIST_COMMIT) &&
+                machine->goals[i].choice_index < hoist_len) {
+                uint32_t sid = (uint32_t)machine->goals[i].choice_index;
+                hoist_live[sid] = 1u;
+                if (sid + 1u > hoist_live_end)
+                    hoist_live_end = sid + 1u;
+            }
+        }
+        for (uint32_t i = 0u; i < hoist_live_end; i++) {
+            if (hoist_live[i] &&
+                machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
+                machine->hoist_slots[i].cached_value)
+                hoist_root_count++;
+        }
+    }
+    if (machine->goal_len > (SIZE_MAX - 2u - machine->visible_len) / 4u) {
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
         return false;
     }
-    root_count += delayed_roots.len;
+    size_t root_count =
+        2u + machine->visible_len + machine->goal_len * 4u;
+    uint32_t place_count = petta_machine_rooted_places(machine, machine->goal_len);
+    PettaBindingRoots extra_roots = {.names = &machine->heap};
+    if (!petta_binding_roots_add_places(&extra_roots, machine, place_count) ||
+        !cetta_delay_visit_live(machine->delay, petta_machine_delay_root,
+                                &extra_roots) ||
+        !cetta_delay_visit_owned_roots(machine->delay, petta_binding_root_visit,
+                                       &extra_roots) ||
+        extra_roots.len > SIZE_MAX - root_count ||
+        hoist_root_count > SIZE_MAX - root_count - extra_roots.len) {
+        free(extra_roots.items);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        return false;
+    }
+    root_count += extra_roots.len + hoist_root_count;
     if (root_count > SIZE_MAX / sizeof(Atom *)) {
-        free(delayed_roots.items);
+        free(extra_roots.items);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
         return false;
     }
     Atom **roots = cetta_malloc(root_count * sizeof(*roots));
+    if (!roots) {
+        free(extra_roots.items);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        return false;
+    }
     PettaActivationRoots activation_roots = {0};
     size_t root_index = 0u;
-    for (size_t i = 0u; i < delayed_roots.len; i++)
-        roots[root_index++] = delayed_roots.items[i];
-    free(delayed_roots.items);
+    for (size_t i = 0u; i < extra_roots.len; i++)
+        roots[root_index++] = extra_roots.items[i];
+    free(extra_roots.items);
     roots[root_index++] = machine->query;
     roots[root_index++] = machine->answer_variable;
     for (size_t i = 0u; i < machine->visible_len; i++)
         roots[root_index++] = machine->visible[i].variable;
+    for (uint32_t i = 0u; i < hoist_live_end; i++) {
+        if (hoist_live[i] &&
+            machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
+            machine->hoist_slots[i].cached_value)
+            roots[root_index++] = machine->hoist_slots[i].cached_value;
+    }
     for (size_t i = 0u; i < machine->goal_len; i++) {
         PettaGoal *goal = &machine->goals[i];
         if (!petta_activation_roots_add_goal(
@@ -11602,6 +11782,8 @@ static bool petta_machine_collect_deterministic_heap(
                 goal)) {
             free(roots);
             petta_activation_roots_free(&activation_roots);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
             return false;
         }
         roots[root_index++] =
@@ -11636,9 +11818,28 @@ static bool petta_machine_collect_deterministic_heap(
             &projected)) {
         free(roots);
         petta_activation_roots_free(&activation_roots);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
         return false;
     }
     free(roots);
+
+    Atom *inline_hoist_values[64];
+    Atom **next_hoist_values = NULL;
+    if (hoist_live_end > 0u) {
+        next_hoist_values = hoist_live_end <= 64u
+            ? inline_hoist_values
+            : cetta_malloc(hoist_live_end * sizeof(*next_hoist_values));
+        if (!next_hoist_values) {
+            bindings_free(&projected);
+            petta_activation_roots_free(&activation_roots);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
+            return false;
+        }
+        memset(next_hoist_values, 0,
+               hoist_live_end * sizeof(*next_hoist_values));
+    }
 
     PettaGoal *next_goals = NULL;
     PettaVisibleVariable *next_visible = NULL;
@@ -11647,6 +11848,10 @@ static bool petta_machine_collect_deterministic_heap(
             SIZE_MAX / sizeof(*next_goals)) {
             bindings_free(&projected);
             petta_activation_roots_free(&activation_roots);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
+            if (next_hoist_values && next_hoist_values != inline_hoist_values)
+                free(next_hoist_values);
             return false;
         }
         next_goals = cetta_malloc(
@@ -11659,6 +11864,10 @@ static bool petta_machine_collect_deterministic_heap(
             bindings_free(&projected);
             free(next_goals);
             petta_activation_roots_free(&activation_roots);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
+            if (next_hoist_values && next_hoist_values != inline_hoist_values)
+                free(next_hoist_values);
             return false;
         }
     }
@@ -11668,6 +11877,10 @@ static bool petta_machine_collect_deterministic_heap(
             SIZE_MAX / sizeof(*next_visible)) {
             bindings_free(&projected);
             free(next_goals);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
+            if (next_hoist_values && next_hoist_values != inline_hoist_values)
+                free(next_hoist_values);
             return false;
         }
         next_visible = cetta_malloc(
@@ -11709,6 +11922,10 @@ static bool petta_machine_collect_deterministic_heap(
         bindings_free(&projected);
         free(next_goals);
         free(next_visible);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
         if (major)
             arena_free(&next_tenured);
         return false;
@@ -11732,6 +11949,14 @@ static bool petta_machine_collect_deterministic_heap(
     for (size_t i = 0u; i < machine->visible_len; i++) {
         next_visible[i].variable = petta_copy_optional_atom(
             session, next_visible[i].variable, &ok);
+    }
+    for (uint32_t i = 0u; ok && i < hoist_live_end; i++) {
+        if (hoist_live[i] &&
+            machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
+            machine->hoist_slots[i].cached_value) {
+            next_hoist_values[i] = petta_copy_optional_atom(
+                session, machine->hoist_slots[i].cached_value, &ok);
+        }
     }
     size_t after_visible_atom_bytes =
         arena_accounted_live_bytes(destination);
@@ -11785,6 +12010,9 @@ static bool petta_machine_collect_deterministic_heap(
             arena_accounted_live_bytes(destination) -
             before_field_bytes;
     }
+    PettaPlaceCopies places;
+    if (!petta_copy_places(&places, machine, place_count, session))
+        ok = false;
     size_t after_root_atom_bytes =
         arena_accounted_live_bytes(destination);
     if (ok)
@@ -11792,9 +12020,14 @@ static bool petta_machine_collect_deterministic_heap(
             &projected, destination, session);
     atom_deep_copy_session_free(session);
     if (!ok || !next_query || !next_answer_variable) {
+        petta_finish_place_copy(&places, NULL);
         bindings_free(&projected);
         free(next_goals);
         free(next_visible);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
         if (major)
             arena_free(&next_tenured);
         else
@@ -11842,6 +12075,7 @@ static bool petta_machine_collect_deterministic_heap(
     }
     petta_machine_link_generations(machine);
 
+    petta_finish_place_copy(&places, machine);
     machine->query = next_query;
     machine->answer_variable = next_answer_variable;
     if (machine->goal_len > 0u)
@@ -11854,6 +12088,25 @@ static bool petta_machine_collect_deterministic_heap(
     if (machine->visible_len > 0u)
         memcpy(machine->visible, next_visible,
                machine->visible_len * sizeof(*next_visible));
+    if (hoist_len > 0u) {
+        for (uint32_t i = 0u; i < hoist_live_end; i++) {
+            if (hoist_live[i]) {
+                machine->hoist_slots[i].cached_value = next_hoist_values[i];
+            } else {
+                machine->hoist_slots[i].cached_value = NULL;
+                machine->hoist_slots[i].state = PETTA_HOIST_DISABLED;
+            }
+        }
+        for (uint32_t i = hoist_live_end; i < hoist_len; i++) {
+            machine->hoist_slots[i].cached_value = NULL;
+            machine->hoist_slots[i].state = PETTA_HOIST_DISABLED;
+        }
+        machine->hoist_len = hoist_live_end;
+        if (hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
+    }
     free(next_goals);
     free(next_visible);
 
@@ -13021,6 +13274,30 @@ static bool petta_plan_arguments_are_values(const PettaPlanNode *plan) {
             return false;
     }
     return true;
+}
+
+/* A dispatch through an untyped name observes the callable after its
+ * operands finish. A preceding operand can add a first equation, change
+ * the arity, remove a clause or install a second answer. The declaration
+ * of a typed call still chooses which operands are held before they run.
+ * A specialized dispatch retains the same handler on its written call. */
+static bool petta_dispatch_waits_for_operands(
+    PettaMachineImpl *machine, Atom *call, const PettaPlanNode *plan) {
+    if (!plan || !plan->dispatch_handler || !machine->host.forms_are_written_syntax ||
+        call->expr.len < 2u)
+        return false;
+    /* A preceding edit can turn even a nested data occurrence in the
+     * operand plan into a call. Its new body can install the callee. */
+    bool live = petta_machine_program_moved(machine) &&
+                petta_machine_plan_data_calls(machine, call, plan);
+    if (!live && petta_plan_arguments_are_values(plan)) return false;
+    SymbolId head = atom_head_symbol_id(call);
+    return head != SYMBOL_ID_NONE &&
+        petta_semantics_runtime_head(head) == PETTA_RUNTIME_HEAD_ORDINARY &&
+        !petta_program_head_is_intrinsic(head) &&
+        !space_head_declares_type(machine->space, head) &&
+        (live || petta_machine_occurrence_may_change_program(
+                     machine, call, plan, call->expr.len));
 }
 
 /*
@@ -17237,7 +17514,72 @@ typedef struct {
     CettaExprIndex next;
     /* A field before `next` may have changed the program. */
     bool preceded;
+    /* How many calls had been found before this expression. */
+    size_t calls;
 } PettaOutputPatternFrame;
+
+/* A call written in one side of a let, and what stands for its result where
+ * the two sides meet. */
+typedef struct {
+    Atom *call;
+    const PettaPlanNode *plan;
+    Atom *result;
+} PettaWrittenCall;
+
+typedef struct {
+    PettaWrittenCall *items;
+    size_t len, cap;
+    /* Whether data was left for its turn, and whether none is to be. */
+    bool left_open, at_once;
+} PettaWrittenCalls;
+
+typedef struct {
+    const PettaWrittenCalls *calls;
+    Bindings *bindings;
+    CettaFrameIdentity epoch;
+    /* The part has its variables as they are in EPOCH, not as written. */
+    bool shown;
+} PettaWrittenNeed;
+
+static bool petta_part_is_variable(const Atom *part, void *context) {
+    return part->kind == ATOM_VAR && var_id_eq(part->var_id, *(const VarId *)context);
+}
+
+/* Whether PART is a variable without a value that stands in one of the calls. */
+static bool petta_written_part_needed(const Atom *part, void *context) {
+    const PettaWrittenNeed *need = context;
+    BindingValue root;
+    if (part->kind != ATOM_VAR ||
+        (bindings_resolve_value_preview(need->bindings,
+             need->shown || cetta_frame_identity_is_none(need->epoch)
+                 ? binding_value_from_atom((Atom *)part)
+                 : binding_value_from_context((Atom *)part, need->epoch),
+             &root) && root.skeleton && root.skeleton->kind != ATOM_VAR))
+        return false;
+    VarId id = need->shown && !cetta_frame_identity_is_none(need->epoch)
+        ? var_id_from_base(var_base_id(part->var_id)) : part->var_id;
+    for (size_t index = 0u; index < need->calls->len; index++)
+        if (atom_shared_any(need->calls->items[index].call,
+                            petta_part_is_variable, NULL, &id))
+            return true;
+    return false;
+}
+
+static bool petta_part_is_closed(const Atom *part, void *context) {
+    (void)context;
+    return !atom_has_vars(part);
+}
+
+static bool petta_written_call_add(PettaWrittenCalls *calls, Atom *call,
+                                   const PettaPlanNode *plan, Atom *result) {
+    if (!result || calls->len == SIZE_MAX ||
+        !petta_machine_reserve((void **)&calls->items, &calls->cap,
+                               calls->len + 1u, sizeof(*calls->items)))
+        return false;
+    calls->items[calls->len++] =
+        (PettaWrittenCall){.call = call, .plan = plan, .result = result};
+    return true;
+}
 
 /* Projection runs before preceding source effects.  A builtin's projected
  * output is its own branch's, and an authored alternative may return
@@ -17343,6 +17685,15 @@ static Atom *petta_machine_fixed_part(PettaFixedReader *reader, Atom *part,
     return atom_expr(&reader->machine->heap, parts, part->expr.len);
 }
 
+/* Whether a data occurrence that a goal able to change the program PRECEDES
+ * is decided when it is reached: a name that heads it may call by then.  The
+ * empty list has no head. */
+static bool petta_data_waits(const Atom *source, const PettaPlanNode *plan,
+                             bool preceded) {
+    return preceded && plan->role == PETTA_PLAN_DATA &&
+        !(source && source->kind == ATOM_EXPR && source->expr.len == 0u);
+}
+
 /* Project translated output structure without running its goals.  Opaque
  * descendants become fresh holes; constructors and transparent result paths
  * preserve their complete variable correlation.  The expected value connects
@@ -17350,10 +17701,15 @@ static Atom *petta_machine_fixed_part(PettaFixedReader *reader, Atom *part,
  * Quotes retain raw syntax, including a literal cons symbol.  A data
  * occurrence that a goal able to change the program precedes is decided
  * when it is reached, not here: it is a hole too.  PRECEDED, when such a goal
- * runs before SOURCE itself. */
+ * runs before SOURCE itself.  With CALLS, SOURCE is a side of a let where the
+ * two sides meet.  CALLS gets each call in it with its hole, in the order in
+ * which they run, and nothing else in it runs.  A hole that such a goal
+ * precedes is one of them, unless a call before it needs a variable in it:
+ * then it is data now. */
 static bool petta_machine_output_pattern(
     PettaMachineImpl *machine, Atom *source, const PettaPlanNode *plan,
-    CettaFrameIdentity epoch, bool preceded, Atom **pattern_out, CettaFrameIdentity *pattern_epoch_out) {
+    CettaFrameIdentity epoch, bool preceded, PettaWrittenCalls *calls,
+    Atom **pattern_out, CettaFrameIdentity *pattern_epoch_out) {
     *pattern_out = NULL;
     if (pattern_epoch_out)
         *pattern_epoch_out = CETTA_FRAME_IDENTITY_NONE;
@@ -17367,12 +17723,38 @@ static bool petta_machine_output_pattern(
 
 next_node:
     fixed = NULL;
+    if (calls && calls->at_once)
+        preceded = false;
+    if (calls && plan && source && petta_data_waits(source, plan, preceded)) {
+        PettaWrittenNeed need = {.calls = calls, .epoch = epoch,
+            .bindings = (Bindings *)search_context_bindings(&machine->search)};
+        preceded = !atom_shared_any(source, petta_written_part_needed,
+                                    petta_part_is_closed, &need);
+        calls->left_open = calls->left_open || preceded;
+    }
+    if (calls && (!plan || plan->output == PETTA_PLAN_OUTPUT_OPAQUE ||
+                  plan->output == PETTA_PLAN_OUTPUT_CHILD ||
+                  plan->output == PETTA_PLAN_OUTPUT_TRUE ||
+                  petta_data_waits(source, plan, preceded) ||
+                  petta_machine_builtin_output_is_open(machine, source, plan,
+                                                       preceded))) {
+        /* A call shows at the meeting what its own output does. */
+        Atom *shown = NULL;
+        if (!source ||
+            (plan && !petta_machine_output_pattern(
+                 machine, source, plan, epoch, preceded, NULL, &shown, NULL)))
+            goto fail;
+        *slot = shown ? shown : petta_fresh_variable(machine);
+        if (!petta_written_call_add(calls, source, plan, *slot))
+            goto fail;
+        goto placed;
+    }
     while (plan) {
         /* A data occurrence an effect may precede is decided when it is
          * reached.  A builtin's result projection describes only its own
          * branch: authored alternatives can return a different constructor.
          * Of data planned as one node, only what its names head is. */
-        if ((preceded && plan->role == PETTA_PLAN_DATA) ||
+        if (petta_data_waits(source, plan, preceded) ||
             petta_machine_builtin_output_is_open(machine, source, plan,
                                                  preceded)) {
             if (plan->data_names) {
@@ -17439,7 +17821,7 @@ next_node:
         frames[frame_len++] = (PettaOutputPatternFrame){
             .source = source, .plan = plan,
             .children = children, .result_slot = slot, .next = 1u,
-            .preceded = preceded,
+            .preceded = preceded, .calls = calls ? calls->len : 0u,
         };
         source = source->expr.elems[0];
         plan = petta_plan_child(plan, 0u);
@@ -17450,6 +17832,7 @@ next_node:
     }
     if (!*slot)
         goto fail;
+placed:
     while (frame_len > 0u) {
         PettaOutputPatternFrame *frame = &frames[frame_len - 1u];
         /* A list whose head is decided when it is reached may be an
@@ -17457,8 +17840,15 @@ next_node:
         if (frame->next == 1u &&
             frame->plan->role == PETTA_PLAN_DYNAMIC_CALL &&
             frame->children[0]->kind == ATOM_VAR) {
-            *frame->result_slot = frame->result_slot == pattern_out
+            *frame->result_slot = calls ? petta_fresh_variable(machine)
+                : frame->result_slot == pattern_out
                 ? NULL : frame->children[0];
+            if (calls) {
+                calls->len = frame->calls;
+                if (!petta_written_call_add(calls, frame->source, frame->plan,
+                                            *frame->result_slot))
+                    goto fail;
+            }
             free(frame->children);
             frame_len--;
             continue;
@@ -17508,7 +17898,7 @@ bool petta_machine_project_output(
         return false;
     Atom *projected = NULL;
     if (!petta_machine_output_pattern(machine->impl, source, plan,
-            CETTA_FRAME_IDENTITY_NONE, false, &projected, NULL))
+            CETTA_FRAME_IDENTITY_NONE, false, NULL, &projected, NULL))
         return false;
     if (!projected)
         return true;
@@ -17539,7 +17929,7 @@ static bool petta_machine_constrain_output(
     Atom *pattern = NULL;
     CettaFrameIdentity pattern_epoch = CETTA_FRAME_IDENTITY_NONE;
     if (!petta_machine_output_pattern(
-            machine, source, plan, epoch, false, &pattern, &pattern_epoch)) {
+            machine, source, plan, epoch, false, NULL, &pattern, &pattern_epoch)) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
@@ -17580,9 +17970,98 @@ static Atom *petta_machine_sequence_destination(
             preceded || (second_plan->role != PETTA_PLAN_VALUE &&
                 petta_machine_occurrence_may_change_program(
                     machine, first, first_plan, 0u)),
-            &known, NULL))
+            NULL, &known, NULL))
         return NULL;
     return known ? known : petta_fresh_variable(machine);
+}
+
+/* A let whose pattern has calls and data.  PeTTa unifies the pattern and the
+ * value as they are written, a variable in the place of each call.  Then the
+ * calls run, the pattern's first. */
+typedef struct {
+    Atom *pattern, *value;
+    PettaWrittenCalls calls;
+} PettaLetMeeting;
+
+static bool petta_part_is_variable_of(const Atom *part, void *context) {
+    VarId id = part->var_id;
+    return part->kind == ATOM_VAR &&
+        atom_shared_any(context, petta_part_is_variable, petta_part_is_closed, &id);
+}
+
+static bool petta_atoms_share_variable(const Atom *left, const Atom *right) {
+    return atom_shared_any(left, petta_part_is_variable_of, petta_part_is_closed,
+                           (void *)right);
+}
+
+static bool petta_plan_is_written_data(const PettaPlanNode *plan) {
+    return plan && (plan->role == PETTA_PLAN_DATA ||
+                    plan->output == PETTA_PLAN_OUTPUT_CONSTRUCTOR);
+}
+
+/* The meeting of PATTERN and VALUE.  *MEETS is false where nothing is met but
+ * the result of one call with what the value shows: the destination that the
+ * two share does that (petta_machine_sequence_destination). */
+static bool petta_machine_let_meeting(
+    PettaMachineImpl *machine, Atom *pattern, const PettaPlanNode *pattern_plan,
+    Atom *value, const PettaPlanNode *value_plan, CettaFrameIdentity epoch,
+    PettaLetMeeting *meeting, bool *meets) {
+    *meeting = (PettaLetMeeting){0};
+    *meets = false;
+    if (!machine->host.source_output_constraints || !pattern_plan)
+        return true;
+    if (!pattern_plan->contains_call) {
+        /* Only a call in the value can need what the pattern brings. */
+        if (pattern->kind != ATOM_EXPR || !value_plan ||
+            value_plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR ||
+            !value_plan->contains_call || !petta_atoms_share_variable(pattern, value))
+            return true;
+    } else if (!petta_plan_is_written_data(value_plan)) {
+        if (pattern_plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR)
+            return true;
+        const Atom *head = pattern;
+        while (head->kind == ATOM_EXPR && head->expr.len > 0u)
+            head = head->expr.elems[0];
+        if (head->kind == ATOM_VAR)
+            return true;
+    }
+    *meets = true;
+    if (!petta_machine_output_pattern(machine, pattern, pattern_plan, epoch,
+            false, &meeting->calls, &meeting->pattern, NULL))
+        return false;
+    const size_t of_pattern = meeting->calls.len;
+    meeting->calls.left_open = false;
+    if (!petta_machine_output_pattern(machine, value, value_plan, epoch,
+            petta_machine_occurrence_may_change_program(
+                machine, pattern, pattern_plan, 0u),
+            &meeting->calls, &meeting->value, NULL))
+        return false;
+    if (!meeting->calls.left_open)
+        return true;
+    /* What a call needs, and the value brings to the pattern, is read now. */
+    PettaWrittenNeed need = {.calls = &meeting->calls, .epoch = epoch, .shown = true,
+        .bindings = (Bindings *)search_context_bindings(&machine->search)};
+    if (!atom_shared_any(meeting->pattern, petta_written_part_needed,
+                         petta_part_is_closed, &need))
+        return true;
+    meeting->calls.len = of_pattern;
+    meeting->calls.at_once = true;
+    return petta_machine_output_pattern(machine, value, value_plan, epoch,
+        false, &meeting->calls, &meeting->value, NULL);
+}
+
+static bool petta_machine_push_let_meeting(
+    PettaMachineImpl *machine, const PettaLetMeeting *meeting, uint32_t barrier,
+    const PettaEquationTemplate *frame, CettaFrameIdentity epoch,
+    uint32_t first_entry) {
+    for (size_t index = meeting->calls.len; index > 0u; index--) {
+        const PettaWrittenCall *written = &meeting->calls.items[index - 1u];
+        if (!petta_push_solve_scoped_planned(machine, written->call,
+                written->result, barrier, written->plan, frame, epoch,
+                first_entry))
+            return false;
+    }
+    return petta_push_unify(machine, meeting->pattern, meeting->value, barrier);
 }
 
 static bool petta_machine_prepare_activation_frame(
@@ -17689,7 +18168,19 @@ static bool petta_machine_schedule_sequence(PettaMachineImpl *machine,
               expression->expr.elems[(CettaExprIndex)operation.source + 1u],
               expected, activation)
         : NULL;
-    Atom *joined = direct_var ? direct_var
+    PettaLetMeeting meeting = {0};
+    bool meets = false;
+    if (!literal_binder && order == CETTA_SEQUENCE_BINDER_FIRST &&
+        !petta_machine_let_meeting(machine,
+            expression->expr.elems[runs_first], petta_plan_child(plan, runs_first),
+            expression->expr.elems[runs_second], petta_plan_child(plan, runs_second),
+            epoch, &meeting, &meets)) {
+        free(meeting.calls.items);
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    }
+    Atom *joined = meets ? meeting.pattern
+        : direct_var ? direct_var
         : literal_binder ? petta_fresh_variable(machine)
         : petta_machine_sequence_destination(machine,
               expression->expr.elems[runs_first], petta_plan_child(plan, runs_first),
@@ -17709,6 +18200,8 @@ static bool petta_machine_schedule_sequence(PettaMachineImpl *machine,
         CettaExprIndex child = (CettaExprIndex)sequence.children[position] + 1u;
         const PettaPlanNode *child_plan = petta_plan_child(plan, child);
         bool body = sequence.children[position] == operation.last;
+        if (meets && !body)
+            continue;
         bool match = literal_binder && sequence.children[position] == operation.first;
         if (fault_returns && sequence.children[position] == operation.source &&
             !petta_goal_push(machine, &(PettaGoal){
@@ -17742,6 +18235,7 @@ static bool petta_machine_schedule_sequence(PettaMachineImpl *machine,
                 pushed = petta_mark_top_goal_segment_resume(machine);
         }
         if (!pushed) {
+            free(meeting.calls.items);
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
@@ -17750,7 +18244,12 @@ static bool petta_machine_schedule_sequence(PettaMachineImpl *machine,
     }
     if (literal_binder && activation)
         petta_inherit_result_match(machine, parent);
-    return true;
+    bool met = !meets || petta_machine_push_let_meeting(
+        machine, &meeting, parent->barrier, frame, epoch, first_entry);
+    free(meeting.calls.items);
+    if (!met)
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return met;
 }
 
 /* Replace callable descendants by result holes while retaining the smallest
@@ -17922,10 +18421,15 @@ static bool petta_push_relational_head(
             petta_machine_contains_callable(
                 machine, left, false,
                 item.pattern_role, NULL, true);
+        /* In a head `cons` is no call: it writes a list, which the query
+         * meets before the calls in its fields run. */
+        bool logical_cons = left &&
+            !petta_specializer_pattern_is_structural(item.pattern_role) &&
+            petta_semantics_is_cons_constraint(left);
         /* A carrier is a list, not the three fields it is stored in: it
          * meets the pattern whole, in the list-aware unifier
          * (ListCells.structural_matching_disagrees). */
-        bool structural = left && right &&
+        bool structural = left && right && !logical_cons &&
             left->kind == ATOM_EXPR &&
             right->kind == ATOM_EXPR &&
             atom_petta_decomposition_compatible(left, right) &&
@@ -17937,7 +18441,7 @@ static bool petta_push_relational_head(
                  item.pattern_role) ||
              left->expr.elems[0]->kind == ATOM_VAR ||
              contains_callable);
-        bool solve = petta_machine_callable_root(
+        bool solve = !logical_cons && petta_machine_callable_root(
             machine, left, item.pattern_role, true);
         if (structural && !solve) {
             if ((uint64_t)left->expr.len >
@@ -17964,7 +18468,8 @@ static bool petta_push_relational_head(
         bool expression_head = left &&
             left->kind == ATOM_EXPR && left->expr.len > 0u &&
             left->expr.elems[0]->kind == ATOM_EXPR;
-        if ((contains_callable || expression_head) && !solve) {
+        if ((contains_callable || expression_head || logical_cons) &&
+            !solve) {
             Atom *projected = NULL;
             if (!petta_relational_head_project(
                     machine, left, item.pattern_role,
@@ -18153,22 +18658,27 @@ static void petta_machine_watch_pattern(Space *space, const Atom *pattern,
  * names none.  Its patterns after the first read at it, and are named to
  * the space's journal; so is the first when it is a union, whose branches
  * after its first are read after its first answers.  Nothing holds it
- * until its first match, begun next, before the space's next write. */
-static Atom *petta_machine_conjunction_point(PettaMachineImpl *machine,
-                                             Atom *reference, Atom *pattern) {
+ * until its first match, begun next, before the space's next write.
+ * False without memory for it. */
+static bool petta_machine_conjunction_point(PettaMachineImpl *machine,
+        Atom *reference, Atom *pattern, Atom **point) {
     Space *space = machine->host.resolve_space
         ? machine->host.resolve_space(machine->host.context, machine->space,
                                       &machine->heap, reference)
         : NULL;
+    *point = NULL;
+    if (!space)
+        return true;
     SpaceEntry entry;
-    if (!space || !space_entry_begin_watching(space, &entry))
-        return NULL;
+    if (!space_entry_begin_watching(space, &entry))
+        return false;
     bool unions = machine->host.additive_match_queries;
     CettaExprIndex first = pattern->expr.len > 1u &&
         petta_machine_pattern_reads_parts(pattern->expr.elems[1], unions) ? 1u : 2u;
     for (CettaExprIndex leg = first; leg < pattern->expr.len; leg++)
         petta_machine_watch_pattern(space, pattern->expr.elems[leg], unions);
-    return space_entry_point(&machine->heap, &entry);
+    *point = space_entry_point(&machine->heap, &entry);
+    return *point != NULL;
 }
 
 static bool petta_joint_reference(const Atom *ref) {
@@ -18248,9 +18758,11 @@ static bool petta_machine_lower_match_conjunction(
         *cursor_admitted = true;
         return true;
     }
-    Atom *point = machine->pending_point
-        ? space_entry_point(&machine->heap, machine->pending_point)
-        : petta_machine_conjunction_point(machine, reference, pattern);
+    Atom *point = NULL;
+    if (machine->pending_point)
+        point = space_entry_point(&machine->heap, machine->pending_point);
+    else if (!petta_machine_conjunction_point(machine, reference, pattern, &point))
+        return false;
     /*
      * This is the correctness fallback for conjunctive match.  A product
      * plan may replace it only when the store proves that plan admissible;
@@ -22813,7 +23325,7 @@ static bool petta_machine_advance_choice(
                         &output_demanded) ||
                     (output_demanded && !petta_machine_output_pattern(
                          machine, rhs, candidate.rhs_plan, epoch, false,
-                         &output_pattern, NULL))) {
+                         NULL, &output_pattern, NULL))) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
                     return false;
                 }
@@ -22907,7 +23419,7 @@ static bool petta_machine_advance_choice(
                     output_pattern = result;
                 } else if (!petta_machine_output_pattern(
                                machine, result, result_plan, CETTA_FRAME_IDENTITY_NONE,
-                               false, &output_pattern, NULL)) {
+                               false, NULL, &output_pattern, NULL)) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
                     return false;
                 }
@@ -24058,7 +24570,7 @@ static bool petta_machine_advance_choice(
                     return false;
                 }
                 if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
-                    *failure = PETTA_MACHINE_STEP_INVALIDATED;
+                    (void)petta_machine_completion_failure(space_match_scan_incompletion(step), failure);
                     return false;
                 }
                 ArenaMark candidate_mark = arena_mark(&machine->heap);
@@ -24082,8 +24594,8 @@ static bool petta_machine_advance_choice(
             choice->as.match.scan_exhausted = true;
             return false;
         }
-        if (step == SPACE_MATCH_SCAN_INVALIDATED) {
-            *failure = PETTA_MACHINE_STEP_INVALIDATED;
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_FAILED) {
+            (void)petta_machine_completion_failure(space_match_scan_incompletion(step), failure);
             return false;
         }
         if (step != SPACE_MATCH_SCAN_OCCURRENCE)
@@ -25197,6 +25709,31 @@ static bool petta_machine_finish_prepared_query(
     return answered;
 }
 
+/* While a large function keeps changing, a closed call takes the few
+ * equations that can fit it and nothing is prepared for the others. */
+static bool petta_machine_take_few_candidates(
+    PettaMachineImpl *machine, const PettaSpaceQueryView *query,
+    PettaCandidateSnapshotLease *lease) {
+    if (!machine->host.function_changes || machine->host.begin_relation_call ||
+        !machine->host.function_changes(machine->host.context, machine->space,
+                                        query->head->sym_id))
+        return false;
+    if (!petta_machine_space_query_closed(machine, query)) {
+        if (machine->host.count_open_call)
+            machine->host.count_open_call(machine->host.context, machine->space,
+                                          query->head->sym_id);
+        return false;
+    }
+    Atom *call = petta_machine_materialize_space_query(machine, query);
+    if (call && atom_has_vars(call))
+        call = petta_machine_apply_bindings(
+            machine, search_context_bindings(&machine->search),
+            &machine->heap, call);
+    return call && !atom_has_vars(call) &&
+        machine->host.call_candidate_lease(
+            machine->host.context, machine->space, call, lease);
+}
+
 static bool petta_machine_start_space_query(
     PettaMachineImpl *machine, const PettaSpaceQueryView *query,
     Atom *expected, uint32_t barrier, bool evaluate_result,
@@ -25267,7 +25804,11 @@ static bool petta_machine_start_space_query(
      * destination test to delivery. A refusal retains the open query. */
     bool value_result_admitted =
         petta_machine_value_result_admitted(machine, expected);
-    if (!value_result_admitted && evaluate_result && !count_collection_result &&
+    PettaCandidateSnapshotLease candidate_lease = {0};
+    bool looked_up = evaluate_result && !count_collection_result &&
+        !unmatched_is_value && !list_query && expected &&
+        petta_machine_take_few_candidates(machine, query, &candidate_lease);
+    if (!looked_up && !value_result_admitted && evaluate_result && !count_collection_result &&
         !unmatched_is_value && !list_query && petta_machine_data_destination(machine, expected) &&
         petta_machine_space_query_closed(machine, query)) {
         CettaCallOutcome returned;
@@ -25275,7 +25816,7 @@ static bool petta_machine_start_space_query(
             return petta_machine_finish_prepared_query(machine, returned, expected, barrier);
     }
     bool open_candidate =
-        !count_collection_result && !unmatched_is_value &&
+        !looked_up && !count_collection_result && !unmatched_is_value &&
         expected &&
         machine->host.open_relation_cursor != NULL &&
         machine->host.open_relation_acquire != NULL &&
@@ -25308,7 +25849,7 @@ static bool petta_machine_start_space_query(
      * register code: one instruction, whose value enters this machine's
      * heap and trail by unification.  A call with several answers is
      * searched below, on this machine's choices or the open tier's. */
-    if (evaluate_result && !count_collection_result &&
+    if (!looked_up && evaluate_result && !count_collection_result &&
         !unmatched_is_value && expected && value_result_admitted) {
         bool determinate_declined =
             !machine->host.execute_prepared_pure_call ||
@@ -25412,18 +25953,21 @@ static bool petta_machine_start_space_query(
      * whole space, so an equation may add or remove definitions without
      * invalidating the alternatives of the call already in progress.
      */
-    PettaCandidateSnapshotLease candidate_lease = {0};
     PettaEquationCandidate *fallback_candidates = NULL;
     size_t fallback_len = 0u;
     size_t equation_cap = 0u;
     PettaCandidateSnapshotStats snapshot_stats = {0};
-    if (machine->host.candidate_snapshot_lease) {
+    if (looked_up) {
+        snapshot_stats.candidates_emitted = candidate_lease.len;
+    } else if (machine->host.candidate_snapshot_lease) {
         if (!machine->host.candidate_snapshot_lease(
                 machine->host.context, machine->space, head,
                 &candidate_lease, &snapshot_stats)) {
+            /* One guard covers the whole read, and with it every space that
+             * the reader sees: only memory can be missing. */
             machine->terminal = true;
             machine->terminal_step =
-                PETTA_MACHINE_STEP_INVALIDATED;
+                PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
     } else {
@@ -25534,7 +26078,7 @@ static bool petta_machine_start_space_query(
     const PettaEquationCandidate *source_candidates =
         candidate_lease.items;
     size_t source_len = candidate_lease.len;
-    if (!source_len && !count_collection_result && machine->host.source_predicate &&
+    if (!source_len && !looked_up && !count_collection_result && machine->host.source_predicate &&
         machine->host.source_predicate(machine->host.context, machine->space,
                                        head, query->operands.count)) {
         petta_program_candidate_snapshot_lease_release(&candidate_lease);
@@ -25559,7 +26103,7 @@ static bool petta_machine_start_space_query(
     }
     /* The evaluation of a call's arguments can remove the last equation of
      * its function: the call is data then, as one reached later is. */
-    if (!source_len && !machine->host.unmatched_call_is_value) {
+    if (!source_len && !looked_up && !machine->host.unmatched_call_is_value) {
         petta_program_candidate_snapshot_lease_release(&candidate_lease);
         Atom *call = petta_machine_materialize_space_query(machine, query);
         if (!call) {
@@ -25656,6 +26200,14 @@ static bool petta_machine_start_space_query(
                     machine, head, query, list_query != NULL,
                     source_candidates, source_len,
                     selected, selected_count);
+        }
+        if (selection == CETTA_MATCH_DECISION_SELECT_INVALIDATED) {
+            /* Another worker has changed the program since the candidates
+             * were leased. They are the equations of this call's moment, all
+             * of them; only a table over them cannot be had now. */
+            selection = petta_match_decision_source_order(
+                machine, source_len, &selected, &selected_count);
+            candidates_structurally_verified = false;
         }
         uint64_t verification_epoch_after =
             space_global_mutation_epoch();
@@ -26449,10 +27001,14 @@ static bool petta_machine_translate_goal_needs_evaluation(
     return false;
 }
 
-/* A resolved translatePredicate goal: a space view, then a native relation,
- * then a Prolog call; a goal no one defines stays inert. */
-static bool petta_machine_post_constraint(
-    PettaMachineImpl *machine, Atom *goal, bool posted, PettaMachineStep *failure);
+typedef enum {
+    PETTA_POSTED_HOLDS,
+    PETTA_POSTED_FAILS,
+    PETTA_POSTED_RAISED, /* the error is under way to whoever catches it */
+    PETTA_POSTED_INCOMPLETE,
+} PettaPosted;
+static PettaPosted petta_machine_post_constraint(
+    PettaMachineImpl *machine, CettaRelation relation, Atom *left, Atom *right);
 
 /*
  * Prolog goals the machine runs itself, in every build: a CLP(FD)
@@ -26468,7 +27024,9 @@ static bool petta_machine_run_native_goal(
     *handled = false;
     if (!predicate || predicate->kind != ATOM_EXPR)
         return true;
-    bool relation = petta_clpfd_is_relation_goal(predicate);
+    CettaRelation as = CETTA_EQUAL;
+    Atom *left = NULL, *right = NULL;
+    bool relation = petta_clpfd_relation_goal(predicate, &as, &left, &right);
     bool evaluated = predicate->expr.len == 3u &&
         petta_symbol_name_is(atom_head_symbol_id(predicate), "is") &&
         atom_petta_value_representation(predicate->expr.elems[2]) ==
@@ -26478,14 +27036,18 @@ static bool petta_machine_run_native_goal(
     *handled = true;
     bool ok = false;
     if (relation) {
-        Atom *current = petta_machine_apply_bindings(machine,
-            search_context_bindings(&machine->search), &machine->heap,
-            predicate);
-        if (!current) {
+        const Bindings *environment = search_context_bindings(&machine->search);
+        left = petta_machine_apply_bindings(machine, environment, &machine->heap, left);
+        right = petta_machine_apply_bindings(machine, environment, &machine->heap, right);
+        if (!left || !right) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
-        ok = petta_machine_post_constraint(machine, current, false, failure);
+        PettaPosted posted = petta_machine_post_constraint(machine, as, left, right);
+        if (posted == PETTA_POSTED_RAISED)
+            return true;
+        *failure = posted == PETTA_POSTED_INCOMPLETE ? PETTA_MACHINE_STEP_CAPACITY : PETTA_MACHINE_STEP_EXHAUSTED;
+        ok = posted == PETTA_POSTED_HOLDS && petta_machine_bind_found(machine, failure);
     } else {
         CettaCallOutcome out = cetta_call_failure();
         if (!petta_arithmetic_evaluate(&machine->heap, NULL, NULL,
@@ -26509,6 +27071,8 @@ static bool petta_machine_run_native_goal(
     return petta_machine_unify(machine, success, expected);
 }
 
+/* A resolved translatePredicate goal: a space view, then a native relation,
+ * then a Prolog call; a goal no one defines stays inert. */
 static bool petta_machine_translate_predicate_dispatch(
     PettaMachineImpl *machine, Atom *predicate, Atom *expected,
     uint32_t barrier, PettaMachineStep *failure) {
@@ -26886,24 +27450,14 @@ static uint64_t petta_memo_arguments_estimated_bytes(
 
 /* The occurrence cost counts every edge. The numbered variables instead
  * count each logical name once, also when several headers carry its id. */
-static bool petta_memo_variable_failed(const Atom *atom, void *context) {
-    CettaVarMap *names = context;
-    return atom->kind == ATOM_VAR &&
-        !cetta_var_map_lookup(names, atom->var_id) &&
-        !cetta_var_map_add(names, atom->var_id, (Atom *)atom);
-}
-
 static uint64_t petta_memo_unique_argument_variables(Atom *query) {
     if (!query || query->kind != ATOM_EXPR || query->expr.len == 0u)
         return UINT64_MAX;
     CettaVarMap names;
     cetta_var_map_init(&names);
     bool ok = true;
-    for (CettaExprIndex i = 1u; ok && i < query->expr.len; ++i) {
-        bool complete = false;
-        ok = !atom_graph_any_checked(query->expr.elems[i], petta_memo_variable_failed,
-            atom_is_closed, &names, SIZE_MAX, &complete) && complete;
-    }
+    for (CettaExprIndex i = 1u; ok && i < query->expr.len; ++i)
+        ok = petta_collect_variable_names(&names, query->expr.elems[i]);
     uint64_t count = ok ? (uint64_t)names.len : UINT64_MAX;
     cetta_var_map_free(&names);
     return count;
@@ -27280,7 +27834,7 @@ static PettaMachine *petta_machine_new_child_in(
     const Bindings *parent_environment =
         search_context_bindings(&machine->search);
     /* The body and the delayed goals the child inherits are its roots. */
-    PettaBindingRoots roots = {0};
+    PettaBindingRoots roots = {.names = &machine->heap};
     Bindings child_environment;
     machine->stats.child_machine_init_attempts++;
     uint64_t projection_started_ns = machine->host.measure_stats
@@ -30218,6 +30772,25 @@ static bool petta_machine_cons_resolved(
                machine, constraint, expected);
 }
 
+/* Whether a `cons` may meet a known list before its operands have run.
+ * PeTTa makes the list by a call after their goals, so a list that refuses
+ * it leaves none of them out: early only where nobody could tell. */
+static bool petta_machine_cons_meets_early(
+    PettaMachineImpl *machine, Atom *expression, const PettaPlanNode *plan) {
+    for (CettaExprIndex index = 1u; index < expression->expr.len; index++) {
+        Atom *operand = expression->expr.elems[index];
+        const PettaPlanNode *operand_plan = petta_plan_child(plan, index);
+        if (operand->kind == ATOM_EXPR && operand->expr.len > 0u &&
+            (!operand_plan || operand_plan->contains_call) &&
+            (!operand_plan || !machine->host.occurrence_is_observable ||
+             machine->host.occurrence_is_observable(
+                 machine->host.context, machine->space, operand,
+                 operand_plan)))
+            return false;
+    }
+    return true;
+}
+
 static bool petta_machine_cons(
     PettaMachineImpl *machine, Atom *head, Atom *tail,
     Atom *expected, uint32_t barrier,
@@ -30796,66 +31369,22 @@ static __attribute__((noinline)) bool petta_machine_filter_atom(
     return true;
 }
 
-/* A residual constraint waits in the delay service on its variables, as
- * SWI's delayed goals do; binding any of them wakes it to be decided
- * again (PETTA_GOAL_DELAY_WAKE). */
-static bool petta_machine_suspend_constraint(
-    PettaMachineImpl *machine, Atom *goal, PettaMachineStep *failure) {
-    VarId *ids = NULL;
-    uint32_t len = 0u, cap = 0u;
-    if (!petta_machine_var_ids(goal, &ids, &len, &cap)) {
-        free(ids);
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    uint32_t unique = 0u;
-    for (uint32_t index = 0u; index < len; index++) {
-        bool seen = false;
-        for (uint32_t prior = 0u; prior < unique && !seen; prior++)
-            seen = var_id_eq(ids[prior], ids[index]);
-        if (!seen)
-            ids[unique++] = ids[index];
-    }
-    CettaDelayService *service = petta_machine_delay_service(machine);
-    BindingsBuilder *builder = search_context_builder(&machine->search);
-    uint32_t mark = service ? bindings_builder_history_mark(builder)
-                            : UINT32_MAX;
-    bool ok = mark != UINT32_MAX &&
-              cetta_delay_suspend(service, mark, CETTA_DELAY_CLIENT_PROLOG,
-                                  goal, ids, unique, false);
-    free(ids);
-    if (!ok)
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-    return ok;
-}
-
-/* Post a CLP(FD) relation goal whose variables' values are substituted:
- * it fails, raises, holds, binds its one unknown, or waits residual
- * (petta_clpfd.h). */
-static bool petta_machine_post_constraint(
-    PettaMachineImpl *machine, Atom *goal, bool posted, PettaMachineStep *failure) {
-    PettaClpfdDecision decision;
-    bool ok = posted ? petta_clpfd_recheck(&machine->heap, goal, &decision)
-                     : petta_clpfd_decide(&machine->heap, goal, &decision, NULL);
-    if (!ok) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    switch (decision.kind) {
-    case PETTA_CLPFD_FAILS:
-        return false;
-    case PETTA_CLPFD_RAISES:
-        return petta_machine_raise_error(machine, decision.error);
-    case PETTA_CLPFD_HOLDS:
-        return true;
-    case PETTA_CLPFD_BINDS:
-        return petta_machine_unify(machine, decision.variable,
-                                   decision.value);
-    case PETTA_CLPFD_RESIDUAL:
-        return petta_machine_suspend_constraint(machine, decision.goal,
-                                                failure);
-    }
-    return false;
+/* Post LEFT rel RIGHT, whose variables' values are substituted. Unless it
+ * holds, nothing of it is left. */
+static PettaPosted petta_machine_post_constraint(
+    PettaMachineImpl *machine, CettaRelation relation, Atom *left, Atom *right) {
+    PettaClpfdTurn turn = petta_machine_clpfd_turn(machine);
+    Atom *culprit = NULL;
+    if (!turn.service)
+        return PETTA_POSTED_INCOMPLETE;
+    CettaSettled said = petta_clpfd_post(&turn, relation, left, right, &culprit);
+    if (said == CETTA_SETTLED)
+        return PETTA_POSTED_HOLDS;
+    cetta_delay_rollback(turn.service, turn.mark);
+    if (said == CETTA_CONTRADICTION)
+        return PETTA_POSTED_FAILS;
+    Atom *error = petta_clpfd_error(&machine->heap, said, culprit);
+    return error && petta_machine_raise_error(machine, error) ? PETTA_POSTED_RAISED : PETTA_POSTED_INCOMPLETE;
 }
 
 /* PeTTa's integer constraints (metta.pl):
@@ -30883,46 +31412,28 @@ static bool petta_machine_integer_constraint(
     }
     SymbolId head = atom_head_symbol_id(expression);
     const char *op = NULL;
-    PettaClpfdRelation relation;
-    if (petta_clpfd_function(head, &op)) {
-        Atom *goal = petta_clpfd_function_goal(
-            &machine->heap, op, left, right, result);
-        if (!goal) {
+    CettaRelation relation = CETTA_EQUAL;
+    bool function = petta_clpfd_function(head, &op), truth = true;
+    if (function) {
+        right = petta_clpfd_compound(&machine->heap, op, left, right);
+        left = result;
+        if (!right) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
-        return petta_machine_post_constraint(machine, goal, false, failure);
-    }
-    if (!petta_clpfd_reified(head, &relation))
+    } else if (!petta_clpfd_reified(head, &relation))
         return false;
-    /* A result already false meets the second clause alone. */
-    bool truth = true;
-    if (petta_semantics_truth_value(result, &truth) && !truth)
+    else if (petta_semantics_truth_value(result, &truth) && !truth)
+        /* A result already false meets the second clause alone. */
         return true;
-    Atom *goal = petta_clpfd_relation_goal(
-        &machine->heap, relation, left, right);
-    PettaClpfdDecision decision;
-    if (!goal || !petta_clpfd_decide(&machine->heap, goal, &decision, NULL)) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
+    PettaPosted posted = petta_machine_post_constraint(machine, relation, left, right);
+    if (posted == PETTA_POSTED_RAISED)
+        return true;
+    *failure = posted == PETTA_POSTED_INCOMPLETE ? PETTA_MACHINE_STEP_CAPACITY : PETTA_MACHINE_STEP_EXHAUSTED;
+    bool holds = posted == PETTA_POSTED_HOLDS;
+    if (posted == PETTA_POSTED_INCOMPLETE || (function ? !holds : !petta_machine_boolean(machine, holds, result)))
         return false;
-    }
-    switch (decision.kind) {
-    case PETTA_CLPFD_RAISES:
-        return petta_machine_raise_error(machine, decision.error);
-    case PETTA_CLPFD_FAILS:
-        return petta_machine_boolean(machine, false, result);
-    case PETTA_CLPFD_HOLDS:
-        return petta_machine_boolean(machine, true, result);
-    case PETTA_CLPFD_BINDS:
-        return petta_machine_boolean(machine, true, result) &&
-               petta_machine_unify(machine, decision.variable,
-                                   decision.value);
-    case PETTA_CLPFD_RESIDUAL:
-        return petta_machine_boolean(machine, true, result) &&
-               petta_machine_suspend_constraint(machine, decision.goal,
-                                                failure);
-    }
-    return false;
+    return petta_machine_bind_found(machine, failure);
 }
 
 static bool petta_machine_resolve_immediate_arguments(
@@ -33164,7 +33675,11 @@ static bool petta_hoist_binding_admissible(
         const PettaRegionHoleBindingSequenceProgram *sequence,
         size_t binding_index,
         Atom *producer_source, const PettaPlanNode *producer_plan) {
-    if (!machine || !goal || !bindings || bindings->kind != ATOM_EXPR ||
+    /* A result template observes one firing of a single-answer family.
+     * Hoisting pays only across alternatives of an earlier binding. Its
+     * probe would interrupt the enclosing observation even on a miss. */
+    if (!machine || machine->observing_result || !goal ||
+        !bindings || bindings->kind != ATOM_EXPR ||
         binding_index == 0u || !producer_source ||
         (producer_plan
              ? !producer_plan->contains_call
@@ -39877,10 +40392,13 @@ activation_tail_segment:;
                 machine->stats.count_aggregate_let_fusions++;
                 return true;
             }
+            /* The name alone proves nothing: compiled code spells each
+             * variable that it makes `_`, also one that the body reads. */
             bool anonymous_hole_candidate =
                 cetta_control_operation_binding_layout(control, 1u) && goal->plan &&
                 goal->plan->continuation ==
-                    PETTA_PLAN_CONTINUATION_AFTER_ANONYMOUS_HOLE;
+                    PETTA_PLAN_CONTINUATION_AFTER_ANONYMOUS_HOLE &&
+                goal->plan->binder_occurrences == 1u;
             bool anonymous_hole_commit = false;
             if (anonymous_hole_candidate) {
                 cetta_runtime_stats_inc(
@@ -43143,6 +43661,16 @@ translated:
             return scheduled;
     }
 
+    if (goal->kind == PETTA_GOAL_SOLVE &&
+        petta_dispatch_waits_for_operands(machine, expression, plan)) {
+        if (petta_push_evaluated_expression_planned(
+                machine, expression, expected, PETTA_GOAL_APPLY_READY,
+                1u, goal->barrier, plan))
+            return true;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    }
+
     /* A dynamically resolved ordinary name acquires the same alternatives
      * before its arguments run. Keep the occurrence plan so source variables
      * and already evaluated arguments retain their respective demands. */
@@ -44743,6 +45271,39 @@ translated:
                   !machine->host.literal_binding_patterns &&
                   petta_machine_pattern_names_data(
                       binding->expr.elems[0], pattern_plan)))) {
+                const PettaPlanNode *value_plan =
+                    petta_plan_child(binding_plan, 1u);
+                PettaLetMeeting meeting;
+                bool meets = false;
+                bool ok = petta_machine_let_meeting(machine,
+                    binding->expr.elems[0], pattern_plan,
+                    binding->expr.elems[1], value_plan,
+                    CETTA_FRAME_IDENTITY_NONE, &meeting, &meets);
+                if (ok && meets && preceded) {
+                    /* Its data is read when this binding is reached. */
+                    PettaText let, parts[3] = {
+                        petta_text_occurrence(
+                            machine, binding->expr.elems[0], pattern_plan),
+                        petta_text_occurrence(
+                            machine, binding->expr.elems[1], value_plan),
+                        petta_text_value(atom_unit(&machine->heap)),
+                    };
+                    Atom *done = petta_fresh_variable(machine);
+                    ok = done && petta_machine_write_text(
+                            machine, g_builtin_syms.let, parts, 3u, &let) &&
+                        petta_push_solve_planned(machine, let.atom, done,
+                                                 goal->barrier, let.plan);
+                } else if (ok && meets) {
+                    ok = petta_machine_push_let_meeting(machine, &meeting,
+                        goal->barrier, NULL, CETTA_FRAME_IDENTITY_NONE, 0u);
+                }
+                free(meeting.calls.items);
+                if (!ok) {
+                    *failure = PETTA_MACHINE_STEP_CAPACITY;
+                    return false;
+                }
+                if (meets)
+                    continue;
                 Atom *joined = petta_machine_sequence_destination(
                     machine, binding->expr.elems[0], pattern_plan,
                     binding->expr.elems[1],
@@ -44824,7 +45385,8 @@ translated:
         nargs == 2u) {
         /* A list pattern with a rest opens only a list, which the tail
          * shows once computed: its operands are evaluated first. */
-        if (expected->kind == ATOM_EXPR && !atom_is_list_rest(expected)) {
+        if (expected->kind == ATOM_EXPR && !atom_is_list_rest(expected) &&
+            petta_machine_cons_meets_early(machine, expression, plan)) {
             return petta_machine_cons(
                 machine, expression->expr.elems[1],
                 expression->expr.elems[2], expected,
@@ -47417,21 +47979,11 @@ static bool petta_machine_dispatch_goal(
                    machine, first, second, goal.barrier, failure);
     }
 
-    /* A woken client goal runs with its variables' current values: a
-     * CLP(FD) relation is decided again natively (petta_clpfd.h); any other
-     * Prolog goal is a call of its residual goals, whose answers are the
-     * branch's choices and whose refusal fails the binding that woke it. */
+    /* A woken client goal runs with its variables' current values: a call of
+     * its residual goals, whose answers are the branch's choices and whose
+     * refusal fails the binding that woke it.  Constraints about integers are
+     * no such goals: they are laws of the service. */
     if (goal.kind == PETTA_GOAL_DELAY_WAKE) {
-        if (first && petta_clpfd_is_relation_goal(first)) {
-            Atom *current = petta_machine_apply_bindings(machine,
-                search_context_bindings(&machine->search), &machine->heap,
-                first);
-            if (!current) {
-                *failure = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            return petta_machine_post_constraint(machine, current, true, failure);
-        }
         /* An opaque callable owns its constraint interpretation. Other
          * client goals retain the Prolog predicate protocol below. */
         if (first && first->kind == ATOM_EXPR && first->expr.len) {
@@ -47446,12 +47998,6 @@ static bool petta_machine_dispatch_goal(
                 return petta_machine_start_foreign_provider(machine, ready, destination,
                     goal.barrier, failure);
             }
-        }
-        if (first) {
-            int answer = petta_libpl_check_wake(&machine->heap,
-                search_context_bindings(&machine->search), first);
-            if (answer < 0) { *failure = PETTA_MACHINE_STEP_CAPACITY; return false; }
-            if (answer != 2) return answer == 1;
         }
         Atom *head = atom_symbol(&machine->heap, "callPredicate");
         Atom *wrap = atom_symbol(&machine->heap, "Predicate");
@@ -50410,10 +50956,14 @@ static PettaMachineStep petta_machine_next_local(
         }
         if (impl->raised_error)
             continue;
-        if (impl->delay && !petta_machine_delay_step(impl)) {
-            impl->terminal = true;
-            impl->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-            return impl->terminal_step;
+        if (impl->delay && !petta_machine_delay_step(impl, &failure)) {
+            if (failure != PETTA_MACHINE_STEP_EXHAUSTED ||
+                !petta_machine_backtrack(impl, &failure)) {
+                impl->terminal = true;
+                impl->terminal_step = failure;
+                return failure;
+            }
+            continue;
         }
         if (impl->goal_len == 0u) {
             if (!petta_machine_emit(impl, answer, environment)) {
@@ -50806,50 +51356,7 @@ bool petta_machine_answer_delayed(PettaMachine *machine, Atom *answer,
     Atom *all = cetta_expr_len_fits_size((CettaExprLen)root_len)
         ? atom_expr(arena, roots, (CettaExprLen)root_len) : NULL;
     free(roots);
-    Atom *components = NULL;
-    if (!all || !petta_machine_delay_components(impl, all, arena, true, &components))
-        return false;
-    if (!components)
-        return true;
-    /* Carried: every variable the components wait on, so the caller's goals
-     * on them give way to these. */
-    VarId *seen = NULL;
-    uint32_t seen_len = 0u, seen_cap = 0u;
-    Atom **carried = NULL;
-    size_t carried_len = 0u, carried_cap = 0u;
-    bool ok = true;
-    for (CettaExprIndex c = 0u; ok && c < components->expr.len; c++) {
-        Atom *component = components->expr.elems[c];
-        for (CettaExprIndex v = 1u; ok && v < component->expr.len; v++) {
-            Atom *var = component->expr.elems[v];
-            bool dup = false;
-            for (uint32_t k = 0u; k < seen_len && !dup; k++)
-                dup = var_id_eq(seen[k], var->var_id);
-            if (dup)
-                continue;
-            if (seen_len == seen_cap) {
-                uint32_t next = seen_cap ? seen_cap * 2u : 16u;
-                VarId *grown = cetta_realloc(seen, sizeof(*grown) * next);
-                ok = grown != NULL;
-                if (!ok)
-                    break;
-                seen = grown;
-                seen_cap = next;
-            }
-            seen[seen_len++] = var->var_id;
-            ok = petta_machine_reserve((void **)&carried, &carried_cap,
-                                       carried_len + 1u, sizeof(*carried));
-            if (ok)
-                carried[carried_len++] = var;
-        }
-    }
-    Atom *carried_atom = ok
-        ? atom_expr(arena, carried, (CettaExprLen)carried_len) : NULL;
-    free(seen);
-    free(carried);
-    *payload = carried_atom ? atom_expr2(arena, carried_atom, components)
-                            : NULL;
-    return *payload != NULL;
+    return all && petta_machine_delay_payload(impl, all, arena, true, payload);
 }
 
 bool petta_machine_last_answer_raised(const PettaMachine *machine) {

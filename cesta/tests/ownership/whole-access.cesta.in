@@ -1,0 +1,6 @@
+(cesta checked-c/1 (module whole_access) (word-bits 64)
+          (failure access_failure)
+          (fn get (params (bytes (span {element} read)) (index usize))
+            (returns {element}) (effects) (body (return (at bytes index))))
+          (fn set (params (bytes (span {element} write)) (index usize) (value {element}))
+            (returns unit) (effects) (body (put bytes index value) (return))))

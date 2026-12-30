@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tisa.h"
+#include "tisa_builder.h"
 #include "tisa_load.h"
 #include "tisa_print.h"
 #include "tisa_ref.h"
@@ -652,12 +653,206 @@ static void test_print_load_roundtrip(void) {
     printf("PASS: tisa_print/tisa_load HOL + S-expr round-trip and negative codec controls\n");
 }
 
+/* The same comparison and conditional occur twice. The first Boolean is
+ * overwritten. The second must survive the branch for RETURN. */
+static void test_shared_condition(void) {
+    StmtArena a = {0};
+    TcIsaProgram p = {.name = "shared_condition"};
+    init_entry_u64(&p, 1u << 1);
+    const TcIsaStmt *test = ins(&a, (TcIsaInstr){.op = TISA_OP_CMP, .ty = TISA_TYPE_U64,
+        .subop = TISA_CMP_EQ, .dst = 2, .src1 = 1, .bit_width = 1, .imm64 = 7});
+    const TcIsaStmt *choose = if_stmt(&a, 2, fund_stmt(&a, 1), fund_stmt(&a, 2));
+    const TcIsaStmt *part = seq(&a, test, choose);
+    p.root = seq(&a, imm_op(&a, TISA_TYPE_BOOL, 2, 0),
+             seq(&a, part, seq(&a, part, ret_stmt(&a, TISA_OUTCOME_FIRED, 2))));
+    char err[256] = {0};
+    TcIsaX86 code = {0};
+    assert(tisa_x86_emit(&p, &code, err, sizeof err));
+    assert(tisa_x86_load(&code, err, sizeof err));
+    char (*paths)[256] = calloc(code.nspans, sizeof *paths);
+    assert(paths && tisa_span_paths(&p, &code, paths) == code.nspans);
+    size_t seen = 0;
+    for (size_t i = 0; i < code.nspans; ++i) {
+        if (code.spans[i].stmt != test) continue;
+        assert(!strcmp(code.spans[i].template_name, seen ? "CMP" : "CMP-FLAGS"));
+        assert(!strcmp(paths[i], seen ? "1.1.0.0" : "1.0.0"));
+        ++seen;
+    }
+    assert(seen == 2);
+    free(paths);
+    TcIsaX86 run = {0};
+    assert(tisa_x86_compile(&p, &run, err, sizeof err));
+    assert(run.code && run.len == code.len && !memcmp(run.code, code.bytes, run.len));
+    assert(!run.bytes && !run.spans && !run.loops && !run.nspans && !run.nloops);
+    assert(!tisa_x86_load(&run, err, sizeof err));
+    for (unsigned x = 6; x <= 7; ++x) {
+        for (unsigned budget = 0; budget <= 4; ++budget) {
+            TcIsaRuntimeFrame rf = {.fuel_budget = budget}, xf = rf;
+            uint64_t rr[TISA_NUM_VREGS] = {(uintptr_t)&rf, x};
+            uint64_t xr[TISA_NUM_VREGS] = {(uintptr_t)&xf, x};
+            TcIsaOutcome ro = tisa_run(&p, &rf, rr);
+            TcIsaOutcome xo = tisa_x86_run(&p, &code, &xf, xr);
+            assert(ro == xo && rf.status == xf.status && rf.fuel_used == xf.fuel_used);
+            if (ro == TISA_OUTCOME_FIRED) assert(rf.ret_val == (x == 7));
+            assert(rf.ret_val == xf.ret_val);
+            TcIsaRuntimeFrame cf = {.fuel_budget = budget};
+            uint64_t cr[TISA_NUM_VREGS] = {(uintptr_t)&cf, x};
+            assert(tisa_x86_run(&p, &run, &cf, cr) == ro);
+            assert(cf.ret_val == rf.ret_val && cf.fuel_used == rf.fuel_used);
+        }
+    }
+    tisa_x86_free(&run);
+    tisa_x86_free(&code);
+    puts("PASS: shared conditions retain each continuation's value and source path");
+}
+
+/* A short immediate must have the same signed value as the literal it
+ * replaces. Subtraction cannot exchange operands. When the literal itself
+ * is live after the arithmetic its register must still be written. */
+static void test_checked_literals(void) {
+    static const int64_t constants[] = {
+        INT64_MIN, INT32_MIN - INT64_C(1), INT32_MIN, -129, -128, -1,
+        0, 1, 127, 128, INT32_MAX, INT32_MAX + INT64_C(1), UINT32_MAX, INT64_MAX
+    };
+    static const int64_t inputs[] = {INT64_MIN, -1, 0, 1, INT64_MAX};
+    static const struct { uint8_t dst, lhs, rhs, result; } cases[] = {
+        {1, 1, 2, 1}, {2, 1, 2, 2}, {3, 1, 2, 3}, {3, 2, 1, 3},
+        {2, 2, 2, 2}, {3, 1, 2, 2}
+    };
+    size_t folded = 0, checked = 0;
+    for (unsigned op = 0; op < 2; ++op)
+    for (size_t i = 0; i < sizeof constants / sizeof *constants; ++i)
+    for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+        StmtArena a = {0};
+        TcIsaProgram p = {.name = "checked_literal"};
+        init_entry_u64(&p, 1u << 1);
+        int64_t k = constants[i];
+        TcIsaBinOp which = op ? TISA_BIN_SSUB_CHK : TISA_BIN_SADD_CHK;
+        TcIsaStmt *lit = imm_op(&a, TISA_TYPE_U64, 2, (uint64_t)k);
+        TcIsaStmt *sum = bin_op(&a, which, TISA_TYPE_U64, cases[j].dst, cases[j].lhs, cases[j].rhs);
+        p.root = seq(&a, lit, seq(&a, sum, ret_stmt(&a, TISA_OUTCOME_FIRED, cases[j].result)));
+        TcIsaX86 code = {0};
+        char err[160] = {0};
+        assert(tisa_x86_emit(&p, &code, err, sizeof err));
+        assert(tisa_x86_load(&code, err, sizeof err));
+        bool immediate = false;
+        for (size_t q = 0; q < code.nspans; ++q)
+            if (code.spans[q].stmt == sum && !strcmp(code.spans[q].template_name, "BIN-CHECKED-IMM"))
+                immediate = true;
+        bool fits = k >= INT32_MIN && k <= INT32_MAX;
+        bool expected = fits && (j < 3 || (j == 3 && !op));
+        assert(immediate == expected);
+        folded += immediate;
+        for (size_t x = 0; x < sizeof inputs / sizeof *inputs; ++x) {
+            TcIsaRuntimeFrame rf = {0}, xf = {0};
+            uint64_t rr[TISA_NUM_VREGS] = {(uintptr_t)&rf, (uint64_t)inputs[x]};
+            uint64_t xr[TISA_NUM_VREGS] = {(uintptr_t)&xf, (uint64_t)inputs[x]};
+            TcIsaOutcome ro = tisa_run(&p, &rf, rr);
+            assert(tisa_x86_run(&p, &code, &xf, xr) == ro);
+            assert(xf.status == rf.status && xf.ret_val == rf.ret_val && xf.fuel_used == rf.fuel_used);
+            ++checked;
+        }
+        tisa_x86_free(&code);
+    }
+    printf("PASS: %zu checked literal cases, %zu instructions with immediate operands\n", checked, folded);
+}
+
+/* Two values cross the loop back edge. The Boolean decides whether to add
+ * the previous literal, and the next comparison sets the early-exit guard. */
+static void test_loop_continuations(void) {
+    for (unsigned early = 0; early < 2; ++early) {
+        StmtArena a = {0};
+        TcIsaProgram p = {.name = "loop_continuations"};
+        init_entry_u64(&p, 1u << 1);
+        const TcIsaStmt *add = bin_op(&a, TISA_BIN_SADD_CHK, TISA_TYPE_U64, 3, 3, 5);
+        const TcIsaStmt *test = ins(&a, (TcIsaInstr){.op = TISA_OP_CMP, .ty = TISA_TYPE_U64,
+            .subop = TISA_CMP_EQ, .dst = 2, .src1 = 4, .bit_width = 1, .imm64 = 0});
+        const TcIsaStmt *choose = if_stmt(&a, 2, fund_stmt(&a, 1), fund_stmt(&a, 2));
+        const TcIsaStmt *body = seq(&a, if_stmt(&a, 2, add, NULL),
+            seq(&a, imm_op(&a, TISA_TYPE_U64, 5, 1), seq(&a, add, seq(&a, test, choose))));
+        TcIsaStmt *loop;
+        if (early) {
+            loop = mk(&a);
+            loop->kind = TISA_CTRL_EARLY_EXIT_LOOP;
+            loop->u.early_exit_loop.idx_reg = 4;
+            loop->u.early_exit_loop.bound_reg = 1;
+            loop->u.early_exit_loop.cont_reg = 2;
+            loop->u.early_exit_loop.max_iters = 5;
+            loop->u.early_exit_loop.body = body;
+        } else {
+            loop = count_loop(&a, 4, 1, 5, body);
+        }
+        p.root = seq(&a, imm_op(&a, TISA_TYPE_BOOL, 2, early),
+            seq(&a, imm_op(&a, TISA_TYPE_U64, 3, 0), seq(&a, imm_op(&a, TISA_TYPE_U64, 5, 7),
+            seq(&a, loop, ret_stmt(&a, TISA_OUTCOME_FIRED, 3)))));
+        char err[160] = {0};
+        TcIsaX86 code = {0};
+        assert(tisa_x86_emit(&p, &code, err, sizeof err));
+        assert(code.nloops == 1 && code.loops[0].hoisted);
+        assert(tisa_x86_load(&code, err, sizeof err));
+        for (unsigned n = 0; n <= 6; ++n) {
+            for (unsigned budget = 0; budget <= 15; ++budget) {
+                TcIsaRuntimeFrame rf = {.fuel_budget = budget}, xf = rf;
+                uint64_t rr[TISA_NUM_VREGS] = {(uintptr_t)&rf, n};
+                uint64_t xr[TISA_NUM_VREGS] = {(uintptr_t)&xf, n};
+                TcIsaOutcome ro = tisa_run(&p, &rf, rr);
+                assert(tisa_x86_run(&p, &code, &xf, xr) == ro);
+                assert(xf.status == rf.status && xf.fuel_used == rf.fuel_used && xf.ret_val == rf.ret_val);
+                if (ro == TISA_OUTCOME_FIRED) {
+                    unsigned expected = early ? (n == 0 ? 0 : n == 1 ? 8 : 10) : n + (n > 1);
+                    assert(xf.ret_val == expected);
+                }
+            }
+        }
+        tisa_x86_free(&code);
+    }
+    puts("PASS: counted and early loops retain live values in both copies at every budget");
+}
+
+static void test_deep_image_paths(void) {
+    enum { DEPTH = 160 };
+    TcIsaArena arena = {0};
+    TcIsaProgram p = {.name = "long_path"};
+    init_entry_u64(&p, 1u << 1);
+    p.root = tisa_stmt_return(&arena, TISA_OUTCOME_FIRED, 1);
+    char expected[2 * DEPTH];
+    for (unsigned i = 0; i < DEPTH; ++i) {
+        TcIsaStmt *charge = tisa_stmt_new(&arena, TISA_CTRL_FUND);
+        assert(charge);
+        charge->u.fund.units = 1;
+        p.root = tisa_stmt_seq(&arena, charge, p.root);
+        expected[2*i] = '1';
+        expected[2*i+1] = i+1 == DEPTH ? '\0' : '.';
+    }
+    assert(!arena.failed);
+    TcIsaX86 code;
+    char why[160] = {0};
+    assert(tisa_x86_emit(&p, &code, why, sizeof why));
+    char (*paths)[256] = calloc(code.nspans, sizeof *paths);
+    assert(paths && !tisa_span_paths(&p, &code, paths));
+    free(paths);
+    char *text = NULL;
+    size_t size = 0;
+    FILE *f = open_memstream(&text, &size);
+    assert(f && tisa_print_image_record(f, p.name, &p, &code));
+    assert(!fclose(f));
+    assert(strstr(text, expected));
+    free(text);
+    tisa_x86_free(&code);
+    tisa_arena_free(&arena);
+    puts("PASS: image records preserve paths longer than the fixed-size lookup slots");
+}
+
 int main(void) {
     test_boundary_matrix();
     test_input_state_and_window_order();
     test_fund_and_exhaustion();
     test_admission_laws();
     test_print_load_roundtrip();
+    test_shared_condition();
+    test_checked_literals();
+    test_loop_continuations();
+    test_deep_image_paths();
     printf("ALL t-ISA checked arithmetic & v0 symbolic tests PASSED\n");
     return 0;
 }

@@ -22,6 +22,34 @@ an earlier argument. A section can additionally refer to its local
 binders. Opening the section substitutes whole terms at the bound
 positions, including the references inside result types.
 
+Collections over a family
+-------------------------
+
+The sort of a collection member can depend on an earlier field. In the
+Packets theory each kind has one cell. Each set of such cells has two
+possibilities, the empty set and the singleton. Each bag can contain
+arbitrarily many copies of its one cell.
+
+    p=tests/oslf/Fields.module#Packets
+    runtime/oslf "$p" '(dia (is Safe))' '(Bundle Cold (bag Ice Ice))'
+    runtime/oslf "$p" '(judges (keep Cold ?))' '(as (bag (Cell Cold)) (bag Ice))'
+    runtime/oslf --ask "$p" '(forall k Kind (countOf 2 s (set (Cell (var k))) top))'
+    runtime/oslf --ask "$p" '(forall k Kind (countOf 3 s (set (Cell (var k))) top))'
+
+The first three hold and the last is refuted. Replacing Ice by Steam in
+the first term gives a formation error. Steam belongs to Cell Hot.
+
+An Operations block on its own describes an interface. The reader lists
+the required families and the domains of their indices. Supplying a
+family in a join checks the actual declaration. An unresolved interface
+provides no evidence that a sort is empty.
+
+    runtime/oslf --ask tests/oslf/Fields.module#Open '(everyOf Size bot)'
+    runtime/oslf tests/oslf/Fields.module#Closed '(dia (is One))' '(Join One One)'
+
+The first answer is suspended with an operation-interface obligation.
+The second theory supplies concrete families and a rewrite for Join.
+
 Quantification starts from the requested sort. The checker compares
 each constructor result to that sort and fixes any arguments determined
 by matching the indices. It then enumerates the remaining typed fields
@@ -134,14 +162,26 @@ is refused because the two words have different element types.
 
 The generated total space takes one explicit code at a domain position.
 A local sort argument can itself provide this code. In Products, the
-two letters of Gate have four possible subsets. An arrow on Gate admits
-the identity and two constant functions. Additional definable functions
-may exist, so finding these three functions does not prove an upper bound.
+two letters of Gate have four possible subsets. The syntax defines
+exactly three unary functions from Gate to Gate. A body can be the
+bound argument, Open or Shut. Nothing in that signature inspects a Gate
+and exchanges those letters. Each component of a pair of Gates has
+the same three choices, giving nine abstractions into that product.
 
     runtime/oslf --ask "$source#Products" \
       '(countOf:AnySubject 4 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))'
     runtime/oslf --ask "$source#Products" \
+      '(countOf:AnySubject 4 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))'
+    runtime/oslf --ask "$source#Products" \
+      '(countOf:AnySubject 9 (code:Arrow value:Gate (value:Pair_ value:Gate value:Gate)) (lam f (equal:AnySubject f f)))'
+    runtime/oslf --ask "$source#Products" \
       '(exists:Sort (lam A (exists:AnySubject A (lam x (rel:maps A A (lam y y) x)))))'
+
+Only the second of these four questions is refuted. Enumeration under
+a unary binder supplies one local at the domain sort. An upper bound
+requires coverage of the resulting bodies and exclusion of other ways
+to form functions. Nested abstractions, recursive fields, open name
+supplies and unaccounted equations can leave the question suspended.
 
 The code: names denote structural type operators. They remain distinct
 from guest constructor names. A typed domain may use Arrow, HashBag,
@@ -174,5 +214,6 @@ Changing binder spelling leaves both answers intact. Changing a bound
 occurrence in the third question can refute it.
 
 All these questions use the same evidence and replay interface described
-in oslf-replay.txt. Run tests/oslf/indexed.py with runtime/oslf, or with
-./cetta --host, for the matching positive and negative controls.
+in oslf-replay.txt. Run make BUILD=core test-oslf-questions for examples
+that add a constructor, invalidate a previous count and leave a recursive
+domain open.

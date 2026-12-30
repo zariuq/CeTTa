@@ -1,0 +1,4 @@
+(cesta native-c/1 compact-c/2
+  (unit
+    (ownership (check-all))
+    (native "typedef struct { int x; int y; int acc; } StepRecord;\nint step_record(StepRecord *r, int k) {\n    r->x += k;\n    r->y -= k * 2;\n    r->acc += r->x - r->y;\n    return r->acc;\n}\n")))

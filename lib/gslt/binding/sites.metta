@@ -4,9 +4,11 @@
    (scope:locate (ByName $side $names) $path $p))
 (= (gslt:spine-occurrences $side $path $depth $p)
    (scope:locate (ByDepth $side $depth) $path $p))
+(= (gslt:invoked-names $p) (scope:locate Invoked LNil $p))
 (= (scope:locate $view $path $p)
    (ast:fold-addressed scope:located scope:under scope:field scope:opaque (At $view $path ordinary) $p))
 
+(= (scope:bind Invoked $kind $hint) Invoked)
 (= (scope:bind (ByDepth $side $d) $kind $hint)
    (ByDepth $side (ast:depth-push $d $kind $hint)))
 (= (scope:bind (ByName $side $ns) single $hint) (ByName $side (LCons $hint $ns)))
@@ -20,9 +22,13 @@
    (At (scope:bind $view $kind $hint) (gslt:append $path (LCons 0 LNil)) ordinary))
 (= (scope:field (At $view $path $_role) $parent $i)
    (At $view (gslt:append $path (LCons $i LNil))
-       (if (and (== $i 0) (or (== $parent (operator invoke)) (== $parent (operator open-body)))) explicit ordinary)))
+       (if (and (== $i 0) (or (== $parent (operator invoke))
+                              (and (== $parent (operator open-body)) (not (== $view Invoked))))) explicit ordinary)))
 
-; An explicitly applied head already supplies its argument spine.
+; Substitution opens a captured body. Only an explicit application
+; introduces a function head. Both supply their own arguments.
+(= (scope:use (At Invoked $path $role) $x)
+   (if (== $role explicit) (LCons $x LNil) LNil))
 (= (scope:use (At (ByName $side $names) $path $role) $x)
    (if (and (== $role explicit) (== $side support))
        (LCons (site $x explicit $path LNil) LNil)

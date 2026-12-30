@@ -468,9 +468,7 @@ static bool numbered_variable(Writer *w, Term *x) {
     return true;
 }
 bool pl_dict_key(Term *t) {
-    int64_t most = INT64_C(1) << 55;
-    return is_atom(t) || pl_tag(t) == PL_NIL ||
-           (pl_tag(t) == INTEGER && pl_i64(t) >= -most && pl_i64(t) < most);
+    return is_atom(t) || pl_tag(t) == PL_NIL || pl_tag(t) == INTEGER || pl_tag(t) == PL_BIGINT;
 }
 static bool is_dict(Writer *w, Term *t) {
     if (!pl_swi(w->p) || strcmp(pl_name(t), PL_DICT) || pl_arity(t) % 2 == 0)

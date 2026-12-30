@@ -29,8 +29,25 @@ LeanProof lean_check(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected) {
     return lean_check_domain(k, g, a, expected, NULL, 0);
 }
 
+typedef struct {
+    LeanKernel *k;
+    LeanTerm g, a, expected;
+    const LeanFilling *filling;
+    unsigned depth;
+    LeanProof out;
+} CheckDomainHop;
+
+static void check_domain_hop_run(void *ctx) {
+    CheckDomainHop *h = (CheckDomainHop *)ctx;
+    h->out = lean_check_domain(h->k, h->g, h->a, h->expected, h->filling, h->depth);
+}
+
 LeanProof lean_check_domain(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected,
                             const LeanFilling *filling, unsigned depth) {
+    if (lean_stack_low(k)) {
+        CheckDomainHop hop = {k, g, a, expected, filling, depth, 0};
+        return lean_stack_hop(k, check_domain_hop_run, &hop) ? hop.out : 0;
+    }
     LeanTypingLookup lookup = filling && !depth ? lean_filling_lookup(filling) : (LeanTypingLookup){0};
     if (tag(k, a) == L_LAM && tag(k, expected) == L_PI &&
         domain(k, a) == domain(k, expected) && k->graph.history &&
@@ -152,8 +169,23 @@ static LeanProof synthesize(LeanKernel *k, LeanTerm g, LeanTerm a) {
     }
 }
 
+typedef struct {
+    LeanKernel *k;
+    LeanTerm g, a;
+    LeanProof out;
+} InferHop;
+
+static void infer_hop_run(void *ctx) {
+    InferHop *h = (InferHop *)ctx;
+    h->out = lean_infer(h->k, h->g, h->a);
+}
+
 LeanProof lean_infer(LeanKernel *k, LeanTerm g, LeanTerm a) {
     if (!a || !lean_tick(k)) return 0;
+    if (lean_stack_low(k)) {
+        InferHop hop = {k, g, a, 0};
+        return lean_stack_hop(k, infer_hop_run, &hop) ? hop.out : 0;
+    }
     LeanTypingLookup lookup = lean_lookup_typing(k, g, a);
     return lookup.answer ? lookup.answer : infer_fresh(k, lookup.context, a, lean_fuse_closed_weaken(k));
 }
@@ -537,8 +569,23 @@ bool lean_blocked_case(LeanKernel *k, LeanTerm g, const LeanDecl *f, LeanTerm a,
     return !lean_decides_bool(k, g, second(k, b));
 }
 
+typedef struct {
+    LeanKernel *k;
+    LeanTerm g, a, b;
+    LeanProof out;
+} CompareHop;
+
+static void compare_hop_run(void *ctx) {
+    CompareHop *h = (CompareHop *)ctx;
+    h->out = lean_compare(h->k, h->g, h->a, h->b);
+}
+
 LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (!a || !b || !lean_tick(k)) return 0;
+    if (lean_stack_low(k)) {
+        CompareHop hop = {k, g, a, b, 0};
+        return lean_stack_hop(k, compare_hop_run, &hop) ? hop.out : 0;
+    }
     bool fuse = lean_fuse_closed_weaken(k);
     if (g != k->nil && fuse &&
         lean_is_closed(k, a) && lean_is_closed(k, b))
@@ -579,7 +626,8 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
         }
     }
     uint64_t start = k->work;
-    if (k->attempts && 2 * spent > k->remaining) {
+    uint64_t trunc0 = k->attempt_truncations;
+    if (k->attempts && spent > k->remaining / 2u) {
         lean_give_up(k, LEAN_SPENT, "work");
         return 0;
     }
@@ -614,7 +662,8 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
                                 return eq;
                             }
                         } else if (!k->status) {
-                            lean_triple_put_raw(k, &k->graph.blocked, g, a, b, LEAN_TUPLE(k, a, b));
+                            if (!k->attempts || k->attempt_truncations == trunc0)
+                                lean_triple_put_raw(k, &k->graph.blocked, g, a, b, LEAN_TUPLE(k, a, b));
                             return 0;
                         } else {
                             return 0;
@@ -641,7 +690,7 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (!k->status) {
         if (eq) {
             lean_triple_put(k, &k->graph.compared, g, a, b, eq);
-        } else if (!k->expanding) {
+        } else if (!k->expanding && (!k->attempts || k->attempt_truncations == trunc0)) {
             if (!residual) residual = LEAN_TUPLE(k, a, b);
             lean_triple_put_raw(k, &k->graph.blocked, g, a, b, residual);
         }

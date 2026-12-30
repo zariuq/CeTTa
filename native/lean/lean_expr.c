@@ -3,8 +3,10 @@
  * level parameters, so it commutes with opening a body. */
 #include "lean_kernel.h"
 #include "native/tcalc/tcalc_records.h"
+#include "native/mam/cetta_mam_prefix_wave.h"
 #include "deep_call.h"
 #include "eval.h"
+#include "runtime_names.h"
 #include <string.h>
 
 /* A compiler may append the build revision to the release. Match the
@@ -69,10 +71,78 @@ bool lean_give_up(LeanKernel *k, LeanLimit limit, const char *reason) {
     return lean_fail(k, LEAN_RESOURCE, reason);
 }
 
+void lean_set_stack_limits(LeanKernel *k, uintptr_t anchor, size_t total_bytes) {
+    if (!total_bytes) {
+        CettaEvalCStackBoundary stack;
+        eval_c_stack_boundary_capture(&stack);
+        k->stack_anchor = stack.anchor;
+        total_bytes = stack.budget_bytes;
+        size_t hop_margin = total_bytes >> 3;
+        if (hop_margin < 262144u) hop_margin = 262144u;
+        k->stack_hard = total_bytes;
+        k->stack_budget = total_bytes > hop_margin ? total_bytes - hop_margin : total_bytes / 2u;
+        return;
+    }
+    k->stack_anchor = anchor;
+    size_t hard_margin = total_bytes >> 4;
+    if (hard_margin < 262144u) hard_margin = 262144u;
+    size_t soft_margin = total_bytes >> 3;
+    if (soft_margin < 524288u) soft_margin = 524288u;
+    k->stack_hard = total_bytes > hard_margin ? total_bytes - hard_margin : total_bytes / 2u;
+    k->stack_budget = total_bytes > soft_margin ? total_bytes - soft_margin : k->stack_hard / 2u;
+}
+
+typedef struct {
+    LeanKernel *k;
+    void (*fn)(void *);
+    void *arg;
+    CettaNameContext names;
+    CettaDeepCall *outer_call;
+    const void *wave_cancel;
+} LeanStackHop;
+
+static bool lean_hop_poll(void *ctx) {
+    const LeanStackHop *h = (const LeanStackHop *)ctx;
+    if (h->wave_cancel && cetta_mam_prefix_cancelled((const CettaMamPrefixCancel *)h->wave_cancel))
+        return true;
+    return h->outer_call ? cetta_deep_call_interrupted(h->outer_call) : eval_native_interrupted();
+}
+
+static void lean_hop_run(CettaDeepCall *call) {
+    LeanStackHop *h = (LeanStackHop *)call->context;
+    LeanKernel *k = h->k;
+    CettaNameContext prev_names = cetta_name_context_current();
+    cetta_name_context_install(&h->names);
+    uintptr_t prev_anchor = k->stack_anchor;
+    size_t prev_budget = k->stack_budget;
+    size_t prev_hard = k->stack_hard;
+    CettaDeepCall *prev_call = k->call;
+    k->call = call;
+    lean_set_stack_limits(k, (uintptr_t)__builtin_frame_address(0), cetta_deep_call_stack());
+    h->fn(h->arg);
+    k->call = prev_call;
+    k->stack_anchor = prev_anchor;
+    k->stack_budget = prev_budget;
+    k->stack_hard = prev_hard;
+    cetta_name_context_install(&prev_names);
+}
+
+bool lean_stack_hop(LeanKernel *k, void (*fn)(void *), void *arg) {
+    LeanStackHop hop = {
+        k, fn, arg, cetta_name_context_current(), k->call, k->wave_cancel
+    };
+    CettaDeepCall call = {.run = lean_hop_run, .context = &hop};
+    if (!cetta_deep_call_chain_ex(&call, lean_hop_poll, &hop)) {
+        lean_give_up(k, LEAN_TOO_LARGE, "memory");
+        return false;
+    }
+    return true;
+}
+
 bool lean_tick_slow(LeanKernel *k, uintptr_t here, bool ticked) {
     if (k->status != LEAN_ACCEPT) return false;
     size_t depth = here < k->stack_anchor ? k->stack_anchor - here : here - k->stack_anchor;
-    if (depth > k->stack_budget) return lean_give_up(k, LEAN_TOO_LARGE, "stack");
+    if (k->stack_hard && depth > k->stack_hard) return lean_give_up(k, LEAN_TOO_LARGE, "memory");
     if (ticked) {
         if (!(k->work & 4095u)) {
             if (__builtin_expect(k->wave_cancel != NULL, 0) && lean_wave_cancelled(k)) {
@@ -136,12 +206,10 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *term
         [L_IMAX]="lean:imax", [L_PARAM]="lean:param", [L_NAME]="lean:str",
         [L_NUMBER]="lean:num", [L_SCOPE]="lean:context"
     };
-    CettaEvalCStackBoundary stack;
-    eval_c_stack_boundary_capture(&stack);
     *k = (LeanKernel){.policy = opts->profile,
         .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
-        .default_work = opts->per_declaration && opts->max_steps == CETTA_LEAN_DECLARATION_WORK,
-        .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
+        .default_work = opts->per_declaration && opts->max_steps == CETTA_LEAN_DECLARATION_WORK};
+    lean_set_stack_limits(k, 0, 0);
     k->version = lean_version("3.1.0");
     tc_memory_reserve();
     k->borrowed_terms = terms != NULL;
@@ -518,12 +586,15 @@ void lean_reset_wave_scratch(LeanKernel *k, bool clear_decl) {
     TcTermMemo *tables[] = {&k->levels, &k->instances, &k->head_cache, &k->positions,
                             &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) clear_wave_memo(tables[i]);
+    if (k->inst_rows) memset(k->inst_rows, 0, LEAN_INST_ROWS * sizeof *k->inst_rows);
+    lean_values_forget(k, clear_decl);
     lean_begin(k, k->nil);
     k->param_mask_for = 0;
 }
 
 void lean_release_scratch(LeanKernel *k) {
     if (k->decl_cache) clear_decl_cache(k);
+    if (k->inst_rows) memset(k->inst_rows, 0, LEAN_INST_ROWS * sizeof *k->inst_rows);
     if (k->base_inst) {
         if (!++k->base_inst_gen) {
             memset(k->base_inst, 0, LEAN_BASE_INST_CACHE * sizeof *k->base_inst);
@@ -532,6 +603,7 @@ void lean_release_scratch(LeanKernel *k) {
     }
     lean_end_evaluation(k);
     lean_place_free(k);
+    lean_values_forget(k, true);
     TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
                             &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
@@ -553,6 +625,7 @@ void lean_destroy(LeanKernel *k) {
     free(k->inst_rows); k->inst_rows = NULL;
     free(k->base_inst); k->base_inst = NULL;
     lean_release_scratch(k);
+    lean_values_free(k);
     tc_binder_free(k->binder);
     if (k->terms && !k->borrowed_terms) tc_terms_free(k->terms);
 }
@@ -819,6 +892,8 @@ typedef struct {
     uint8_t changed_mask;
     bool rebuild;
     uint32_t walk;
+    uint32_t count;             /* of the parameters below, 0 if there are too many for them */
+    LeanTerm name[16], value[16];
     TcTermMemo overflow;
 } LevelSubstitution;
 
@@ -839,76 +914,97 @@ static inline uint8_t substitution_changed_mask(const LeanKernel *k, LeanTerm pa
     return mask;
 }
 
-static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LevelSubstitution *map) {
-    if (!(tc_node_param_mask_fast(k->terms, t) & map->changed_mask)) return t;
+static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LevelSubstitution *map);
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm t;
+    LevelSubstitution *map;
+    LeanTerm out;
+} InstantiateHop;
+
+static void instantiate_hop_run(void *ctx) {
+    InstantiateHop *a = (InstantiateHop *)ctx;
+    a->out = instantiate(a->k, a->t, a->map);
+}
+
+static inline __attribute__((always_inline)) bool mentions(const LeanKernel *k, LeanTerm t, uint8_t mask) {
+    return (tc_node_fast(k->terms, t)->binding & mask) != 0;
+}
+
+/* The items of a node with those among them replaced that mention a changed parameter. */
+static inline __attribute__((always_inline)) LeanTerm instantiate_items(LeanKernel *k, LeanTerm t, LeanTerm *items,
+                                                                       uint32_t count, LevelSubstitution *map) {
+    bool changed = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        LeanTerm item = items[i];
+        if (!mentions(k, item, map->changed_mask)) continue;
+        LeanTerm x = instantiate(k, item, map);
+        if (!x) return 0;
+        changed |= x != item;
+        items[i] = x;
+    }
+    if (!changed) return t;
+    if (__builtin_expect(map->rebuild, 0) && count == 3 &&
+        (items[0] == k->tags[L_MAX] || items[0] == k->tags[L_IMAX]))
+        return lean_rebuild_max(k, items[0] == k->tags[L_MAX] ? L_MAX : L_IMAX, items[1], items[2]);
+    return lean_vector(k, items, count);
+}
+
+/* A node that has its items in the pool of items. */
+static __attribute__((noinline)) LeanTerm instantiate_wide(LeanKernel *k, LeanTerm t, LevelSubstitution *map) {
     TcChildren children = tc_children(k->terms, t);
-    if (!children.count) return t;
-    LeanTag op = tag(k, t);
-    if (op == L_PARAM) {
-        LeanTerm params = map->params;
-        uint32_t n = width(k, params), i = 0;
-        LeanTerm pname = first(k, t);
-        while (i < n && part(k, params, i) != pname) ++i;
-        return i < n ? part(k, map->levels, i) : 0;
+    LeanTerm local[8], *items = children.count <= 8 ? local : malloc(children.count * sizeof *items);
+    if (!items) { lean_fail(k, LEAN_RESOURCE, "level substitution"); return 0; }
+    for (uint32_t i = 0; i < children.count; ++i) items[i] = tc_child(children, i);
+    LeanTerm out = instantiate_items(k, t, items, children.count, map);
+    if (items != local) free(items);
+    return out;
+}
+
+static inline LeanTerm level_of(const LeanKernel *k, LeanTerm name, const LevelSubstitution *map) {
+    for (uint32_t i = 0; i < map->count; ++i)
+        if (map->name[i] == name) return map->value[i];
+    uint32_t n = map->count ? 0 : width(k, map->params);
+    for (uint32_t i = 0; i < n; ++i)
+        if (part(k, map->params, i) == name) return part(k, map->levels, i);
+    return 0;
+}
+
+/* T mentions a parameter that the map changes. */
+static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LevelSubstitution *map) {
+    if (lean_stack_low(k)) {
+        InstantiateHop hop = {k, t, map, 0};
+        return lean_stack_hop(k, instantiate_hop_run, &hop) ? hop.out : 0;
     }
-    if (op == L_SORT) {
-        LeanTerm u = tc_child(children, 1);
-        LeanTerm u2 = instantiate(k, u, map);
-        return !u2 ? 0 : (u2 == u ? t : sort(k, u2));
+    const TcNode *node = tc_node_fast(k->terms, t);
+    bool narrow = (node->head & TC_INLINE_FLAG) != 0;
+    LeanTerm items[3];
+    uint32_t count = node->length;
+    if (narrow) {
+        items[0] = tc_expression_label(node->value);
+        items[1] = node->start & ~TC_INLINE_HEAD_SYM;
+        items[2] = node->head & ~TC_INLINE_FLAG;
+        if (count == 2 && items[0] == k->tags[L_PARAM]) return level_of(k, items[1], map);
     }
-    if (op == L_SUCC) {
-        LeanTerm u = tc_child(children, 1);
-        LeanTerm u2 = instantiate(k, u, map);
-        return !u2 ? 0 : (u2 == u ? t : succ(k, u2));
-    }
-    unsigned rslot = (t ^ (t >> 5)) & (LEAN_INST_ROWS - 1u);
-    if (k->inst_rows && k->inst_rows[rslot].walk == map->walk) {
-        if (k->inst_rows[rslot].term == t) return k->inst_rows[rslot].out;
-        if (map->overflow.used) {
-            LeanTerm ov = tc_memo_get(&map->overflow, t);
-            if (ov) return ov;
-        }
+    /* An earlier walk with the same map gives the same term. A row that this walk
+     * has written stays, and what would replace it goes to the overflow. */
+    uint64_t mix = t * UINT64_C(0x9e3779b97f4a7c15) ^ map->key * UINT64_C(0xbf58476d1ce4e5b9);
+    unsigned slot = (unsigned)(mix >> 32) & (LEAN_INST_ROWS - 1u);
+    if (k->inst_rows[slot].term == t && k->inst_rows[slot].key == map->key) return k->inst_rows[slot].out;
+    if (k->inst_rows[slot].walk == map->walk && __builtin_expect(map->overflow.used != 0, 0)) {
+        LeanTerm old = tc_memo_get(&map->overflow, t);
+        if (old) return old;
     }
     if (!lean_tick(k)) return 0;
-    LeanTerm out = t;
-    if (op == L_APP && children.count == 3) {
-        LeanTerm x = tc_child(children, 1), y = tc_child(children, 2);
-        LeanTerm left = instantiate(k, x, map);
-        if (!left) return 0;
-        LeanTerm right = instantiate(k, y, map);
-        if (!right) return 0;
-        if (left != x || right != y) out = app(k, left, right);
-    } else if (op != L_VAR && op != L_NAME && op != L_NUMBER && op != L_ZERO &&
-               op != L_NAT && op != L_STRING && op != L_BYTES) {
-        uint32_t n = children.count;
-        LeanTerm local[8];
-        LeanTerm *args = n <= 8 ? local : malloc(n * sizeof(*args));
-        if (!args) { lean_fail(k, LEAN_RESOURCE, "level substitution"); return 0; }
-        bool changed = false;
-        uint32_t from = op != L_NONE;
-        if (from) args[0] = tc_child(children, 0);
-        for (uint32_t i = from; i < n; ++i) {
-            LeanTerm arg = tc_child(children, i);
-            args[i] = instantiate(k, arg, map);
-            if (!args[i]) { out = 0; break; }
-            changed |= args[i] != arg;
-        }
-        if (out && changed) {
-            if (map->rebuild && (op == L_MAX || op == L_IMAX))
-                out = lean_rebuild_max(k, op, args[1], args[2]);
-            else out = lean_vector(k, args, n);
-        }
-        if (args != local) free(args);
-    }
-    if (out && k->inst_rows) {
-        if (k->inst_rows[rslot].walk != map->walk) {
-            k->inst_rows[rslot].term = t;
-            k->inst_rows[rslot].walk = map->walk;
-            k->inst_rows[rslot].out = out;
-        } else {
-            tc_memo_put(&map->overflow, t, out);
-        }
-    }
+    LeanTerm out = narrow ? instantiate_items(k, t, items, count, map) : instantiate_wide(k, t, map);
+    if (!out) return 0;
+    if (k->inst_rows[slot].walk != map->walk) {
+        k->inst_rows[slot].term = t;
+        k->inst_rows[slot].key = map->key;
+        k->inst_rows[slot].walk = map->walk;
+        k->inst_rows[slot].out = out;
+    } else tc_memo_put(&map->overflow, t, out);
     return out;
 }
 
@@ -918,11 +1014,21 @@ static LeanTerm instantiate_root(LeanKernel *k, LeanTerm t, LeanTerm params, Lea
     LeanTerm old = tc_memo_get(&k->instances, gkey);
     if (old) return old;
     if (!k->inst_rows) k->inst_rows = calloc(LEAN_INST_ROWS, sizeof *k->inst_rows);
+    if (!k->inst_rows) { lean_fail(k, LEAN_RESOURCE, "level substitution"); return 0; }
     if (!++k->inst_walk) {
-        if (k->inst_rows) memset(k->inst_rows, 0, LEAN_INST_ROWS * sizeof *k->inst_rows);
+        memset(k->inst_rows, 0, LEAN_INST_ROWS * sizeof *k->inst_rows);
         ++k->inst_walk;
     }
-    LevelSubstitution map = {params, levels, key, cmask, rebuild, k->inst_walk, {0}};
+    LevelSubstitution map;
+    map.params = params; map.levels = levels; map.key = key;
+    map.changed_mask = cmask; map.rebuild = rebuild; map.walk = k->inst_walk;
+    map.overflow = (TcTermMemo){0};
+    uint32_t count = width(k, params);
+    map.count = count <= sizeof map.name / sizeof *map.name ? count : 0;
+    for (uint32_t i = 0; i < map.count; ++i) {
+        map.name[i] = part(k, params, i);
+        map.value[i] = part(k, levels, i);
+    }
     LeanTerm out = instantiate(k, t, &map);
     free(map.overflow.slots);
     if (out) lean_put(k, &k->instances, gkey, out);
@@ -1003,8 +1109,23 @@ static inline uint8_t allowed_param_mask(LeanKernel *k) {
     return mask;
 }
 
+typedef struct {
+    LeanKernel *k;
+    LeanTerm t;
+    bool out;
+} WellScopedHop;
+
+static void well_scoped_hop_run(void *ctx) {
+    WellScopedHop *a = (WellScopedHop *)ctx;
+    a->out = lean_well_scoped(a->k, a->t);
+}
+
 bool lean_well_scoped(LeanKernel *k, LeanTerm t) {
     if (!t) return false;
+    if (lean_stack_low(k)) {
+        WellScopedHop hop = {k, t, false};
+        return lean_stack_hop(k, well_scoped_hop_run, &hop) && hop.out;
+    }
     uint8_t tmask = tc_node_param_mask_fast(k->terms, t);
     if (!tmask || !(tmask & (uint8_t)~allowed_param_mask(k))) return true;
     if (!width(k, t)) return true;

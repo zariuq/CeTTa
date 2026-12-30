@@ -322,6 +322,9 @@ static void session_forget_receipt(TcJudgmentSession *session) {
  * stays in the store and in the tables. */
 static void session_look(TcJudgmentSession *session) {
     tr_ctx_set_limit(session->program->context, TR_BUDGET);
+    /* A new formation may admit more constructor arguments. */
+    finite_signature_close(session->sites.finite);
+    session->sites.finite = NULL;
     session->sites.question = 0;
     session->returned = session->display.computations = 0;
     session->program->open_collections |= session->view.open_collections;

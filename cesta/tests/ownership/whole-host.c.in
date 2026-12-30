@@ -1,0 +1,14 @@
+#include "api.h"
+#include <assert.h>
+#include <stdlib.h>
+void access_failure(void){abort();}
+int main(void){
+  {ctype} data[16];for(size_t i=0;i<16;++i)data[i]=({ctype})(i%2);
+  for(size_t n=0;n<=16;++n){
+    Event e=capture((Read){data,n});
+    assert(count(&e)==n);assert(event_view(&e).data==data);
+    for(size_t i=0;i<n;++i)assert(event_at(&e,i)==data[i]);
+  }
+  Event empty=capture((Read){NULL,0});assert(count(&empty)==0);
+  assert(!checked_client());assert(!checked_write_client());return 0;
+}

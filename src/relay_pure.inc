@@ -1,9 +1,10 @@
 /* Revision-pinned pure execution for Relay closed calls and sequence loops.
  * Admits only deterministic, effect-free, closed data regions whose Relay
  * semantics coincide with the shared prepared-pure machine. Any unsupported
- * form, override, registry redirect, shadowed binder, pending choice, or
+ * form, override, registry redirect, observable step, or
  * runtime decline leaves the calling branch untouched for the general VM. */
 #include "prepared_pure_machine.h"
+#include "prepared_pure_retry.h"
 #include "generated/cetta_execution_contracts.generated.h"
 
 enum {
@@ -21,12 +22,14 @@ typedef enum {
     RELAY_PURE_EMPTY = 0,
     RELAY_PURE_READY = 1,
     RELAY_PURE_REFUSED = 2,
+    RELAY_PURE_RETRY = 3,
 } RelayPureSlotState;
 
 typedef struct {
     RelayPureSlotState state;
     SymbolId head;
     uint32_t arity;
+    CettaPreparedRetry retry;
     CettaPreparedPureProgram *program;
     SymbolId *symbols;
     size_t symbol_len;
@@ -654,14 +657,7 @@ static bool relay_pure_registry_clear(Registry *registry, const SymbolId *symbol
  * turns, it holds only if there is no other one. */
 static bool relay_pure_machine_ok(TmMachine *m, TmBranch *b) {
     return cetta_relay_pure_enabled() && m && b && m->query.relay &&
-           m->answer_use == TM_VALUES_ONLY && !m->read_only && !m->transaction &&
-           !m->retain_reads && !m->checkpoint.instance_id &&
-           !b->provider && !b->pull && !b->producer &&
-           !b->census && !b->delay && !b->residual && !b->retry_constraints &&
-           !b->world && !m->committed_choice &&
-           (!m->fifo || (!m->pending && !m->suspended)) &&
-           !cetta_eval_episode_counts(&m->episode) && !m->episode.budget_limited &&
-           m->episode.completion == CETTA_EVAL_COMPLETE && !m->error;
+           tm_can_run_closed_value(m, b);
 }
 
 static struct RelayPureCache *relay_pure_cache(TmProgram *program) {
@@ -707,7 +703,8 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
             break;
         }
     }
-    if (slot && slot->state == RELAY_PURE_REFUSED) return true;
+    if (slot && (slot->state == RELAY_PURE_REFUSED ||
+                 cetta_prepared_retry_skip(&slot->retry, 1u))) return true;
 
     bool freshly_compiled = false;
     if (!slot) {
@@ -722,6 +719,8 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
             cache->next_call_evict = (cache->next_call_evict + 1u) % RELAY_PURE_CALL_SLOTS;
             relay_pure_call_slot_clear(slot);
         }
+    }
+    if (slot->state != RELAY_PURE_READY) {
         if (!relay_pure_head_admitted(program, machine->space, head)) {
             slot->state = RELAY_PURE_REFUSED;
             slot->head = head;
@@ -755,6 +754,12 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
                 slot->state = RELAY_PURE_REFUSED;
                 slot->head = head;
                 slot->arity = arity;
+            } else if (report.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
+                       space_theory_token_matches_live_space(report.source, machine->space)) {
+                slot->state = RELAY_PURE_RETRY;
+                slot->head = head;
+                slot->arity = arity;
+                cetta_prepared_retry_refused(&slot->retry, CETTA_PREPARED_RETRY_COMPILE);
             }
             return true;
         }
@@ -813,6 +818,7 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
 
     if (oom) return false;
     if (result) {
+        slot->retry = (CettaPreparedRetry){0};
         branch->value = result;
         branch->code = NULL;
         *handled = true;
@@ -828,6 +834,8 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
         *handled = true;
         return true;
     }
+    if (!ok && !tm_capacity_failed())
+        cetta_prepared_retry_refused(&slot->retry, CETTA_PREPARED_RETRY_EXECUTE);
     return !tm_capacity_failed();
 }
 

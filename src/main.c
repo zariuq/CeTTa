@@ -6050,6 +6050,12 @@ int main(int argc,char **argv) {
      * kept. */
     if (!getenv("MALLOC_MMAP_THRESHOLD_"))
         (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
+    /* glibc then stops adapting the threshold from which it gives the end of
+     * the heap back, too.  Its 128 KB are less than one request takes and
+     * frees, and the heap shrank and grew with every directive of a program:
+     * 1,885 system calls for 1,200 directives, and half of its system time. */
+    if (!getenv("MALLOC_TRIM_THRESHOLD_"))
+        (void)mallopt(M_TRIM_THRESHOLD, 1 << 22);
 #endif
     return cetta_run_guard_finish(cetta_main(argc,argv));
 }

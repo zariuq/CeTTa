@@ -17,6 +17,7 @@ import argparse
 import collections
 import concurrent.futures
 import re
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -33,6 +34,9 @@ parser.add_argument("--errors", action="store_true", help="also report other err
 parser.add_argument("--save", type=Path, help="write all differing calls to this file")
 args = parser.parse_args()
 cetta = args.cetta.resolve()
+# Both engines start with the usual handling of an interrupt, also when this
+# program was started in the background, where a shell lets it be ignored.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 LIST = r"""
 hidden(N) :- sub_atom(N, 0, _, _, $).

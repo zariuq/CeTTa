@@ -401,20 +401,57 @@ bool cetta_relational_count_cursor_storage(const CettaRelationalCountCursor *cur
 
 typedef struct {
     const RelationalOpenPart *part;
+    TermUniverse *universe;
     CettaRelationalVisit visit;
     void *context;
     AtomId *values;
     size_t variables;
+    /* How many occurrences the visitor still gets, UINT64_MAX for all. */
+    uint64_t left;
+    /* Room for the elements of one term. */
+    AtomId *room;
 } RelationalPartVisit;
 
-/* A part's solution as one of the enclosing plan's. */
+/* The value of a source under VALUES, which assigns the part plan's variables. */
+static AtomId relational_source_id(TermUniverse *universe, const RelationalSource *from,
+                                   const AtomId *values, AtomId *room) {
+    if (from->source != SIZE_MAX)
+        return values[from->source];
+    if (from->id != CETTA_ATOM_ID_NONE)
+        return from->id;
+    size_t top = 0u;
+    for (size_t n = 0u; n < from->len; n++) {
+        const RelationalNode *node = &from->nodes[n];
+        AtomId id = node->source != SIZE_MAX ? values[node->source] : node->id;
+        if (id == CETTA_ATOM_ID_NONE) {
+            top -= node->len;
+            id = tu_expr_from_ids(universe, room + top, node->len);
+            if (id == CETTA_ATOM_ID_NONE)
+                return id;
+        }
+        room[top++] = id;
+    }
+    return room[0];
+}
+
+/* A part's solution as one of the enclosing plan's for each of its tuples. */
 static bool relational_part_visit(void *context, const AtomId *values,
                                   uint64_t weight) {
     RelationalPartVisit *run = context;
-    for (size_t v = 0u; v < run->variables; v++)
-        run->values[v] = run->part->sources[v] == SIZE_MAX
-            ? run->part->constants[v] : values[run->part->sources[v]];
-    return run->visit(run->context, run->values, weight);
+    const RelationalSource *from = run->part->images;
+    for (uint64_t k = 0u; k < run->part->times && run->left; k++) {
+        for (size_t v = 0u; v < run->variables; v++, from++) {
+            run->values[v] = relational_source_id(run->universe, from, values, run->room);
+            if (run->values[v] == CETTA_ATOM_ID_NONE)
+                return false;
+        }
+        const uint64_t shown = weight < run->left ? weight : run->left;
+        if (run->left != UINT64_MAX)
+            run->left -= shown;
+        if (!run->visit(run->context, run->values, shown))
+            return false;
+    }
+    return true;
 }
 
 /* A ground range and its wildcard parts form a single observation.
@@ -438,7 +475,7 @@ static bool relational_accumulate(RelationalResult *sum, const RelationalResult 
            !__builtin_add_overflow(a->leaf_assignments, b->leaf_assignments, &a->leaf_assignments);
 }
 
-static bool relational_drain(const CettaRelationalPlan *plan,
+static bool relational_drain(const CettaRelationalPlan *plan, TermUniverse *universe,
     CettaRelationalVisit visit, void *context, size_t held, uint64_t limit, RelationalResult *out) {
     CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
     if (!cursor)
@@ -464,19 +501,35 @@ static bool relational_drain(const CettaRelationalPlan *plan,
     }
     cetta_relational_count_cursor_free(cursor);
 
-    RelationalPartVisit bridge = {
+    RelationalPartVisit bridge = {.universe = universe,
         .visit = visit, .context = context, .values = values, .variables = variables};
     for (size_t i = 0u; ok && i < plan->open_part_count; ++i) {
         /* A later wildcard branch cannot lower the observed count.
          * Stop before allocating its cursor, even at UINT64_MAX. */
         if (limit && out->count == limit) break;
         bridge.part = &plan->open_parts[i];
+        const uint64_t times = bridge.part->times, wanted = limit ? limit - out->count : 0u;
         RelationalResult next = {.count = 1u};
-        if (bridge.part->plan)
-            ok = relational_drain(bridge.part->plan, visit ? relational_part_visit : NULL,
-                                  &bridge, held, limit ? limit - out->count : 0u, &next);
-        else if (visit)
+        size_t room = held;
+        bridge.left = wanted ? wanted : UINT64_MAX;
+        bridge.room = NULL;
+        if (visit && bridge.part->term_room) {
+            bridge.room = relational_array(bridge.part->term_room, sizeof(*bridge.room));
+            ok = bridge.room &&
+                relational_add_bytes(&room, bridge.part->term_room, sizeof(*bridge.room));
+        }
+        if (ok && bridge.part->plan)
+            ok = relational_drain(bridge.part->plan, universe,
+                                  visit ? relational_part_visit : NULL, &bridge,
+                                  room, wanted ? (wanted - 1u) / times + 1u : 0u, &next);
+        else if (ok && visit)
             ok = relational_part_visit(&bridge, NULL, 1u);
+        free(bridge.room);
+        /* The solutions of one plan count for each tuple that leaves it. */
+        if (wanted && next.count > (wanted - 1u) / times)
+            next.count = wanted;
+        else if (ok)
+            ok = !__builtin_mul_overflow(next.count, times, &next.count);
         if (ok) ok = relational_accumulate(out, &next);
     }
     free(values);
@@ -497,7 +550,8 @@ static bool relational_observe(const CettaRelationalPlan *plan, const Space *spa
         (visit && !plan->enumerates))
         return false;
     RelationalResult result;
-    if (!relational_drain(plan, visit, context, plan->info.retained_bytes, limit, &result) ||
+    if (!relational_drain(plan, space->native.universe, visit, context,
+                          plan->info.retained_bytes, limit, &result) ||
         !cetta_relational_plan_valid_for(plan, space))
         return false;
     relational_result(&result, count, work);
@@ -580,7 +634,8 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
         return true;
     }
     RelationalResult result;
-    if (!relational_drain(plan, visit, context, plan->info.retained_bytes, 0u, &result))
+    if (!relational_drain(plan, space->native.universe, visit, context,
+                          plan->info.retained_bytes, 0u, &result))
         return false;
     relational_result(&result, count, work);
     return true;

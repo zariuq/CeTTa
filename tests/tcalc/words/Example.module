@@ -1,0 +1,15 @@
+-- One source for the ordinary SyntaxGSLT parser, the words judgment and
+-- the byte-alphabet Cesta reader. The common tests use ASCII text.
+Module Example {
+  Theory Syntax() {
+    Empty Terms {
+      entrypoints Phrase;
+      token Name (["abcdefghijklmnopqrstuvwxyz"])+;
+      token Count digit+;
+      comment "--";
+      Equal . Phrase ::= "if" Name "==" Count;
+      Assign . Phrase ::= Name "=" Count;
+    }
+  }
+  theory Syntax()
+}

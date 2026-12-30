@@ -1163,6 +1163,13 @@ static bool judgment_rule(Reader *source, TcTerms *terms, TcJudgments *program, 
     r.input_names = 0;
     for (uint32_t i = start; ok && i < bar; ++i) {
         const Form *premise = item_of(source, form, i);
+        /* A compiler may retain the conclusion of an inference whose
+         * premises it cannot search. The marker has no derivation.
+         * Match the input before reporting that coverage is open. */
+        if (!admission && start + 1 == bar && is_word(source, premise, "...")) {
+            ok = judgment_add_goal(&r, (tc_call_goal){.kind = TC_CALL_CUTOFF});
+            continue;
+        }
         if (!admission || !form_head(source, premise, "take")) {
             ok = judgment_goal(&r, premise);
             continue;
@@ -2990,6 +2997,7 @@ typedef struct {
     TcJudgments *program;
     JudgmentProof formation;
     TcTermSupply *proposals;
+    struct FiniteSignature *finite;
     TcTerm question;
     const JudgmentEntry *set;   /* the store, if it is a set and commands change it */
     const bool *instances_at;   /* the steps of a derivation that have to hold at all values of their names, if some do */
@@ -5373,6 +5381,7 @@ static bool judgment_keeps_sorts(void *data, size_t rule) {
 }
 
 #include "tcalc_computed.inc"
+#include "tcalc_finite_parameters.inc"
 
 static TcInputViews judgment_views(JudgmentSites *sites, bool in_order) {
     TcJudgments *program = sites->program;
@@ -5394,6 +5403,7 @@ static TcInputViews judgment_views(JudgmentSites *sites, bool in_order) {
         views.apart = judgment_apart;
     else if ((views.apart_at = sites->instances_at)) views.apart = judgment_apart;
     if (program->check_formation) {
+        views.cover = judgment_cover;
         views.asks = judgment_asks;
         views.asks_nothing = tc_expression(sites->formation.terms, NULL, 0);
         if (views.asks_nothing && !views.step_by_step) views.keeps_sorts = judgment_keeps_sorts;
@@ -5503,6 +5513,7 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     free(marked);
     *budget = work;
     judgment_asking_free(&sites.asking);
+    finite_signature_close(sites.finite);
     if (status == TR_ADMITTED && count > 1 && judgment_schematic(program, terms))
         status = judgment_structural_body(program, terms, formation, rules, nsites, proof, count - 1, true, false);
     return status;
@@ -6059,6 +6070,7 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
 static void judgment_sites_close(JudgmentSites *sites) {
     judgment_asking_free(&sites->asking);
     tc_term_supply_free(sites->proposals);
+    finite_signature_close(sites->finite);
     for (size_t i = sites->first_owned_goals; i < sites->count; ++i)
         free((void *)sites->owned_rules[i].goals);
     tc_inference_index_free(sites->index);

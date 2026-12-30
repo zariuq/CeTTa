@@ -30,7 +30,8 @@
 !(collapse (match &self (Receipt generator) seen))
 !(let $out (once (entered-duplicate mode $payload)) (let $payload first-chosen $out))
 
-;; A structured destination can reject the cons before its operands run.
+;; The list is made after its operands, so a destination that rejects it
+;; leaves none of their effects out.
 (= (inverse-head $x)
   (let $_ (add-atom &self (Receipt inverse)) $x))
 (= (entered-inverse $mode $x)

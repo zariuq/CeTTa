@@ -1,0 +1,62 @@
+-- Observe one position in one lexical mode. The same transition rows as
+-- scan.words also carry ordered slices of every accepting definition.
+-- Walking the visited rows backwards puts the farthest endpoints first.
+read byte input;
+read word edges;
+read word columns[256];
+read u32 offsets;
+read u32 tags;
+write u32 path;
+write byte seen;
+write word output;
+write word state[7];
+
+run {
+    local origin = state[0];
+    local cursor = state[1];
+    local row = state[2];
+    local phase = state[3];
+    local index = state[4];
+    repeat 1 {
+        if phase == 0 {
+            if cursor == size input { phase = 1; } else {
+                row = edges[row + columns[input[cursor]]] & 4294967295;
+                if row == 0 { phase = 1; } else {
+                    path[cursor - origin] = row;
+                    cursor = cursor + 1;
+                }
+            }
+        } else {
+            if phase == 1 {
+                if cursor == origin { return 0; } else {
+                    row = path[cursor - origin - 1];
+                    index = offsets[row];
+                    phase = 2;
+                }
+            } else {
+                if index == offsets[row + 1] {
+                    cursor = cursor - 1;
+                    phase = 1;
+                } else {
+                    local tag = tags[index];
+                    if seen[tag] == 0 {
+                        local dest = state[5] * 3;
+                        output[dest] = tag;
+                        output[dest + 1] = cursor;
+                        output[dest + 2] = state[6] != cursor;
+                        state[6] = cursor;
+                        state[5] = state[5] + 1;
+                        seen[tag] = 1;
+                    } else {}
+                    index = index + 1;
+                }
+            }
+        }
+    } pause {
+        state[1] = cursor;
+        state[2] = row;
+        state[3] = phase;
+        state[4] = index;
+        return 1;
+    }
+}

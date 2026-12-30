@@ -490,6 +490,13 @@ typedef struct SpaceHeadClockEntry {
     uint64_t data_rev;
 } SpaceHeadClockEntry;
 
+/* The latest changes of single names. */
+#define SPACE_HEAD_CHANGES 64u
+typedef struct {
+    SymbolId head;
+    uint8_t roles;
+} SpaceHeadChange;
+
 struct SpaceHeadClocks {
     uint64_t table_id;
     uint64_t open_rule_rev;
@@ -500,6 +507,8 @@ struct SpaceHeadClocks {
     SpaceHeadClockEntry *slots;
     uint32_t cap;
     uint32_t count;
+    uint64_t changes; /* of single names, ever */
+    SpaceHeadChange latest[SPACE_HEAD_CHANGES];
     struct SpaceHeadAuthoritySeals *authority_seals;
 };
 
@@ -597,6 +606,22 @@ static SpaceHeadClockEntry *head_clocks_ensure_entry_locked(
     }
 }
 
+static void head_clocks_advance(struct SpaceHeadClocks *clocks,
+                                SpaceHeadClockEntry *entry, uint8_t roles) {
+    if (roles & SPACE_THEORY_ROLE_DATA)
+        entry->data_rev++;
+    if (roles & SPACE_THEORY_ROLE_RULES)
+        entry->rule_rev++;
+    if (roles & SPACE_THEORY_ROLE_DECLS)
+        entry->decl_rev++;
+    clocks->latest[clocks->changes++ % SPACE_HEAD_CHANGES] =
+        (SpaceHeadChange){entry->head, roles};
+    if (entry->sealed_mask & roles) {
+        entry->sealed_mask = (uint8_t)(entry->sealed_mask & ~roles);
+        clocks->seal_rev++;
+    }
+}
+
 static void head_clocks_clear_seals_all(struct SpaceHeadClocks *clocks,
                                         uint8_t roles) {
     if (!clocks || !clocks->slots || roles == 0u)
@@ -629,14 +654,8 @@ static void head_clocks_apply_classified(struct SpaceHeadClocks *clocks,
                     SPACE_THEORY_ROLE_DECLS);
         } else if (target_head != SYMBOL_ID_NONE) {
             SpaceHeadClockEntry *entry = head_clocks_find(clocks, target_head);
-            if (entry) {
-                entry->data_rev++;
-                if (entry->sealed_mask & SPACE_THEORY_ROLE_DATA) {
-                    entry->sealed_mask =
-                        (uint8_t)(entry->sealed_mask & ~SPACE_THEORY_ROLE_DATA);
-                    clocks->seal_rev++;
-                }
-            }
+            if (entry)
+                head_clocks_advance(clocks, entry, SPACE_THEORY_ROLE_DATA);
         }
         return;
     case SPACE_THEORY_ATOM_DEFINITION:
@@ -646,14 +665,8 @@ static void head_clocks_apply_classified(struct SpaceHeadClocks *clocks,
             head_clocks_clear_seals_all(clocks, SPACE_THEORY_ROLE_RULES);
         } else {
             SpaceHeadClockEntry *entry = head_clocks_find(clocks, target_head);
-            if (entry) {
-                entry->rule_rev++;
-                if (entry->sealed_mask & SPACE_THEORY_ROLE_RULES) {
-                    entry->sealed_mask =
-                        (uint8_t)(entry->sealed_mask & ~SPACE_THEORY_ROLE_RULES);
-                    clocks->seal_rev++;
-                }
-            }
+            if (entry)
+                head_clocks_advance(clocks, entry, SPACE_THEORY_ROLE_RULES);
         }
         return;
     case SPACE_THEORY_ATOM_TYPE_ASSIGNMENT:
@@ -662,14 +675,8 @@ static void head_clocks_apply_classified(struct SpaceHeadClocks *clocks,
             head_clocks_clear_seals_all(clocks, SPACE_THEORY_ROLE_DECLS);
         } else {
             SpaceHeadClockEntry *entry = head_clocks_find(clocks, target_head);
-            if (entry) {
-                entry->decl_rev++;
-                if (entry->sealed_mask & SPACE_THEORY_ROLE_DECLS) {
-                    entry->sealed_mask =
-                        (uint8_t)(entry->sealed_mask & ~SPACE_THEORY_ROLE_DECLS);
-                    clocks->seal_rev++;
-                }
-            }
+            if (entry)
+                head_clocks_advance(clocks, entry, SPACE_THEORY_ROLE_DECLS);
         }
         return;
     case SPACE_THEORY_ATOM_SUBTYPE_ASSIGNMENT:
@@ -767,19 +774,8 @@ void space_theory_note_mutation_slow(
             head_clocks_clear_seals_all(clocks, roles);
         } else {
             SpaceHeadClockEntry *entry = head_clocks_find(clocks, note->head);
-            if (entry) {
-                if (roles & SPACE_THEORY_ROLE_DATA)
-                    entry->data_rev++;
-                if (roles & SPACE_THEORY_ROLE_RULES)
-                    entry->rule_rev++;
-                if (roles & SPACE_THEORY_ROLE_DECLS)
-                    entry->decl_rev++;
-                if (entry->sealed_mask & roles) {
-                    entry->sealed_mask =
-                        (uint8_t)(entry->sealed_mask & ~roles);
-                    clocks->seal_rev++;
-                }
-            }
+            if (entry)
+                head_clocks_advance(clocks, entry, roles);
             if (roles & SPACE_THEORY_ROLE_ALIAS)
                 head_clocks_clear_seals_all(clocks, SPACE_THEORY_ROLE_ALIAS);
         }
@@ -921,6 +917,39 @@ bool space_theory_head_clock_current(
     return true;
 }
 
+/* What all names share: atoms under no fixed name, and modulo lookups. */
+static uint64_t head_clocks_shared_rev(const struct SpaceHeadClocks *clocks,
+                                       const Space *s, uint8_t roles) {
+    uint64_t rev = clocks->opaque_rev;
+    if ((roles & SPACE_THEORY_ROLE_RULES) != 0u)
+        rev += clocks->open_rule_rev;
+    if ((roles & SPACE_THEORY_ROLE_DECLS) != 0u)
+        rev += clocks->open_decl_rev;
+    if ((roles & SPACE_THEORY_ROLE_DATA) != 0u)
+        rev += clocks->open_data_rev;
+    if ((roles & SPACE_THEORY_ROLE_ALIAS) != 0u)
+        rev += space_equational_revision(s);
+    return rev;
+}
+
+static uint64_t head_clock_entry_rev(const SpaceHeadClockEntry *entry, uint8_t roles) {
+    return ((roles & SPACE_THEORY_ROLE_RULES) != 0u ? entry->rule_rev : 0u) +
+           ((roles & SPACE_THEORY_ROLE_DECLS) != 0u ? entry->decl_rev : 0u) +
+           ((roles & SPACE_THEORY_ROLE_DATA) != 0u ? entry->data_rev : 0u);
+}
+
+static bool head_among(const SymbolId *heads, uint32_t count, SymbolId head) {
+    uint32_t low = 0u, high = count;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2u;
+        if (heads[middle] < head)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low < count && heads[low] == head;
+}
+
 bool space_theory_head_set_clock_capture(
         Space *s, const SymbolId *heads, uint32_t head_count, uint8_t roles,
         SpaceHeadSetStamp *out) {
@@ -937,15 +966,8 @@ bool space_theory_head_set_clock_capture(
     struct SpaceHeadClocks *clocks = head_clocks_ensure_locked(s);
     if (!clocks)
         return false;
-    uint64_t combined = clocks->opaque_rev;
-    if ((roles & SPACE_THEORY_ROLE_RULES) != 0u)
-        combined += clocks->open_rule_rev;
-    if ((roles & SPACE_THEORY_ROLE_DECLS) != 0u)
-        combined += clocks->open_decl_rev;
-    if ((roles & SPACE_THEORY_ROLE_DATA) != 0u)
-        combined += clocks->open_data_rev;
-    if ((roles & SPACE_THEORY_ROLE_ALIAS) != 0u)
-        combined += space_equational_revision(s);
+    uint64_t shared = head_clocks_shared_rev(clocks, s, roles), combined = shared;
+    bool ordered = true;
     for (uint32_t i = 0u; i < head_count; i++) {
         if (heads[i] == SYMBOL_ID_NONE)
             return false;
@@ -953,26 +975,25 @@ bool space_theory_head_set_clock_capture(
             head_clocks_ensure_entry_locked(clocks, heads[i]);
         if (!entry)
             return false;
-        if ((roles & SPACE_THEORY_ROLE_RULES) != 0u)
-            combined += entry->rule_rev;
-        if ((roles & SPACE_THEORY_ROLE_DECLS) != 0u)
-            combined += entry->decl_rev;
-        if ((roles & SPACE_THEORY_ROLE_DATA) != 0u)
-            combined += entry->data_rev;
+        combined += head_clock_entry_rev(entry, roles);
+        ordered = ordered && (i == 0u || heads[i - 1u] < heads[i]);
     }
     *out = (SpaceHeadSetStamp){
         .table_id = clocks->table_id,
         .combined_rev = combined,
+        .shared_rev = shared,
+        .seen = clocks->changes,
         .head_count = head_count,
         .roles = roles,
         .active = 1u,
+        .ordered = ordered,
     };
     return true;
 }
 
 bool space_theory_head_set_clock_current(
         const Space *s, const SymbolId *heads, uint32_t head_count,
-        const SpaceHeadSetStamp *stamp) {
+        SpaceHeadSetStamp *stamp) {
     if (!s || !heads || !stamp || !stamp->active || stamp->table_id == 0u ||
         head_count == 0u || stamp->head_count != head_count ||
         s->overlay_base != NULL)
@@ -985,27 +1006,29 @@ bool space_theory_head_set_clock_current(
     if (!clocks || clocks->table_id != stamp->table_id)
         return false;
     uint8_t roles = stamp->roles;
-    uint64_t combined = clocks->opaque_rev;
-    if ((roles & SPACE_THEORY_ROLE_RULES) != 0u)
-        combined += clocks->open_rule_rev;
-    if ((roles & SPACE_THEORY_ROLE_DECLS) != 0u)
-        combined += clocks->open_decl_rev;
-    if ((roles & SPACE_THEORY_ROLE_DATA) != 0u)
-        combined += clocks->open_data_rev;
-    if ((roles & SPACE_THEORY_ROLE_ALIAS) != 0u)
-        combined += space_equational_revision(s);
-    for (uint32_t i = 0u; i < head_count; i++) {
-        SpaceHeadClockEntry *entry = head_clocks_find(clocks, heads[i]);
-        if (!entry)
+    uint64_t combined = head_clocks_shared_rev(clocks, s, roles);
+    /* No counter ever goes back, so equal sums mean equal parts. */
+    if (combined != stamp->shared_rev)
+        return false;
+    if (stamp->ordered && clocks->changes - stamp->seen <= SPACE_HEAD_CHANGES) {
+        for (uint64_t at = stamp->seen; at < clocks->changes; at++) {
+            const SpaceHeadChange *change = &clocks->latest[at % SPACE_HEAD_CHANGES];
+            if ((change->roles & roles) != 0u &&
+                head_among(heads, head_count, change->head))
+                return false;
+        }
+    } else {
+        for (uint32_t i = 0u; i < head_count; i++) {
+            const SpaceHeadClockEntry *entry = head_clocks_find(clocks, heads[i]);
+            if (!entry)
+                return false;
+            combined += head_clock_entry_rev(entry, roles);
+        }
+        if (combined != stamp->combined_rev)
             return false;
-        if ((roles & SPACE_THEORY_ROLE_RULES) != 0u)
-            combined += entry->rule_rev;
-        if ((roles & SPACE_THEORY_ROLE_DECLS) != 0u)
-            combined += entry->decl_rev;
-        if ((roles & SPACE_THEORY_ROLE_DATA) != 0u)
-            combined += entry->data_rev;
     }
-    return combined == stamp->combined_rev;
+    stamp->seen = clocks->changes;
+    return true;
 }
 
 void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head) {
@@ -1169,8 +1192,9 @@ bool space_rule_guard_current(const SpaceRuleGuard *guard, const Space *s) {
     if (!guard->equations || guard->token.equation_revision == now.equation_revision) return true;
     if (!guard->stamp.active) return false;
     CETTA_SCOPED_SPACE_OBSERVE(observe, s);
+    SpaceHeadSetStamp stamp = guard->stamp;
     return guard->modules == space_module_dependency_epoch(s) &&
-        space_theory_head_set_clock_current(s, guard->heads, guard->stamp.head_count, &guard->stamp);
+        space_theory_head_set_clock_current(s, guard->heads, stamp.head_count, &stamp);
 }
 
 /* The composed readers visit own occurrences, then each directly linked module's
@@ -1225,7 +1249,8 @@ bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *s) {
         return reads->source.program_clock == space_global_program_epoch() &&
                space_theory_token_matches_live_space(reads->source.token, s);
     if (space_theory_token_matches_live_space(reads->source.token, s)) return true;
-    return space_theory_head_set_clock_current(s, reads->heads, reads->count, &reads->stamp);
+    SpaceHeadSetStamp stamp = reads->stamp;
+    return space_theory_head_set_clock_current(s, reads->heads, reads->count, &stamp);
 }
 
 static bool space_own_atoms_touch_head(const Space *s, SymbolId head,

@@ -26,7 +26,8 @@ static bool result_refines(const CeAtom *provided, const CeAtom *expected) {
 bool ce_ownership_signature_refines(const CeAtom *provided, const CeAtom *expected) {
     if (ce_atom_equal(provided,expected)) return true;
     if (!head(provided,"signature") || !head(expected,"signature") ||
-        provided->len != expected->len || provided->len < 4 || provided->len > 6)
+        provided->len != expected->len || provided->len < 4 || provided->len > 7 ||
+        (provided->len == 7 && !head(provided->items[6],"lifetimes")))
         return false;
     for (size_t i = 1; i < provided->len; ++i) {
         if (i == 3) {

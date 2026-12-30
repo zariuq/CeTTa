@@ -1,0 +1,709 @@
+{
+  "ACCEPTED": {
+    "read_and_add_a_share": [
+      "Fresh f(Lent p) { Obj *x = first(p); ref(x); return x; }",
+      "",
+      "Obj *p = pair(leaf(4),leaf(5)), *x = f(p); unref(p); return SAME(x,4);"
+    ],
+    "pass_on": [
+      "Fresh f(Given x) { return x; }",
+      "",
+      "return SAME(f(leaf(3)),3);"
+    ],
+    "two_shares": [
+      "Fresh f(Given x) { ref(x); return pair(x,x); }",
+      "",
+      "Obj *p = f(leaf(3)); int is = first(p) == second(p); unref(p); return is;"
+    ],
+    "several_shares_at_once": [
+      "Fresh f(Lent x) { ref_n(x,2); return pair(x,x); }",
+      "",
+      "Obj *x = leaf(3); unref(f(x)); return SAME(x,3);"
+    ],
+    "two_names_of_one_object": [
+      "Fresh f(Given x) { Obj *y = x; ref(y); return pair(x,y); }",
+      "",
+      "unref(f(leaf(3))); return 1;"
+    ],
+    "part_outlives_the_whole": [
+      "Fresh f(Given p) { Obj *a = first(p), *b = first(a); ref(a); unref(p); ref(b); unref(a); return b; }",
+      "",
+      "return SAME(f(pair(pair(leaf(7),leaf(1)),leaf(2))),7);"
+    ],
+    "nested_reads": [
+      "Fresh f(Lent p) { Obj *n = first(second(p)); ref(n); return n; }",
+      "",
+      "Obj *p = NUMBERS, *n = f(p); unref(p); return SAME(n,2);"
+    ],
+    "borrowed_result": [
+      "static Seen inner(Lent p) { Obj *a = second(p); return first(a); }\nFresh f(Given p) { Obj *x = inner(p); ref(x); unref(p); return x; }",
+      "",
+      "return SAME(f(NUMBERS),2);"
+    ],
+    "callee_adds_a_share": [
+      "static void hold(Obj *o) { ref(o); }\nFresh f(Lent x) { hold(x); return x; }",
+      "(function hold (shares 0 obj))",
+      "Obj *x = leaf(3); unref(f(x)); return SAME(x,3);"
+    ],
+    "contract_without_typedefs": [
+      "static Obj *swap(Obj *p, Obj *b) { Obj *a = first(p); ref(a); unref(p); return pair(b,a); }\nFresh f(Given p) { return swap(p,small(4)); }",
+      "(function swap (owns 0 obj) (owns 1 obj) (returns-own obj))",
+      "Obj *p = f(pair(leaf(1),leaf(2))); int is = value(second(p)) == 1; unref(p); return is;"
+    ],
+    "number_owes_nothing": [
+      "Fresh f(Given x) { if (is_small(x)) return small(1); unref(x); return small(0); }",
+      "",
+      "return SAME(f(small(3)),1) && SAME(f(leaf(3)),0);"
+    ],
+    "number_at_a_join": [
+      "void f(Given x) { if (!is_small(x)) unref(x); }",
+      "",
+      "f(small(3)); f(leaf(3)); return 1;"
+    ],
+    "number_or_object": [
+      "Fresh f(Given x, int c) { Obj *r = small(0); if (c) { ref(x); r = x; } return pair(r,x); }",
+      "",
+      "unref(f(leaf(1),0)); unref(f(leaf(1),1)); return 1;"
+    ],
+    "known_to_be_an_object": [
+      "Fresh f(Given x, Given p) { if (!is_small(x)) drop(x); Obj *a = first(p); ref(a); drop(p); Obj *r = leaf(value(a)); unref(a); ref(r); drop(r); return r; }",
+      "",
+      "return SAME(f(small(1),pair(leaf(2),small(0))),2) && SAME(f(leaf(1),pair(leaf(2),small(0))),2);"
+    ],
+    "known_by_the_caller": [
+      "static void gone(Obj *o) { drop(o); }\nvoid f(Given x) { if (is_small(x)) return; gone(x); }",
+      "(function gone (owns 0 obj) (object 0 known))",
+      "f(leaf(1)); f(small(1)); return 1;"
+    ],
+    "known_from_a_typedef": [
+      "int f(void) { Obj *x = made(4); int v = value(x); drop(x); unref(noted()); return v; }",
+      "",
+      "return f() == 4;"
+    ],
+    "number_dropped": [
+      "int f(void) { noted(); (void)noted(); return (small(1), 2); }",
+      "",
+      "return f() == 2;"
+    ],
+    "known_from_a_contract": [
+      "static Obj *twice(int n) { Obj *a = leaf(n); ref(a); return pair(a,a); }\nvoid f(void) { drop(twice(3)); }",
+      "(function twice (returns-own obj object))",
+      "f(); return 1;"
+    ],
+    "object_that_stays": [
+      "int f(void) { Obj *x = forever(); return value(x); }",
+      "",
+      "return f() == 7;"
+    ],
+    "expected_number": [
+      "Fresh f(Given x) { if (__builtin_expect(is_small(x),1)) return small(2); unref(x); return small(0); }",
+      "",
+      "return SAME(f(small(1)),2) && SAME(f(leaf(1)),0);"
+    ],
+    "null_tested": [
+      "Fresh f(Lent p, int v) { Obj *r = find(p,v); if (!r) return small(0); return r; }",
+      "",
+      "Obj *p = NUMBERS; int is = SAME(f(p,2),2) && SAME(f(p,9),0); unref(p); return is;"
+    ],
+    "null_replaced": [
+      "Fresh f(Lent p, int v) { Obj *r = find(p,v); return r ? r : small(0); }",
+      "",
+      "Obj *p = NUMBERS; int is = SAME(f(p,2),2) && SAME(f(p,9),0); unref(p); return is;"
+    ],
+    "null_ends_a_loop": [
+      "int f(Lent p, int v) { int n = 0; Obj *r; while ((r = find(p,v))) { ++n; ++v; unref(r); } return n; }",
+      "",
+      "Obj *p = NUMBERS; int n = f(p,2); unref(p); return n == 2;"
+    ],
+    "write_what_is_new": [
+      "Fresh f(Given a, Given b) { Obj *r = pair(small(0),b); set_first(r,a); return r; }",
+      "",
+      "Obj *r = f(leaf(1),leaf(2)); int is = value(first(r)) == 1; unref(r); return is;"
+    ],
+    "write_after_the_test": [
+      "Fresh f(Given p, Given a) {\n  if (is_alone(p)) { set_first(p,a); return p; }\n  Obj *b = second(p); ref(b); unref(p); return pair(a,b); }",
+      "",
+      "Obj *p = pair(leaf(1),leaf(2)), *q = f(p,leaf(3)); int is = p == q; ref(q); Obj *r = f(q,leaf(4)); is &= r != q && value(first(q)) == 3 && value(first(r)) == 4; unref(q); unref(r); return is;"
+    ],
+    "share_of_a_part_leaves_the_whole_alone": [
+      "Fresh f(Given a, Given b) { Obj *r = pair(a,small(0)), *c = first(r); ref(c); set_first(r,b); unref(c); return r; }",
+      "",
+      "unref(f(leaf(1),leaf(2))); return 1;"
+    ],
+    "callee_writes": [
+      "static void fill(Obj *p, Given a) { set_first(p,a); }\nFresh f(Given a) { Obj *r = pair(small(0),small(0)); fill(r,a); return r; }",
+      "(function fill (unshared 0))",
+      "unref(f(leaf(1))); return 1;"
+    ],
+    "both_arms_make_one": [
+      "Fresh f(Lent x, int c) { Obj *r; if (c) r = leaf(8); else { Obj *t = leaf(1); r = pair(t,small(0)); } (void)x; return r; }",
+      "",
+      "Obj *x = leaf(0); unref(f(x,1)); unref(f(x,0)); unref(x); return 1;"
+    ],
+    "arms_add_the_same_share": [
+      "Fresh f(Lent x, int c) { if (c) ref(x); else { Obj *t = leaf(1); ref(x); unref(t); } return x; }",
+      "",
+      "Obj *x = leaf(3); int is = SAME(f(x,1),3) && SAME(f(x,0),3); unref(x); return is;"
+    ],
+    "arms_hand_on_different_objects": [
+      "Fresh f(Given x, Given y, int c) { Obj *r; if (c) { r = x; unref(y); } else { unref(x); r = y; } return r; }",
+      "",
+      "return SAME(f(leaf(1),leaf(2),1),1) && SAME(f(leaf(1),leaf(2),0),2);"
+    ],
+    "conditional_value": [
+      "Fresh f(Lent x, int c) { return c ? small(0) : pair(leaf(value(x)),small(0)); }",
+      "",
+      "Obj *x = leaf(3); unref(f(x,1)); unref(f(x,0)); return SAME(x,3);"
+    ],
+    "record_result_without_an_object": [
+      "typedef struct { Obj *a, *b; } Two;\nstatic Two make(Given x) { return (Two){small(5),x}; }\nFresh f(Given x) { Two t = make(x); unref(t.b); return t.a; }",
+      "(record Two (field a (owns obj)) (field b (owns obj))) (function make (returns-record ((a) (owns obj)) ((b) (owns obj))))",
+      "return SAME(f(leaf(1)),5);"
+    ],
+    "second_name_on_one_path": [
+      "Fresh f(Given x, int c) { Obj *r = pair(x,small(0)), *b = c ? small(0) : r; b = first(r); int v = value(b); unref(r); return leaf(v); }",
+      "",
+      "return SAME(f(leaf(3),0),3) && SAME(f(leaf(3),1),3);"
+    ],
+    "comma": [
+      "Fresh f(Given x, int c) { return c ? x : (unref(x), small(0)); }",
+      "",
+      "return SAME(f(leaf(3),1),3) && SAME(f(leaf(3),0),0);"
+    ],
+    "switch_arms": [
+      "Fresh f(Lent x) { Obj *r; switch (value(x)) { case 0: r = small(0); break; case 1: r = leaf(9); break; default: r = x; ref(r); break; } return r; }",
+      "",
+      "Obj *x = leaf(1), *y = leaf(5); int is = SAME(f(x),9) && SAME(f(y),5) && SAME(f(small(0)),0); unref(x); unref(y); return is;"
+    ],
+    "switch_without_default": [
+      "Fresh f(Given x, int c) { Obj *r = small(0); switch (c) { case 0: r = x; ref(r); break; case 1: return x; } return pair(r,x); }",
+      "",
+      "unref(f(leaf(1),0)); unref(f(leaf(1),1)); unref(f(leaf(1),2)); return 1;"
+    ],
+    "goto_the_end": [
+      "Fresh f(Given x, Given y) { Obj *r = small(0); if (value(x)) goto end; ref(y); r = y; end: unref(x); unref(y); return r; }",
+      "",
+      "return SAME(f(leaf(1),leaf(2)),0) && SAME(f(leaf(0),leaf(2)),2);"
+    ],
+    "build_a_list": [
+      "Fresh f(Lent x, int n) { Obj *r = small(0); for (int i = 0; i < n; i++) { ref(x); r = pair(x,r); } return r; }",
+      "",
+      "Obj *x = leaf(1), *r = f(x,3); int n = 0; for (Obj *c = r; !is_small(c); c = second(c)) ++n; unref(r); unref(x); return n == 3;"
+    ],
+    "walk_what_is_lent": [
+      "int f(Lent list) { int n = 0; Obj *c = list; while (!is_small(c)) { n += value(first(c)); c = second(c); } return n; }",
+      "",
+      "Obj *p = NUMBERS; int n = f(p); unref(p); return n == 6;"
+    ],
+    "walk_what_is_owned": [
+      "int f(Given list) { int n = 0; Obj *c = list; while (!is_small(c)) { ++n; c = second(c); } unref(list); return n; }",
+      "",
+      "return f(NUMBERS) == 3;"
+    ],
+    "walk_with_the_parameter": [
+      "int f(Lent list) { int n = 0; while (!is_small(list)) { ++n; list = second(list); } return n; }",
+      "",
+      "Obj *p = NUMBERS; int n = f(p); unref(p); return n == 3;"
+    ],
+    "consume_a_list": [
+      "int f(Given list) { int n = 0; while (!is_small(list)) { Obj *next = second(list); ref(next); unref(list); list = next; ++n; } return n; }",
+      "",
+      "return f(NUMBERS) == 3;"
+    ],
+    "replace_in_a_loop": [
+      "Fresh f(Given x, int n) { while (n--) { Obj *old = x; x = leaf(value(old)+1); unref(old); } return x; }",
+      "",
+      "return SAME(f(leaf(1),3),4);"
+    ],
+    "exchange_in_a_loop": [
+      "Fresh f(Given a, Given b, int n) { while (n--) { Obj *t = a; a = b; b = t; } unref(b); return a; }",
+      "",
+      "return SAME(f(leaf(1),leaf(2),3),2);"
+    ],
+    "break_with_a_find": [
+      "Fresh f(Lent list, int v) { Obj *found = 0; for (Obj *c = list; !is_small(c); c = second(c)) if (value(first(c)) == v) { found = first(c); break; } if (!found) return small(0); ref(found); return found; }",
+      "",
+      "Obj *p = NUMBERS; int is = SAME(f(p,3),3) && SAME(f(p,8),0); unref(p); return is;"
+    ],
+    "break_with_a_share": [
+      "Fresh f(Lent list, int v) { Obj *r = 0; for (Obj *c = list; !is_small(c); c = second(c)) if (value(first(c)) == v) { r = first(c); ref(r); break; } return r ? r : small(0); }",
+      "",
+      "Obj *p = NUMBERS; int is = SAME(f(p,3),3) && SAME(f(p,8),0); unref(p); return is;"
+    ],
+    "return_from_a_loop": [
+      "Fresh f(Lent list) { Obj *r = small(0); for (Obj *c = list; !is_small(c); c = second(c)) { Obj *x = first(c); if (value(x) == 3) { unref(r); return small(7); } ref(x); r = pair(x,r); } return r; }",
+      "",
+      "Obj *p = NUMBERS; int is = SAME(f(p),7); unref(p); return is && SAME(f(small(0)),0);"
+    ],
+    "continue_in_nested_loops": [
+      "Fresh f(Lent list, int n) { Obj *r = small(0); for (int i = 0; i < n; i++) { for (Obj *c = list; !is_small(c); c = second(c)) { Obj *x = first(c); if (value(x) == i) continue; ref(x); r = pair(x,r); } } return r; }",
+      "",
+      "Obj *p = NUMBERS, *r = f(p,3); unref(p); unref(r); return 1;"
+    ],
+    "two_loops_one_result": [
+      "Fresh f(Lent a, Lent b) { Obj *r = small(0); for (Obj *c = a; !is_small(c); c = second(c)) { Obj *x = first(c); ref(x); r = pair(x,r); } for (Obj *c = b; !is_small(c); c = second(c)) { Obj *x = first(c); ref(x); r = pair(x,r); } return r; }",
+      "",
+      "Obj *a = NUMBERS, *b = NUMBERS, *r = f(a,b); unref(a); unref(b); unref(r); return 1;"
+    ],
+    "do_loop": [
+      "Fresh f(Given x, int n) { do { Obj *y = leaf(value(x)+1); unref(x); x = y; } while (n--); return x; }",
+      "",
+      "return SAME(f(leaf(1),0),2) && SAME(f(leaf(1),2),4);"
+    ],
+    "do_loop_whose_first_pass_differs": [
+      "Fresh f(Given x, int n) { Obj *r = small(0); do { if (!is_small(r)) unref(r); r = leaf(value(x)+n); if (n == 9) continue; } while (n--); unref(x); return r; }",
+      "",
+      "return SAME(f(leaf(1),0),1) && SAME(f(leaf(1),2),1);"
+    ],
+    "do_loop_sets_the_result": [
+      "Fresh f(int n) { Obj *r; do { if (n > 2) { r = leaf(n); break; } r = small(0); } while (n--); return r; }",
+      "",
+      "return SAME(f(3),3) && SAME(f(1),0);"
+    ],
+    "do_loop_that_never_repeats": [
+      "Fresh f(Given x) { Obj *r; do { r = pair(x,small(0)); } while (0); return r; }",
+      "",
+      "unref(f(leaf(1))); return 1;"
+    ],
+    "nested_do_loops": [
+      "Fresh f(Lent list, int n) { Obj *r = small(0); int i = 0; do { Obj *c = list; do { if (is_small(c)) break; Obj *x = first(c); ref(x); r = pair(x,r); c = second(c); } while (value(first(r)) != 2); } while (++i < n); return r; }",
+      "",
+      "Obj *p = NUMBERS, *r = f(p,2); int is = value(first(r)) == 2; unref(p); unref(r); return is;"
+    ],
+    "do_loop_with_break": [
+      "Fresh f(Given x) { do { if (value(x) == 5) break; Obj *y = leaf(value(x)+1); unref(x); x = y; } while (1); return x; }",
+      "",
+      "return SAME(f(leaf(1)),5);"
+    ],
+    "recursion": [
+      "static Fresh copy(Lent t) { if (is_small(t)) return t; if (value(t) >= 0) return leaf(value(t)); Obj *a = copy(first(t)), *b = copy(second(t)); return pair(a,b); }\nFresh f(Lent t) { return copy(t); }",
+      "",
+      "Obj *p = NUMBERS, *q = f(p); unref(p); int is = value(first(second(q))) == 2; unref(q); return is;"
+    ],
+    "field_lends": [
+      "typedef struct { Obj *o; int depth; } Context;\nstatic int look(const Context *c) { return value(first(c->o))+c->depth; }\nint f(Lent o) { Context c = {o,3}; return look(&c); }",
+      "(record Context (field o (borrow read)))",
+      "Obj *p = NUMBERS; int n = f(p); unref(p); return n == 4;"
+    ],
+    "field_owns": [
+      "typedef struct { Obj *all; } State;\nstatic void add(State *s, Given x) { s->all = pair(x,s->all); }\nFresh f(Given x, Given y) { State s = {small(0)}; add(&s,x); add(&s,y); return s.all; }",
+      "(record State (field all (owns obj))) (function add (updates-field 0 all))",
+      "Obj *r = f(leaf(1),leaf(2)); int is = value(first(r)) == 2; unref(r); return is;"
+    ],
+    "field_without_an_object": [
+      "typedef struct { Obj *all; } State;\nstatic int clear(State *s) { int v = value(s->all); unref(s->all); s->all = small(0); return v; }\nint f(Given x) { State s = {x}; int v = clear(&s); v += clear(&s); unref(s.all); return v; }",
+      "(record State (field all (owns obj))) (function clear (updates-field 0 all))",
+      "return f(leaf(6)) == 6;"
+    ],
+    "record_result": [
+      "typedef struct { Obj *a, *b; } Two;\nstatic Two split(Lent p) { Obj *a = first(p), *b = second(p); ref(a); ref(b); return (Two){a,b}; }\nFresh f(Lent p) { Two t = split(p); unref(t.a); return t.b; }",
+      "(record Two (field a (owns obj)) (field b (owns obj))) (function split (returns-record ((a) (owns obj)) ((b) (owns obj))))",
+      "Obj *p = pair(leaf(1),leaf(2)); int is = SAME(f(p),2); unref(p); return is;"
+    ],
+    "number_on_the_way_back": [
+      "void f(Lent p, int n) { while (n--) if (is_small(p)) continue; }",
+      "",
+      "Obj *p = leaf(1); f(p,3); f(small(1),3); return SAME(p,1);"
+    ],
+    "number_or_break": [
+      "int f(Lent p, int n) { while (n--) { if (is_small(p)) { } else break; } return n; }",
+      "",
+      "Obj *p = leaf(1); int n = f(p,3); unref(p); return n == 2 && f(small(1),3) == -1;"
+    ],
+    "number_and_a_share": [
+      "Fresh f(Given q, Lent p, int n) { while (n--) { if (is_small(p)) { ref(q); unref(q); continue; } ref(p); unref(p); } return q; }",
+      "",
+      "Obj *p = leaf(1); int is = SAME(f(leaf(2),p,3),2) && SAME(f(leaf(2),small(1),3),2); unref(p); return is;"
+    ]
+  },
+  "WITHOUT_PLAN": {
+    "endless_loop": [
+      "static Obj *step(Lent x) { if (value(x) == 0) return 0; return leaf(value(x)-1); }\nFresh f(Given x) { for (;;) { Obj *next = step(x); if (!next) return x; unref(x); x = next; } }",
+      "(function step (returns-own obj nullable))",
+      "return SAME(f(leaf(3)),0);"
+    ]
+  },
+  "REFUSED": {
+    "leak": [
+      "Fresh f(Given x) {\n (void)x;\n return small(0); /*!*/\n}",
+      "",
+      "x is not released",
+      "return SAME(f(leaf(1)),0);",
+      "leak"
+    ],
+    "leak_on_one_branch": [
+      "Fresh f(Given x) {\n if (value(x) == 1)\n  return small(1); /*!*/\n unref(x);\n return small(0);\n}",
+      "",
+      "x is not released",
+      "return SAME(f(leaf(1)),1);",
+      "leak"
+    ],
+    "leak_at_a_join": [
+      "void f(Given x, int c) {\n if (c) unref(x); /*!*/\n}",
+      "",
+      "still holds an owned share of x",
+      "f(leaf(1),0); return 1;",
+      "leak"
+    ],
+    "leak_by_early_return": [
+      "Fresh f(Lent list) { Obj *r = small(0);\n for (Obj *c = list; !is_small(c); c = second(c)) { Obj *x = first(c);\n  if (value(x) == 3)\n   return small(7); /*!*/\n  ref(x); r = pair(x,r); }\n return r; }",
+      "",
+      "r is not released",
+      "Obj *p = NUMBERS; int is = SAME(f(p),7); unref(p); return is;",
+      "leak"
+    ],
+    "leak_by_break": [
+      "void f(Given x, int n) {\n while (n--) /*!*/\n  if (n == 1) { ref(x); break; }\n unref(x); }",
+      "",
+      "still holds an owned share of x",
+      "f(leaf(1),3); return 1;",
+      "leak"
+    ],
+    "leak_in_a_switch": [
+      "Fresh f(Given x) {\n switch (value(x)) {\n case 0: unref(x); return small(0);\n case 1:\n  return small(1); /*!*/\n default: return x; } }",
+      "",
+      "x is not released",
+      "return SAME(f(leaf(1)),1);",
+      "leak"
+    ],
+    "leak_by_overwriting": [
+      "Fresh f(Given x, Lent y) {\n x = leaf(value(y)); /*!*/\n return x; }",
+      "",
+      "before this store",
+      "Obj *y = leaf(2); int is = SAME(f(leaf(1),y),2); unref(y); return is;",
+      "leak"
+    ],
+    "leak_of_a_result": [
+      "void f(Lent x) {\n leaf(value(x)); /*!*/\n}",
+      "",
+      "discarded",
+      "f(small(1)); return 1;",
+      "leak"
+    ],
+    "leak_of_a_passing_value": [
+      "int f(Lent x) {\n return value(leaf(value(x))); /*!*/\n}",
+      "",
+      "nothing names its object",
+      "return f(small(1)) == 1;",
+      "leak"
+    ],
+    "leak_in_a_field": [
+      "typedef struct { Obj *o; } Box;\nvoid f(Given x) { /*!*/\n Box b = {x};\n (void)b;\n}",
+      "(record Box (field o (owns obj)))",
+      "not released",
+      "f(leaf(1)); return 1;",
+      "leak"
+    ],
+    "share_added_every_round": [
+      "void f(Lent x, int n) {\n while (n--) ref(x); /*!*/\n}",
+      "",
+      "paths that meet",
+      "Obj *x = leaf(1); f(x,2); unref(x); return 1;",
+      "leak"
+    ],
+    "share_taken_by_every_pass": [
+      "void f(Given x, int n) {\n do {\n  unref(x); /*!*/\n } while (n--); }",
+      "",
+      "uninitialized or moved",
+      "f(leaf(1),2); return 1;",
+      "stopped"
+    ],
+    "share_kept_by_the_last_pass": [
+      "void f(Lent x, int n) {\n do { ref(x); if (n) unref(x); } while (n--); /*!*/\n}",
+      "",
+      "paths that meet",
+      "Obj *x = leaf(1); f(x,2); unref(x); return 1;",
+      "leak"
+    ],
+    "share_taken_every_round": [
+      "void f(Given x, int n) {\n while (n--) /*!*/\n  unref(x); }",
+      "",
+      "paths that meet",
+      "f(leaf(1),2); return 1;",
+      "stopped"
+    ],
+    "double_release": [
+      "void f(Given x) {\n unref(x);\n unref(x); /*!*/\n}",
+      "",
+      "uninitialized or moved",
+      "f(leaf(1)); return 1;",
+      "stopped"
+    ],
+    "release_by_another_name": [
+      "void f(Given x) { Obj *y = x;\n unref(x);\n unref(y); /*!*/\n}",
+      "",
+      "uninitialized or moved",
+      "f(leaf(1)); return 1;",
+      "stopped"
+    ],
+    "release_of_what_is_lent": [
+      "void f(Lent x) {\n unref(x); /*!*/\n}",
+      "",
+      "x is only borrowed here",
+      "Obj *x = leaf(1); f(x); return SAME(x,1);",
+      "stopped"
+    ],
+    "number_released_as_an_object": [
+      "void f(Given x) {\n drop(x); /*!*/\n}",
+      "",
+      "x may be no counted object, and drop does not test for that",
+      "f(small(4)); return 1;",
+      "stopped"
+    ],
+    "object_on_one_path_only": [
+      "void f(Given x, int c) {\n if (c) x = (unref(x), leaf(1));\n drop(x); /*!*/\n}",
+      "",
+      "x may be no counted object",
+      "f(small(4),0); return 1;",
+      "stopped"
+    ],
+    "number_read_as_an_object": [
+      "int f(Lent x) {\n if (is_small(x)) return value(first(x)); /*!*/\n return 0; }",
+      "",
+      "x is no counted object here, and first reads it as one",
+      "return f(small(4));",
+      "stopped"
+    ],
+    "not_known_by_the_caller": [
+      "static void gone(Obj *o) { drop(o); }\nvoid f(Given x) {\n gone(x); /*!*/\n}",
+      "(function gone (owns 0 obj) (object 0 known))",
+      "x may be no counted object, and gone does not test for that",
+      "f(small(1)); return 1;",
+      "stopped"
+    ],
+    "number_known_from_a_typedef": [
+      "void f(void) { Obj *x = noted();\n drop(x); /*!*/\n}",
+      "",
+      "x is no counted object here, and drop reads it as one",
+      "f(); return 1;",
+      "stopped"
+    ],
+    "number_returned_for_an_object": [
+      "Certain f(Given x) {\n unref(x);\n return small(1); /*!*/\n}",
+      "",
+      "the result is no counted object, and its contract promises one",
+      "",
+      ""
+    ],
+    "perhaps_a_number_returned_for_an_object": [
+      "static Obj *g(Given x) {\n return x; /*!*/\n}\nvoid f(Given x) { drop(g(x)); }",
+      "(function g (owns 0 obj) (returns-own obj object))",
+      "the result may be no counted object, and its contract promises one",
+      "f(small(1)); return 1;",
+      "stopped"
+    ],
+    "object_returned_for_a_number": [
+      "Number f(Given x) {\n return x; /*!*/\n}",
+      "",
+      "the result may be a counted object, and its contract says that it is none",
+      "(void)f(leaf(1)); return 1;",
+      "leak"
+    ],
+    "use_after_release": [
+      "int f(Given x) {\n unref(x);\n return value(x); /*!*/\n}",
+      "",
+      "uninitialized or moved",
+      "return f(leaf(1)) == 1;",
+      "stopped"
+    ],
+    "use_of_a_part_after_the_whole": [
+      "int f(Given p) { Obj *a = first(p);\n unref(p);\n return value(a); /*!*/\n}",
+      "",
+      "uninitialized or moved",
+      "return f(pair(leaf(1),leaf(2))) == 1;",
+      "stopped"
+    ],
+    "use_after_a_loop": [
+      "int f(Given list, int n) { Obj *h = first(list);\n while (n--) { Obj *next = second(list); ref(next); unref(list); list = next; }\n int v = value(h); /*!*/\n unref(list); return v; }",
+      "",
+      "uninitialized or moved",
+      "return f(NUMBERS,1) == 1;",
+      "stopped"
+    ],
+    "returned_without_a_share": [
+      "Fresh f(Lent p) { Obj *x = first(p);\n return x; /*!*/\n}",
+      "",
+      "x is only borrowed here",
+      "Obj *p = pair(leaf(1),leaf(2)); unref(f(p)); unref(p); return 1;",
+      "stopped"
+    ],
+    "kept_without_a_share": [
+      "Fresh f(Lent x) {\n return pair(x,small(0)); /*!*/\n}",
+      "",
+      "x is only borrowed here",
+      "Obj *x = leaf(1); unref(f(x)); unref(x); return 1;",
+      "stopped"
+    ],
+    "kept_in_a_field": [
+      "typedef struct { Obj *o; } Box;\nFresh f(Lent x) {\n Box b = {x}; /*!*/\n return b.o; }",
+      "(record Box (field o (owns obj)))",
+      "x is only borrowed here",
+      "Obj *x = leaf(1); unref(f(x)); unref(x); return 1;",
+      "stopped"
+    ],
+    "one_share_for_two_places": [
+      "Fresh f(Given x) {\n return pair(x,x); /*!*/\n}",
+      "",
+      "use after move",
+      "unref(f(leaf(1))); return 1;",
+      "stopped"
+    ],
+    "read_and_handed_on_in_one_call": [
+      "Fresh f(Given p) {\n return pair(p,first(p)); /*!*/\n}",
+      "",
+      "",
+      "unref(f(pair(leaf(1),leaf(2)))); return 1;",
+      "stopped"
+    ],
+    "borrowed_result_of_an_ended_object": [
+      "static Seen g(Lent p) { Obj *a = leaf(value(p));\n return a; /*!*/\n}\nint f(Lent p) { return value(g(p)); }",
+      "",
+      "escapes its declared input",
+      "return f(small(1)) == 1;",
+      "leak"
+    ],
+    "null_not_tested": [
+      "int f(Lent p) { Obj *r = find(p,9);\n int v = value(r); /*!*/\n unref(r); return v; }",
+      "",
+      "nullable reference requires",
+      "Obj *p = NUMBERS; f(p); return 1;",
+      "stopped"
+    ],
+    "null_handed_on": [
+      "void f(void) {\n unref(0); /*!*/\n}",
+      "",
+      "nullable reference requires",
+      "f(); return 1;",
+      "stopped"
+    ],
+    "write_what_is_shared": [
+      "Fresh f(Given p, Given a) {\n set_first(p,a); /*!*/\n return p; }",
+      "",
+      "p may be shared",
+      "Obj *p = pair(small(1),small(2)); ref(p); unref(f(p,small(9))); int is = value(first(p)) == 1; unref(p); return is;",
+      "wrong value"
+    ],
+    "write_after_sharing": [
+      "Fresh f(Given a) { Obj *r = pair(small(1),small(0)); ref(r); Obj *s = pair(r,small(0));\n set_first(r,a); /*!*/\n unref(r); return s; }",
+      "",
+      "r may be shared",
+      "Obj *s = f(small(9)); int is = value(first(first(s))) == 1; unref(s); return is;",
+      "wrong value"
+    ],
+    "write_after_the_callee_may_keep": [
+      "Fresh f(Given a) { Obj *r = pair(small(1),small(0)); keep(r);\n set_first(r,a); /*!*/\n return r; }",
+      "",
+      "r may be shared",
+      "",
+      ""
+    ],
+    "write_what_another_name_shared": [
+      "Fresh f(Given a, int n) { Obj *r = pair(small(1),small(0)), *c = r, *all = small(0);\n while (n--) { ref(c); all = pair(c,all); c = first(c); }\n set_first(r,a); /*!*/\n unref(all); return r; }",
+      "",
+      "r may be shared",
+      "",
+      ""
+    ],
+    "write_what_is_lent": [
+      "void f(Lent p) {\n if (is_alone(p)) set_first(p,small(3)); /*!*/\n}",
+      "",
+      "p may be shared",
+      "Obj *p = pair(small(1),small(2)); f(p); int is = value(first(p)) == 1; unref(p); return is;",
+      "wrong value"
+    ],
+    "part_used_after_a_write": [
+      "int f(Given a) { Obj *r = pair(a,small(0)), *c = first(r);\n set_first(r,small(2));\n int v = value(c); /*!*/\n unref(r); return v; }",
+      "",
+      "uninitialized or moved",
+      "return f(leaf(1)) == 1;",
+      "stopped"
+    ],
+    "share_promised_and_not_added": [
+      "static void hold(Obj *o) { /*!*/\n (void)o;\n}\nFresh f(Lent x) { hold(x); return x; }",
+      "(function hold (shares 0 obj))",
+      "none is left here",
+      "Obj *x = leaf(3); unref(f(x)); return SAME(x,3);",
+      "stopped"
+    ],
+    "share_added_and_not_promised": [
+      "static void hold(Lent o) { /*!*/\n ref(o);\n}\nvoid f(Lent x) { hold(x); }",
+      "",
+      "o is not released",
+      "Obj *x = leaf(3); f(x); return SAME(x,3);",
+      "leak"
+    ],
+    "promised_alone_and_shared": [
+      "static Obj *make(Given a) { Obj *r = pair(a,small(0)); keep(r);\n return r; /*!*/\n}\nFresh f(Given a) { return make(a); }",
+      "(function make (returns-own obj unshared))",
+      "the result may be shared",
+      "",
+      ""
+    ],
+    "ownership_left_open": [
+      "Obj *f(Lent x) {\n return unstated(x); /*!*/\n}",
+      "(function f (returns-borrow 0))",
+      "call requires a checked body or an explicit foreign obligation",
+      "",
+      ""
+    ],
+    "representation": [
+      "size_t f(Lent x) {\n return x->count; /*!*/\n}",
+      "",
+      "capability",
+      "",
+      ""
+    ]
+  },
+  "CONTRACTS": {
+    "contradicts_the_typedef": [
+      "Fresh f(Lent x) { ref(x); return x; }",
+      "(function f (owns 0 obj))",
+      "duplicate or conflicting owner parameter contract"
+    ],
+    "declared_twice_differently": [
+      "void g(Given x);\nvoid g(Lent x);\nvoid f(Lent x) { g(x); }",
+      "(foreign g (obligation \"x\"))",
+      "ownership in g at {file}:3: two declarations state its ownership differently"
+    ],
+    "result_declared_twice_differently": [
+      "Fresh g(Lent x);\nSeen g(Lent x);\nint f(Lent x) { return value(g(x)); }",
+      "(foreign g (obligation \"x\"))",
+      "ownership in g at {file}:3: two declarations state its ownership differently"
+    ],
+    "certainly_and_never_an_object": [
+      "Certain g(void);\nNumber g(void);\nvoid f(void) { unref(g()); }",
+      "(foreign g (obligation \"x\"))",
+      "ownership in g at {file}:3: two declarations state its ownership differently"
+    ],
+    "tests_of_a_checked_body": [
+      "int f(Lent x) { return is_small(x); }",
+      "(function f (tests 0 uncounted))",
+      "state facts that a check of the body does not establish"
+    ],
+    "object_of_a_checked_body": [
+      "int f(Lent x) { return is_small(x); }",
+      "(function f (object 0))",
+      "state facts that a check of the body does not establish"
+    ],
+    "reads_of_a_checked_body": [
+      "int f(Lent x) { return is_small(x); }",
+      "(function f (reads 0))",
+      "state facts that a check of the body does not establish"
+    ],
+    "another_family": [
+      "typedef Obj *Odd;\nvoid f(Odd x) { unref(x); }",
+      "(parameter Odd (owns other))",
+      "parameter names a pointer typedef of a counted object"
+    ],
+    "not_a_counted_pointer": [
+      "typedef int *Odd;\nint f(Odd x) { return *x; }",
+      "(parameter Odd (borrows))",
+      "parameter names a pointer typedef of a counted object"
+    ],
+    "lent_for_writing_and_given": [
+      "void f(Given x) { unref(x); }",
+      "(function f (unshared 0))",
+      "unshared and reads name a borrowed parameter that points to a counted object"
+    ]
+  }
+}

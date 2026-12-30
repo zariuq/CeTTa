@@ -13,8 +13,16 @@ class Compare:
         self.binary = str(binary.resolve(strict=True))
         self.observations = 0
 
-    def run(self, source, expected, mode, trace=(), *, language="relay"):
+    def run(self, source, expected, mode, trace=(), *, language="relay", prepared=None):
         env = dict(os.environ, CETTA_PREPARED_PURE_NATIVE=mode, CETTA_PREPARED_PURE_DEBUG="events")
+        for flag in ("CETTA_RELAY_PURE", "CETTA_RELAY_PURE_DEBUG", "CETTA_PREPARED_PURE_REFERENCE"):
+            env.pop(flag, None)
+        if prepared is not None:
+            env["CETTA_RELAY_PURE_DEBUG"] = "1"
+        elif mode == "0":
+            # Disabling machine code alone still leaves the register interpreter.
+            env["CETTA_RELAY_PURE"] = "0"
+            env["CETTA_PREPARED_PURE_REFERENCE"] = "1"
         proc = subprocess.run([self.binary, "--lang", language, "-e", source], env=env,
                               capture_output=True, text=True, timeout=30, check=True)
         got = proc.stdout.splitlines()
@@ -28,6 +36,11 @@ class Compare:
                 events.append(f"{kind} {bytes.fromhex(head).decode()}/{int(arity)}")
         if trace is not None and events != list(trace):
             raise AssertionError((language, mode, source, trace, events))
+        if prepared is not None:
+            calls = [line.removeprefix("relay-pure: ran closed ")
+                     for line in proc.stderr.splitlines() if line.startswith("relay-pure: ran closed ")]
+            if calls != prepared:
+                raise AssertionError((language, mode, source, prepared, calls))
         self.observations += len(got)
 
     def compare(self, source, expected, eager, work=()):
@@ -107,17 +120,40 @@ def main():
     """, [5, 4, "(same 3 4)", "9, 9", "()", 4.5, 5, "()", "5, 5"],
               ["compiled solo/1", "native solo/1"])
 
-    # A rate change is visible to a client requesting work, and can affect
-    # a competing result. Only the last, unobserved, call may be contracted.
-    call = ["compiled loop/1", "native loop/1"]
-    c.compare("""
+    # In a fair or metered search a competing result can overtake a long
+    # computation. Both the first page and its remaining work are visible.
+    metered = """
         (= (loop $n) (if (<= $n 0) $n (loop (- $n 1))))
         !(let $w (work:live (loop 500)) (take $w 1 800))
         !(let $w (search (loop 500)) (take $w 1 800))
+        !(let $w (search (amb (loop 500) served)) (take $w 1 800))
+        !(let $w (work:live (amb (loop 500) served)) (take $w 1 800))
+        !(let $w (search (count (collapse (loop 500)))) (take $w 1 800))
+        !(let $w (search (case (loop 500) ((0 hit)))) (take $w 1 800))
+        !(let $w (search (superpose ((loop 500) done))) (take $w 2 800))
+    """
+    pages = (["(Page () paused)"]*2 + ["(Page (served) more)"]*2 +
+             ["(Page () paused)"]*2 + ["(Page (done) paused)"])
+    c.compare(metered, pages, [])
+    c.run(metered, pages, "0", prepared=[])
+
+    # In an exhaustive depth-first query the same alternatives stay in
+    # order. Check that each eligible call actually took the selected route.
+    full = """
+        (= (loop $n) (if (<= $n 0) $n (loop (- $n 1))))
         !(amb (loop 500) served)
         !(count (reify (loop 500)))
+        !(case (loop 500) ((0 selected) ($_ wrong)))
+        !(superpose ((loop 500) (loop 500)))
+        !(work:once (amb (loop 500) served))
+        !(reflect (collapse (amb (loop 500) x (loop 500))))
+        !(let $c (collapse (loop 9)) (loop 500))
         !(loop 500)
-    """, ["(Page () paused)", "(Page () paused)", "0, served", 1, 0], call, call)
+    """
+    values = ["0, served", 1, "selected", "0, 0", 0, "0, x, 0", 0, 0]
+    calls = ["compiled loop/1"] + ["native loop/1"]*11
+    c.compare(full, values, calls, calls)
+    c.run(full, values, "0", prepared=["loop/1"]*11)
     # Mutating a primitive does not require changing the Space. Later edits
     # do change the theory; the duplicate must restore two occurrences.
     c.compare("""

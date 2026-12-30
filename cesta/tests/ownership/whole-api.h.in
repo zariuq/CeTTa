@@ -1,0 +1,14 @@
+#include "access.h"
+typedef {read} Read;
+typedef {write} Write;
+typedef struct {Read bytes;} Payload;
+typedef struct {Payload firing;} Event;
+Read identity(Read input);
+Write writer(Write input);
+Event capture(Read input);
+Read event_view(const Event *event);
+size_t count(const Event *event);
+{ctype} event_at(const Event *event,size_t index);
+void store(Read input,Event *out);
+int checked_client(void);
+int checked_write_client(void);

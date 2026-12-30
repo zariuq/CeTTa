@@ -59,6 +59,50 @@
      (if (== (index-atom $decoded 0) StrRefusedV1)
          (let* (($why (index-atom $decoded 2)) ($byte (index-atom $why 1))) (NoText $byte))
          (tcalc:read-characters $session $text $token))))
+
+; Observe the words judgment by itself, before asking which trees use
+; those words. Byte intervals are half-open in the original UTF-8 text.
+; A token's name identifies its category, a fixed word keeps its spelling.
+(= (tcalc:read-words $session $text)
+   (let* (($decoder (str:utf8-new strict)) ($decoded (str:utf8-feed $decoder $text True)))
+     (if (== (index-atom $decoded 0) StrRefusedV1)
+         (let $why (index-atom $decoded 2) (NoText (index-atom $why 1)))
+         (let* (($first (tcalc:next-place $session)) ($letters (tcalc:text-entries $text "end" $first))
+                ($top (+ $first (- (size-atom $letters) 1)))
+                ($_1 (tcalc:terms $session text $first $letters))
+                ($asked (tcalc:ask $session text (words (of text $top))))
+                ($told (tcalc:told $asked $top)) ($_2 (tcalc:forget $session $first $told)))
+           (case (tcalc:verdict $asked)
+             ((answered
+               (if (== (size-atom $asked) 4)
+                   (let* ((($list $end) (index-atom $asked 3))
+                          ($offsets (tcalc:byte-places $letters (str:byte-length $text))))
+                     (if (== $end $first)
+                         (Words (tcalc:word-spans $list (tcalc:Entries $first $letters $told) $offsets))
+                         (NoWord (index-atom $offsets (- $end $first)))))
+                   (NoAnswer ambiguous)))
+              ($why (NoAnswer $why))))))))
+
+; The table is numbered from the end of the input towards the beginning.
+(= (tcalc:byte-places $letters $size)
+   (if (== (+ $size 1) (size-atom $letters))
+       (let $indices (tcalc:numbers 0 (+ $size 1)) (map-atom $indices $i (- $size $i)))
+       (let $places (foldl-atom (cdr-atom $letters) ($size) $bytes $row
+                      (let $n (- (car-atom $bytes) (str:byte-length (index-atom $row 2)))
+                        (cons-atom $n $bytes)))
+         (reverse $places))))
+(= (tcalc:word-spans $part $entries $offsets)
+   (let* (((tcalc:Entries $first $_letters $_told) $entries) ($row (tcalc:entry $part $entries))
+          ($kind (index-atom $row 1)))
+     (if (== $kind "end") ()
+         (let* (($label (tcalc:written (index-atom $row 2) $entries))
+                ($begin (index-atom $offsets (- (index-atom $row 3) $first)))
+                ($text (if (== $kind "word") $label
+                           (str:join "" (tcalc:characters (index-atom $row 4) $entries))))
+                ($end (+ $begin (str:byte-length $text)))
+                ($span (if (== $kind "word") (Word $label $begin $end) (Token $label $begin $end)))
+                ($rest (index-atom $row (- (size-atom $row) 1))))
+           (cons-atom $span (tcalc:word-spans $rest $entries $offsets))))))
 (= (tcalc:read-characters $session $text $token)
    (let* (($first (tcalc:next-place $session)) ($letters (tcalc:text-entries $text "end" $first)) ($n (- (size-atom $letters) 1))
           ($top (+ $first $n)) ($_1 (tcalc:terms $session text $first $letters))

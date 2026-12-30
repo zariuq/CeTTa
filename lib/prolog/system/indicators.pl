@@ -20,11 +20,7 @@ checked(Name, Arity0, More, Arity, Predicate) :-
     ;   var(Arity0) -> wrong(instantiation_error, Predicate)
     ;   \+ integer(Arity0) -> wrong(type_error(integer, Arity0), Predicate)
     ;   Arity0 < 0 -> wrong(domain_error(not_less_than_zero, Arity0), Predicate)
-    ;   Arity is Arity0+More,
-        (   current_prolog_flag(max_procedure_arity, Max), Arity > Max
-        ->  wrong(representation_error(max_procedure_arity), Predicate)
-        ;   true
-        )
+    ;   Arity is Arity0+More
     ).
 
 is_name(Name) :- ( atom(Name) -> true ; Name == [] ).

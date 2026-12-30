@@ -158,8 +158,10 @@ static bool read_signature(GsltReader *o, Theory *t, const ModuleValue *body) {
     CeArena *a=o->arena;
     size_t ns=0, nt=0, nr=0, nj=0, ni=0;
     bool schemes=false;
+    t->operations_only=body->count!=0;
     for (size_t i=0;i<body->count;++i) {
         CeTree *b=body->blocks[i];
+        if (!tag(o,b,"BOperations")) t->operations_only=false;
         if (!schemes && sort_scheme(o,b)) schemes=true;
         if (tag(o,b,"BTypes") || tag(o,b,"BExports")) ns+=child(b,0)->len;
         else if (tag(o,b,"BTerms")) nt+=constructor_count(o,child(b,0));
@@ -190,6 +192,7 @@ static bool read_signature(GsltReader *o, Theory *t, const ModuleValue *body) {
      * vocabulary may also use the built-in literals and a sort universe. */
     size_t capacity=ns+3*nt+6;
     t->sorts=ce_alloc(a,capacity*sizeof(*t->sorts));
+    if (t->operations_only) t->sorts[t->nsorts++]="Type";
     t->scalar=ce_alloc(a,capacity*sizeof(*t->scalar));
     t->exports=ce_alloc(a,ns*sizeof(*t->exports));
     t->terms=ce_alloc(a,(nt+(schemes?capacity:0))*sizeof(*t->terms));
@@ -355,8 +358,9 @@ typedef struct Site {
     RuleBinder *scope;
     struct Site *next;
     const char *sort;
-    /* Whether only conditions ask for it, and on which side of a binder. */
-    bool asked, outside, below;
+    /* A whole function can be demanded directly at a test port. */
+    const Slot *formal;
+    bool asked;
 } Site;
 
 typedef struct Var {
@@ -425,8 +429,10 @@ typedef struct {
     struct InferencePlace *places, *asking;
     struct SortName *locals;
     struct CarrierReadings *readings;
+    IndexType *source_arrow;
     const char *rule;
-    bool equation, scoped, inference, result, request, sites_changed, asks;
+    bool equation, scoped, inference, result, request, sites_changed, asks, relation_reply;
+    bool rewrite_pattern;
     size_t ports, block;
     CeTree *conditions, *excluding;
     Exclusion *exclusions;
@@ -449,6 +455,9 @@ typedef struct Guard {
     Term left, right;
     PremiseView *view;
     Offer *offers;
+    Judgment *relation;
+    const char *arguments;
+    RuleBinder *opened;
     const char *values;
     size_t test;
 } Guard;
@@ -463,9 +472,9 @@ static Support *tested_value(Frame *f, const Var *v) {
     return NULL;
 }
 
-static Support *tested_binder(Frame *f, const char *name) {
+static Support *tested_binder(Frame *f, const RuleBinder *binder) {
     for (Support *s=f->support;s;s=s->next)
-        if (s->dependency && same(s->dependency->hint,name)) return s;
+        if (s->dependency && (s->dependency==binder || same(s->dependency->hint,binder->hint))) return s;
     return NULL;
 }
 
@@ -494,6 +503,7 @@ static CollectionPattern collection_pattern(GsltReader *o, CeTree *p) {
     return (CollectionPattern){0};
 }
 
+static Constructor *literal_at(Theory *, size_t, Collection, const char *);
 #include "actuals.inc"
 
 /* Resolve literals at their declaration, before joining or extending
@@ -513,20 +523,21 @@ static bool has_literal(GsltReader *o, CeTree *p) {
     return false;
 }
 
+static bool literal_carrier(const Theory *t, const Constructor *c) {
+    if (!c->kind || c->bare) return true;
+    for (size_t j=0;j<t->nterms;++j) {
+        const Constructor *p=t->terms+j;
+        if (p!=c && c->kind==p->kind && same(c->sort,p->sort)) return false;
+    }
+    return true;
+}
+
 static bool resolve_carriers(GsltReader *o, Theory *t, const ModuleValue *body) {
     t->origins=body->origins;
     t->nblocks=body->count;
     if (!t->collections) return true;
     bool *keep=ce_alloc(o->arena,t->nterms*sizeof(*keep));
-    for (size_t i=0;i<t->nterms;++i) {
-        Constructor *c=t->terms+i;
-        if (!c->kind || c->bare) { keep[i]=true; continue; }
-        keep[i]=true;
-        for (size_t j=0;j<t->nterms;++j) {
-            Constructor *p=t->terms+j;
-            if (i!=j && c->kind==p->kind && same(c->sort,p->sort)) { keep[i]=false; break; }
-        }
-    }
+    for (size_t i=0;i<t->nterms;++i) keep[i]=literal_carrier(t,t->terms+i);
     for (size_t k=0;k<body->count;++k) {
         CeTree *b=body->blocks[k];
         bool ends=tag(o,b,"BRewrites") || tag(o,b,"BEquations");
@@ -591,7 +602,8 @@ static Constructor *literal_at(Theory *t, size_t block, Collection kind, const c
 
 /* A bare literal selects a carrier at its own occurrence. Matched
  * literal endpoints of one rule share the choice. The alternatives
- * below have the same field and result sorts. */
+ * below have the same element sort. Each named result sort retains
+ * its own formation and the shared structural case occurs once. */
 typedef struct CarrierChoice {
     size_t index, count;
     struct CarrierChoice *prior, *next;
@@ -649,7 +661,7 @@ static Constructor *carrier_reading(Frame *f, CeTree *at, Collection kind, const
         if (c->kind!=kind || (sort && !same(sort,c->sort)) || !sees_block(t,f->block,c->introduced)) continue;
         if (!c->bare) continue;
         if (!first) first=c;
-        else if (!same(first->sort,c->sort) || !same(first->element,c->element)) return NULL;
+        else if (!same(first->element,c->element)) return NULL;
         if (count==(choice?choice->index:0)) selected=c;
         ++count;
     }
@@ -679,9 +691,15 @@ static bool block_width(GsltReader *o, CeTree *p, size_t *width) {
     return *width<=UINT32_MAX;
 }
 
+static bool supplied_function(GsltReader *o, CeTree *arg, Slot slot) {
+    return tag(o,arg,"PApplyFormal") && !slot.variadic && (slot.function ||
+        (slot.type && slot.type->form==INDEX_FUNCTION && !slot.binder));
+}
+
 static bool open_field(Frame *f, CeTree **body, Constructor *owner, Slot slot) {
     GsltReader *o=f->o;
     CeTree *arg=*body;
+    if (supplied_function(o,arg,slot)) return true;
     if (tag(o,arg,"PVar")) {
         Var *v=lookup(f,name_of(o,child(arg,0)));
         if (slot.function || (v && v->formal && same_slot(*v->formal,slot))) return true;
@@ -733,14 +751,60 @@ static bool open_field(Frame *f, CeTree **body, Constructor *owner, Slot slot) {
 #include "sections.inc"
 #include "sites.inc"
 
+static bool formal_application(Frame *, CeTree *, const char *, const Slot *, bool, Term *);
+
+/* A method over a dependent telescope takes the slots of that
+ * telescope in declaration order. Reopening it below another binder
+ * changes neither the method nor its arguments. The ordinary arrow
+ * case keeps a function as a value, including an opaque function. */
+static bool indexed_function_value(Frame *f, CeTree *arg, Slot slot, Var *v, const char *name,
+                                   bool bind, Term *part) {
+    GsltReader *o=f->o;
+    CeArena *a=o->arena;
+    if (name && !v && bind && !f->scope && !constructor(f->theory,name)) {
+        Slot *formal=ce_alloc(a,sizeof(*formal));
+        *formal=slot;
+        v=ce_alloc(a,sizeof(*v));
+        *v=(Var){.name=name,.sort=slot.sort,.formal=formal,.token=name,.next=f->vars};
+        f->vars=v;
+    }
+    if (!v || !v->formal || !same_slot(*v->formal,slot) || (!bind && !v->bound))
+        return ce_error(o->error,arg->offset,"incompatible function field in %s",f->rule);
+    v->bound=true;
+    if (!bind) v->used=true;
+    ++v->uses;
+    const char *text=ce_format(a,"$%s",v->token?v->token:name);
+    if (slot.type->form==INDEX_FUNCTION) {
+        *part=(Term){.sort=slot.sort,.text=text};
+        return true;
+    }
+    f->scoped=true;
+    text=ce_format(a,"(@apply %s",text);
+    Frame body=*f;
+    for (size_t i=0;i<slot.levels;++i) {
+        body.scope=local_binder(&body,slot.domains[i],slot.names[i],NULL);
+        text=ce_format(a,"%s %s",text,body.scope->token);
+    }
+    text=ce_format(a,"%s)",text);
+    for (RuleBinder *b=body.scope;b!=f->scope;b=b->outer) text=ce_format(a,"(%s. %s)",b->token,text);
+    *part=(Term){.sort=slot.sort,.text=text};
+    return true;
+}
+
 static bool slot_pattern(Frame *f, CeTree *arg, Constructor *owner, Slot slot, bool bind, Term *part) {
     GsltReader *o=f->o;
+    collection_instance(o,f->theory,slot.type,slot.actual);
     if (!slot.levels) return pattern(f,arg,slot.sort,bind,part);
+    if (supplied_function(o,arg,slot))
+        return formal_application(f,arg,slot.sort,&slot,bind,part);
     if (tag(o,arg,"PSubst"))
         return section_application(f,arg,slot.sort,owner,&slot,bind,part);
     if (!f->inference && tag(o,arg,"PVar")) {
         const char *name=name_of(o,child(arg,0));
         Var *v=lookup(f,name);
+        if (name && slot.type && slot.type->form==INDEX_SECTION && !slot.variadic &&
+            !scope_name(f->scope,name) && ((!f->scope && !v && bind) || (v && v->formal)))
+            return indexed_function_value(f,arg,slot,v,name,bind,part);
         if (slot.function && !v && bind && !constructor(f->theory,name)) {
             Slot *formal=ce_alloc(o->arena,sizeof(*formal));
             *formal=slot;
@@ -762,21 +826,7 @@ static bool slot_pattern(Frame *f, CeTree *arg, Constructor *owner, Slot slot, b
      * section, in contrast, opens fresh locals over a captured body. */
     if (slot.type && slot.type->form==INDEX_FUNCTION && tag(o,arg,"PVar") && !f->scope) {
         const char *name=name_of(o,child(arg,0));
-        Var *v=name?lookup(f,name):NULL;
-        if (name && !v && bind && !constructor(f->theory,name)) {
-            Slot *formal=ce_alloc(o->arena,sizeof(*formal));
-            *formal=slot;
-            v=ce_alloc(o->arena,sizeof(*v));
-            *v=(Var){.name=name,.sort=slot.sort,.formal=formal,.token=name,.bound=true,.next=f->vars};
-            f->vars=v;
-        }
-        if (!v || !v->formal || !same_slot(*v->formal,slot) || (!bind && !v->bound))
-            return ce_error(o->error,arg->offset,"incompatible function field in %s",f->rule);
-        v->bound=true;
-        if (!bind) v->used=true;
-        ++v->uses;
-        *part=(Term){.text=ce_format(o->arena,"$%s",v->token?v->token:name),.sort=slot.sort};
-        return true;
+        return indexed_function_value(f,arg,slot,name?lookup(f,name):NULL,name,bind,part);
     }
     if (f->inference && tag(o,arg,"PVar")) {
         const char *name=name_of(o,child(arg,0));
@@ -821,7 +871,8 @@ static bool selects_locals(Frame *f, CeTree *args) {
 
 /* Explicit higher-order arguments are themselves terms in the current
  * context. Their order is part of the inference, even at equal sorts. */
-static bool formal_application(Frame *f, CeTree *p, const char *expected, bool bind, Term *out) {
+static bool formal_application(Frame *f, CeTree *p, const char *expected, const Slot *residual,
+                               bool bind, Term *out) {
     GsltReader *o=f->o;
     const char *name=name_of(o,child(p,0));
     Var *v=lookup(f,name);
@@ -829,8 +880,10 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
     if (!v && bind && expected && args->len && !f->inference && f->scope && !scope_name(f->scope,name)) {
         Slot *formal=ce_alloc(o->arena,sizeof(*formal));
         formal->sort=expected;
-        formal->levels=args->len;
-        formal->domains=ce_alloc(o->arena,args->len*sizeof(*formal->domains));
+        formal->levels=args->len+(residual?residual->levels:0);
+        formal->domains=ce_alloc(o->arena,formal->levels*sizeof(*formal->domains));
+        if (residual) memcpy(formal->domains+args->len,residual->domains,
+                             residual->levels*sizeof(*formal->domains));
         for (size_t i=0;i<args->len;++i) {
             RuleBinder *b=formal_local(f,child(child(args,i),0));
             if (!b) return ce_error(o->error,p->offset,"missing local argument of %s in %s",name,f->rule);
@@ -840,13 +893,14 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
         *v=(Var){.name=name,.sort=expected,.formal=formal,.token=name,.next=f->vars};
         f->vars=v;
     }
-    size_t count=v && v->formal?v->formal->levels:v && v->capture?v->capture->depth:0;
+    size_t count=args->len;
+    size_t arity=v && v->formal?v->formal->levels:v && v->capture?v->capture->depth:0;
     Support *fresh=tested_value(f,v);
     /* Either side of an explicit law can apply a function that only the
      * condition determines, as it can use such a value. */
     bool side=f->equation && (o->declared || f->theory->explicit_equations) && !f->guard && v && v->declared;
     if (!v || (v->formal && v->formal->variadic) || (!v->bound && !bind && !side && !f->result && !fresh) ||
-        count!=args->len || !count)
+        !count || arity!=count+(residual?residual->levels:0) || (residual && (!v->formal || fresh)))
         return ce_error(o->error,p->offset,"unbound or mistyped application of %s in %s",name,f->rule);
     if (v->local && v->local->scope)
         return ce_error(o->error,p->offset,"a value for each member cannot leave out a binder around the test in %s",f->rule);
@@ -874,7 +928,7 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
             function=ce_format(o->arena,"(%s. %s)",b->token,function);
     }
     const char *text=ce_format(o->arena,"(@apply %s",function);
-    const char **values=v->formal && v->formal->type ? ce_alloc(o->arena,count*sizeof(*values)):NULL;
+    const char **values=v->formal && v->formal->type ? ce_alloc(o->arena,arity*sizeof(*values)):NULL;
     for (size_t i=0;i<count;++i) {
         const char *domain=v->formal?v->formal->domains[i]:scope_at(v->capture,i)->sort;
         if (values) domain=gslt_instance_slot(o->arena,f->theory,*v->formal,v->formal->actual,values).domains[i];
@@ -902,7 +956,17 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
     else if (capture || supplied) { v->bound=true; f->scoped=true; }
     else v->used=true;
     ++v->uses;
-    const char *sort=values?gslt_instance_slot(o->arena,f->theory,*v->formal,v->formal->actual,values).sort:v->sort;
+    /* Application consumes just the named arguments. A function port
+     * must still agree with the entire remaining telescope. */
+    Slot result=values?gslt_instance_slot(o->arena,f->theory,*v->formal,v->formal->actual,values):
+                       v->formal?*v->formal:(Slot){.sort=v->sort};
+    if (residual) {
+        result.levels-=count;
+        result.domains+=count;
+        if (!same_slot(*residual,result))
+            return ce_error(o->error,p->offset,"incompatible partial application of %s in %s",name,f->rule);
+    }
+    const char *sort=result.sort;
     if (expected && !same(expected,sort))
         return ce_error(o->error,p->offset,"mistyped result of %s in %s",name,f->rule);
     *out=(Term){.sort=sort,.text=ce_format(o->arena,"%s)",text)};
@@ -935,7 +999,7 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
     Theory *t=f->theory;
     *out=(Term){0};
     Constructor *literal=NULL;
-    if (t->indexed && !f->scope && f->row &&
+    if ((t->indexed || tag(o,p,"PMulti") || tag(o,p,"PMultiAnon")) && !f->scope && f->row &&
         (p==f->row->source || p==child(f->row->declaration,f->row->declaration->len-1)) &&
         (tag(o,p,"PBinder") || tag(o,p,"PBinderAnon") || tag(o,p,"PMulti") || tag(o,p,"PMultiAnon")))
         return indexed_abstraction(f,p,expected,bind,out);
@@ -968,9 +1032,9 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
             return variable(f,child(p,0),expected,bind,out);
         }
         literal=constructor(t,name);
-        if (literal && !literal->arity && literal->introduced>f->block)
+        if (nullary_at_source(literal) && literal->introduced>f->block)
             return ce_error(o->error,p->offset,"constant %s is declared after its use in %s",name,f->rule);
-        if (!literal || literal->arity) {
+        if (!nullary_at_source(literal)) {
             if (!unambiguous_variable(f,p,name)) return false;
             /* A supplied operand can read any already scoped name.
              * Its position does not introduce a new rule parameter. */
@@ -979,7 +1043,7 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
             return variable(f,child(p,0),expected,bind,out);
         }
     }
-    if (tag(o,p,"PApplyFormal")) return formal_application(f,p,expected,bind,out);
+    if (tag(o,p,"PApplyFormal")) return formal_application(f,p,expected,NULL,bind,out);
     if (tag(o,p,"PIndex")) {
         size_t index;
         if (!binder_index(child(p,0),&index)) return ce_error(o->error,p->offset,"invalid binder index");
@@ -987,7 +1051,9 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
     }
     if (!f->issued && !o->reflect && tag(o,p,"PSubst") &&
         !tag(o,child(p,0),"PVar")) return section_application(f,p,expected,NULL,NULL,bind,out);
-    if (!bind && (tag(o,p,"PInstantiate") || tag(o,p,"PSubst"))) {
+    /* A positive judgment can bind other arguments while reading an
+     * application of a body already captured in the source. */
+    if ((!bind || (f->guard && f->request)) && (tag(o,p,"PInstantiate") || tag(o,p,"PSubst"))) {
         bool written=tag(o,p,"PInstantiate");
         size_t index=0;
         CeTree *body=child(p,written?2:0), *arg=child(p,written?0:1);
@@ -1007,7 +1073,7 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
             child(apply,0)=child(body,0);
             child(apply,1)=list_of(o,p,1);
             child(child(apply,1),0)=item;
-            return formal_application(f,apply,expected,false,out);
+            return formal_application(f,apply,expected,NULL,false,out);
         }
         RuleBinder *slot=!v?NULL:hint?scope_name(v->capture,hint):scope_at(v->capture,index);
         if (!slot || scope_name(f->scope,name) || (hint && scope_name(slot->outer,hint)))
@@ -1016,9 +1082,10 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
          * compiler must construct their explicit substitution spine. */
         if (o->declared && hint)
             for (RuleBinder *b=v->capture;b;b=b->outer)
-                if (b!=slot && !scope_name(f->scope,b->hint) && !tested_binder(f,b->hint)) return false;
+                if (b!=slot && !scope_name(f->scope,b->hint) && !tested_binder(f,b)) return false;
         Term value;
         if (!pattern(f,arg,slot->sort,false,&value)) return false;
+        if (v->one_sided && f->guard) require_shared(f,v);
         v->used=true;
         if (f->issued && value.view && value.view->port==f->issued->port) {
             Rule *rule=f->row;
@@ -1072,6 +1139,14 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
         Term part;
         if (c->wrapped) slot.sort=c->wrapped->sort;
         if (!slot_pattern(f,arg,c,slot,bind,&part)) return false;
+        /* Record the parent slot while the child is resolved. A bare
+         * name can denote a constant here and a local in another rule.
+         * Nested patterns, including those under binders, count too. */
+        if (f->rewrite_pattern && !op.collection && part.view && part.view->head &&
+            !part.view->head->structural) {
+            if (!c->tested) c->tested=ce_alloc(a,c->arity*sizeof(*c->tested));
+            c->tested[i]=true;
+        }
         if (values) {
             values[i]=part.text;
             for (RuleBinder *b=f->scope;b;b=b->outer) if (same(part.text,b->token))
@@ -1080,10 +1155,17 @@ static bool pattern(Frame *f, CeTree *p, const char *expected, bool bind, Term *
         s=ce_format(a,"%s %s",s,part.text);
         if (out->view) out->view->parts[i]=part.view;
     }
-    if (cp.rest && !tested_value(f,lookup(f,name_of(o,cp.rest)))) {
+    const char *key=cp.rest?name_of(o,cp.rest):NULL;
+    Member *member=key?member_named(f,key):NULL;
+    RuleBinder *place=key?scope_name(f->scope,key):NULL;
+    if (member && (!place || place->depth<=member->surrounding)) {
+        if (!same(member->sort,structural_sort(a,t,cp.kind,c->element)))
+            return ce_error(o->error,cp.rest->offset,"wrong sort for collection remainder %s",key);
+        s=ce_format(a,"%s (@rest %s)",s,member->token);
+    } else if (cp.rest && !tested_value(f,lookup(f,key))) {
         Term rest;
         if (!variable(f,cp.rest,structural_sort(a,t,cp.kind,c->element),bind,&rest)) return false;
-        Var *tail=lookup(f,name_of(o,cp.rest));
+        Var *tail=lookup(f,key);
         tail->collection=cp.kind;
         tail->element=c->element;
         if (bind) ++tail->input_rests;
@@ -1148,7 +1230,11 @@ static const char *variable_domain(Frame *f, const Var *v) {
     CeArena *a=f->o->arena;
     const char *type=v->formal?slot_type(a,*v->formal,0,f->theory):
                      v->collection?v->sort:wire_sort(a,f->theory,v->sort);
-    for (size_t i=v->capture?v->capture->depth:0;i--;)
+    size_t levels=v->capture?v->capture->depth:0;
+    /* A member witness is chosen inside its surrounding scope. Only
+     * binders introduced below the member are function arguments. */
+    if (v->local && levels>=v->local->surrounding) levels-=v->local->surrounding;
+    for (size_t i=levels;i--;)
         type=ce_format(a,"(Arrow %s %s)",wire_sort(a,f->theory,scope_at(v->capture,i)->sort),type);
     return type;
 }
@@ -1278,6 +1364,7 @@ static bool equality_output(Frame *f, CeTree *args) {
 #include "endpoints.inc"
 #include "guards.inc"
 #include "conversion.inc"
+#include "step_graph.inc"
 
 /* The observation can contract a word of length one or two back to
  * the same parameter. Check the arities and the two ends of the word
@@ -1385,9 +1472,12 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
         if (!declare_var(&f,child(bindings,i))) return false;
     if (!local_exclusions(&f)) return false;
     if (!locate_captures(&f,target)) return false;
+    constrain_abstract_ends(&f,r->source,target);
     Term left, right;
     const char *start=literal_hint(&f,r->source,target);
+    f.rewrite_pattern=!equation;
     if (!pattern(&f,r->source,start,true,&left)) return false;
+    f.rewrite_pattern=false;
     /* A diagonal occurrence tests a function. It never determines one.
      * The same source pattern must also capture it on distinct slots. */
     for (Var *v=f.vars;v;v=v->next)
@@ -1434,6 +1524,7 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
     if (!compile_guards(&f,guards,&count)) return false;
     f.result=!equation;
     bool arrow=function_sort(t,left.sort) && (tag(o,target,"PBinder") || tag(o,target,"PBinderAnon") ||
+               tag(o,target,"PMulti") || tag(o,target,"PMultiAnon") ||
                (tag(o,target,"PVar") && !constructor(t,name_of(o,child(target,0))) &&
                 !lookup(&f,name_of(o,child(target,0)))));
     if (!explicit_law && !pattern(&f,target,equation || arrow?left.sort:literal_hint(&f,target,r->source),false,&right))
@@ -1519,8 +1610,11 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
         for (size_t i=0;i<t->nterms;++i)
             if (same(t->terms[i].representative,old)) t->terms[i].representative=rep;
         r->projected=true;
+        r->constant_alias=true;
     }
     if (!write_readings(&f,r,left,right,linked,guards,count,domains)) return false;
+    if (!equation && t->control && t->control->graph && block<t->control->original_blocks &&
+        !step_graph_row(&f,left,right,guards,count,domains)) return false;
     /* A bare multiset with no unit or flattening has the same extensional
      * matching in either orientation, including the shared remainder. */
     bool inverse=!r->conditional && !equation && !f.scoped;
@@ -1551,9 +1645,9 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
     }
     for (Var *v=f.vars;judged && v;v=v->next) judged=!v->capture && uses_name(o,target,v->name);
     if (judged) {
-        const char *step=ce_format(a,"%s ~> %s",left.text,right.text), *at=strstr(r->text,step);
-        if (at && !strstr(at+1,step)) r->inverse=ce_format(a,"%.*s%s ~> %s%s",(int)(at-r->text),r->text,
-            right.text,left.text,at+strlen(step));
+        Rule reversed=*r;
+        if (!write_readings(&f,&reversed,right,left,linked,guards,count,domains)) return false;
+        r->inverse=reversed.text;
     }
     return true;
 }
@@ -1562,6 +1656,7 @@ static bool compile_row(GsltReader *o, Theory *t, LawBook *book, CeTree *row, Ce
                         size_t block, bool equation, const ClauseName *labelled) {
     CarrierReadings choices={0};
     Rule *first=NULL, **tail=&first;
+    bool different=false;
     size_t bytes=0;
     do {
         choices.emitted=false;
@@ -1571,8 +1666,8 @@ static bool compile_row(GsltReader *o, Theory *t, LawBook *book, CeTree *row, Ce
             if (!choices.emitted) return false;
             Rule *alt=t->rules+ --t->nrules;
             if (first && first->context!=alt->context) return false;
-            if (first && !choices.domains && ((!same(first->from,alt->from) && first->from!=alt->from) ||
-                          (!same(first->to,alt->to) && first->to!=alt->to))) return false;
+            if (first && ((!same(first->from,alt->from) && first->from!=alt->from) ||
+                          (!same(first->to,alt->to) && first->to!=alt->to))) different=true;
             size_t len=strlen(alt->text);
             if (len>=SIZE_MAX-bytes) return false;
             bytes+=len;
@@ -1587,18 +1682,24 @@ static bool compile_row(GsltReader *o, Theory *t, LawBook *book, CeTree *row, Ce
         *r=*first;
         r->first_case=first;
         r->next_case=NULL;
-        if (choices.domains) {
+        if (different || choices.domains) {
             size_t length=0;
-            for (Rule *p=first;p;p=p->next_case) ++length;
+            for (Rule *p=first;p;p=p->next_case) length+=p->nforms?p->nforms:1;
             r->forms=ce_alloc(o->arena,length*sizeof(*r->forms));
             r->nforms=0;
-            for (Rule *p=first;p;p=p->next_case) {
-                if (!p->from || !p->to || p->nforms) return false;
-                if (!same(r->from,p->from)) r->from=NULL;
-                if (!same(r->to,p->to)) r->to=NULL;
-                size_t j=0;
-                while (j<r->nforms && !(same(r->forms[j].from,p->from) && same(r->forms[j].to,p->to))) ++j;
-                if (j==r->nforms) r->forms[r->nforms++]=(RuleSorts){p->from,p->to,NULL};
+            /* Named cases precede their shared structural formations,
+             * just as they do in the generated rule. */
+            for (size_t pass=0;pass<2;++pass) for (Rule *p=first;p;p=p->next_case) {
+                for (size_t i=0;i<(p->nforms?p->nforms:1);++i) {
+                    if ((i!=0)!=pass) continue;
+                    RuleSorts pair=p->nforms?p->forms[i]:(RuleSorts){p->from,p->to,NULL};
+                    if (!pair.from || !pair.to) return false;
+                    if (!same(r->from,pair.from)) r->from=NULL;
+                    if (!same(r->to,pair.to)) r->to=NULL;
+                    size_t j=0;
+                    while (j<r->nforms && !(same(r->forms[j].from,pair.from) && same(r->forms[j].to,pair.to))) ++j;
+                    if (j==r->nforms) r->forms[r->nforms++]=(RuleSorts){pair.from,pair.to,NULL};
+                }
             }
         }
         /* A rigid observation of the first case cannot exclude the
@@ -1692,6 +1793,9 @@ static bool select_equations(GsltReader *o, Theory *t, LawBook *book, const Modu
      * puts one spelling in the place of another would change the answer. */
     bool written=t->indexed || t->forming, asked=false, retract=false;
     for (size_t i=0;i<body->count;++i) {
+        /* Controller judgments are generated on the guest's chosen
+         * representatives and validated for invariance when admitted. */
+        if (t->control && i>=t->control->original_blocks) break;
         CeTree *b=body->blocks[i];
         written|=tag(o,b,"BJudgments") || mentions(o,b,"PrApart");
         asked|=mentions(o,b,"PrQuery") || mentions(o,b,"PrNamedQuery") || mentions(o,b,"PrAbsent");
@@ -1733,6 +1837,8 @@ static bool select_equations(GsltReader *o, Theory *t, LawBook *book, const Modu
     return true;
 }
 
+#include "strategy.inc"
+
 static bool read_theory(GsltReader *o, Theory *t, Source *source, const char *selected, bool signature_only) {
     CeTree *entry=ordinary_entry(o,source->root), *args=NULL;
     if (!entry) return false;
@@ -1759,8 +1865,15 @@ static bool read_theory(GsltReader *o, Theory *t, Source *source, const char *se
     t->name=selected;
     t->instances=o->instances;
     t->origin=source;
-    if (!read_inquiries(o,t,child(source->root,3))) return false;
-    return read_body(o,t,body,signature_only);
+    t->notation=o->notation;
+    CeTree *root=source->root;
+    if (tag(o,root,"MFileAttached")) t->strategies=1+child(root,4)->len;
+    if (!read_inquiries(o,t,child(root,root->len-1))) return false;
+    if (!o->strategy) return read_body(o,t,body,signature_only);
+    Theory base={.name=t->name,.instances=t->instances,.origin=t->origin,.notation=t->notation};
+    body=controlled_theory(o,t,body,root,&base);
+    if (!body || !read_body(o,t,body,signature_only)) return false;
+    return signature_only || control_retains(o,&base,t);
 }
 
 bool cetta_gslt_formal(GsltReader *reader, const Theory *installed, const char *name, Theory *formal) {
@@ -1776,10 +1889,14 @@ bool cetta_gslt_formal(GsltReader *reader, const Theory *installed, const char *
 }
 
 #include "layers.inc"
+#include "notation.inc"
 
 static const char *rule_text(const Rule *r, bool reverse) {
     if (r->projected) return NULL;
-    return reverse && !r->equation?r->inverse:r->text;
+    /* A guard of an equation asks about the original relation. Copying
+     * the equation into the inverse changes its meaning. OSLF obtains
+     * the source and result classes from the forward program. */
+    return reverse?(r->equation?NULL:r->inverse):r->text;
 }
 
 static const char *program_text(CeArena *a, const Theory *t, bool reverse) {
@@ -1803,34 +1920,72 @@ static const char *program_text(CeArena *a, const Theory *t, bool reverse) {
 /* A reversed rule with a judgment as its condition needs that judgment
  * in the reversed program. One that observes a step would observe it
  * backwards there, so its rules stay without an inverse. */
-static bool reverse_judgments(GsltReader *o, Theory *t) {
-    bool used=false, steps=t->relations!=0 || !strstr(t->program,"(object-signature");
-    for (size_t i=0;i<t->nrules;++i) used|=t->rules[i].conditional && !t->rules[i].context && t->rules[i].inverse;
-    if (!used) return true;
-    for (size_t i=0;i<t->ninferences;++i)
-        steps|=strstr(t->inferences[i].text," ~> ")!=NULL || strstr(t->inferences[i].text," ~>* ")!=NULL;
-    for (size_t i=0;i<t->njudgments;++i) steps|=strstr(t->judgments[i].mode,"(observe ~>")!=NULL;
-    const char *signature=strstr(t->reverse,"(object-signature");
-    const char *carriers=signature?ce_format(o->arena,"%s",signature):NULL;
-    if (steps) for (size_t i=0;i<t->nrules;++i) if (t->rules[i].conditional && !t->rules[i].context) t->rules[i].inverse=NULL;
+static bool reverse_program(GsltReader *o, Theory *t, JudgmentProgram judgments) {
+    bool steps=t->judgment_steps || t->relations || !judgments.declarations;
+    for (size_t i=0;i<t->njudgments;++i) {
+        const char *observation=t->judgments[i].observation;
+        steps|=same(observation,"~>") || same(observation,"~>*");
+    }
+    const char *suffix=judgments.carriers;
     t->inverse_complete=true;
-    for (size_t i=0;i<t->nrules;++i)
-        if (!t->rules[i].projected && !t->rules[i].equation && !t->rules[i].inverse) t->inverse_complete=false;
+    for (size_t i=0;i<t->nrules;++i) {
+        Rule *r=t->rules+i;
+        if (r->projected || r->equation) continue;
+        if (r->conditional && !r->context && r->inverse) {
+            if (steps) r->inverse=NULL;
+            else suffix=judgments.declarations;
+        }
+        if (!r->inverse) t->inverse_complete=false;
+    }
     const char *text=program_text(o->arena,t,true);
     if (!text) return ce_error(o->error,0,"program too large");
-    text=ce_format(o->arena,"%s%s",text,carriers?carriers:steps?"":"(object-signature)\n");
-    if (!steps) {
-        for (size_t i=0;i<t->njudgments;++i) text=ce_format(o->arena,"%s%s",text,t->judgments[i].mode);
-        text=ce_format(o->arena,"%s%s",text,t->families?t->families:"");
-        for (size_t i=0;i<t->ninferences;++i) text=ce_format(o->arena,"%s%s",text,t->inferences[i].text);
-    }
-    t->reverse=text;
+    t->reverse=suffix?ce_format(o->arena,"%s%s",text,suffix):text;
     return true;
 }
 
+/* The notation (p ~> q) inside a term is a call of the declared binary
+ * constructor. Preserve the tree supplied by the caller and share all
+ * unchanged subtrees. In particular no reduction premise is introduced. */
+static CeTree *constructor_calls(GsltReader *o, CeTree *node) {
+    CeTree *result=node;
+    for (size_t i=0;i<node->len;++i) {
+        CeTree *part=constructor_calls(o,child(node,i));
+        if (!part) return NULL;
+        if (part==child(node,i)) continue;
+        if (result==node) {
+            result=ce_alloc(o->arena,sizeof(*result));
+            *result=*node;
+            result->children=ce_alloc(o->arena,node->len*sizeof(*node->children));
+            memcpy(result->children,node->children,node->len*sizeof(*node->children));
+        }
+        child(result,i)=part;
+    }
+    if (!tag(o,node,"PRewrite")) return result;
+    CeTree *call=clause_form(o,node,"PCall",2), *args=list_of(o,node,2);
+    if (!call) return NULL;
+    child(call,0)=clause_token(o,node,"\"~>\"");
+    child(call,1)=args;
+    for (size_t i=0;i<2;++i) {
+        CeTree *item=child(args,i)=clause_form(o,child(result,i),"CArg",1);
+        if (!item) return NULL;
+        child(item,0)=child(result,i);
+    }
+    return call;
+}
+
+#include "data_replies.inc"
+#include "term_notation.inc"
+
 static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signature_only) {
     CeArena *a=o->arena;
-    if (!read_signature(o,t,body)) return false;
+    for (size_t i=0;i<body->count;++i) {
+        CeTree *block=body->blocks[i];
+        if (tag(o,block,"BInferences") || tag(o,block,"BEquations") || tag(o,block,"BRewrites")) {
+            if (!(body->blocks[i]=constructor_calls(o,block))) return false;
+            if (!t->checks_absence) t->checks_absence=has_absence(o,body->blocks[i]);
+        }
+    }
+    if (!expand_data_reply(o,body) || !read_signature(o,t,body)) return false;
     if (!judgment_signatures(o,t,body)) return false;
     if (t->indexed) {
         const char *all="AnySubject";
@@ -1843,6 +1998,9 @@ static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signatur
     }
     name_carriers(o,t);
     if (signature_only) return true;
+    /* A selected controller already read the guest at its own signature.
+     * The notation never applies to the controller's private clauses. */
+    if (t->notation && !t->control && !term_notation(o,t,body)) return false;
     LawBook book={0};
     if (o->reflect && !load_laws(o,&book)) return false;
     if (!select_equations(o,t,&book,body)) return false;
@@ -1903,14 +2061,10 @@ static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signatur
     t->signature=signature(o,t);
     if (!t->signature) return ce_error(o->error,body->where->offset,"cannot emit the signature");
     t->program=program_text(a,t,false);
-    t->reverse=program_text(a,t,true);
-    if (!t->program || !t->reverse) return ce_error(o->error,body->where->offset,"program too large");
-    t->inverse_complete=true;
-    for (size_t i=0;i<t->nrules;++i) {
-        Rule *r=&t->rules[i];
-        if (!r->projected && !r->equation && !r->inverse) t->inverse_complete=false;
-    }
-    if (!compile_judgments(o,t,body) || !reverse_judgments(o,t)) return false;
+    if (!t->program) return ce_error(o->error,body->where->offset,"program too large");
+    JudgmentProgram judgments={0};
+    if (!compile_judgments(o,t,body,&judgments) || !reverse_program(o,t,judgments)) return false;
+    if (t->control && t->control->tables && !open_control_tables(o,t)) return false;
     name_carriers(o,t);
     return true;
 }
@@ -1981,7 +2135,10 @@ bool cetta_gslt_operands(GsltReader *o, Theory *t, size_t block, CeTree *p, cons
     CeTree *args=literal?cp.members:p->len>1?child(p,p->len-1):NULL;
     if (!literal && head->kind) {
         if (!args || args->len!=1) return false;
-        cp=collection_pattern(o,child(child(args,0),0));
+        CeTree *field=child(child(args,0),0);
+        cp=collection_pattern(o,field);
+        if (tag(o,field,"PVar") && !constructor(t,name_of(o,child(field,0))))
+            cp=(CollectionPattern){head->kind,NULL,child(field,0)};
         if (!cp.kind) return false;
         args=cp.members;
     }

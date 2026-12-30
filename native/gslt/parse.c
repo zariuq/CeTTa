@@ -37,8 +37,17 @@ static void prefix_lists(CeGrammar *g) {
 }
 
 bool cetta_gslt_grammar(CeGrammar *grammar, CeArena *arena, CeError *error) {
+    return cetta_gslt_extended_grammar(grammar,arena,NULL,error);
+}
+
+bool cetta_gslt_extended_grammar(CeGrammar *grammar, CeArena *arena,
+                                 const char *productions, CeError *error) {
     if (!grammar || !arena) return ce_error(error, 0, "missing module grammar storage");
-    CeText source = ce_text(arena, module_grammar, sizeof(module_grammar)-1);
+    CeText source;
+    if (productions) {
+        char *joined=ce_format(arena,"%s\n%s",module_grammar,productions);
+        source=(CeText){(unsigned char *)joined,strlen(joined)};
+    } else source=ce_text(arena, module_grammar, sizeof(module_grammar)-1);
     if (!ce_grammar_read(grammar, source, error)) return false;
     prefix_lists(grammar);
     if (!ce_grammar_finish(grammar, error)) return false;
@@ -76,19 +85,25 @@ static int *name_readings(const CeGrammar *grammar, const CeTokens *tokens) {
     return fallback;
 }
 
-static bool read_at(CeGrammar *grammar, CeArena *arena, CeText source, const char *entry,
-                    CeTree **root, CeError *error) {
-    if (root) *root = NULL;
-    if (!grammar || !grammar->nentries || !arena || !root ||
-        (!source.data && source.len) || source.len > PTRDIFF_MAX)
+bool cetta_gslt_source_text(CeText source, CeError *error) {
+    if ((!source.data && source.len) || source.len > PTRDIFF_MAX)
         return ce_error(error, 0, "invalid module input");
     /* Check even the bytes that the lexer will skip as trivia. */
     for (size_t i = 0; i < source.len;) {
         uint32_t scalar, width;
         if (!cetta_utf8_decode_one(source.data,source.len,i,&scalar,&width))
             return ce_error(error,i,"invalid UTF-8 in module source");
+        if (!scalar) return ce_error(error,i,"embedded zero in module source");
         i += width;
     }
+    return true;
+}
+
+static bool read_forest(CeGrammar *grammar, CeText source, const char *entry, bool quoted,
+                        CeTokens *tokens, CeForest *forest, CeError *error) {
+    if (!grammar || !grammar->nentries || !tokens || !forest)
+        return ce_error(error, 0, "invalid module input");
+    if (!cetta_gslt_source_text(source,error)) return false;
     int start=grammar->entries[0];
     if (entry) {
         start=-1;
@@ -99,13 +114,34 @@ static bool read_at(CeGrammar *grammar, CeArena *arena, CeText source, const cha
             }
         if (start<0) return ce_error(error,0,"unknown module category %s",entry);
     }
-    CeTokens tokens = {0};
-    CeForest forest = {.root=-1};
-    bool scanned = ce_lex(grammar, source, &tokens, error);
-    int *fallback = scanned ? name_readings(grammar,&tokens) : NULL;
-    bool ok = scanned && ce_parse_with_fallback(grammar, &tokens, start, fallback, &forest, error) &&
-              ce_tree_from_forest(grammar, &forest, &tokens, arena, root, error);
+    if (!ce_lex(grammar, source, tokens, error)) return false;
+    if (quoted) {
+        int ident=-1;
+        for (size_t i=0;i<grammar->nlex;++i)
+            if (ce_is(grammar->lex[i].name,"Ident")) ident=grammar->lex[i].symbol;
+        for (size_t i=0;i<tokens->len;++i)
+            if (ident>=0 && ce_is(grammar->symbols[tokens->data[i].symbol].name,"QuotedName"))
+                tokens->data[i].symbol=ident;
+    }
+    int *fallback=name_readings(grammar,tokens);
+    bool ok=ce_parse_with_fallback(grammar,tokens,start,fallback,forest,error);
     free(fallback);
+    return ok;
+}
+
+bool cetta_gslt_clause_forest(CeGrammar *grammar, CeText text, const char *category,
+                              CeTokens *tokens, CeForest *forest, CeError *error) {
+    return read_forest(grammar,text,category,true,tokens,forest,error);
+}
+
+bool cetta_gslt_fragment(CeGrammar *grammar, CeArena *arena, CeText source, const char *entry,
+                         CeTree **root, CeError *error) {
+    if (root) *root=NULL;
+    if (!arena || !root) return ce_error(error,0,"invalid module input");
+    CeTokens tokens={0};
+    CeForest forest={.root=-1};
+    bool ok=read_forest(grammar,source,entry,false,&tokens,&forest,error) &&
+            ce_tree_from_forest(grammar,&forest,&tokens,arena,root,error);
     ce_forest_free(&forest);
     ce_tokens_free(&tokens);
     return ok;
@@ -113,13 +149,13 @@ static bool read_at(CeGrammar *grammar, CeArena *arena, CeText source, const cha
 
 bool cetta_gslt_parse(CeGrammar *grammar, CeArena *arena, CeText source,
                       CeTree **root, CeError *error) {
-    return read_at(grammar,arena,source,NULL,root,error);
+    return cetta_gslt_fragment(grammar,arena,source,NULL,root,error);
 }
 
 bool cetta_gslt_application(CeGrammar *grammar, CeArena *arena, const char *selection,
                             CeTree **root, CeError *error) {
     if (!arena || !selection) return ce_error(error,0,"missing theory application");
-    if (!read_at(grammar,arena,ce_cstr(arena,selection),"Expr2",root,error)) return false;
+    if (!cetta_gslt_fragment(grammar,arena,ce_cstr(arena,selection),"Expr2",root,error)) return false;
     if (ce_tree_label(grammar,*root,"MApply")) return true;
     *root=NULL;
     return ce_error(error,0,"expected an application of a named theory");

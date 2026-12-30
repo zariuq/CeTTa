@@ -55,7 +55,60 @@ def deep(name, start, levels):
     return '\n'.join(out) + '\n'
 
 
+SUMS = 'S : Type. defac p [S]. '
+
+
+def under_binders(n, result):
+    """A rule whose variable stands under N binders, and is applied to all of them."""
+    names, places = [f'x{i}' for i in range(n)], ' -> '.join(['A'] * n)
+    return TYPES + f'''def at_a : ({places} -> A) -> {result}.
+[F] at_a ({' => '.join(names)} => F {' '.join(names)}) --> F {' '.join(['a'] * n)}.
+'''
+
+
+def many_ways(n):
+    """A sum of N terms that each compute to 0 and to 1. One way of all leads to N."""
+    ones, total = 'c', '(S 0)'
+    for _ in range(n - 1):
+        ones, total = f'(plus c {ones})', f'(S {total})'
+    return NAT + f'def c : N. [] c --> 0. [] c --> S 0. #ASSERT {ones} == {total}.'
+
+
+def constants(n):
+    return SUMS + ' '.join(f'k{i} : S.' for i in range(n)) + ' '
+
+
+def total(parts):
+    return parts[0] if len(parts) == 1 else f'(p {parts[0]} {total(parts[1:])})'
+
+
+# c can become 0, 1, 2 and 3, and d and e can become 0 and 1
+SEVERAL = '''N : Type. 0 : N. S : N -> N. T : Type. t : N -> N -> N -> T.
+def c : N. [] c --> 0. [] c --> S 0. [] c --> S (S 0). [] c --> S (S (S 0)).
+def d : N. [] d --> 0. [] d --> S 0. def e : N. [] e --> 0. [] e --> S 0. '''
+
+
 CASES = [
+    # no number of binders or of ways is too large
+    ('a rule under 40 binders', under_binders(40, 'A') + f'c : {" -> ".join(["A"] * 40)} -> A. #ASSERT at_a '
+     f'({" => ".join(f"x{i}" for i in range(40))} => c {" ".join(f"x{i}" for i in reversed(range(40)))}) == c {" ".join(["a"] * 40)}.',
+     ACCEPTED),
+    ('a rule under 40 binders that does not keep types', under_binders(40, 'B'), REFUSED),
+    ('one way of a million', many_ways(20), ACCEPTED),
+    ('none of a million ways', many_ways(20).replace('#ASSERT', '#ASSERTNOT'), REFUSED),
+    ('seventy parts of a sum', constants(70) + f'def f : S -> S. [] f {total([f"k{i}" for i in range(70)])} --> k0. '
+     f'#ASSERT f {total([f"k{i}" for i in reversed(range(70))])} == k0.', ACCEPTED),
+
+    # several results at several places
+    ('the first place has more results', SEVERAL + '#ASSERT t c d e == t (S (S (S 0))) 0 (S 0).', ACCEPTED),
+    ('the second place has more results', SEVERAL + '#ASSERT t d c e == t 0 (S (S (S 0))) (S 0).', ACCEPTED),
+    ('the last place has more results', SEVERAL + '#ASSERT t d e c == t (S 0) 0 (S (S (S 0))).', ACCEPTED),
+    ('one place has no such result', SEVERAL + '#ASSERT t c d d == t (S (S (S 0))) (S (S 0)) 0.', REFUSED),
+    ('each part needs its own partner', SUMS + '''g : S -> S. a : S. b : S. def c : S. [] c --> a. [] c --> b.
+#ASSERT p (g c) (g a) == p (g c) (g b). #ASSERT p (g a) (g c) == p (g b) (g c). #ASSERT p (g c) (g c) == p (g a) (g b).''', ACCEPTED),
+    ('two parts for one partner', SUMS + '''g : S -> S. a : S. b : S. def c : S. [] c --> a. [] c --> b.
+#ASSERT p (g c) (g b) == p (g a) (g a).''', REFUSED),
+
     # types
     ('an identity', TYPES + 'def id : A -> A := x => x. #ASSERT id a == a.', ACCEPTED),
     ('an argument of another type', TYPES + 'def c := f b.', REFUSED),
@@ -155,8 +208,6 @@ thm false : Empty := move m n (code_m wrong) unit.''', REFUSED),
     # rules that contradict each other
     ('both results', TYPES + 'def k : A -> A. [] k a --> a. [] k a --> a2. #ASSERT k a == a. #ASSERT k a == a2.', ACCEPTED),
     ('neither of them is another', TYPES + 'def k : A -> A. [] k a --> a. [] k a --> a2. #ASSERTNOT k a == a2.', REFUSED),
-    ('a computation without end', '''N : Type. 0 : N. S : N -> N. def k : N -> N. [x] k x --> k (S x).
-def c : N. [] c --> 0. [] c --> k 0. #ASSERTNOT c == S 0.''', UNKNOWN),
     # functions and what they do
     ('a function is not the one that calls it', TYPES + '#ASSERT f == x : A => f x.', REFUSED),
     ('with eta it is', TYPES + '#ASSERT f == x : A => f x. #ASSERT (x : A => y : A => h x y) == h.', ACCEPTED, ['--eta', 'true']),
@@ -195,6 +246,10 @@ def c : N. [] c --> 0. [] c --> k 0. #ASSERTNOT c == S 0.''', UNKNOWN),
 ]
 
 # Files that need each other: the name of the one that is asked, the files and the verdict.
+# The function k computes without end. The kernel stops only where its user says so.
+ENDLESS = '''N : Type. 0 : N. S : N -> N. def k : N -> N. [x] k x --> k (S x).
+def c : N. [] c --> 0. [] c --> k 0. #ASSERTNOT c == S 0.'''
+
 MODULES = [
     ('another module', {'first': 'A : Type. a : A.', 'second': 'def b : first.A := first.a.'}, ACCEPTED),
     ('a mistake in it', {'first': 'A : Type. a : A.', 'second': 'def b : first.a := first.a.'}, REFUSED),
@@ -255,6 +310,11 @@ def main():
                        [computed[0], '--quiet', '--no-results', '--lang', 'petta', 'tools/check_dedukti.metta',
                         *([] if '--eta' in options else options),
                         os.path.join(computed[1], f'dedukti{profile}.tcalc'), path], wanted)
+        expect('a computation without end', [*program, '--quiet', '--steps', '3000000', write('case', ENDLESS)], UNKNOWN)
+        if computed:
+            expect('a computation without end (computed from the definition)',
+                   [computed[0], '--quiet', '--no-results', '--lang', 'petta', 'tools/check_dedukti.metta',
+                    os.path.join(computed[1], 'dedukti.tcalc'), write('case', ENDLESS)], UNKNOWN)
         for name, files, wanted in MODULES:
             for old in ('first', 'second'):
                 if os.path.exists(os.path.join(folder, old + '.dk')):

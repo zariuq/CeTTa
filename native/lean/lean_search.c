@@ -298,7 +298,8 @@ static bool image_at(LeanKernel *k, Image *r, LeanTerm g, LeanTerm t, unsigned d
 }
 
 static LeanProof observe_image(LeanKernel *k, LeanTerm call, LeanTerm value, LeanTerm target) {
-    uint64_t allowance = k->remaining / 8;
+    uint64_t cap = UINT64_C(6250000);
+    uint64_t allowance = k->remaining == UINT64_MAX ? cap : (k->remaining / 8 < cap ? k->remaining / 8 : cap);
     if (allowance < k->attempt || !lean_is_closed(k, call)) return 0;
     LeanAttempt trial = lean_begin_attempt(k, allowance);
     Image r = {.target = target};
@@ -592,6 +593,8 @@ static inline void ev_set_residual(LeanKernel *k, LeanTerm *residual, LeanTerm c
 #define CONV_SINGLE_VALUED_LOCAL(c, h, ex) ev_single_valued_local((c), (h), (ex))
 #define CONV_IS_UNIT_SELF(c, a, b, t) ev_is_unit_self((c), (a), (b), (t))
 #define CONV_COMPARE(c, a, b)         lean_compare((c).k, (c).g, (a), (b))
+#define CONV_RECORD_MISMATCH(c, a, b) lean_compare((c).k, (c).g, (a), (b))
+#define CONV_NEED_BLOCKED(c)          ((void)(c), true)
 #define CONV_REFL(c, a)               lean_refl((c).k, (c).g, (a))
 #define CONV_SYMM(c, r)               lean_symm((c).k, (r))
 #define CONV_TRANS_STEP(c, s, r)      lean_trans((c).k, (s), (r))

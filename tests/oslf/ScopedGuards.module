@@ -1,0 +1,126 @@
+-- A body supplied as a function has only its explicit arguments.
+-- A captured body can also depend on enclosing binders.
+Module ScopedGuards {
+  Theory TermsOf() {
+    Types { E; Tag; Answer; }
+    Terms {
+      E ::= "A" | "B";
+      Tag ::= "Mark";
+      Pair . l:E, r:E |- : E;
+      Lam . ^x.t:[E -> E] |- : E;
+      Both . ^[x,y].t:[E -> Tag -> E] |- : E;
+      Done . |- : Answer;
+      Items . xs:HashBag(E) |- : Answer ![wrapped];
+      Pack . ^x.t:[E -> Answer] |- : Answer;
+      Other . ^x.t:[Tag -> Answer] |- : Answer;
+      Join . l:Answer, r:Answer |- : Answer;
+    }
+    Judgments { good(E); bad(E, E); blocked(E, E -> E); reply(E) -> (E); }
+    Inferences {
+      Good . |- good("A"());
+      Bad . |- bad("A"(), "A"());
+      Reply . |- reply("A"(), "Lam"(^b."A"()));
+    }
+    Rewrites { Start . |- "A"() ~> "B"(); }
+  }
+
+  Theory Explicit() {
+    TermsOf()
+    Rewrites {
+      Run . | k # "Lam"(p)
+        |- "Lam"(^a."Pair"("Lam"(^x.?p[x]), n)) ~> "Lam"(^a.?p[n]);
+    }
+  }
+  Theory Implicit() {
+    TermsOf()
+    Rewrites {
+      Run . | k # "Lam"(p)
+        |- "Lam"(^a."Pair"("Lam"(p), n)) ~> "Lam"(^a.(subst p n));
+    }
+  }
+  Theory Named() {
+    TermsOf()
+    Rewrites {
+      Run . | k # "Lam"(^x.p) |- "Pair"("Lam"(^x.p), n) ~> (subst p n);
+    }
+  }
+  Theory AppliedTest() {
+    TermsOf()
+    Rewrites {
+      Run . | good((subst p n)) |- "Pair"("Lam"(p), n) ~> (subst p n);
+    }
+  }
+  Theory AppliedAnswer() {
+    TermsOf()
+    Rewrites {
+      Run . | k # "Lam"(p), p ~> q |- "Pair"("Lam"(p), n) ~> (subst q n);
+    }
+  }
+  Theory AppliedChain() {
+    TermsOf()
+    Rewrites {
+      Run . | q ~> r, p ~> q |- "Pair"("Lam"(p), n) ~> (subst r n);
+      Again . |- "B"() ~> "A"();
+    }
+  }
+  Theory ConditionalAlias() {
+    TermsOf()
+    Equations {
+      Same . | k # "Lam"(p), (subst p n) ~> q |- "Pair"("Lam"(p), n) = q;
+    }
+  }
+  Theory ScopedStep() {
+    TermsOf()
+    Rewrites {
+      Run . | scopedStep([E, Tag], E, ?f[#0, #1], ?g[#0, #1])
+        |- "Both"(^[a,b].?f[a,b]) ~> "Both"(^[a,b].?g[a,b]);
+    }
+  }
+
+  Theory Shared() {
+    TermsOf()
+    Rewrites {
+      Run . | reply(y, "Lam"(^b.y)) |- "B"() ~> "A"();
+    }
+  }
+  Theory SharedTests() {
+    TermsOf()
+    Rewrites {
+      Run . | not good("Lam"(^b.y)), not good(y) |- "B"() ~> "A"();
+    }
+  }
+  Theory FunctionTest() {
+    TermsOf()
+    Rewrites {
+      Run . | [E -> E] f == f |- "B"() ~> "A"();
+    }
+  }
+
+  Theory LocalValue() {
+    TermsOf()
+    Rewrites {
+      Run . | forAll(xs, x, not bad(x, y)) |- "Pack"(^a."Items"({...xs})) ~> "Done"();
+    }
+  }
+  Theory LocalFunction() {
+    TermsOf()
+    Rewrites {
+      Run . | forAll(xs, x, not blocked(x, f)) |- "Items"({...xs}) ~> "Done"();
+    }
+  }
+  Theory LocalBody() {
+    TermsOf()
+    Rewrites {
+      Run . | forAll(xs, x, not good("Lam"(^b.y))) |- "Items"({...xs}) ~> "Done"();
+    }
+  }
+  -- The second collection needs a Tag where the first binds an E.
+  Theory DifferentScopes() {
+    TermsOf()
+    Rewrites {
+      Run . | forAll(xs, x, forAll(ys, y, [E] x /= y))
+        |- "Join"("Pack"(^a."Items"({...xs})), "Other"(^b."Items"({...ys}))) ~> "Done"();
+    }
+  }
+  theory Explicit()
+}

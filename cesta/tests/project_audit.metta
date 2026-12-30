@@ -1,0 +1,71 @@
+; Audit the checked functions, declared exceptions and foreign calls in a
+; mixed C/Cesta project, then inspect the same contract files separately.
+!(import! &self "cesta_test.metta")
+!(import! &self "project_test.metta")
+
+(= (audit:mixed)
+   (let* (($interface (ct:replace-once (project:reader "reader.h.ownership") "(function reader_left))"
+                        "(function reader_left)\n  (unchecked reader_reset (obligation \"Sets the position to zero; touches nothing else.\")))"))
+          ($impl (str:join "" ("static uint32_t helper_inc(uint32_t v) { return v + 1; }\n"
+             (ct:replace-once (project:reader "reader.inc") "r->at += 1;" "r->at = helper_inc(r->at);")
+             (project:reader "extra.inc") (project:reader "reset.inc"))))
+          ($client (ct:replace-once (project:reader "client.inc")
+                   "    uint32_t sum" "    reader_reset(r);\n    uint32_t sum"))
+          ($caller (str:concat "#include \"log.h\"\n" (ct:replace-once $client
+                   "    return sum" "    log_value(sum);\n    return sum")))
+          ($dir (project:create "mixed"
+                    (("include/reader.h" (project:reader "reader.h"))
+                     ("include/reader.h.ownership" $interface)
+                     ("include/log.h" (project:reader "log.h"))
+                     ("include/log.h.ownership" (project:reader "log.h.ownership"))
+                     ("src/log.c" (project:reader "log.c"))
+                     ("src/client.cesta" (project:checked $caller))
+                     ("src/reader.cesta" (project:checked $impl)))
+                    "(target app (profile hosted) (sources \"src/*.cesta\" \"src/*.c\") (include \"include\"))"))
+          ($spec (fixture:path $dir "cesta.project"))
+          ($_flags (ct:write $spec (ct:replace-once (ct:read $spec) "\"-Wall\"" "\"-O2\" \"-Wall\""))))
+     $dir))
+
+(= (audit:human $dir)
+   (let $text (fixture:run $dir ((ct:cesta) "audit" "--cc" "gcc"))
+     (foldl-atom ("audit: app" "helper_inc" "internal" "reader_peek" "external" "reader_reset"
+                  "Sets the position to zero" "log_value" "Writes the value to standard error." "src/log.c")
+       true $_ $fragment
+       (ct:require (ct:contains $text $fragment) (MissingAuditText $fragment $text)))))
+
+(= (audit:json $dir)
+   (let* (($doc (project:result $dir ("audit" "--cc" "gcc" "--json") true))
+          ($_format (diag:fields $doc (("format" "cesta.audit.v1"))))
+          (($app) (project:array $doc "targets"))
+          ($_target (diag:fields $app (("name" "app") ("abi" "x86_64-sysv-lp64")
+                                      ("unannotated" (JsonArray ("src/log.c"))))))
+          ($_counts (diag:fields (diag:field $app "summary")
+                      (("units" 2) ("unannotated_sources" 1) ("checked_calls" 3) ("unchecked" 2)
+                       ("foreign" 1) ("mismatches" 0) ("differing" 0))))
+          ($_links (map-atom (("helper_inc" "internal") ("reader_peek" "external") ("drain" "external"))
+                      ($name $kind) (diag:fields (project:named $app "checked" $name) (("linkage" $kind)))))
+          ($_fence (project:named $app "unchecked" "fence"))
+          ($reset (project:named $app "unchecked" "reader_reset"))
+          ($_reason (ct:require (ct:contains (diag:field $reset "obligation") "Sets the position to zero")
+                              (WrongResetObligation $reset)))
+          ($log (project:named $app "foreign" "log_value"))
+          ((cons $site $_rest) (project:array $log "sites")))
+     (diag:fields $site (("obligation" "Writes the value to standard error.")))))
+
+(= (audit:records $dir)
+   (let* (($where (fixture:path $dir "out/.check/app/src/src"))
+          (($first $second) (ct:files $where ".contracts"))
+          ($doc (project:result $where ("audit" "--program" "standalone-app" "--json" $first $second) true))
+          ($_identity (diag:fields $doc (("format" "cesta.audit.v1") ("program" "standalone-app"))))
+          ($_counts (diag:fields (diag:field $doc "summary") (("units" 2) ("foreign" 1)))))
+     (diag:fields (project:named $doc "checked" "helper_inc") (("linkage" "internal")))))
+
+(= (audit:main)
+   (let* (($_start (ct:begin "audit"))
+          ($dir (audit:mixed))
+          ($_human (audit:human $dir))
+          ($_json (audit:json $dir))
+          ($_records (audit:records $dir))
+          ($_mismatch (project:mismatch "audit")))
+     (Passed "Human and JSON audits, separate contract files, internal linkage and mismatched obligations.")))
+!(ct:check (collapse (audit:main)))

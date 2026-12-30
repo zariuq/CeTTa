@@ -2,6 +2,77 @@
 # matching sources in native/tcalc; a normal build does not consult another
 # checkout.
 KERNEL_TISA = native/tcalc/tisa
+TISA_BUILD := runtime/tisa-build
+TISA_LIBRARY := runtime/libtisa.a
+TISA_TOOL := runtime/tisa
+TISA_RUNNER := runtime/tisarun
+TISA_CC = $(CESTA_NATIVE_CC)
+TISA_CPPFLAGS :=
+TISA_CFLAGS = -O2 -std=c11 -Wall -Wextra $(WERROR_FLAG)
+include $(KERNEL_TISA)/build.mk
+
+.PHONY: tisa tisarun test-tisa-client test-tisa-cesta test-tisa-images test-tisa-programs
+tisa: $(TISA_LIBRARY) $(TISA_TOOL)
+tisarun: $(TISA_RUNNER)
+test-tisa-client: $(TISA_BUILD)/test-client
+	$<
+
+# Run the MeTTa authors, their independent answer checks and mutation controls
+# against the reference interpreter and the compiler from the same checkout.
+test-tisa-programs: $(BIN) $(TISA_TOOL) $(TISA_RUNNER) $(KERNEL_TISA)/text/tisa.metta
+	@set -eu; \
+		d=$$(mktemp -d "$(TISA_BUILD)/cases.XXXXXX"); \
+		trap 'rm -rf -- "$$d"' EXIT; \
+		for program in unify emit; do \
+			python3 -B native/tcalc/matching/test_$$program.py --work "$$d/$$program" \
+				--cetta "$(abspath $(BIN))" --tisarun "$(abspath $(TISA_RUNNER))"; \
+			cmp "$(KERNEL_MATCHING)/native_$$program.hol" "$$d/$$program/native_$$program.hol"; \
+			python3 -B $(KERNEL_MATCHING)/export.py --out "$$d/match" --component "$$program" \
+				--cetta "$(abspath $(BIN))" --tisa "$(abspath $(TISA_TOOL))"; \
+			cmp "$(KERNEL_MATCHING)/native_$$program.S" "$$d/match/native_$$program.S"; \
+		done; \
+		cmp $(KERNEL_MATCHING)/emit_layout.generated.h "$$d/match/emit_layout.generated.h"; \
+		for program in pair observe word constructor tcunify tcbuild; do \
+			python3 -B native/kernel/export_pair.py --out "$$d/kernel" --component "$$program" \
+				--cetta "$(abspath $(BIN))" --tisarun "$(abspath $(TISA_TOOL))"; \
+		done; \
+		for file in "$$d/kernel/"*.{S,hol,generated.h} "$$d/kernel/"*_prog.txt; do \
+			cmp "native/kernel/$${file##*/}" "$$file"; \
+		done; \
+		echo 'PASS: MeTTa authors reproduce the eight native components and layouts'
+
+# Compare the entire exported records, including occurrence paths and receipts.
+TISA_IMAGE_SOURCES = $(wildcard native/kernel/native_*_prog.txt native/tcalc/matching/native_*_prog.txt)
+test-tisa-images: $(TISA_TOOL) $(TISA_IMAGE_SOURCES)
+	@set -eu; \
+		image=$$(mktemp "$(TISA_BUILD)/record.XXXXXX"); trap 'rm -f "$$image"' EXIT; \
+		cp native/kernel/native_pair_prog.txt "$$image"; \
+		if $(TISA_TOOL) --image "$$image" pair "$(TISA_BUILD)/./$${image##*/}" 2>/dev/null; then \
+			echo 'FAIL: image output aliases its source'; exit 1; \
+		fi; \
+		cmp native/kernel/native_pair_prog.txt "$$image"; \
+		for program in $(TISA_IMAGE_SOURCES); do \
+			stem=$${program%_prog.txt}; \
+			$(TISA_TOOL) --image "$$image" "$${stem##*/}" "$$program"; \
+			cmp "$$stem.hol" "$$image"; \
+		done; \
+		echo 'PASS: $(words $(TISA_IMAGE_SOURCES)) native image records reproduced'
+
+# The checked Cesta caller and the MeTTa definitions meet at the leaf ABI.
+# Keep both language tools out of the standalone t-ISA build.
+test-tisa-cesta: $(BIN) $(CESTA) $(TISA_TOOL) $(TISA_LIBRARY) tests/tisa/lengths.metta \
+		tests/tisa/lengths.cesta tests/tisa/test_cesta.c $(KERNEL_TISA)/text/tisa.metta
+	@set -eu; \
+		d=$$(mktemp -d "$(TISA_BUILD)/lengths.XXXXXX"); \
+		trap 'rm -f "$$d"/{lengths.c,lengths.h,word.hol,narrow.hol,client}; rmdir "$$d"' EXIT; \
+		$(CESTA) checked header tests/tisa/lengths.cesta -o "$$d/lengths.h"; \
+		$(CESTA) export-c tests/tisa/lengths.cesta -o "$$d/lengths.c"; \
+		$(TISA_CC) $(TISA_CFLAGS) $(TISA_INCLUDES) -I"$$d" -UNDEBUG tests/tisa/test_cesta.c \
+			"$$d/lengths.c" $(TISA_LIBRARY) -o "$$d/client"; \
+		./$(BIN) --lang petta --no-results tests/tisa/lengths.metta "$$d/word.hol" "$$d/narrow.hol"; \
+		$(TISA_TOOL) --check "$$d/word.hol"; \
+		"$$d/client" "$$d/word.hol" "$$d/narrow.hol"
+
 KERNEL_MATCHING = native/tcalc/matching
 KERNEL_BUILD = runtime/native-kernel-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_SANITIZERS)),-sanitized,)
 KERNEL_LIBRARY = $(KERNEL_BUILD)/libnative_match.a
@@ -14,9 +85,27 @@ KERNEL_PAIR_IMAGE = $(KERNEL_BUILD)/native_pair_image.o
 KERNEL_TCUNIFY_IMAGE = $(KERNEL_BUILD)/native_tcunify_image.o
 KERNEL_TCBUILD_IMAGE = $(KERNEL_BUILD)/native_tcbuild_image.o
 KERNEL_TCALC_IMAGES = $(KERNEL_TCUNIFY_IMAGE) $(KERNEL_TCBUILD_IMAGE)
-KERNEL_INPUTS = $(shell find $(KERNEL_TISA) $(KERNEL_MATCHING) -type f)
+KERNEL_INPUTS = $(TISA_HEADERS) $(TISA_SOURCES) $(TISA_DIR)build.mk $(shell find $(KERNEL_MATCHING) -type f)
 KERNEL_CFLAGS = -O2 -std=c11 -Wall -Wextra $(WERROR_FLAG)
 KERNEL_PRIVATE_INCLUDES = -I$(KERNEL_TISA)/text -I$(KERNEL_TISA)
+
+# The clients include the host core to see its solver. Link the rest of
+# the host's test objects once, leaving the matcher independently buildable.
+HOST_MATCHING ?= $(abspath $(KERNEL_MATCHING))
+HOST_MATCHING_BUILD ?= $(abspath $(KERNEL_BUILD))/reference-checks
+HOST_MATCHING_CFLAGS ?= $(KERNEL_CFLAGS)
+.PHONY: test-tcalc-matching
+test-tcalc-matching: $(filter-out %/tcalc_core.export.o,$(call tcalc_small,plain))
+	$(MAKE) -C "$(HOST_MATCHING)" DEVELOPMENT_REFERENCE=1 BUILD="$(HOST_MATCHING_BUILD)" \
+		"$(HOST_MATCHING_BUILD)/libnative_match.a"
+	@set -eu; for test in test_tcalc_view test_emit_tcalc; do \
+		$(CC) $(HOST_MATCHING_CFLAGS) -UNDEBUG -D_POSIX_C_SOURCE=200809L -DTISA_DEV_REFERENCE=1 \
+			$(TCALC_TEST_INCLUDES) $(KERNEL_PRIVATE_INCLUDES) -I"$(HOST_MATCHING)" \
+			"$(HOST_MATCHING)/$$test.c" "$(HOST_MATCHING)/native_tcalc_view.c" \
+			"$(HOST_MATCHING_BUILD)/libnative_match.a" $^ -pthread -o "$(HOST_MATCHING_BUILD)/$$test"; \
+		(cd "$(HOST_MATCHING)" && "$(HOST_MATCHING_BUILD)/$$test"); \
+	done
+
 native/kernel/pair.%.o native/kernel/observe.%.o native/kernel/constructor.%.o native/kernel/tcalc_native.%.o: private CFLAGS += $(KERNEL_PRIVATE_INCLUDES)
 ifeq ($(ENABLE_SANITIZERS),1)
 KERNEL_CFLAGS = -O1 -g -std=c11 -Wall -Wextra $(WERROR_FLAG) -fsanitize=$(SANITIZERS) -fno-omit-frame-pointer

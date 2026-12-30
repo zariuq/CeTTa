@@ -162,7 +162,7 @@ def declaration_controls(cesta,compiler,flags,tree,evidence,source):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cetta-repo',type=Path,default=ROOT.parent/'hyperon/CeTTa')
+    parser.add_argument('--cetta-repo',type=Path,default=ROOT.parent)
     parser.add_argument('--cesta',type=Path,default=ROOT/'build/cesta')
     parser.add_argument('--compiler',choices=['gcc','clang'],default='gcc')
     parser.add_argument('--sanitizers',action='store_true')

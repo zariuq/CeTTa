@@ -245,8 +245,25 @@ static void conditional_results(void) {
     assert(cetta_embed_atom_equal(expression.delayed, info.delayed, &equal) == CETTA_OK && equal);
     cetta_atom_t *roots = NULL, *variable = NULL;
     assert(cetta_embed_atom_child(expression.delayed, 0, &roots) == CETTA_OK);
+    assert(cetta_embed_atom_arity(roots) == 2);
     assert(cetta_embed_atom_child(roots, 0, &variable) == CETTA_OK);
     assert(cetta_embed_atom_equal(expression.value, variable, &equal) == CETTA_OK && equal);
+    /* The projected result comes first even if the solver prints X + 3 = R.
+     * The other root is the actual input in the retained substitution. */
+    cetta_atom_t *input = NULL, *pairs = NULL, *pair = NULL, *bound = NULL;
+    assert(cetta_embed_atom_child(roots, 1, &input) == CETTA_OK);
+    assert(cetta_embed_atom_kind(input) == CETTA_ATOM_VARIABLE);
+    assert(cetta_embed_atom_kind(variable) == CETTA_ATOM_VARIABLE);
+    assert(cetta_embed_atom_equal(variable, input, &equal) == CETTA_OK && !equal);
+    assert(cetta_embed_atom_child(expression.bindings, 1, &pairs) == CETTA_OK);
+    assert(cetta_embed_atom_arity(pairs) == 1);
+    assert(cetta_embed_atom_child(pairs, 0, &pair) == CETTA_OK);
+    assert(cetta_embed_atom_child(pair, 1, &bound) == CETTA_OK);
+    assert(cetta_embed_atom_equal(input, bound, &equal) == CETTA_OK && equal);
+    cetta_embed_atom_release(bound);
+    cetta_embed_atom_release(pair);
+    cetta_embed_atom_release(pairs);
+    cetta_embed_atom_release(input);
     cetta_embed_atom_release(variable);
     cetta_embed_atom_release(roots);
     cetta_embed_atom_release(info.delayed);

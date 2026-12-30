@@ -1,0 +1,5 @@
+(cesta project/1 (out "out")
+      (profile hosted (flags "-std=c11" "-O0") (link "-Wl,-T,layout.ld" "-Wl,-rpath,$ORIGIN"))
+      (target app (profile hosted) (sources "src/main file.c") (include ".")
+        (depends values) (link-inputs "policy.dat") (link "./out/values/libvalues.a"))
+      (target values (profile hosted) (kind archive) (sources "lib/value file.c") (include ".")))

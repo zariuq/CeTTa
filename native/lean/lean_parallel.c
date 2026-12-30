@@ -89,7 +89,6 @@ struct LeanWaveDriver {
     uint32_t               num_threads;
     size_t                 max_wave;
     size_t                 worker_stack_bytes;
-    size_t                 worker_stack_budget;
     bool                   explain;
     LeanWaveItem          *items;
     LeanStagedResult      *staged;
@@ -104,6 +103,13 @@ struct LeanWaveDriver {
     bool                   single_region;
     bool                   serial_failed_on_master;
 };
+
+/* What a worker has found out lasts as long as its own table does. All these tables together may become as large as the
+ * common one. */
+static size_t overlay_room(const LeanWaveDriver *drv) {
+    size_t share = drv->history->kernel.terms->nodes / drv->num_threads;
+    return share > LEAN_WAVE_OVERLAY_SOFT_CAP ? share : LEAN_WAVE_OVERLAY_SOFT_CAP;
+}
 
 /* ---- Worker callbacks declared in lean_kernel.h ----------------------------- */
 
@@ -509,7 +515,7 @@ static void lean_wave_check(void *vworker, const void *vro_prefix, size_t item_i
      * items checked by this worker in the wave. */
     bool hard_reset = !w->initialized ||
         w->overlay->failed ||
-        w->overlay->nodes > LEAN_WAVE_OVERLAY_SOFT_CAP;
+        w->overlay->nodes > overlay_room(drv);
     bool wave_reset = hard_reset || w->synced_wave_id != drv->wave_id;
     if (wave_reset) {
         bool clear_decl = !w->initialized ||
@@ -554,13 +560,14 @@ static void lean_wave_check(void *vworker, const void *vro_prefix, size_t item_i
     wk->doubt = NULL;
     wk->observed = 0;
     wk->attempts = 0;
+    wk->unfold_probes = 0;
+    wk->attempt_truncations = 0;
     wk->attempt = LEAN_ATTEMPT;
     wk->wave_neg_footprint = NULL;
     wk->wave_cancel = cancel;
     wk->wave_aborted = false;
     wk->wave_field_level_miss = false;
-    wk->stack_anchor = (uintptr_t)__builtin_frame_address(0);
-    wk->stack_budget = drv->worker_stack_budget;
+    lean_set_stack_limits(wk, (uintptr_t)__builtin_frame_address(0), drv->worker_stack_bytes);
 
     uint64_t mem_ep = tc_memory_short_epoch();
     bool ok = false;
@@ -788,7 +795,6 @@ LeanWaveDriver *lean_wave_open(LeanHistory *history, LeanReadStats *stats,
     drv->single_region = single_region;
     drv->max_wave = max_wave;
     drv->worker_stack_bytes = stack_bytes;
-    drv->worker_stack_budget = stack_bytes - (stack_bytes >> 4);
     drv->explain = explain;
     return drv;
 }
@@ -920,6 +926,7 @@ static bool flush_single_region(LeanWaveDriver *drv, size_t n, size_t saved_line
     wk->wave_cancel = NULL;
     wk->stack_anchor = master->stack_anchor;
     wk->stack_budget = master->stack_budget;
+    wk->stack_hard = master->stack_hard;
 
     size_t fail_idx = n;
     bool fail_oom = false;
@@ -960,6 +967,8 @@ static bool flush_single_region(LeanWaveDriver *drv, size_t n, size_t saved_line
         wk->doubt = NULL;
         wk->observed = 0;
         wk->attempts = 0;
+        wk->unfold_probes = 0;
+        wk->attempt_truncations = 0;
         wk->attempt = LEAN_ATTEMPT;
         wk->wave_aborted = false;
         wk->wave_field_level_miss = false;

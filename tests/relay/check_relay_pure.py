@@ -4,8 +4,8 @@
 Every test program is checked against:
   1. Default accelerated Relay (CETTA_RELAY_PURE=1)
   2. Accelerated Relay with register bytecode only (CETTA_PREPARED_PURE_NATIVE=0)
-  3. Canonical Relay general evaluator via CETTA_RELAY_PURE=0
-  4. Canonical Relay general evaluator via CETTA_PREPARED_PURE_REFERENCE=1
+  3. Relay with pure entry and automatic machine code off, shared search enabled
+  4. Reference evaluator with shared search and automatic machine code off
 
 All four lanes must match byte-for-byte on stdout and exit status, and pure
 list/arithmetic cases are additionally checked against an independent Python
@@ -89,9 +89,7 @@ def verify_differential(
     lanes = (
         ("accel-default", {"CETTA_RELAY_PURE": "1"}),
         ("accel-bytecode", {"CETTA_RELAY_PURE": "1", "CETTA_PREPARED_PURE_NATIVE": "0"}),
-        # Without the reference switch the shared search machine still compiles.
-        ("canonical-flag", {"CETTA_RELAY_PURE": "0", "CETTA_PREPARED_PURE_REFERENCE": "1",
-                            "CETTA_PREPARED_PURE_NATIVE": "0"}),
+        ("canonical-flag", {"CETTA_RELAY_PURE": "0", "CETTA_PREPARED_PURE_NATIVE": "0"}),
         ("canonical-ref", {"CETTA_PREPARED_PURE_REFERENCE": "1", "CETTA_PREPARED_PURE_NATIVE": "0"}),
     )
     with tempfile.TemporaryDirectory() as td:
@@ -108,11 +106,12 @@ def verify_differential(
         for name, env in lanes:
             results[name] = run_cetta(binary, prog, env, cwd=td_path)
 
-        ref = results["canonical-flag"]
+        # Only the reference switch also disables the shared search machine.
+        ref = results["canonical-ref"]
         if expect_rc is not None:
             check(
                 ref.returncode == expect_rc,
-                f"{label}: canonical-flag rc={ref.returncode}, expected {expect_rc}; "
+                f"{label}: canonical-ref rc={ref.returncode}, expected {expect_rc}; "
                 f"stderr={ref.stderr[:300]!r}",
             )
         for name, res in results.items():
@@ -1324,7 +1323,7 @@ def test_inverse_clauses(binary: Path) -> None:
 
 def test_fresh_constructor_fields(binary: Path) -> None:
     # Keep both occurrences of the same answer and all nine combinations.
-    # A repeated name and a shadowing name require the general binder rules.
+    # A repeated field tests equality. A shadowing field gets its own slot.
     source = """(= (choices demo) (Cut 1 11))
 (= (choices demo) (Other 2 22))
 (= (choices demo) (Cut 1 11))
@@ -1363,6 +1362,22 @@ def check_shared_answers(binary: Path, label: str, source: str, expected: str,
 
 
 def test_closed_calls_in_choices(binary: Path) -> None:
+    verify_differential(binary, "closed_value_observers", """
+(= (shift $x) (+ $x 10))
+!(reflect (collapse (amb (shift 1) (shift 1) (shift 2))))
+!(case (amb 0 (shift 3) 2) ((0 zero) (13 (shift 9)) ($_ (empty))))
+!(case (empty) ((Empty (shift 2)) ($_ miss)))
+!(work:once (amb (shift 5) (add-atom &self (skipped yes))))
+!(match &self (skipped $x) $x)
+!(superpose ((shift 1) (shift 3) (shift 1)))
+""", expected_stdout="[12, 11, 11]\n[zero, 19]\n[12]\n[15]\n[11, 13, 11]\n")
+    verify_differential(binary, "sequence_observers", """
+!(reflect (collapse (map-atom (3 1 3) $v (+ $v 5))))
+!(case (foldl-atom (1 2 3) 0 $acc $v (+ $acc $v)) ((6 hit) ($_ miss)))
+!(superpose ((filter-atom (1 2 3 2) $v (> $v 1)) (map-atom (4 5) $v (+ $v 1))))
+""", expected_stdout="[(8 6 8)]\n[hit]\n[(2 3 2), (5 6)]\n",
+        check_debug=lambda err: err.count("relay-pure: compiled iterate") == 4,
+        debug_desc="four prepared sequence bodies inside collectors, cases and alternatives")
     # A missing head and a selected empty body have different meanings
     # even under a constructor returned from a recursive call.
     verify_differential(binary, "partial_recursive_call", """

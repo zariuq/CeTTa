@@ -1,0 +1,25 @@
+Module NestedDemand {
+  Theory T() {
+    Types { T; }
+    Terms {
+      T ::= "Task" | "Stop" | "Other" | "Spin";
+      "Pick". root:T, right:T |- "pick" root right : T;
+      "Or". left:T, right:T |- "or" left right : T;
+      "Wrap". x:T |- "wrap" x : T;
+    }
+    Equations {}
+    Rewrites {
+      End: Task ~> Stop;
+      Again: Spin ~> Spin;
+      Early: (Or Stop y) ~> Stop;
+      Late: (Or Other Stop) ~> Stop;
+      Test: (Wrap (Pick Stop x)) ~> x;
+    }
+  }
+  Strategy AllFields for T { *: demanded, root; }
+  Strategy Default for T {}
+  Strategy Retry for T { *: root, demanded(root); }
+  Strategy Quoted for T { Pick: «root», root; }
+  Strategy Guard for T { Pick: root when right is Other, root; }
+  theory T()
+}

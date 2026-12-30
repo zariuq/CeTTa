@@ -179,14 +179,17 @@ typedef struct {
 #define MG_CACHE_BITS 16u
 #define MG_CACHE_SIZE (1u << MG_CACHE_BITS)
 
-static MgCacheEntry *cache_table(MgCheck *c) {
-    MgStore *s = ST(c);
+static MgCacheEntry *cache_table_store(MgStore *s) {
     if (!s->subst_memo) {
         s->subst_memo = mg_sys_alloc(sizeof(MgCacheEntry) * MG_CACHE_SIZE);
         if (s->subst_memo)
             memset(s->subst_memo, 0, sizeof(MgCacheEntry) * MG_CACHE_SIZE);
     }
     return s->subst_memo;
+}
+
+static MgCacheEntry *cache_table(MgCheck *c) {
+    return cache_table_store(ST(c));
 }
 
 static inline uint32_t cache_slot(uint8_t op, const void *a, const void *b,
@@ -224,6 +227,28 @@ static void cache_put(MgCheck *c, uint8_t op, const void *a, const void *b,
     MgCacheEntry *e = &table[cache_slot(op, a, b, param, amount)];
     *e = (MgCacheEntry){.a = a, .b = b, .result = result, .rev = c->env.rev,
                         .param = param, .amount = amount, .epoch = ST(c)->memo_epoch, .op = op};
+}
+
+void *mg_store_memo_get(MgStore *s, uint8_t op, const void *a, const void *b,
+                        uint32_t param, int32_t amount) {
+    MgCacheEntry *table = cache_table_store(s);
+    if (!table)
+        return NULL;
+    MgCacheEntry *e = &table[cache_slot(op, a, b, param, amount)];
+    if (e->op != op || e->a != a || e->b != b || e->param != param ||
+        e->amount != amount || e->epoch != s->memo_epoch)
+        return NULL;
+    return e->result;
+}
+
+void mg_store_memo_put(MgStore *s, uint8_t op, const void *a, const void *b,
+                       uint32_t param, int32_t amount, void *result) {
+    MgCacheEntry *table = cache_table_store(s);
+    if (!table || !result)
+        return;
+    MgCacheEntry *e = &table[cache_slot(op, a, b, param, amount)];
+    *e = (MgCacheEntry){.a = a, .b = b, .result = result, .rev = 0u,
+                        .param = param, .amount = amount, .epoch = s->memo_epoch, .op = op};
 }
 
 /* ── types ────────────────────────────────────────────────────────────── */
@@ -432,28 +457,31 @@ static MgTm *shift_rec(ShiftRun *run, MgTm *m, uint32_t cutoff) {
     case MG_TM_IMP: {
         MgTm *f = shift_rec(run, m->f, cutoff);
         MgTm *x = f ? shift_rec(run, m->x, cutoff) : NULL;
-        r = x ? (m->tag == MG_TM_AP ? mg_tm_ap(s, f, x) : mg_tm_imp(s, f, x))
-              : NULL;
+        r = !x ? NULL
+          : (f == m->f && x == m->x) ? m
+          : (m->tag == MG_TM_AP ? mg_tm_ap(s, f, x) : mg_tm_imp(s, f, x));
         break;
     }
     case MG_TM_LAM:
     case MG_TM_ALL: {
         MgTm *b = shift_rec(run, m->f, cutoff + 1u);
-        r = b ? (m->tag == MG_TM_LAM ? mg_tm_lam(s, m->tp, b)
-                                     : mg_tm_all(s, m->tp, b))
-              : NULL;
+        r = !b ? NULL
+          : b == m->f ? m
+          : (m->tag == MG_TM_LAM ? mg_tm_lam(s, m->tp, b)
+                                 : mg_tm_all(s, m->tp, b));
         break;
     }
     case MG_TM_TAP: {
         MgTm *f = shift_rec(run, m->f, cutoff);
-        r = f ? mg_tm_tap(s, f, m->tp) : NULL;
+        r = !f ? NULL : f == m->f ? m : mg_tm_tap(s, f, m->tp);
         break;
     }
     case MG_TM_TLAM:
     case MG_TM_TALL: {
         MgTm *b = shift_rec(run, m->f, cutoff);
-        r = b ? (m->tag == MG_TM_TLAM ? mg_tm_tlam(s, b) : mg_tm_tall(s, b))
-              : NULL;
+        r = !b ? NULL
+          : b == m->f ? m
+          : (m->tag == MG_TM_TLAM ? mg_tm_tlam(s, b) : mg_tm_tall(s, b));
         break;
     }
     default:
@@ -595,29 +623,32 @@ static MgTm *inst_rec(SubstRun *run, MgTm *m, uint32_t depth) {
     case MG_TM_IMP: {
         MgTm *f = inst_rec(run, m->f, depth);
         MgTm *x = f ? inst_rec(run, m->x, depth) : NULL;
-        r = x ? (m->tag == MG_TM_AP ? mg_tm_ap(s, f, x) : mg_tm_imp(s, f, x))
-              : NULL;
+        r = !x ? NULL
+          : (f == m->f && x == m->x) ? m
+          : (m->tag == MG_TM_AP ? mg_tm_ap(s, f, x) : mg_tm_imp(s, f, x));
         break;
     }
     case MG_TM_LAM:
     case MG_TM_ALL: {
         MgTm *b = inst_rec(run, m->f, depth + 1u);
-        r = b ? (m->tag == MG_TM_LAM ? mg_tm_lam(s, m->tp, b)
-                                     : mg_tm_all(s, m->tp, b))
-              : NULL;
+        r = !b ? NULL
+          : b == m->f ? m
+          : (m->tag == MG_TM_LAM ? mg_tm_lam(s, m->tp, b)
+                                 : mg_tm_all(s, m->tp, b));
         break;
     }
     case MG_TM_TAP: {
         /* Reached only by non-Protected data, which no entry admits. */
         MgTm *f = inst_rec(run, m->f, depth);
-        r = f ? mg_tm_tap(s, f, m->tp) : NULL;
+        r = !f ? NULL : f == m->f ? m : mg_tm_tap(s, f, m->tp);
         break;
     }
     case MG_TM_TLAM:
     case MG_TM_TALL: {
         MgTm *b = inst_rec(run, m->f, depth);
-        r = b ? (m->tag == MG_TM_TLAM ? mg_tm_tlam(s, b) : mg_tm_tall(s, b))
-              : NULL;
+        r = !b ? NULL
+          : b == m->f ? m
+          : (m->tag == MG_TM_TLAM ? mg_tm_tlam(s, b) : mg_tm_tall(s, b));
         break;
     }
     default:
@@ -808,7 +839,7 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
             MgTm *t = mg_tm_instantiate(c, f->f, 0, x);
             r = t ? mg_tm_nf(c, t) : NULL;
         } else {
-            r = mg_tm_ap(s, f, x);
+            r = (f == m->f && x == m->x) ? m : mg_tm_ap(s, f, x);
         }
         break;
     }
@@ -820,7 +851,7 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
             !mg_tm_free_db(b->f, 0))
             r = mg_tm_shift(c, b->f, 0, -1);     /* eta */
         else
-            r = mg_tm_lam(s, m->tp, b);
+            r = b == m->f ? m : mg_tm_lam(s, m->tp, b);
         break;
     }
     case MG_TM_TAP: {
@@ -832,7 +863,7 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
             MgTm *t = mg_tm_tinstantiate(c, f->f, 0, m->tp);
             r = t ? mg_tm_nf(c, t) : NULL;       /* type-level beta */
         } else {
-            r = mg_tm_tap(s, f, m->tp);
+            r = f == m->f ? m : mg_tm_tap(s, f, m->tp);
         }
         break;
     }
@@ -844,23 +875,23 @@ MgTm *mg_tm_nf(MgCheck *c, MgTm *m) {
             !mg_tm_free_tv(b->f, 0))
             r = mg_tm_tshift(c, b->f, 0, -1);    /* type-level eta */
         else
-            r = mg_tm_tlam(s, b);
+            r = b == m->f ? m : mg_tm_tlam(s, b);
         break;
     }
     case MG_TM_IMP: {
         MgTm *p = mg_tm_nf(c, m->f);
         MgTm *q = p ? mg_tm_nf(c, m->x) : NULL;
-        r = q ? mg_tm_imp(s, p, q) : NULL;
+        r = !q ? NULL : (p == m->f && q == m->x) ? m : mg_tm_imp(s, p, q);
         break;
     }
     case MG_TM_ALL: {
         MgTm *b = mg_tm_nf(c, m->f);
-        r = b ? mg_tm_all(s, m->tp, b) : NULL;
+        r = !b ? NULL : b == m->f ? m : mg_tm_all(s, m->tp, b);
         break;
     }
     case MG_TM_TALL: {
         MgTm *b = mg_tm_nf(c, m->f);
-        r = b ? mg_tm_tall(s, b) : NULL;
+        r = !b ? NULL : b == m->f ? m : mg_tm_tall(s, b);
         break;
     }
     }

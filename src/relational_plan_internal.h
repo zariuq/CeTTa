@@ -22,18 +22,38 @@ typedef struct {
     size_t column;
 } RelationalIncidence;
 
-/* A tuple holding a stored variable for a whole column, joined on its own:
- * by a plan of the other factors with the tuple's bindings applied, the
- * factors before the tuple's own reading only tuples without stored variables,
- * so that each combination of tuples is met in exactly one part. */
+/* A term with variables inside, its nodes after their elements: a closed
+ * term, the value of a variable of the part's plan, or an expression of the
+ * last `len` ones. */
+typedef struct {
+    AtomId id;
+    size_t source;
+    CettaExprLen len;
+} RelationalNode;
+
+/* Where an enumeration finds the value that an open tuple gives a variable:
+ * at a variable of the part's plan, or with SIZE_MAX there the closed term
+ * `id`, or with CETTA_ATOM_ID_NONE there the term of the nodes. */
+typedef struct {
+    size_t source;
+    AtomId id;
+    RelationalNode *nodes;
+    size_t len;
+} RelationalSource;
+
+/* A tuple holding stored variables, joined on its own: by a plan of the
+ * other factors with the tuple's bindings applied, the factors before the
+ * tuple's own reading only tuples without stored variables, so that each
+ * combination of tuples is met in exactly one part. */
 typedef struct {
     /* NULL when the tuple's factor is the only one: one solution. */
     CettaRelationalPlan *plan;
-    /* For each variable of the enclosing plan, the part plan's variable
-     * that gives its value, or SIZE_MAX and the value in `constants`.  An
-     * enumeration's parts have them; a count needs none. */
-    size_t *sources;
-    AtomId *constants;
+    /* How many tuples of the factor leave this same plan of the others. */
+    uint64_t times;
+    /* For an enumeration what each of these tuples shows: the sources of all
+     * variables of the enclosing plan, tuple by tuple. */
+    RelationalSource *images;
+    size_t source_count, term_room;
 } RelationalOpenPart;
 
 /* Published buffers are immutable. Each plan handle or consumer owns one

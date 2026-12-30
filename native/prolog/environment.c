@@ -224,7 +224,7 @@ static const struct {
     {"max_scc_subgoals_action", "error"},
     {"max_table_answer_size_action", "error"},
     {"max_table_subgoal_size_action", "error"},
-    {"max_procedure_arity", .fixed = true, .integer = PL_SWI_PROCEDURE_ARITY},
+    {"max_procedure_arity", .fixed = true, .integer = PL_MAX_ARITY},
     {"max_tagged_integer", .fixed = true, .integer = CETTA_SWI_TAGGED_MAX},
     {"min_tagged_integer", .fixed = true, .integer = -CETTA_SWI_TAGGED_MAX - 1},
 #if defined(__linux__)
@@ -443,6 +443,11 @@ static struct PlFlag *program_flag(Pl *p, Name name) {
     return local ? local : named_flag(program_flags(p), name);
 }
 
+bool pl_is_flag_true(Pl *p, const char *name) {
+    const struct PlFlag *f = p->flags_of_program ? program_flag(p, intern(p, name)) : NULL;
+    return f && f->value && atom_is_symbol(f->value, "true");
+}
+
 static struct PlFlag **own_binding(Pl *p, Name name) {
     struct PlFlag **at = &p->local_flags;
     while (*at) {
@@ -558,7 +563,7 @@ static Atom *restraint_value(Pl *p, Name name, Atom *arg) {
             size_t limit;
             if (pl_has(v, "infinite", 0))
                 return v;
-            if (!pl_natural(p, v, &limit))
+            if (!pl_count_argument(p, v, &limit))
                 return NULL;
             p->table_limits_set = true;
             return v;
@@ -813,11 +818,9 @@ bool pl_remove_flag(Pl *p, const PlCall *call) {
 static Atom *engine_value(Pl *p, unsigned k, Name module) {
     Name name = NULL;
     switch (k) {
-    case BOUNDED: name = pl_swi(p) ? "false" : "true"; break;
-    case MAX_INTEGER: return pl_integer_atom(p, INT64_MAX);
-    case MIN_INTEGER: return pl_integer_atom(p, INT64_MIN);
+    case BOUNDED: name = "false"; break;
     case ROUNDING_FUNCTION: name = "toward_zero"; break;
-    case MAX_ARITY: return pl_integer_atom(p, PL_MAX_ARITY);
+    case MAX_ARITY: name = "unbounded"; break;
     case CHAR_CONVERSION: return truth_value(p, p->conversion);
     case DEBUG: return truth_value(p, p->run.profiled ? p->run.debugged : p->debug);
     case UNKNOWN: name = pl_unknown_flag(p, module); break;
@@ -905,13 +908,12 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
             return false;
         if (pl_compare_active(p, value, pl_integer_atom(p, 0)) < 0)
             return pl_atom_domain(p, "not_less_than_zero", value);
-        if (!pl_is_int64(value))
-            return pl_fault(p, unary(p, "representation_error",
-                                     unary(p, "int64_t", pl_fault_culprit(p, value))));
         enum { LEAST = 1 << 14 };
-        if (value->ground.ival < LEAST)
+        if (pl_is_int64(value) && value->ground.ival < LEAST)
             return pl_atom_permission(p, "limit", "stacks", value);
-        pl_set_stack_limit(p, (size_t)value->ground.ival);
+        size_t most;
+        pl_size_argument(p, value, &most);
+        pl_set_stack_limit(p, most);
         if (p->run.scan)
             pl_ask_collection(p);
         return true;
@@ -1111,10 +1113,12 @@ bool pl_set_flag(Pl *p, const PlCall *call) {
 bool pl_push_flag(Pl *p, const PlCall *call) {
     return assign_flag(p, call, PUSH);
 }
-/* SWI has no largest and smallest integer. */
+/* There is no largest and no smallest integer. The flags for them exist and have no value (13211-1, 7.11.1). */
+static bool without_value(unsigned k) {
+    return k == MAX_INTEGER || k == MIN_INTEGER;
+}
 static bool has_flag(const Pl *p, unsigned k) {
-    return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) &&
-           !(pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER)) &&
+    return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) && !without_value(k) &&
            (k != SYSTEM_THREAD_ID || pl_system_thread_id()) &&
            (k != MAX_INTEGER_SIZE || p->max_integer_size) &&
            (k != MAX_RATIONAL_SIZE || p->ratio_room);
@@ -1170,7 +1174,7 @@ bool pl_current_flags(Pl *p, const PlCall *call) {
         const struct PlFlag *f = NULL;
         if (!has_flag(p, k)) {
             if (!pl_swi(p))
-                return pl_atom_domain(p, "prolog_flag", flag);
+                return !without_value(k) && pl_atom_domain(p, "prolog_flag", flag);
             if (!(f = program_flag(p, name)))
                 return false;
         }

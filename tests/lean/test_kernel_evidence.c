@@ -4,6 +4,7 @@
 #include "native/lean/lean_operations.h"
 #include "native/lean/lean_mm0.h"
 #include "native/tcalc/tcalc_digits.h"
+#include "deep_call.h"
 #include "runtime_names.h"
 #include <stdio.h>
 #include <string.h>
@@ -2059,7 +2060,7 @@ static LeanTerm at_parameters(LeanKernel *k, LeanTerm head, unsigned parameters,
 static bool field_support(void) {
     enum { WIDTH = 67, FIRST = 2, FIELDS = WIDTH - FIRST };
     LeanKernel kernel, *k = &kernel;
-    CettaLeanCliOpts opts = {.max_steps=UINT64_MAX, .per_declaration=true,
+    CettaLeanCliOpts opts = {.max_steps=50000000, .per_declaration=true,
                              .profile=CETTA_LEAN_PROFILE_SEALED};
     CHECK(lean_init(k, &opts));
     k->support_only = k->retain_history = true;
@@ -2120,7 +2121,7 @@ static bool projection_target(bool direct, bool wrong, uint64_t left, uint64_t *
     /* Leave this much of an ordinary declaration allowance. An
      * exhausted search must publish no fact and judge neither case. */
     k->remaining = left;
-    k->work = CETTA_LEAN_DECLARATION_WORK - left;
+    uint64_t work0 = k->work;
     bool ok = lean_admit(k, &(LeanBlock){ds, 1, 1, 1, 3});
     if (left < *cost) {
         CHECK(!ok && k->status == LEAN_RESOURCE && k->limit == LEAN_SPENT);
@@ -2132,7 +2133,7 @@ static bool projection_target(bool direct, bool wrong, uint64_t left, uint64_t *
         const LeanDecl *known = lean_find(k, op);
         CHECK(ok && known && width(k, known->field_uses) == 1 && part(k, known->field_uses, 0) == small(k, 1));
     }
-    if (!*cost) *cost = left - k->remaining;
+    if (!*cost) *cost = k->work - work0;
     lean_destroy(k);
     return true;
 }
@@ -3870,10 +3871,85 @@ static bool step_controls(int documents, char **paths) {
     return true;
 }
 
+/* Exercise chained stack hops across place_check, lean_check, lean_diagnose,
+ * lean_well_scoped, lean_instantiate, and lean_level_eq under a small hop
+ * threshold so multi-hop chaining is verified deterministically. */
+static bool stack_chaining_controls(void) {
+    LeanKernel kernel, *k = &kernel;
+    CettaLeanCliOpts opts = {.max_steps=CETTA_LEAN_DECLARATION_WORK, .per_declaration=true,
+                             .profile=CETTA_LEAN_PROFILE_OPEN};
+    CHECK(lean_init(k, &opts));
+    LeanTerm a_nm = lean_name(k, "A"), b_nm = lean_name(k, "B");
+    LeanTerm f_nm = lean_name(k, "f"), x_nm = lean_name(k, "x"), y_nm = lean_name(k, "y");
+    LeanTerm a_ty = mono(k, a_nm), b_ty = mono(k, b_nm);
+    LeanTerm type0 = sort(k, succ(k, k->zero));
+    LeanDecl base[] = {
+        {.kind=LD_AXIOM, .name=a_nm, .params=k->nil, .type=type0},
+        {.kind=LD_AXIOM, .name=b_nm, .params=k->nil, .type=type0},
+        {.kind=LD_AXIOM, .name=f_nm, .params=k->nil, .type=pi(k, a_ty, a_ty)},
+        {.kind=LD_AXIOM, .name=x_nm, .params=k->nil, .type=a_ty},
+        {.kind=LD_AXIOM, .name=y_nm, .params=k->nil, .type=b_ty},
+    };
+    for (size_t i = 0; i < sizeof base / sizeof *base; ++i)
+        CHECK(lean_admit(k, &(LeanBlock){&base[i], 0, 0, 0, 1}));
+
+    enum { N = 40000 };
+    LeanTerm f = mono(k, f_nm), good = mono(k, x_nm), bad = mono(k, y_nm);
+    LeanTerm u_nm = lean_name(k, "u"), u_p = LEAN_NODE(k, L_PARAM, u_nm);
+    LeanTerm lvl = u_p;
+    for (unsigned i = 0; i < N; ++i) {
+        good = app(k, f, good);
+        bad = app(k, f, bad);
+        lvl = LEAN_NODE(k, L_MAX, lvl, u_p);
+        CHECK(good && bad && lvl);
+    }
+
+    /* Force frequent stack hops (64 KiB soft threshold). */
+    k->stack_anchor = (uintptr_t)__builtin_frame_address(0);
+    k->stack_budget = 64u * 1024u;
+    k->stack_hard = 4u * 1024u * 1024u;
+
+    /* Level normalization & equality across hops. */
+    CHECK(lean_level_eq(k, lvl, u_p) && !k->status);
+
+    /* Scope & universe instantiation across hops. */
+    k->parameters = LEAN_TUPLE(k, u_nm);
+    CHECK(lean_well_scoped(k, lvl) && !k->status);
+    LeanTerm inst = lean_instantiate(k, lvl, k->parameters, LEAN_TUPLE(k, k->zero));
+    CHECK(inst && lean_level_eq(k, inst, k->zero) && !k->status);
+    k->parameters = k->nil;
+
+    /* Both verdict (place) and evidence paths accept good and strictly refuse bad. */
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        k->verdict_only = (mode == 0);
+        k->support_only = (mode == 0);
+        k->document = true;
+        k->group_products = true;
+        k->retain_history = (mode == 0);
+        LeanDecl d_ok = {.kind=LD_DEF, .name=lean_name(k, mode ? "ok_ev" : "ok_pl"),
+                         .params=k->nil, .type=a_ty, .value=good};
+        CHECK(lean_admit(k, &(LeanBlock){&d_ok, 0, 0, 0, 1}) && k->status == LEAN_ACCEPT);
+
+        LeanDecl d_bad = {.kind=LD_DEF, .name=lean_name(k, mode ? "bad_ev" : "bad_pl"),
+                          .params=k->nil, .type=a_ty, .value=bad};
+        CHECK(!lean_admit(k, &(LeanBlock){&d_bad, 0, 0, 0, 1}));
+        CHECK(k->status == LEAN_REFUSE);
+        k->status = LEAN_ACCEPT;
+        k->reason = NULL;
+        k->conflict = 0;
+        k->limit = LEAN_NO_LIMIT;
+    }
+
+    lean_destroy(k);
+    cetta_deep_call_shutdown();
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (!leading_items() || !shifted_typing_controls()) return 1;
     if (!level_places()) return 1;
     if (!field_support()) return 1;
+    if (!stack_chaining_controls()) return 1;
     for (unsigned direct = 0; direct < 2; ++direct)
         if (!projection_allowance(direct, false) || !projection_allowance(direct, true) ||
             !projected_fields(2, true, direct) ||

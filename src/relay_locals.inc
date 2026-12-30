@@ -248,7 +248,7 @@ typedef struct TmReview {
  * across edits to other heads. A conversion judgment can consult further
  * definitions, so after entering one require the exact program again. */
 static bool review_current(const TmMachine *m, const TmAwaitType *wait) {
-    const TmReview *r = wait->review;
+    TmReview *r = wait->review;
     return r && (r->target == m->program ||
         (r->postings.active &&
          space_theory_token_declarations_current(r->target->token, m->space) &&

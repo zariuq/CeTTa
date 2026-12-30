@@ -55,6 +55,39 @@ def run(binary, profile, source, reference=False, stress=False, fuel=None):
     return result.returncode, result.stdout.splitlines(), result.stderr
 
 
+def check_sequential_calls(binary, profile):
+    # Count the actual recursive requests, with other compilers disabled.
+    # An output-only check cannot detect a lost reuse opportunity.
+    root = Path(__file__).resolve().parents[2]
+    fixture = root / "benchmarks/inference_cost_axes/fresh_rows.metta"
+    rows = []
+    for row in range(4):
+        items = []
+        for i, color in enumerate(("red", "blue", "green")):
+            cell = f"$V{3 * row + i}"
+            items.append(f"(item {color} {cell} {cell})")
+        rows.append("(" + " ".join(items) + ")")
+    expected = "(rows " + " ".join(rows) + ")"
+    counts = []
+    for ref in (True, False):
+        env = dict(os.environ, CETTA_OPEN_EQUATIONS_REFERENCE="1",
+                   CETTA_PREPARED_PURE_REFERENCE="1",
+                   CETTA_PETTA_QUERY_TRACE="decorate-tail",
+                   CETTA_PETTA_QUERY_TRACE_LIMIT="64",
+                   **{REFERENCE: str(int(ref))})
+        result = subprocess.run([binary, "--lang", *profile, fixture], env=env,
+                                capture_output=True, text=True, timeout=45)
+        calls = result.stderr.splitlines()
+        if (result.returncode or result.stdout.splitlines() != [expected] or
+                any(not line.startswith("[petta-query] ") or
+                    " head=decorate-tail " not in line for line in calls)):
+            raise AssertionError((profile, "sequential bindings", ref, result))
+        counts.append(len(calls))
+    if counts[0] != 16 or not 0 < counts[1] < counts[0]:
+        raise AssertionError((profile, "missing result reuse", counts))
+    return 2
+
+
 def check_order(binary, profile):
     # The second created variable occurs first in the answer. An observer
     # can also compare variables belonging to distinct returns. Recovering
@@ -179,6 +212,7 @@ def main():
         if (multiple[0] or multiple[2] or len(multiple[1]) != 5 or
                 [s.count("another") for s in multiple[1]] != [0, 1, 1, 2, 0]):
             raise AssertionError((profile, "product of choices", multiple))
+        total += check_sequential_calls(binary, profile)
         total += check_order(binary, profile)
         total += check_many_keys(binary, profile)
         total += check_computed_column(binary, profile)

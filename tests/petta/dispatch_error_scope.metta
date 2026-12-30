@@ -157,3 +157,15 @@
 ; The dispatch's own argument and the sum around it are outside it.
 !(formal-of (catch (some + (max a 1) 1)))
 !(formal-of (catch (+ a (some + 1 1))))
+
+; A dispatch keeps its handler when its argument replaces a harmless
+; definition by a raising alternative and a second successful one.
+(= (replace-in-operand $f $x)
+   ($f (let* (($_ (remove-atom &self (= (changing key) former)))
+              ($_ (add-atom &self (= (changing key) (/ 1 0))))
+              ($_ (add-atom &self (= (changing key) kept)))
+              ($_ (add-atom &self (Replacement visited))))
+         $x)))
+(= (changing key) former)
+!(catch (collapse (replace-in-operand changing key)))
+!(collapse (match &self (Replacement $v) $v))

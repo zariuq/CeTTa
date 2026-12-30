@@ -5,6 +5,12 @@ Supply a language, a question and one settled answer. A checker should
 obtain the language and expected question independently of the answer.
 The caller also selects relation tables, definition files and the reading
 of allocation and reflection, just as when asking a question.
+For a selected evaluation relation supply strategy=NAME to both commands.
+The reader regenerates the controller from the receiver's module. Its
+steps, including a return after checking for a missing guest step, have
+the same coverage requirements as other typed rewrites. Selecting another
+strategy invalidates the answer even if it happens to return the same
+value on this input.
 
     make BUILD=core oslf
     p=tests/tcalc/modules/oslf/Coins.module
@@ -17,6 +23,39 @@ checker to use (box top) with this same file fails. A refuted formula
 has a valid proof of refutation. A damaged proof or a suspension presented
 as a proof has exit status 2. A mismatch with an optional expect= argument
 has exit status 1.
+
+For several records from one language, use --replay-batch. Each line
+holds the receiver's formula, term and round count, followed by one
+complete answer in compact JSON. Leave the term empty for a sentence.
+
+    printf '%s | %s | 1 | %s\n' "$q" Toss "$(cat runtime/toss.json)" |
+        runtime/oslf --replay-batch "$p" threads=2
+
+This opens the language and any supplied definition table once. Each
+record gets a separate checking state. The first refusal stops output
+after the checked prefix, including with multiple workers. The checker
+does not take the expected query or depth from the proof.
+
+What native replay checks
+-------------------------
+
+Replay checks the submitted derivation against a fresh installation
+of the receiver's language. It shares the producer's presentation
+reader, equality and Transform implementation. A mistake in one of
+these operations can affect both search and replay. Examples with
+known answers exercise these operations directly.
+
+For an explicit class of representatives the inverse program contains
+the inverted rewrites alone. Each inverse_sources entry gives a term,
+the status of its raw inverse search, and its number of successive
+edges in the observation. The conversion claims come from the original
+forward program. A complete inverse listing covers every representative
+of the requested point, even when some have no incoming edges.
+
+    page=tests/oslf/Directional.module
+    before='(before (is Start))'
+    runtime/oslf "$page" "$before" '(F A)' 4 |
+      runtime/oslf --replay "$page" "$before" '(F A)' - expect=established
 
 When the presentation declares equations, both the proof record and
 the checked reply carry assuming, the full list of equation labels
@@ -83,6 +122,17 @@ its own check allowance. A negative judgment requires coverage using
 the original search allowance. Increasing the checking ceiling leaves
 the original listing limit in effect. A refused check establishes no
 negative fact.
+
+The visits field counts formula uses in the unfolded proof. A recursive
+subproof can be used many times. Sharing can therefore give more logical
+uses than the work allowance or the number of rows. The native search
+charges a single visit to reuse a previously settled call. A reuse
+requires the same formula occurrence, subject, remaining depth and
+active assumptions at each relevant binder. The order of the active
+points within a binder is immaterial. A new outer call discards the
+inner assumptions. Native replay also requires the same submitted
+row to have passed in that environment. No hit can turn an unsettled
+premise into a settled one.
 
 Finite observations of recursive constructor sorts
 --------------------------------------------------
@@ -359,7 +409,7 @@ Try Copy, Gap and Extra in place of Pair. Copy passes despite its
 second route to zero. Gap lacks zero. Extra offers both required
 values and a loop, so it passes the required test and fails the full
 test. The receiver checks the positive and negative answers against
-its own definition in tests/oslf/relay.py. Changing Pair's right
+its own Relay definition. Changing Pair's right
 step invalidates the saved proof.
 
     ./cetta --quiet --lang he --profile extended --syntax indent examples/oslf/observed_numbers.indent.metta
@@ -493,14 +543,11 @@ Checks and measurements
 -----------------------
 
     make BUILD=core test-oslf-client
-    python3 -B tests/oslf/proof.py runtime/oslf
-    python3 -B tests/oslf/proof.py ./cetta --host
-    python3 -B tests/oslf/relay.py ./cetta
+    make BUILD=core test-oslf-questions
     ./cetta --no-results --lang petta benchmarks/oslf/replay.metta
 
 The Relay controls compare 18 fixed-point formulas against direct
-iteration to stability on all 16 directed two-point relations. Add
---three to the relay.py command to check all 512 three-point relations.
+iteration to stability on all 16 directed two-point relations.
 The page tests cover closed catalogs, changes to declarations,
 omitted edges, nested products, empty arguments, exact expansion
 costs, cycles, and independent checking of the exported terms.

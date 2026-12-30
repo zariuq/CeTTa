@@ -10,6 +10,7 @@
  * receiver decides what an entry is worth to it, and later records mention
  * the entry by that value. So the checker and the writer of the compact
  * form receive the same records, and a malformed one reaches neither. */
+#include "lean_history.h"
 #include "lean_kernel.h"
 #include "native_sha256.h"
 
@@ -48,6 +49,11 @@ typedef struct {
     bool declares;           /* the family says what its values may be used for */
     bool recursive, reflexive, singleton;
     bool mentioned;          /* a constant may name this theorem */
+    /* Its source takes it to be on record: accepted before with exactly this
+     * meaning. The kernel looks it up. If it is there, it is not checked
+     * again, so a theorem can come without its proof. No file can say this,
+     * only a source for a kernel that keeps a record. */
+    bool on_record;
 } LeanDeclForm;
 
 /* One declaration, or the families, constructors and recursors of one
@@ -67,6 +73,9 @@ typedef struct {
     LeanRef (*entry)(void *to, const LeanEntry *);
     bool (*block)(void *to, const LeanBlockForm *);
 } LeanReceiver;
+
+/* What an entry is worth to the checker: the term in the kernel's store. */
+LeanRef lean_entry_term(LeanKernel *, const LeanEntry *);
 
 typedef struct LeanSource LeanSource;
 struct LeanSource {
@@ -92,6 +101,9 @@ LeanSource *lean_ndjson_open(LeanKernel *, FILE *, const LeanReceiver *, bool fo
 /* The first byte tells the two forms apart. */
 LeanSource *lean_source_open(LeanKernel *, FILE *, const LeanReceiver *, bool forget);
 void lean_source_close(LeanSource *);
+/* A history can read any source. The input is what OPEN takes. */
+typedef LeanSource *LeanOpenSource(LeanKernel *, void *input, const LeanReceiver *);
+LeanVerdict lean_history_take(LeanHistory *, LeanOpenSource *open, void *input, const CettaLeanCliOpts *);
 
 static inline bool lean_malformed(LeanKernel *k) {
     return lean_fail(k, LEAN_REFUSE, "malformed export");

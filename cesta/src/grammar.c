@@ -1,5 +1,6 @@
 #include "cesta.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -528,6 +529,47 @@ bool ce_regex_match(const CeGrammar *g, int start, int end, CeText source, size_
     return matched;
 }
 
+/* Literal terminals precede regular token definitions in the lexical
+   order. Both automaton builders start from this same ordered family. */
+static bool physical_literal(const CeSymbol *s) {
+    return s->kind==CE_LITERAL && !s->virtual_token && !s->identifier_spelling && s->name.len;
+}
+
+bool ce_lexicon(CeArena *arena, const CeGrammar *g, CeLexicon *out, CeError *error) {
+    size_t states=g->nnfa, count=g->nlex;
+    if (states>INT_MAX || count>INT_MAX || g->nsymbols>INT_MAX)
+        return ce_error(error,0,"lexer index overflow");
+    for (size_t i=0;i<g->nsymbols;++i) if (physical_literal(g->symbols+i)) {
+        if (g->symbols[i].name.len>=INT_MAX-states || count==INT_MAX)
+            return ce_error(error,0,"lexer index overflow");
+        states+=g->symbols[i].name.len+1;
+        ++count;
+    }
+    if (states>SIZE_MAX/sizeof(CeNfaState) || count>SIZE_MAX/sizeof(CeLexRule))
+        return ce_error(error,0,"lexer allocation overflow");
+    CeLexicon a={.states=ce_alloc(arena,states*sizeof(CeNfaState)),.len=g->nnfa,
+                  .rules=ce_alloc(arena,count*sizeof(CeLexRule))};
+    if (g->nnfa) memcpy(a.states,g->nfa,g->nnfa*sizeof(*g->nfa));
+    for (size_t i=0;i<g->nsymbols;++i) if (physical_literal(g->symbols+i)) {
+        CeText name=g->symbols[i].name;
+        int begin=(int)a.len;
+        for (size_t j=0;j<name.len;++j) {
+            CeNfaState n={.out={(int)a.len+1,-1}};
+            set_byte(&n.bytes,name.data[j]);
+            a.states[a.len++]=n;
+        }
+        a.rules[a.count++]=(CeLexRule){name,begin,(int)a.len,(int)i,false,false};
+        a.states[a.len++]=(CeNfaState){.out={-1,-1},.epsilon=true};
+    }
+    if (g->nlex) memcpy(a.rules+a.count,g->lex,g->nlex*sizeof(*g->lex));
+    a.count+=g->nlex;
+    *out=a;
+    return true;
+}
+
+void ce_tokens_free(CeTokens *tokens) { free(tokens->data); memset(tokens, 0, sizeof(*tokens)); }
+
+#ifndef CE_EXTERNAL_LEXER
 static bool begins(CeText source, size_t offset, CeText needle) {
     return needle.len <= source.len - offset && (!needle.len || !memcmp(source.data + offset, needle.data, needle.len));
 }
@@ -572,7 +614,6 @@ bool ce_lex(const CeGrammar *g, CeText source, CeTokens *out, CeError *error) {
     }
     ce_lex_rewrite(g,out); return true;
 }
-void ce_tokens_free(CeTokens *tokens) { free(tokens->data); memset(tokens, 0, sizeof(*tokens)); }
 void ce_lex_rewrite(const CeGrammar *g, CeTokens *tokens) {
     int previous = -1;
     for (size_t i = 0; i < tokens->len; ++i) {
@@ -586,6 +627,7 @@ void ce_lex_rewrite(const CeGrammar *g, CeTokens *tokens) {
         previous = physical;
     }
 }
+#endif
 
 static int profile_terminal(CeGrammar *g, CeMetaScanner *s) {
     if (s->token.kind != CE_META_STRING) { ce_error(s->error,s->token.offset,"expected terminal spelling string"); return -2; }

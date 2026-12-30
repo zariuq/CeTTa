@@ -1,0 +1,10 @@
+(cesta ownership-interface/1
+  (unchecked fence
+    (obligation "An empty instruction sequence that reads its scalar operand; it touches no C object."))
+  (record Reader (field bytes (borrow read)))
+  (record Hidden (field next (borrow read)))
+  (record Extra (field of (borrow read)))
+  (function reader_peek (returns-borrow 0 bytes nullable))
+  (function reader_position (returns-borrow 0 at))
+  (function reader_step)
+  (function reader_left))

@@ -60,6 +60,38 @@ static bool domain_support(Frame *f) {
     return plan->ndomains!=0;
 }
 
+/* Share domain holes across the two ends before enumerating their
+ * possible sorts. For instance, equality of the two projections forces
+ * both arguments to have the same type. This is a constraint on the
+ * formations, not a reason to discard a failed rule after elaboration. */
+static void constrain_abstract_ends(Frame *f, CeTree *left, CeTree *right) {
+    GsltReader *o=f->o;
+    if (f->theory->indexed || !f->equation ||
+        (!tag(o,left,"PBinder") && !tag(o,left,"PBinderAnon")) ||
+        (!tag(o,right,"PBinder") && !tag(o,right,"PBinderAnon"))) return;
+    Frame test=*f;
+    IndexType *x=pattern_type(&test,NULL,left), *y=pattern_type(&test,NULL,right);
+    if (x && y && same_type(x,y)) f->source_arrow=x;
+}
+
+static const char *pick_domain(Frame *f, CeTree *p) {
+    if (!f->readings || !domain_support(f)) return NULL;
+    IndexType *type=f->source_arrow;
+    CeTree *pos=f->row?f->row->source:NULL;
+    while (type && index_arrow(type) && pos && pos!=p && pos->len) {
+        type=walk_sort(type->args[1]);
+        pos=child(pos,pos->len-1);
+    }
+    IndexType *hole=pos==p && type && index_arrow(type)?walk_sort(type->args[0]):NULL;
+    if (hole && hole->form==INDEX_HEAD && !hole->count) return hole->name;
+    CarrierChoice *choice=select_reading(f->o,f->readings,f->readings->ndomains);
+    if (!choice) return NULL;
+    const char *name=f->readings->domains[choice->index];
+    if (hole && hole->form==INDEX_META)
+        hole->args[0]=index_type(f->o->arena,INDEX_HEAD,name,0);
+    return name;
+}
+
 /* A result family below a fixed binder can mention the local. Open
  * the same checked index expression at its printed names for Transform
  * and retain the indices in the observer. A block binds a variable
@@ -95,8 +127,9 @@ static bool indexed_abstraction(Frame *f, CeTree *p, const char *expected, bool 
         locals[i]=f->scope->token;
     }
     if (width) {
-        if (!tag(o,node,"PMulti")) return ce_error(o->error,node->offset,"missing block domain in %s",f->rule);
-        for (size_t i=0;i<width;++i) {
+        bool named=tag(o,node,"PMulti");
+        if (field && field->slot.variadic && !fixed) domains[fixed]=field->slot.domains[0];
+        for (size_t i=0;named && i<width;++i) {
             const char *name=name_of(o,child(child(node,0),i));
             const char *sort=occurrence_domain(f,body,name,NULL);
             if (!sort) continue;
@@ -104,9 +137,10 @@ static bool indexed_abstraction(Frame *f, CeTree *p, const char *expected, bool 
                 return ce_error(o->error,node->offset,"inconsistent block domains in %s",f->rule);
             domains[fixed]=sort;
         }
+        if (!domains[fixed] && !t->indexed) domains[fixed]=pick_domain(f,node);
         if (!domains[fixed]) return ce_error(o->error,node->offset,"missing block domain in %s",f->rule);
         for (size_t i=0;i<width;++i)
-            f->scope=local_binder(f,domains[fixed],name_of(o,child(child(node,0),i)),NULL);
+            f->scope=local_binder(f,domains[fixed],named?name_of(o,child(child(node,0),i)):NULL,NULL);
     }
     Term result;
     if (!pattern(f,body,NULL,bind,&result) || !result.sort || (result.variable && result.variable->pending_sort)) return false;
@@ -176,13 +210,9 @@ static bool abstraction_endpoint(Frame *f, CeTree *p, const char *expected, bool
     const FunctionSort *field=expected?function_sort(t,expected):NULL;
     if (expected && !field) return false;
     const char *domain=field?field->slot.domains[0]:hint?occurrence_domain(f,body,hint,NULL):NULL;
-    if (!domain) {
-        if (!f->readings || !domain_support(f))
-            return ce_error(o->error,p->offset,"no domain supplied for an abstraction in %s",f->rule);
-        CarrierChoice *choice=select_reading(o,f->readings,f->readings->ndomains);
-        if (!choice) return false;
-        domain=f->readings->domains[choice->index];
-    }
+    if (!domain) domain=pick_domain(f,p);
+    if (!domain)
+        return ce_error(o->error,p->offset,"no domain supplied for an abstraction in %s",f->rule);
     const char *result=field?slot_type(o->arena,field->slot,1,NULL):NULL;
     RuleBinder *outer=f->scope;
     f->scope=local_binder(f,domain,hint,NULL);

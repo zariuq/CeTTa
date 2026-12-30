@@ -185,9 +185,6 @@ static Function function_of(Pl *p, Name name, unsigned arity) {
 static bool eval_error(Pl *p, Name reason) {
     return pl_error(p, "evaluation_error", reason, NULL);
 }
-static bool overflow(Pl *p) {
-    return eval_error(p, "int_overflow");
-}
 /* The flags float_undefined, float_overflow and float_zero_div let the
  * special values of IEEE 754 be answers. */
 static bool undefined(Pl *p, Number *out) {
@@ -384,7 +381,6 @@ static bool wide(Pl *p, Number *out, Function op, Number x, Number y) {
 static Number small(int64_t n) {
     return (Number){.kind = GV_INT, .as.integer = n};
 }
-/* The ISO bounded profile observes promotion as an evaluation error. */
 static bool exact(Pl *p, Number *out, CettaExactIntegerV1Operation op, int64_t a, int64_t b) {
     int64_t result;
     switch (cetta_exact_integer_small(op, a, b, &result)) {
@@ -393,50 +389,33 @@ static bool exact(Pl *p, Number *out, CettaExactIntegerV1Operation op, int64_t a
     case CETTA_EXACT_INTEGER_PROMOTE: {
         static const Function operators[] = {F_ADD, F_SUBTRACT, F_MULTIPLY, F_QUOTIENT,
                                              F_DIV, F_REM,      F_MOD};
-        return pl_swi(p) ? wide(p, out, operators[op], small(a), small(b)) : overflow(p);
+        return wide(p, out, operators[op], small(a), small(b));
     }
     }
     abort();
 }
-static bool int_power(Pl *p, Number *out, int64_t base, int64_t n) {
-    int64_t result = 1;
-    if (n < 0) {
-        if (!base)
-            return eval_error(p, "undefined");
-        if (base == 1 || base == -1)
-            return whole(out, n % 2 ? base : 1);
-        return pl_type(p, "float", integer(p, base));
+static int exact_sign(Number);
+/* ISO 9.3.10. A power with a negative exponent is an integer for the bases 1 and -1 only. */
+static bool int_power(Pl *p, Number *out, Number base, Number n) {
+    bool unit = integral(base) && (base.as.integer == 1 || base.as.integer == -1);
+    if (exact_sign(n) < 0 && !unit)
+        return !exact_sign(base) ? eval_error(p, "undefined")
+                                 : pl_type(p, "float", as_cell(p, base));
+    if (unit) {
+        bool odd = integral(n) ? n.as.integer & 1 : (digits(n)[strlen(digits(n)) - 1] - '0') & 1;
+        return whole(out, odd ? base.as.integer : 1);
     }
-    while (n) {
-        if ((n & 1) && cetta_exact_integer_small(CETTA_EXACT_INTEGER_V1_MUL, result, base,
-                                                 &result) != CETTA_EXACT_INTEGER_VALUE)
-            return overflow(p);
-        n >>= 1;
-        if (n && cetta_exact_integer_small(CETTA_EXACT_INTEGER_V1_MUL, base, base, &base) !=
-                     CETTA_EXACT_INTEGER_VALUE)
-            return overflow(p);
-    }
-    return whole(out, result);
+    if (!exact_sign(base))
+        return whole(out, !exact_sign(n));
+    return wide(p, out, F_POWER, base, n);
 }
 static bool int_op(Pl *p, Function op, Number x, Number y, Number *out) {
     if (!whole_operand(p, x) || !whole_operand(p, y))
         return false;
     bool shifts = op == F_LEFT || op == F_RIGHT;
-    if (x.kind == GV_BIGINT || y.kind == GV_BIGINT || (pl_swi(p) && shifts))
+    if (x.kind == GV_BIGINT || y.kind == GV_BIGINT || shifts)
         return wide(p, out, op, x, y);
     int64_t a = x.as.integer, b = y.as.integer;
-    if (shifts) {
-        bool left = (op == F_LEFT) != (b < 0);
-        uint64_t shift = b < 0 ? 0 - (uint64_t)b : (uint64_t)b;
-        if (!left)
-            return whole(out, shift >= 64 ? (a < 0 ? -1 : 0) : a >> shift);
-        if (!a)
-            return whole(out, 0);
-        if (shift >= 64)
-            return overflow(p);
-        __int128 z = (__int128)a * ((__int128)1 << shift);
-        return z < INT64_MIN || z > INT64_MAX ? overflow(p) : whole(out, (int64_t)z);
-    }
     switch (op) {
     case F_AND: return whole(out, a & b);
     case F_OR: return whole(out, a | b);
@@ -595,8 +574,6 @@ static bool part_of_ratio(Pl *p, Number x, bool numerator, Number *out) {
 static bool from_float(Pl *p, Number *out, double value) {
     if (value >= -0x1p63 && value < 0x1p63)
         return whole(out, (int64_t)value);
-    if (!pl_swi(p))
-        return overflow(p);
     CettaDecInt x;
     cetta_decint_init(&x);
     if (!cetta_decint_set_d(&x, value) || !number_atom(cetta_decint_atom(p->heap, &x), out))
@@ -1128,8 +1105,8 @@ static bool binary_value(Pl *p, Function op, Number x, Number y, Number *out) {
     case F_POWER:
         if (pl_swi(p))
             return swi_power(p, x, y, out);
-        if (op == F_POWER && integral(x) && integral(y))
-            return int_power(p, out, x.as.integer, y.as.integer);
+        if (op == F_POWER && is_exact(x) && is_exact(y))
+            return int_power(p, out, x, y);
         return float_power(p, numeric(x), y, out);
     case F_ATAN2:
     case F_ATAN_2: {

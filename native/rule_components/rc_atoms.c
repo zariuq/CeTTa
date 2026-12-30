@@ -133,7 +133,11 @@ bool rc_atoms_equal(const T *a, const T *b) {
             memcpy(&db, rc_bytes(b), 8);
             return da == db;
         }
-        if (a->flags & RC_FLAG_BYTES) return memcmp(a->k, b->k, a->n) == 0;
+        if (a->flags & RC_FLAG_BYTES) {
+            if ((a->flags & b->flags) & RC_FLAG_SYMBOL_ID)
+                return rc_atoms_symbol_id(a) == rc_atoms_symbol_id(b);
+            return memcmp(a->k, b->k, a->n) == 0;
+        }
         uint32_t n = a->n;
         if (!n) return true;
         for (uint32_t i = 0; i + 1 < n; i++) if (!rc_atoms_equal(a->k[i], b->k[i])) return false;

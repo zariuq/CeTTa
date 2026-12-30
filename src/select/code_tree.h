@@ -22,9 +22,10 @@
  * visits the matching branch (if any) and the free branch; a traversal with
  * an unknown tag visits every branch.  Leaves hold occurrence indices.
  *
- * Selection marks the reached occurrences; the caller scans its source list
- * in order, which is exactly the contract's filter.  Occurrence indices are
- * the source positions, so they are distinct by construction.
+ * Selection records the reached occurrence indices and restores source
+ * order. A sparse read visits only the selected indices. A traversal with
+ * many inversions can recover the same order by scanning the marks.
+ * Equal patterns at distinct source positions retain both occurrences.
  *
  * Laws (proved in Mettapedia, `MatchDecisionContract.CodeTree`):
  *   traverse(build(patterns), obs) marks i  <=>  no coordinate refutes pattern i

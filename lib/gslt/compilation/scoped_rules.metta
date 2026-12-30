@@ -354,12 +354,22 @@
           ($rests (gslt:undeclared (gslt:rest-names $rhs) $supplied)))
      (gslt:dedup (gslt:append $supplied
        (gslt:append (gslt:offered-names $calls) (gslt:undeclared (gslt:names $rhs) $rests))))))
-(= (gslt:telescopes $context $mask $seen $views LNil) LNil)
-(= (gslt:telescopes $context $mask $seen $views (LCons $name $names))
-   (let $rest (gslt:telescopes $context $mask $seen $views $names)
+; A sort parameter is fixed outside the object binders of the rule.
+; Recover its type from the structural sort operator of the elaborated
+; signature. Its printed category can be renamed by the declaration.
+(= (gslt:parameter-kind $terms)
+   (if (gslt:has-indexed $terms)
+       (case (gslt:rule-of Arrow $terms)
+         (((some (grule Arrow $universe $_ $_2 $_3)) (some (tbase $universe)))
+          ($_4 none)))
+       none))
+
+(= (gslt:telescopes $kind $context $mask $seen $views LNil) LNil)
+(= (gslt:telescopes $kind $context $mask $seen $views (LCons $name $names))
+   (let $rest (gslt:telescopes $kind $context $mask $seen $views $names)
      (case (gslt:lookup-type $context $name)
        (((some $type)
-         (let $slots (gslt:get-or (place:decisive $mask $name $seen) LNil)
+         (let $slots (if (== $kind (some $type)) LNil (gslt:get-or (place:decisive $mask $name $seen) LNil))
            (LCons (binding $name (place:labels $slots) (gslt:slot-sorts $views $slots) $type) $rest)))
         (none $rest)))))
 (= (gslt:some-bindings $names LNil) LNil)
@@ -394,7 +404,8 @@
        (((gslt:bad $why $where) (gslt:bad $why $where))
         ($_2
          (let* (($active (place:active $mask $seen $mask))
-                ($bindings (gslt:telescopes $context $mask $seen $views (gslt:valued-names $kind $calls $lhs $rhs)))
+                ($sorts (gslt:parameter-kind (gslt:language-term-index $language)))
+                ($bindings (gslt:telescopes $sorts $context $mask $seen $views (gslt:valued-names $kind $calls $lhs $rhs)))
                 ($schema (schema (rewrite $name $context $calls $lhs $rhs (inputs $binding $bindings)))))
            (case ((gslt:bad-in $bindings) (gslt:places-agree $active $bindings $seen))
              (((none none)
@@ -551,7 +562,7 @@
 (= (gslt:absent-values $body LNil) LNil)
 (= (gslt:absent-values $body (LCons ($name $own) $values))
    (LCons ($name (case $body (((fresh $name $_) (gslt:absent $own)) ($_2 $own)))) (gslt:absent-values $body $values)))
-(= (gslt:asked-inside $context $scope $values $body $goal)
+(= (gslt:asked-inside $context $bindings $scope $values $body $goal)
    (case $body
      (((fresh $name $_)
        (case (gslt:lookup-type $values $name)
@@ -563,19 +574,35 @@
           ($_2 $goal))))
       ((query $relation $_4)
        (if (or (== $values LNil) (not (condition:is-test $relation))) $goal
-           (form (LCons (token "when") (gslt:append (gslt:some-values $context $values) (LCons $goal LNil))))))
+           (form (LCons (token "when")
+                   (gslt:append (gslt:some-values $context $bindings (gslt:length $scope) $values) (LCons $goal LNil))))))
       ($_3 $goal))))
-(= (gslt:some-values $context LNil) LNil)
-(= (gslt:some-values $context (LCons ($name $own) $values))
-   (let (some $type) (gslt:lookup-type $context $name)
+(= (gslt:some-values $context $bindings $depth LNil) LNil)
+(= (gslt:some-values $context $bindings $depth (LCons ($name $own) $values))
+   (let (some $type) (gslt:member-value-type $context $bindings $depth $name)
      (LCons (form (LCons (token "inhabited") (LCons (gslt:type-tree LNil $type) (LCons (token $own) LNil))))
-       (gslt:some-values $context $values))))
+       (gslt:some-values $context $bindings $depth $values))))
+; A member witness is chosen inside the collection's own scope. The
+; additional binders of its uses are the arguments of that witness.
+(= (gslt:member-value-type $context $bindings $depth $name)
+   (case (gslt:find-binding $name $bindings)
+     (((some (binding $_ $_2 $sorts $type))
+       (some (gslt:spine-type (gslt:take (- (gslt:length $sorts) $depth) $sorts) $type)))
+      (none (gslt:lookup-type $context $name)))))
 (= (gslt:kept-apart $sort $own LNil $goals) $goals)
 (= (gslt:kept-apart $sort $own (LCons $name $names) $goals)
    (LCons (form (LCons (token "fresh") (LCons $sort (LCons (token $name) (LCons (token $own) LNil)))))
      (gslt:kept-apart $sort $own $names $goals)))
 (= (gslt:calls-but $k LNil) LNil)
 (= (gslt:calls-but $k (LCons $call $calls)) (if (== $k 0) $calls (LCons $call (gslt:calls-but (- $k 1) $calls))))
+; A nested collection is reopened at the selected binder positions of
+; the outer test. Equal depths alone do not imply matching sorts.
+(= (gslt:member-ports $bound $sorts $indices)
+   (case ($sorts $indices)
+     (((LNil (some LNil)) True)
+      (((LCons $sort $more) (some (LCons (bvar $i) $rest)))
+       (and (== (gslt:nth $bound $i) (some $sort)) (gslt:member-ports $bound $more (some $rest))))
+      ($_ False))))
 (= (gslt:render-each $env $schema $k (gslt:below $bound $names $labels) $collection $member $body)
    (let (gslt:judging $language $context $mask $bindings $views $shared $calls) $env
      (case (gslt:find-binding $collection $bindings)
@@ -592,11 +619,13 @@
                 ($tested (gslt:judging $language (LCons ($member $element) $context) $mask
                            (LCons (binding $member LNil LNil $element) $bindings) $views (LCons $member $shared) $calls))
                 ($test (gslt:transform-premise $tested $local $k $inside $body))
-                ($goal (gslt:asked-inside $context $scope $own-values $body $test)))
-           (gslt:scope-goal $new $scope
-             (form (LCons (token "each") (LCons (token (gslt:transform-type (tcoll $kind $element)))
-               (LCons (gslt:render-name $schema $mask $visible $scope $collection)
-               (LCons (gslt:binder-form $each $goal) LNil))))))))
+                ($goal (gslt:asked-inside $context $bindings $scope $own-values $body $test)))
+           (if (gslt:member-ports $around $sorts (gslt:arguments-at $mask $collection $own $visible))
+               (gslt:scope-goal $new $scope
+                 (form (LCons (token "each") (LCons (token (gslt:transform-type (tcoll $kind $element)))
+                   (LCons (gslt:render-name $schema $mask $visible $scope $collection)
+                   (LCons (gslt:binder-form $each $goal) LNil))))))
+               (gslt:bad "a collection test needs matching binder sorts" $collection))))
         ($_3 (gslt:bad "quantification needs a captured finite collection" $collection))))))
 
 ; Testing support does not force an open argument to be constant. Each

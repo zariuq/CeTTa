@@ -125,8 +125,25 @@ static bool merge(LeanKernel *k, LevelMax *sum, LeanTerm x, LeanTerm y, bool gua
     return true;
 }
 
+static LeanTerm normal(LeanKernel *k, LeanTerm u);
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm u;
+    LeanTerm out;
+} LevelNormalHop;
+
+static void level_normal_hop_run(void *ctx) {
+    LevelNormalHop *a = (LevelNormalHop *)ctx;
+    a->out = normal(a->k, a->u);
+}
+
 static LeanTerm normal(LeanKernel *k, LeanTerm u) {
     if (!u || k->status) return 0;
+    if (lean_stack_low(k)) {
+        LevelNormalHop hop = {k, u, 0};
+        return lean_stack_hop(k, level_normal_hop_run, &hop) ? hop.out : 0;
+    }
     if (u == k->zero) return k->nil;
     LeanTerm v = tc_memo_get(&k->levels, u);
     if (v) return v;
@@ -175,8 +192,25 @@ done:
  * guarded summands of the same term. */
 typedef enum { LEVEL_ZERO_ONLY = 1, LEVEL_VARIES, LEVEL_POSITIVE } LevelSign;
 
+static LevelSign level_sign(LeanKernel *k, LeanTerm u);
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm u;
+    LevelSign out;
+} LevelSignHop;
+
+static void level_sign_hop_run(void *ctx) {
+    LevelSignHop *a = (LevelSignHop *)ctx;
+    a->out = level_sign(a->k, a->u);
+}
+
 static LevelSign level_sign(LeanKernel *k, LeanTerm u) {
     if (!u || k->status || u == k->zero) return LEVEL_ZERO_ONLY;
+    if (lean_stack_low(k)) {
+        LevelSignHop hop = {k, u, LEVEL_ZERO_ONLY};
+        return lean_stack_hop(k, level_sign_hop_run, &hop) ? hop.out : LEVEL_ZERO_ONLY;
+    }
     LeanTag op = tag(k, u);
     if (op == L_SUCC) return LEVEL_POSITIVE;
     if (op == L_PARAM) return LEVEL_VARIES;

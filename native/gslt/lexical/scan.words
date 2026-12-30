@@ -1,0 +1,232 @@
+-- Single-winner selection on a prepared automaton. Row zero means no step.
+-- State slots 0..5 form the continuation. Slots 6..10 hold the previous
+-- physical symbol, output count, closed flag and two rollback registers.
+-- A call ends with complete (0), pause (1), need input (2), need output (3),
+-- a bad byte (4) or an unterminated comment (5).
+read byte input;
+read word edges;
+read word columns[256];
+read u32 starts[258];
+read word delimiter;
+read word spellings;
+write word state[11];
+write word output;
+write byte failed;
+
+def save(pos, cursor, row, last, best, phase) {
+    state[0] = pos;
+    state[1] = cursor;
+    state[2] = row;
+    state[3] = last;
+    state[4] = best;
+    state[5] = phase;
+}
+
+-- The byte after an accepted prefix can already belong to the next
+-- token. Record only the suffix after the latest acceptance.
+def resolve(pos, cursor, row, last, best, phase) {
+    if best == 0 { state[0] = pos; return 4; } else {
+        phase = 6;
+        if last < cursor {
+            if starts[257] != 0 {
+                state[10] = cursor;
+                cursor = last;
+                row = state[9];
+                phase = 5;
+            } else {}
+        } else {}
+    }
+}
+
+def advance(pos, cursor, row, last, best, phase) {
+    local edge = edges[row + columns[input[cursor]]];
+    if edge == 0 {
+        resolve(pos, cursor, row, last, best, phase);
+    } else {
+        row = edge & 4294967295;
+        local tag = edge >> 32;
+        cursor = cursor + 1;
+        if tag != 0 {
+            if tag < 2147483648 {
+                best = tag;
+                last = cursor;
+                state[9] = row;
+            } else {
+                local key = (cursor - 1) * starts[257] + (tag - 2147483648);
+                if failed[key] { resolve(pos, cursor, row, last, best, phase); } else {}
+            }
+        } else {}
+    }
+}
+
+-- Revisit a failed suffix once, marking the state-position pairs which
+-- cut every nonaccepting cycle. No longer match can pass through one.
+def remember(cursor, row, phase) {
+    local edge = edges[row + columns[input[cursor]]];
+    local tag = edge >> 32;
+    if 2147483648 <= tag {
+        failed[cursor * starts[257] + (tag - 2147483648)] = 1;
+    } else {}
+    row = edge & 4294967295;
+    cursor = cursor + 1;
+    if cursor == state[10] { phase = 6; } else {}
+}
+
+-- Openers are tested in declaration order, before ordinary terminals.
+-- Each record contains begin, end of opener, end of closer and next.
+def candidate(pos, cursor, row, last, best, phase) {
+    cursor = pos;
+    if row == 0 {
+        row = starts[256];
+        best = 0;
+        phase = 1;
+    } else {
+        last = starts[row];
+        phase = 2;
+    }
+}
+
+def opener(pos, cursor, row, last, best, phase) {
+    if cursor == size input {
+        row = starts[row + 3];
+        candidate(pos, cursor, row, last, best, phase);
+    } else {
+        if input[cursor] == (delimiter[last] & 255) {
+            cursor = cursor + 1;
+            last = last + 1;
+            if last == starts[row + 1] {
+                if last == starts[row + 2] { phase = 3; } else { phase = 4; }
+            } else {}
+        } else {
+            row = starts[row + 3];
+            candidate(pos, cursor, row, last, best, phase);
+        }
+    }
+}
+
+-- A line body makes one identical paid transition per ordinary byte.
+-- Its inner entry and the outer phase-3 entry have the same continuation.
+def line(pos, cursor, row, last, best, phase) {
+    if cursor == size input { pos = cursor; phase = 0; } else {
+        if input[cursor] == 10 { pos = cursor; phase = 0; } else {
+            cursor = cursor + 1;
+            repeat 1 {
+                if cursor == size input {
+                    if state[8] == 0 {
+                        save(pos, cursor, row, last, best, phase);
+                        return 2;
+                    } else { pos = cursor; phase = 0; leave; }
+                } else {
+                    if input[cursor] == 10 { pos = cursor; phase = 0; leave; }
+                    else { cursor = cursor + 1; }
+                }
+            } pause {
+                save(pos, cursor, row, last, best, phase);
+                return 1;
+            }
+        }
+    }
+}
+
+-- For overlapping closers, the high bits give the failure link of
+-- the matched proper prefix. Keep the same input byte on a failure link.
+def closer(pos, cursor, row, last, phase) {
+    if cursor == size input { state[0] = pos; return 5; } else {
+        local ch = delimiter[last];
+        if (ch & 255) == input[cursor] {
+            cursor = cursor + 1;
+            last = last + 1;
+            if last == starts[row + 2] { pos = cursor; phase = 0; } else {}
+        } else {
+            if last == starts[row + 1] { cursor = cursor + 1; }
+            else { last = ch >> 8; }
+        }
+    }
+}
+
+-- CeToken stores a symbol, a borrowed address, a length and an offset.
+-- The host reattaches the address to the source by offset.
+def publish(pos, cursor, last, best, phase) {
+    local dest = state[7] << 2;
+    output[dest] = best - 1;
+    output[dest + 2] = last - pos;
+    output[dest + 3] = pos;
+    state[7] = state[7] + 1;
+    pos = last;
+    cursor = last;
+    phase = 0;
+}
+
+-- The previous symbol is the result of the spelling cascade, before
+-- contextual substitution. Only rows with applicable pairs have a list.
+def select(pos, cursor, row, last, best, phase) {
+    if state[7] == (size output >> 2) {
+        save(pos, cursor, row, last, best, phase);
+        return 3;
+    } else {
+        row = spellings[state[6]] >> 32;
+        best = spellings[best] & 4294967295;
+        state[6] = best;
+        if row == 0 { publish(pos, cursor, last, best, phase); }
+        else { phase = 7; }
+    }
+}
+
+def pair(pos, cursor, row, last, best, phase) {
+    local entry = spellings[row];
+    if entry == 0 { publish(pos, cursor, last, best, phase); } else {
+        if (entry & 4294967295) == best {
+            best = entry >> 32;
+            publish(pos, cursor, last, best, phase);
+        } else { row = row + 1; }
+    }
+}
+
+run {
+    local pos = state[0];
+    local cursor = state[1];
+    local row = state[2];
+    local last = state[3];
+    local best = state[4];
+    local phase = state[5];
+    repeat 1 {
+        if phase == 1 {
+            if cursor == size input {
+                if state[8] == 0 {
+                    save(pos, cursor, row, last, best, phase);
+                    return 2;
+                } else { resolve(pos, cursor, row, last, best, phase); }
+            } else { advance(pos, cursor, row, last, best, phase); }
+        } else {
+            if cursor == size input {
+                if phase < 5 {
+                    if state[8] == 0 {
+                        save(pos, cursor, row, last, best, phase);
+                        return 2;
+                    } else {}
+                } else {}
+            } else {}
+            if phase == 0 {
+                if pos == size input { state[0] = pos; return 0; } else {
+                    row = starts[input[pos]];
+                    if row == 1 { pos = pos + 1; cursor = pos; }
+                    else { candidate(pos, cursor, row, last, best, phase); }
+                }
+            } else {
+                if phase == 6 { select(pos, cursor, row, last, best, phase); } else {
+                    if phase == 2 { opener(pos, cursor, row, last, best, phase); } else {
+                        if phase == 3 { line(pos, cursor, row, last, best, phase); } else {
+                            if phase == 4 { closer(pos, cursor, row, last, phase); } else {
+                                if phase == 5 { remember(cursor, row, phase); }
+                                else { pair(pos, cursor, row, last, best, phase); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } pause {
+        save(pos, cursor, row, last, best, phase);
+        return 1;
+    }
+}

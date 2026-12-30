@@ -2107,8 +2107,8 @@
       ((Pair (Pi $_x $_y) (Sort $_l)) true)
       ((Pair (Sort $_l) (Local $_n $_t)) true)
       ((Pair (Local $_n $_t) (Sort $_l)) true)
-      ((Pair (Sort $_l) $_) (kernel:rigid-type $b))
-      ((Pair $_ (Sort $_l)) (kernel:rigid-type $a))
+      ((Pair (Sort $l) $_) (kernel:apart-sort $l $b))
+      ((Pair $_ (Sort $l)) (kernel:apart-sort $l $a))
       ((Pair (Pi $d $x) (Pi $d $y))
        (case (Pair (kernel:form $x) (kernel:form $y))
          (((Pair (Sort $l) (Sort $m)) (== (kernel:same-level $l $m) false))
@@ -2144,6 +2144,15 @@
 (= (kernel:rigid-type $t)
    (let* (((Spine $h $_args) (kernel:spine $t)) ((Const $c $_ls) (kernel:form $h)))
      (kernel:rigid-family $c)))
+
+; A type can wait for an argument even when its own universe is fixed
+; by the product it came from. Sort l lives at successor l. Compare
+; the two levels only when inversion exposes the other sort as well.
+(= (kernel:apart-sort $l $t)
+   (if (== (collapse (kernel:rigid-type $t)) (cons true ())) true
+       (case (collapse (kernel:form (kernel:expose (kernel:required $t))))
+         (((cons (Sort $m) ()) (== (kernel:same-level (Succ $l) $m) false))
+          ($_ false)))))
 
 (= (kernel:inductive-head $t)
    (let* (((Spine $h $args) (kernel:spine $t)) ((Const $c $_ls) (kernel:form $h))

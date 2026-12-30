@@ -237,8 +237,18 @@
      (((some $t) (Typed $t (bvar $i) LNil))
       (none (Typed (gslt:bad "unbound variable in a scheme" $i) (bvar $i)
               (LCons (gslt:bad "unbound variable in a scheme" $i) LNil))))))
+; Read a written binder block against its port before inferring the
+; sorts of names inside it. A fixed telescope can have different
+; domains. Only a genuine variadic field uses one domain for the block.
+(= (scheme:abstraction-fields LNil) False)
+(= (scheme:abstraction-fields (LCons $p $ps))
+   (if (gslt:is-abstraction $p) True (scheme:abstraction-fields $ps)))
+(= (scheme:port-arguments (Signature $kind $ks $ops $js $caller) $label $items)
+   (if (scheme:abstraction-fields $items)
+       (gslt:open-port-list (gslt:argument-types (gslt:params-of $label $ops)) $items)
+       $items))
 (= (scheme:term $sig $free $bound $site (apply $label $items))
-   (let $args (scheme:arguments $sig $free $bound $site 0 $items)
+   (let $args (scheme:arguments $sig $free $bound $site 0 (scheme:port-arguments $sig $label $items))
      (if (== $label invoke)
          (let* (((Fields (LCons $fn $types) $values $checks) $args)
                 ($out (LVar (result $site) 0)))
@@ -809,12 +819,70 @@
           ($bad2 $bad2))))
       ($bad3 $bad3))))
 
+; In an operation interface, a free family must accept the same
+; telescope everywhere. Infer one unknown argument list per family
+; and solve all its occurrences together. Instantiating or joining
+; an interface checks the actual family declarations as usual.
+(= (scheme:required-args $ops $free $bound LNil) (Required LNil LNil))
+(= (scheme:required-args $ops $free $bound (LCons $x $xs))
+   (let* (((Requires $kind $checks) (scheme:required $ops $free $bound $x))
+          ((Required $types $more) (scheme:required-args $ops $free $bound $xs)))
+     (Required (LCons $kind $types) (gslt:append $checks $more))))
+
+(= (scheme:required-head $ops $free $bound $name $args)
+   (let (Required $actual $checks) (scheme:required-args $ops $free $bound $args)
+     (case (gslt:rule-of $name $ops)
+       (((some (grule $_ $_2 $_3 (indexed $xs $types $out) $_4))
+         (Requires (gslt:instantiate-sort $xs $args $out)
+           (gslt:append (scheme:zip (gslt:instantiate-sorts $xs $args $types) $actual) $checks)))
+        (none (Requires "Type" (LCons (same (LVar (Family $name) 0) $actual) $checks)))
+        ($_5 (Requires unknown (LCons (gslt:bad "an index needs a declared telescope" $name) $checks)))))))
+
+(= (scheme:required-product $ops $free $bound $domain $codomain $dependent)
+   (let* (((Requires $a $left) (scheme:required $ops $free $bound $domain))
+          ($under (if $dependent (LCons (gslt:pattern-sort $domain) $bound) $bound))
+          ((Requires $b $right) (scheme:required $ops $free $under $codomain)))
+     (Requires "Type" (LCons (same $a "Type") (LCons (same $b "Type") (gslt:append $left $right))))))
+
+(= (scheme:required $ops $free $bound $term)
+   (case $term
+     (((fvar $x) (Requires (gslt:get-or (gslt:lookup-type $free $x) (gslt:bad "unknown parameter" $x)) LNil))
+      ((bvar $i) (Requires (gslt:get-or (gslt:nth $bound $i) (gslt:bad "unknown local index" $i)) LNil))
+      ((sort-arrow $a $b) (scheme:required-product $ops $free $bound $a $b False))
+      ((sort-pi $_ $c $d) (scheme:required-product $ops $free $bound $c $d True))
+      ((apply $f $args) (scheme:required-head $ops $free $bound $f $args))
+      ($name (scheme:required-head $ops $free $bound $name LNil)))))
+
+(= (scheme:required-ports $ops $free LNil LNil $out)
+   (let (Requires $kind $checks) (scheme:required $ops $free LNil $out)
+     (LCons (same $kind "Type") $checks)))
+(= (scheme:required-ports $ops $free (LCons $x $xs) (LCons $t $ts) $out)
+   (let (Requires $kind $checks) (scheme:required $ops $free LNil $t)
+     (LCons (same $kind "Type") (gslt:append $checks
+       (scheme:required-ports $ops (LCons ($x $t) $free) $xs $ts $out)))))
+
+(= (scheme:required-families $ops LNil) LNil)
+(= (scheme:required-families $ops (LCons (grule $name $_ $_2 $tag $_3) $rest))
+   (case $tag
+     (((indexed $xs $ts $result) (gslt:append (scheme:required-ports $ops LNil $xs $ts $result)
+                                     (scheme:required-families $ops $rest)))
+      ($_4 (LCons (gslt:bad "expected an operation interface" $name) LNil)))))
+
+(= (scheme:admit-operations $items)
+   (let $ops (gslt:term-rules (gslt:items-of-kind term $items))
+     (if (not (gslt:has-indexed $ops)) ok
+         (if (== (gslt:length $ops) (gslt:length $items))
+             (case (scheme:checked ok (scheme:required-families $ops $ops))
+               (((Ok ok) ok) ($bad $bad)))
+             (let* (($signature (scheme:signature $items)) ((Signature $_ $ks $_2 $_3 $_4) $signature))
+               (scheme:profiles (Domains $signature $ks LNil (LCons (apply "Type" LNil) LNil)) $items))))))
+
 (= (scheme:elaborate-families (gvalue $items $exports $origins $collections $bare))
    (let* (($value (gvalue $items $exports $origins $collections $bare))
           ($heads (scheme:family-heads (gslt:declaration-bodies (gslt:declarations-of-kind sort $items)))))
-     (if (== $heads LNil) (scheme:elaborate-sorts $value)
-         (case (scheme:admit-indexed (scheme:signature $items) $heads $items)
-           ((ok (scheme:elaborate-sorts $value)) ($bad $bad))))))
+     (case (if (== $heads LNil) (scheme:admit-operations $items)
+               (scheme:admit-indexed (scheme:signature $items) $heads $items))
+       ((ok (scheme:elaborate-sorts $value)) ($bad $bad)))))
 
 (= (scheme:elaborate-sorts (gvalue $items $exports $origins $collections $bare))
    (if (scheme:active $items)

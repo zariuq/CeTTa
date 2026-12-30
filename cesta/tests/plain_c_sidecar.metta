@@ -1,0 +1,81 @@
+; Run the ordinary C program with and without ownership annotations.
+; A last read before a mutation is allowed. Keeping a view live across
+; the mutation must be rejected even through a local copy or its address.
+!(import! &self "cesta_test.metta")
+!(import! &self "project_test.metta")
+
+(= (side:copy $name)
+   (let* (($path (ct:file $name))
+          ($_copy (ct:run ("cp" "-R" (ct:source (str:concat "tests/sidecar/" $name)) $path) 0)))
+     $path))
+
+(= (side:build $project $cc)
+   (let* ((($_out $err) (ct:run-options ((ct:cesta) "build" "--cc" $cc) ((cwd $project)) 0))
+          ($_calls (ct:require (ct:contains $err "contracts: 2 units; 2 calls into other units meet checked definitions")
+                                (MissingContracts $cc $err))))
+     (ct:run ((fixture:path $project "out/app/app")) 0)))
+
+(= (side:project)
+   (let* (($dir (side:copy "project"))
+          ($plain (ct:file "plain"))
+          ($_gcc (fixture:run $dir ("gcc" "-std=c11" "-O2" "-Wall" "-Werror" "-Iinclude"
+                                    "src/acc.c" "src/main.c" "-o" $plain)))
+          ($_plain (ct:run ($plain) 0))
+          ($_build (map-atom ("gcc" "clang") $cc (side:build $dir $cc)))
+          ($check (project:result $dir ("check" "--cc" "gcc" "--json") true))
+          (($target) (project:array $check "targets"))
+          ($_checked (diag:fields $target (("checked_units" 2) ("unannotated_sources" 0) ("checked_calls" 2))))
+          ($audit (project:result $dir ("audit" "--cc" "gcc" "--json") true))
+          (($app) (project:array $audit "targets"))
+          ($_plain-c (diag:fields $app (("unannotated" (JsonArray ())))))
+          ($_private (diag:fields (project:named $app "checked" "clamp_next") (("linkage" "internal"))))
+          ($_api (diag:fields (project:named $app "checked" "acc_peek") (("linkage" "external"))))
+          ($path (fixture:path $dir "src/acc.c.ownership"))
+          ($original (ct:read $path))
+          ($_change (ct:write $path "(cesta ownership-unit/1 (check-all) (bogus))\n"))
+          ($_reject (ct:run-options ((ct:cesta) "build" "--cc" "gcc") ((cwd $dir)) nonzero))
+          ($_restore (ct:write $path $original)))
+     (side:build $dir "gcc")))
+
+(= (side:check $dir $name $contract $expected)
+   (let* (($file (fixture:path $dir (str:concat $name ".c")))
+          ($_sidecar (if (== $contract ()) true (ct:write (str:concat $file ".ownership") $contract)))
+          ($exe ((ct:cesta) "cc" "--cc" "gcc" "-std=c11" (str:concat "-I" $dir) "-fsyntax-only" $file)))
+     (if (== $expected ok)
+         (ct:run $exe 0)
+         (let* ((($_out $err) (ct:run (append $exe ("--json-diagnostics")) nonzero))
+                ($doc (diag:object (car-atom (str:split "\n" $err)))))
+           (diag:fields $doc $expected)))))
+
+(= (side:unit) "(cesta ownership-unit/1 (check-unit))\n")
+
+(= (side:diagnostics)
+   (let* (($dir (side:copy "unit"))
+          ($source "int bad(int *x) { const int *r = x; *x = 9; return *r; }\n")
+          ($path (fixture:save $dir "bad_borrow.c" $source))
+          ($_untouched (side:check $dir "bad_borrow" () ok))
+          ($_bad (side:check $dir "bad_borrow" "(cesta ownership-unit/1 (check-all))\n"
+                   (("kind" "loan-conflict") ("function" "bad") ("file" $path) ("permission" "exclusive"))))
+          ($ok (fixture:save $dir "malf.c" "int ok_fn(int x) { return x + 1; }\n"))
+          ($_malformed (side:check $dir "malf" "(cesta ownership-unit/1 (bogus-form ok_fn))\n"
+                         (("kind" "contract-error") ("file" (str:concat $ok ".ownership")))))
+          ($_checked (side:check $dir "ok_unit" (side:unit) ok))
+          ($_unmarked (side:check $dir "calls_unmarked" (side:unit)
+                       (("kind" "unchecked-call") ("symbol" "unused_hdr_inline")))))
+     (map-atom (("spoof" "hidden_bad") ("bool_ret" "bad_bool") ("macro_gen" "generated_bad"))
+        ($name $fn) (side:check $dir $name (side:unit) (("kind" "loan-conflict") ("function" $fn))))))
+
+(= (side:views)
+   (let* (($dir (side:copy "views"))
+          ($_ok (side:check $dir "ok_nll" (side:unit) ok))
+          ($_loans (map-atom ("bad_reuse" "bad_addr" "bad_copy") $name
+                      (side:check $dir $name (side:unit) (("kind" "loan-conflict") ("function" $name))))))
+     (side:check $dir "bad_escape" () (("kind" "lifetime-escape") ("function" "bad_escape")))))
+
+(= (side:main)
+   (let* (($_begin (ct:begin "sidecars"))
+          ($_build (side:project))
+          ($_diag (side:diagnostics))
+          ($_loan (side:views)))
+     (Passed "Plain C project, opt-in and edited ownership, header calls, macros and borrowed views.")))
+!(ct:check (collapse (side:main)))

@@ -612,8 +612,13 @@ again(I, Ss) :-
 """
 
 
+# Where a program can assign the arguments of terms, the system keeps variables in another way.
+ASSIGNS = "assigns(T) :- setarg(1, T, b)."
+
+
 def source(batch):
-    lines = [PRELUDE]
+    """Every second batch is such a program."""
+    lines = [PRELUDE] + [ASSIGNS] * (batch[0][0] // len(batch) % 2)
     for i, p in batch:
         names = ", ".join(p.names)
         lines.append(f"program({i}, [{names}], ({', '.join(p.steps)}), labeling([{', '.join(p.options)}], [{names}])).")

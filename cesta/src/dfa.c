@@ -3,12 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { int state, symbol; } Acceptance;
 typedef struct {
     CeNfaState *nfa;
     size_t nnfa, words;
-    Acceptance *accepts;
-    size_t naccepts, accept_cap;
+    const CeLexRule *accepts;
+    size_t naccepts;
     uint64_t *subsets;
     uint64_t *subset_hashes;
     size_t state_cap;
@@ -107,54 +106,26 @@ static int intern(Builder *b, const uint64_t *set) {
     b->hash_table[slot] = (int)id;
     CeDfaState *state = &b->dfa->states[id]; state->symbol = -1;
     for (size_t c = 0; c < 256; ++c) state->transitions[c] = -1;
-    for (size_t i = 0; i < b->naccepts; ++i) if (has(set,(size_t)b->accepts[i].state)) {
+    for (size_t i = 0; i < b->naccepts; ++i) if (has(set,(size_t)b->accepts[i].end)) {
         state->symbol = b->accepts[i].symbol; break;
     }
     return (int)id;
 }
 
-static void add_accept(Builder *b, int state, int symbol) {
-    if (b->naccepts == b->accept_cap) {
-        b->accept_cap = b->accept_cap ? b->accept_cap*2 : 64;
-        b->accepts = ce_resize(b->accepts,b->accept_cap,sizeof(*b->accepts));
-    }
-    b->accepts[b->naccepts++] = (Acceptance){state,symbol};
-}
-
 bool ce_dfa_prepare(const CeGrammar *g, CeDFA *out, CeError *error) {
     memset(out,0,sizeof(*out));
-    Builder b = {.nnfa=g->nnfa,.dfa=out};
-    for (size_t i = 0; i < g->nsymbols; ++i) if (g->symbols[i].kind == CE_LITERAL && !g->symbols[i].virtual_token && !g->symbols[i].identifier_spelling)
-        b.nnfa += g->symbols[i].name.len+1;
-    if (!b.nnfa) return ce_error(error,0,"lexer has no terminals");
-    b.nfa = ce_resize(NULL,b.nnfa,sizeof(*b.nfa));
-    if (g->nnfa) memcpy(b.nfa,g->nfa,g->nnfa*sizeof(*g->nfa));
+    CeArena arena = {0}; CeLexicon lexicon;
+    if (!ce_lexicon(&arena,g,&lexicon,error)) return false;
+    if (!lexicon.count) { ce_arena_free(&arena); return ce_error(error,0,"lexer has no terminals"); }
+    Builder b = {.nfa=lexicon.states,.nnfa=lexicon.len,.accepts=lexicon.rules,.naccepts=lexicon.count,.dfa=out};
     b.words = (b.nnfa+63)/64;
     b.stack = ce_resize(NULL,b.nnfa,sizeof(*b.stack));
     b.active = ce_resize(NULL,b.nnfa,sizeof(*b.active));
     uint64_t *start = calloc(b.words,sizeof(*start));
     uint64_t *next = calloc(b.words,sizeof(*next));
     if (!start || !next) { fputs("cesta: out of memory\n",stderr); exit(2); }
-    size_t used = g->nnfa;
-    for (size_t i = 0; i < g->nsymbols; ++i) {
-        CeSymbol s = g->symbols[i];
-        if (s.kind != CE_LITERAL || s.virtual_token || s.identifier_spelling || !s.name.len) continue;
-        size_t begin = used;
-        for (size_t j = 0; j <= s.name.len; ++j) {
-            CeNfaState n = {{{0}}, {-1,-1}, j == s.name.len};
-            if (j < s.name.len) {
-                unsigned c = s.name.data[j]; n.bytes.word[c/64] |= UINT64_C(1) << (c%64);
-                n.out[0] = (int)used+1;
-            }
-            b.nfa[used++] = n;
-        }
-        closure(&b,start,(int)begin);
-        add_accept(&b,(int)used-1,(int)i);
-    }
-    for (size_t i = 0; i < g->nlex; ++i) {
-        closure(&b,start,g->lex[i].start);
-        add_accept(&b,g->lex[i].end,g->lex[i].symbol);
-    }
+    size_t used = lexicon.len;
+    for (size_t i=0;i<lexicon.count;++i) closure(&b,start,lexicon.rules[i].start);
     /* Precompute epsilon closures for every NFA state once. */
     b.eps = calloc(used*b.words,sizeof(*b.eps));
     if (!b.eps) { fputs("cesta: out of memory\n",stderr); exit(2); }
@@ -235,7 +206,7 @@ bool ce_dfa_prepare(const CeGrammar *g, CeDFA *out, CeError *error) {
         }
     }
     free(b.subsets); free(b.subset_hashes); free(b.hash_table); free(b.eps);
-    free(b.active); free(b.nfa); free(b.accepts); free(b.stack); free(start); free(next);
+    free(b.active); ce_arena_free(&arena); free(b.stack); free(start); free(next);
     return true;
 }
 

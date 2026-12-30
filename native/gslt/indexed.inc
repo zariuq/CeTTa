@@ -65,6 +65,19 @@ static bool index_arrow(const IndexType *type) {
     return type->form==INDEX_FUNCTION || type->form==INDEX_SECTION;
 }
 
+/* Preserve the element family at the actual arguments of a telescope.
+ * The element can itself be another collection. In particular it may
+ * mention an earlier variable, which is not a closed object to parse. */
+static Constructor *collection_instance(GsltReader *o, Theory *t, const IndexType *type,
+                                        const char *const *values) {
+    if (!type || type->form!=INDEX_BUILTIN || type->count!=1) return NULL;
+    Collection kind=collection_kind(type->name,false);
+    if (!kind) return NULL;
+    collection_instance(o,t,type->args[0],values);
+    const char *element=index_sort(o->arena,t,type->args[0],values,NULL);
+    return structural_collection(o,t,kind,element,true);
+}
+
 static const char *open_indices(CeArena *a, const CeAtom *x, const char *const *values, size_t count,
                                 size_t lift) {
     if (x->kind==CE_ATOM_LIST) {
@@ -189,6 +202,12 @@ static IndexType *inductive_type(IndexScope *s, CeTree *type) {
     IndexType *x=!name?NULL:exported_name(o,child(head,0))?
         index_type(o->arena,INDEX_HEAD,sort_code_name(s->theory,name),n):index_name(s,name,n);
     if (!x) return NULL;
+    /* A unary structural type and an indexed family can share a
+     * spelling. A family such as Vec A n has two arguments. */
+    if (n==1 && x->form==INDEX_HEAD && collection_kind(name,false) && !known_sort(s->theory,x->name)) {
+        x->form=INDEX_BUILTIN;
+        x->name=name;
+    }
     for (size_t i=n;i--;) {
         if (!(x->args[i]=inductive_type(s,child(type,1)))) return NULL;
         type=child(type,0);
@@ -288,7 +307,7 @@ static bool index_constructor(GsltReader *o, Theory *t, CeTree *families, CeTree
             if (x->args[i]->form!=INDEX_PORT || x->args[i]->position!=i)
                 return ce_error(o->error,result->offset,"constructor %s changes family parameter %zu",name,i);
     }
-    const char *category=x->form==INDEX_HEAD?x->name:"Type";
+    const char *category=x->form==INDEX_HEAD && !t->operations_only?x->name:"Type";
     Constructor *c=begin_constructor(o,t,row,name,category,scope.declared);
     if (!c) return false;
     c->introduced=block;
@@ -349,6 +368,31 @@ typedef struct IndexLocal {
     struct IndexLocal *prior;
 } IndexLocal;
 
+static const char *index_type_of(GsltReader *, Theory *, Slot *, IndexLocal *, IndexType *);
+
+/* A freestanding Operations block is an interface. Infer the required
+ * families from its telescope, checking every occurrence. Joining the
+ * block to a presentation checks the complete telescope against the
+ * actual family declarations instead. */
+static const char *required_family(GsltReader *o, Theory *t, Slot *ports, IndexLocal *scope, IndexType *x) {
+    if (same(x->name,"Type")) return NULL;
+    RequiredFamily **entry=&t->required;
+    while (*entry && !same((*entry)->name,x->name)) entry=&(*entry)->next;
+    if (!*entry) {
+        *entry=ce_alloc(o->arena,sizeof(**entry));
+        **entry=(RequiredFamily){.name=x->name,.arity=x->count,
+                                 .domains=ce_alloc(o->arena,x->count*sizeof(const char *))};
+    }
+    RequiredFamily *family=*entry;
+    if (family->arity!=x->count) return NULL;
+    for (size_t i=0;i<x->count;++i) {
+        const char *kind=index_type_of(o,t,ports,scope,x->args[i]);
+        if (!kind || (family->domains[i] && !same(kind,family->domains[i]))) return NULL;
+        family->domains[i]=kind;
+    }
+    return "Type";
+}
+
 static const char *index_type_of(GsltReader *o, Theory *t, Slot *ports, IndexLocal *scope, IndexType *x) {
     if (x->form==INDEX_PORT) return ports[x->position].sort;
     if (x->form==INDEX_LOCAL) {
@@ -357,6 +401,7 @@ static const char *index_type_of(GsltReader *o, Theory *t, Slot *ports, IndexLoc
     }
     if (x->form!=INDEX_HEAD) return NULL;
     Constructor *c=constructor(t,x->name);
+    if (!c && t->operations_only) return required_family(o,t,ports,scope,x);
     if (!c || x->count!=c->arity || c->element) return NULL;
     const char **values=ce_alloc(o->arena,c->arity*sizeof(*values));
     for (size_t i=0;i<x->count;++i) {
@@ -368,12 +413,17 @@ static const char *index_type_of(GsltReader *o, Theory *t, Slot *ports, IndexLoc
 }
 
 static bool index_domain(GsltReader *o, Theory *t, Slot *ports, IndexLocal *scope, IndexType *x) {
+    if (x->form==INDEX_BUILTIN)
+        return x->count==1 && collection_kind(x->name,false) &&
+               index_domain(o,t,ports,scope,x->args[0]);
     if (index_arrow(x)) {
         if (!index_domain(o,t,ports,scope,x->args[0])) return false;
         IndexLocal local={index_sort(o->arena,t,x->args[0],NULL,NULL),scope?scope->position+1:0,scope};
         return index_domain(o,t,ports,x->form==INDEX_SECTION?&local:scope,x->args[1]);
     }
     if (x->form==INDEX_HEAD) {
+        if (t->operations_only && !known_sort(t,x->name) && !constructor(t,x->name))
+            return required_family(o,t,ports,scope,x)!=NULL;
         if (!known_sort(t,x->name)) return false;
         Constructor *head=constructor(t,x->name);
         if (!head || !head->telescope || !head->telescope->family) return !x->count;
@@ -400,6 +450,16 @@ static bool indexed_declarations(GsltReader *o, Theory *t, const ModuleValue *bo
         if (c->telescope && !c->telescope->scheme && (!index_domains(o,t,c->args,c->arity) ||
             !index_domain(o,t,c->args,NULL,c->telescope->result)))
             return ce_error(o->error,body->where->offset,"ill-sorted declaration of %s",c->name);
+    }
+    if (t->required) {
+        size_t n=t->nsorts;
+        for (RequiredFamily *p=t->required;p;p=p->next) ++n;
+        const char **sorts=ce_alloc(o->arena,n*sizeof(*sorts));
+        memcpy(sorts,t->sorts,t->nsorts*sizeof(*sorts));
+        t->sorts=sorts;
+        /* There are no scalar declarations in an operation interface. */
+        t->scalar=ce_alloc(o->arena,n*sizeof(*t->scalar));
+        for (RequiredFamily *p=t->required;p;p=p->next) t->sorts[t->nsorts++]=p->name;
     }
     return true;
 }

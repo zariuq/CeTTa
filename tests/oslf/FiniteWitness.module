@@ -1,0 +1,39 @@
+Module ClosedWitness {
+  Theory Data {
+    Types { Bit; Shape; Token; Label; Natural; Void; Tag; }
+    Terms {
+      Bit ::= "Low" | "High";
+      Shape ::= "Tip";
+      Pair . a:Bit, b:Bit |- : Shape;
+      One . |- : Token;
+      Letter . shape:Shape, bit:Bit |- : Token;
+      Label ::= "Plain" | "Other" | "Dot";
+      Natural ::= "Zero";
+      S . n:Natural |- : Natural;
+      FromVoid . v:Void |- : Tag;
+    }
+    Judgments { mark(Token, Label); selected(Shape, Label); inhabits(Label);
+                missing(Label); pair(Label); tick(Natural, Label); unbounded(Label);
+                emptyTag(Tag, Label); voidLabel(Label);
+                finds(Label) -> (Bit); carries(Label) -> (Bit, Bit);
+                bits(Label, Bit); noBit(Label); reads(Bit) -> (Bit); }
+    Inferences {
+      First: mark((One), (Plain));
+      Last: mark((Letter (Pair (High) (High)) (High)), (Other));
+      At . s:Shape, b:Bit, v:Label | mark((Letter s b), v) |- selected(s, v);
+      Exists . t:Token, v:Label | mark(t, v) |- inhabits(v);
+      None . v:Label | not inhabits(v) |- missing(v);
+      SomePair . x:Bit, y:Bit, v:Label | selected((Pair x y), v) |- pair(v);
+      Starting: tick((Zero), (Plain));
+      Forever . n:Natural, v:Label | tick(n, v) |- unbounded(v);
+      FirstBit: finds((Plain), (Low));
+      LastBit: finds((Plain), (High));
+      Both: carries((Plain), (Low), (High));
+      Reads . x:Bit |- reads(x, x);
+      Response . v:Label, x:Bit, y:Bit | finds(v, x), reads(x, y) |- bits(v, y);
+      Negative . v:Label | not finds(v) |- noBit(v);
+      Impossible . t:Tag, v:Label | emptyTag(t, v) |- voidLabel(v);
+    }
+  }
+  theory Data
+}

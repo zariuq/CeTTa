@@ -1982,12 +1982,17 @@ static bool contract_function_version(ContractContext *context,
         context->callees = callees;
         context->callee_cap = cap;
     }
+    /* A large function that keeps changing promises nothing: reading all
+     * its equations again after each change would cost more than it saves. */
+    bool changes = petta_program_function_changes(
+        context->program, context->space, head);
     uint32_t index = context->callee_len++;
     context->callees[index] = (ContractCallee){
-        .head = head, .arity = arity, .state = 0u,
+        .head = head, .arity = arity, .state = changes ? 3u : 0u,
     };
     ContractCallee analysed = context->callees[index];
-    contract_analyse(context, &analysed);
+    if (!changes)
+        contract_analyse(context, &analysed);
     /* The array may have grown while the callee's own callees were read. */
     context->callees[index] = analysed;
     *out = &context->callees[index];

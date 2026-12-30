@@ -491,7 +491,7 @@ MINIMUM = {
     'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
     'lean_kernel_library': 84, 'lean_kernel_literals': 483, 'lean_kernel_neutral': 86, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 311, 'lean_kernel_rules': 93,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 315, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 88,
     'lean_kernel_terms': 506, 'lean_kernel_waiting': 70, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
     'lean_check_reading': 81, 'lean_search_data': 42,
@@ -831,6 +831,18 @@ def opaque_round_trips(cetta, timeout):
         print('five opaque operations and three axioms distinguished in both receiving modes', flush=True)
 
 
+def observation_answer(rows, good):
+    """Derive both the verdict and the position before the last claim from the input."""
+    from conversion_paths import declaration_count
+    records = [json.loads(row) for row in rows]
+    if not declaration_count(records[-1:]):
+        raise ValueError('expected a final declaration')
+    prefix = declaration_count(records[:-1])
+    if good:
+        return 0, rf'\(Verified {prefix + 1}(?: \(Assuming .+\))?\)', prefix
+    return 1, re.escape(f'(Refused {prefix} {json.dumps(rows[-1])})'), prefix
+
+
 def observation_round_trips(cetta, timeout):
     """Use the same exports as the computed checker. Replay in a new reader."""
     files = HERE.parent / 'computed_kernel' / 'files'
@@ -919,16 +931,26 @@ def observation_round_trips(cetta, timeout):
         # declaration asks for an equation under a fresh binder.
         from test_neutral_and_prop_args import (
             blocked_method_controls, diagnostic_spine_controls, fixed_call_controls, product_position_controls,
+            guarded_maximum_controls, proof_argument_controls,
         )
         from check_kernel import product_endpoint_controls, undefined_operation_cases, variable_cases
 
-        def check_row(blob, good):
+        def check_row(blob, good, *, withdraw=None):
             rows = blob.decode().splitlines()
-            decls = {'inductive', 'def', 'thm', 'opaque', 'axiom'}
-            count = sum(not decls.isdisjoint(json.loads(row)) for row in rows)
-            if good:
-                return round_trip(rows, 0, rf'\(Verified {count}(?: \(Assuming .+\))?\)')
-            return round_trip(rows, 1, re.escape(f'(Refused {count - 1} {json.dumps(rows[-1])})'))
+            status, expected, prefix = observation_answer(rows, good)
+            lines = round_trip(rows, status, expected)
+            if good and withdraw is not None:
+                label, name = withdraw
+                assumptions = any('axiom' in json.loads(row) for row in rows)
+                if len(lines) < 2 or not lines[-2].startswith('(Proof ') or ('(Assuming ' in lines[-1]) != assumptions:
+                    raise ValueError(f'{label}: missing proof or incorrect assumption status')
+                kind = next(iter(json.loads(rows[-1])))
+                witness.write_text('\n'.join(lines[:-2]) + '\n')
+                omitted = f'(Unproved {prefix} "{kind}" ("{name}"))'
+                reply = verdict(cetta, replay, timeout)
+                if reply != ([omitted], 2):
+                    raise ValueError(f'{label}: expected {omitted} after withdrawing the proof, got {reply}')
+            return lines
 
         # A blocked method can return a record with observable data.
         # An ignored argument, a converted method and a proof-only
@@ -946,21 +968,28 @@ def observation_round_trips(cetta, timeout):
         # A local proof and its presentation at a constructor may be
         # interchangeable. Dropping the final proof must not turn
         # their equality into a refutation, even under another call.
-        def check_waiting(label, blob, good, name):
-            lines = check_row(blob, good)
-            if good:
-                assumptions = any('axiom' in json.loads(row) for row in blob.splitlines())
-                if not lines[-2].startswith('(Proof ') or ('(Assuming ' in lines[-1]) != assumptions:
-                    raise ValueError(f'{label}: missing proof or incorrect assumption status')
-                kind = next(iter(json.loads(blob.splitlines()[-1])))
-                prefix = int(lines[-1].split()[1]) - 1
-                witness.write_text('\n'.join(lines[:-2]) + '\n')
-                expected = f'(Unproved {prefix} "{kind}" ("{name}"))'
-                if verdict(cetta, replay, timeout) != ([expected], 2):
-                    raise ValueError(f'{label}: a withdrawn proof changed the comparison')
-
         from check_kernel import waiting_for_proof_cases
         from observable_calls import proof_presentations, recursive_proof_observations
+        presentations = list(proof_presentations())
+        if len(presentations) != 22 or sum(bad for _, _, bad in presentations) != 12:
+            raise ValueError('incomplete applications of the nested selectors')
+        selectors = list(recursive_proof_observations())
+        if len(selectors) != 4 or sum(bad for _, _, bad in selectors) != 2:
+            raise ValueError('incomplete controls for the local data returned by a method')
+        for label, blob, bad in presentations + selectors:
+            check_row(blob, not bad, withdraw=(label, 'example'))
+        # A local proof and its explicit introduction support the same
+        # result. Neither an unlicensed argument nor a different universe
+        # is a substitute. Remove the last proof from every good proposal.
+        for generate, name, size in [(proof_argument_controls, 'observe', 8),
+                                     (guarded_maximum_controls, 'UniverseTest', 5)]:
+            batch = list(generate())
+            if len(batch) != size:
+                raise ValueError(f'incomplete controls for {name}')
+            for label, blob, bad, _ in batch:
+                check_row(blob, not bad, withdraw=(label, name))
+        print('nested selectors, proof arguments and guarded maxima replayed', flush=True)
+
         waiting = list(waiting_for_proof_cases())
         if len(waiting) != 208:
             raise ValueError('incomplete controls for calls on proofs')
@@ -973,22 +1002,14 @@ def observation_round_trips(cetta, timeout):
                 if stock:
                     raise ValueError(f'{label}: expected a difference on the original witness')
                 differences += 1
-            check_waiting(label, blob, stock or direct, 'test')
+            check_row(blob, stock or direct, withdraw=(label, 'test'))
         if differences != 13:
             raise ValueError('missing a release-specific witness comparison')
         mixed = list(waiting_for_proof_cases(mixed=True))
         if len(mixed) != 156 or sum(good for _, _, good in mixed) != 104:
             raise ValueError('incomplete controls for the same and different input indices')
         for label, blob, good in mixed:
-            check_waiting(label, blob, good, 'test')
-        presentations = list(proof_presentations())
-        if len(presentations) != 22 or sum(bad for _, _, bad in presentations) != 12:
-            raise ValueError('incomplete applications of the nested selectors')
-        selectors = list(recursive_proof_observations())
-        if len(selectors) != 4 or sum(bad for _, _, bad in selectors) != 2:
-            raise ValueError('incomplete controls for the local data returned by a method')
-        for label, blob, bad in presentations + selectors:
-            check_waiting(label, blob, not bad, 'example')
+            check_row(blob, good, withdraw=(label, 'test'))
         print('applications to proof arguments and omitted witnesses replayed', flush=True)
 
         # The host can reduce a primitive by name. With no admitted

@@ -1,0 +1,36 @@
+-- Small networks with different recursive assumptions at the same state and depth.
+Module Recurrence {
+  Theory Six {
+    Types { State; }
+    Terms { State ::= "A0" | "A1" | "A2" | "A3" | "A4" | "A5"; }
+  }
+  Theory Nested {
+    Six
+    Rewrites {
+      Edge00: A0 ~> A0;
+      Edge03: A0 ~> A3;
+      Edge04: A0 ~> A4;
+      Edge13: A1 ~> A3;
+      Edge22: A2 ~> A2;
+      Edge25: A2 ~> A5;
+      Edge32: A3 ~> A2;
+      Edge41: A4 ~> A1;
+      Edge44: A4 ~> A4;
+      Edge45: A4 ~> A5;
+      Edge54: A5 ~> A4;
+    }
+  }
+  Theory Repeated {
+    Six
+    Rewrites {
+      Edge13: A1 ~> A3;
+      Edge22: A2 ~> A2;
+      Edge31: A3 ~> A1;
+      Edge32: A3 ~> A2;
+      Edge40: A4 ~> A0;
+      Edge42: A4 ~> A2;
+      Edge51: A5 ~> A1;
+    }
+  }
+  theory Nested
+}

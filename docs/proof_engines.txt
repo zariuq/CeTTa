@@ -503,7 +503,7 @@ Arena entry
     --ref BRANCH --rev COMMIT > entry.patch
 
 The default entry, cetta, is the program cetta-lean with eight workers.
-Add --with-transform before ARENA for a second entry, cetta-transform,
+Add --with-derived before ARENA for a second entry, cetta-derived,
 from the same revision. It uses the core build of cetta. There, CeTTa's
 JSON library reads each record, the compact reader tracks row uses,
 MeTTa constructs the questions and the
@@ -522,7 +522,7 @@ policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
 
   ./cetta --no-results --lang petta tools/lean_arena/report.metta \
-    results.json ARENA/_results cetta-transform
+    results.json ARENA/_results cetta-derived
 
 Use the public manifest for the selected Arena revision and a fresh
 results directory for each build. Repeat with cetta for the native

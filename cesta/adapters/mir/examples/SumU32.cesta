@@ -1,0 +1,14 @@
+(cesta checked-c/1
+  (module sum_u32)
+  (word-bits 64)
+  (failure sum_u32_failure)
+  (fn total
+    (params (src (span u32 read)))
+    (returns u64)
+    (effects)
+    (body
+      (var acc u64 (u64 0))
+      (for index src
+        (body
+          (set acc (add acc (as u64 (at src index))))))
+      (return acc))))

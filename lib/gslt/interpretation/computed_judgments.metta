@@ -21,7 +21,9 @@
 ; Its last premise is what is assumed there, and the others are assumed around it.
 ;
 ; The judgments that are only computed lose their own inferences. An inference
-; with a premise that nothing computes is left out and reported. A computation says
+; with a premise that nothing computes is left out and reported. Retain the
+; input patterns of missing clauses. They can leave a search open but supply
+; neither witnesses nor proofs of absence. A computation says
 ; what holds, and it can miss an answer. So a premise not J(a, ..) stays only where all
 ; inferences that J leads to stay as they are.
 
@@ -225,21 +227,41 @@
 
 ; ---- the page ----
 
-(= (gslt:compute-items $page LNil) (Computed LNil LNil))
-(= (gslt:compute-items (Computing $meanings $inputs $computed $concluded) (LCons (item $origin $label $body) $rest))
+(= (gslt:unsearched (item $origin $label (dinference $name $context $premises $claim)))
+   (item $origin $label (dinference $name $context (LCons search-cutoff LNil) $claim)))
+(= (gslt:leave-open $item LNil) LNil)
+(= (gslt:leave-open $item (LCons $x $xs))
+   (if (== $item $x) (LCons (gslt:unsearched $item) $xs) (LCons $x (gslt:leave-open $item $xs))))
+(= (gslt:searchable LNil) LNil)
+(= (gslt:searchable (LCons (dinference $name $ctx $ps $goal) $more))
+   (let $tail (gslt:searchable $more)
+     (if (== $ps (LCons search-cutoff LNil)) $tail (LCons (dinference $name $ctx $ps $goal) $tail))))
+
+; Q implies P allows a proof of Q to discharge P. Without the converse,
+; exhausting Q leaves open the other ways of proving P. The extra case
+; has the original input pattern and cannot return a value.
+(= (gslt:uncovered $prefix $item $others)
+   (let (item $origin $label (dinference $name $context $premises $claim)) $item
+     (let $key (str:concat $prefix $name)
+       (LCons (item $origin (lbl inference $key)
+                (dinference $key $context (LCons search-cutoff LNil) $claim)) $others))))
+
+(= (gslt:compute-items $page $prefix LNil) (Computed LNil LNil))
+(= (gslt:compute-items (Computing $meanings $inputs $computed $concluded) $prefix (LCons (item $origin $label $body) $rest))
    (let* (($page (Computing $meanings $inputs $computed $concluded))
-          ((Computed $others $left) (gslt:compute-items $page $rest)))
+          ((Computed $others $left) (gslt:compute-items $page $prefix $rest)))
      (case $body
        (((dinference $name $context $premises (judgment $head $arguments))
-         (if (gslt:member $head $computed) (Computed $others $left)
+         (if (gslt:member $head $computed) (Computed (LCons (gslt:unsearched (item $origin $label $body)) $others) $left)
              (let (Computed $asked $_)
                   (gslt:compute-premises $page LNil
                     (gslt:still-open (gslt:inference-names $context)
                       (gslt:collect-fields gslt:names (gslt:input-values $inputs $head $arguments))) $premises)
                (case (gslt:bad-in $asked)
-                 (((some $bad) (Computed $others (LCons ($name $bad) $left)))
-                  (none (Computed (LCons (item $origin $label (dinference $name $context $asked (judgment $head $arguments))) $others)
-                                  $left)))))))
+                 (((some $bad) (Computed (LCons (gslt:unsearched (item $origin $label $body)) $others) (LCons ($name $bad) $left)))
+                  (none (Computed (LCons (item $origin $label (dinference $name $context $asked (judgment $head $arguments)))
+                                    (if (== $asked $premises) $others
+                                        (gslt:uncovered $prefix (item $origin $label $body) $others))) $left)))))))
         ((dformation $_1 $_2) (Computed $others $left))
         ($other (Computed (LCons (item $origin $label $other) $others) $left))))))
 
@@ -271,7 +293,8 @@
           ((Computed $asked $lost)
             (gslt:compute-items
               (Computing (gslt:own-inferences $instance $items) $inputs $computed
-                         (gslt:concluded-judgments (gslt:items-of-kind inference $page))) $page))
+                         (gslt:concluded-judgments (gslt:items-of-kind inference $page)))
+              (gslt:unused-rule-prefix "Uncovered:" (gslt:transform-rule-names $items)) $page))
           ((Computed $kept $left)
             (if (== (gslt:first-absence $asked) none) (Computed $asked $lost)
                 (let $declared (gslt:declared-in $page)
@@ -288,7 +311,7 @@
    (case (gslt:unsure $edges (gslt:append $computed (gslt:changed-judgments $kept $page)) $kept)
      ((none (Computed $kept $left))
       ((some $item $name $premise)
-       (gslt:sure-absences $declared $edges $page $computed (gslt:remove-name $item $kept)
+       (gslt:sure-absences $declared $edges $page $computed (gslt:leave-open $item $kept)
          (LCons ((gslt:asking-name $name $declared) (gslt:bad "a computation can miss an answer" (absent $premise))) $left))))))
 (= (gslt:changed-judgments $kept LNil) LNil)
 (= (gslt:changed-judgments $kept (LCons (item $origin $label $body) $rest))
@@ -318,6 +341,7 @@
 (= (gslt:tests-in (LCons $premise $rest))
    (if (case $premise
          (((judgment $head $arguments) False)
+          (search-cutoff False)
           ((opening $hint $type $body) (gslt:tests-in $body))
           ((assuming $fact $body) (gslt:tests-in $body))
           ((absent $call) False)
@@ -447,7 +471,7 @@
         (none
          (let* (((Computed (gvalue $kept $more $from $sets $rest) $left)
                   (gslt:computing-page (gvalue $items $exports $origins $collections $bare) (gslt:named-words "computed" $words) $chosen))
-                ($inferences (gslt:items-of-kind inference $kept))
+                ($inferences (gslt:searchable (gslt:items-of-kind inference $kept)))
                 ($allowances (gslt:allowances $inferences (gslt:units-of $words)))
                 ($asked (case (gslt:bad-in $allowances)
                           (((some $bad) $bad)

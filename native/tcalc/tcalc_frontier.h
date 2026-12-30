@@ -15,6 +15,17 @@ typedef struct {
     tr_verdict (*at)(void *data, size_t index, TcTerm sort, bool contextual,
                      size_t *work, tr_term *closed);
 } TcArgumentStream;
+
+/* A complete family of closed values for a particular parameter.
+ * The provider owns the family for the lifetime of the query. A null
+ * family means no coverage claim. A family of size zero proves emptiness.
+ * Request values one at a time, even for a very large finite product. */
+typedef struct TcArgumentCover {
+    size_t count;
+    tr_verdict (*member)(const struct TcArgumentCover *, tr_ctx *, size_t index,
+                         size_t *work, tr_term *value);
+} TcArgumentCover;
+
 /* With TR_NONE, enumerate operands for all endpoints of a listing. */
 bool tc_query_enumerate_arguments(tc_query_cursor *cursor, tr_term target,
                                   TcArgumentStream source, void *data);
@@ -212,6 +223,10 @@ typedef struct {
     bool (*checked_absence)(void *data, size_t node, const tc_call_absence *absence);
     /* NULL: the table keeps all terms as long as a run goes on. */
     TcTermRoom *room;
+    /* A finite domain for a typed parameter used at a closed input.
+     * Unlike suggestions, visiting all of it can settle a negative. */
+    const TcArgumentCover *(*cover)(void *data, size_t rule, const tr_state *world,
+                                    const tr_term *locals, uint32_t before, size_t *work);
 } TcInputViews;
 
 /* A cursor reads its inputs through these views from its first question on: they decide which
