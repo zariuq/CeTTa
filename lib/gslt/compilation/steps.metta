@@ -256,11 +256,14 @@
               ($arms (branch:emit $layer (gslt:str-map-build $ids) $ways))
               ($steps (if $tests (branch:tests $prefix $arms) $arms)))
          (if $recur (branch:progress $prefix $tests $steps) $steps)))
+      (($_first (Search $_id LNil $_live plain none) (some $_ports))
+       (gslt:direct-goals $first $normalize $layer plain $entries))
       ($_ (gslt:direct-goals $first $normalize $layer $scope $entries)))))
 (= (gslt:direct-goals $first $normalize $layer $scope LNil) LNil)
 (= (gslt:direct-goals $first $normalize $layer $scope (LCons (GoalClause $name $formals $head $calls) $rest))
    (let (Body $pattern $ps) (case $scope
            ((none (Body $head $calls))
+            (plain (Body (Under (gslt:step-call $head)) (branch:plain-body $calls)))
             ((some $arities) (gslt:close-goal $first $normalize $arities $layer $formals $head $calls))))
      (let (form (LCons (token $key) $_)) $head
        (gslt:goal-transform $layer $key $name $formals $pattern $ps False (gslt:direct-goals $first $normalize $layer $scope $rest)))))
@@ -287,7 +290,7 @@
 (= (gslt:first-at none $j) False)
 (= (gslt:first-at (some $map) $j) (not (== (gslt:str-map-get $map $j) LNil)))
 
-(= (gslt:search-layer $items $ordinary $chosen $ports $rules $equations $carrier $goals)
+(= (gslt:search-layer $items $ordinary $chosen $first $ports $rules $equations $carrier $goals)
    (let $negative (gslt:negative-roots $ordinary)
      (case (gslt:append $chosen $negative)
        ((LNil none)
@@ -296,7 +299,8 @@
                        ($live (gslt:str-map-build (gslt:observed-keys $seen)))
                        ; A collection can change arity and expose a
                        ; member as the entire term at a singleton.
-                       ($flow (if $carrier open (branch:mode $ports $ordinary $chosen $rules $equations))))
+                       ($flow (if (or $carrier (not (== ($rules $equations (gslt:computed-edges $ports)) (LNil LNil LNil))))
+                                  open (branch:mode $first $ports $ordinary $items $goals))))
                   (Search (gslt:local-prefix "search." (gslt:transform-rule-names $items))
                           $negative $live $flow (branch:indices $flow $ports $live $goals))))))))
 (= (gslt:goal-labels LNil) LNil)
@@ -308,6 +312,11 @@
 (= (gslt:generic-arguments $i LNil) "")
 (= (gslt:generic-arguments $i (LCons $_ $rest))
    (gslt:format " (@apply $arg{} e){}" $i (gslt:generic-arguments (+ $i 1) $rest)))
+(= (gslt:plain-arguments $i LNil) "")
+(= (gslt:plain-arguments $i (LCons $_ $rest))
+   (gslt:format " $arg{}{}" $i (gslt:plain-arguments (+ $i 1) $rest)))
+(= (gslt:entry-term $plain $term)
+   (if $plain $term (gslt:format "(e. {})" $term)))
 (= (gslt:offer $timed $name $all $ways $guard)
    (if $timed (allowance:offer $name $all $ways $guard)
        (gslt:format "(transform {} (take (run (scan $r $p end $s) (under {} $k))){} (make (pick {} $r $p $s (under {} $k))))"
@@ -335,10 +344,12 @@
 (= (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels (LCons (JudgmentPorts $j $_ $in $out $mode) $rest))
    (let* (((form (LCons (token $key) LNil)) (gslt:premise-call (form (LCons (token $j) LNil))))
           ((form (LCons (token $op) LNil)) (gslt:step-call (form (LCons (token $key) LNil))))
-          ($args (gslt:generic-arguments 0 $in))
-          ($outputs (gslt:generic-arguments (gslt:length $in) $out))
-          ($inputs (gslt:format "(e. ({}{}))" $op $args))
-          ($all (gslt:format "(e. ({}{}{}))" $op $args $outputs))
+          ($plain (== $flow plain))
+          ($fields (if $plain gslt:plain-arguments gslt:generic-arguments))
+          ($args ($fields 0 $in))
+          ($outputs ($fields (gslt:length $in) $out))
+          ($inputs (gslt:entry-term $plain (gslt:format "({}{})" $op $args)))
+          ($all (gslt:entry-term $plain (gslt:format "({}{}{})" $op $args $outputs)))
           ($timed (case $labels (((Timed $_map) True) ((Registered $bit $_idx $_reg) $bit) ($_base False))))
           ((Options $ways $lookup) (case $labels
             (((Timed $map) (Options (allowance:ways $mode (gslt:str-map-get $map $key)) LNil))
@@ -364,7 +375,7 @@
                            (if (gslt:member $j $roots) (LCons (token $ask) $offer) $offer)))))
        (if (== $first none)
            (if (and (not $checked) (== $flow supplied)) (branch:project $prefix $j $op $in $out $branches) $branches)
-           (gslt:entry-site $checked $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
+           (gslt:entry-site $plain $checked $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
              (gslt:first-at $first $key) $timed $branches)))))
 
 ; A first-answer call has its own search stack. Keep the requested
@@ -372,11 +383,11 @@
 ; belongs to the caller, which cannot ask for another child answer.
 (= (gslt:entry-fields $n)
    (if (== $n 0) "" (gslt:format "{} $arg{}" (gslt:entry-fields (- $n 1)) (- $n 1))))
-(= (gslt:entry-site $checked $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
+(= (gslt:entry-site $plain $checked $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
    (let* (($original (gslt:format "({}{})" $op (gslt:entry-fields $n)))
           ($enter (if $once "first-call" "under"))
           ($start (gslt:format "(transform {} (take (goal {} $k)) (make (run normal ({} {} (@ (done $k))))))"
-                    (gslt:written (gslt:format "{}start.{}" $prefix $j)) $original $enter (gslt:format "(e. {})" $original)))
+                    (gslt:written (gslt:format "{}start.{}" $prefix $j)) $original $enter (gslt:entry-term $plain $original)))
           ($more (if $checked $tail (LCons (token $start) $tail))))
      (if $once
        (let* (($values (gslt:format "(e. (values{}))" $outputs))
@@ -1269,7 +1280,7 @@
           ($roots (if (== (gslt:items-of-kind registry $items) LNil) $chosen (gslt:port-roots $ports)))
           ($first (if (== $roots LNil) none (some (gslt:str-map-build (gslt:observed-keys $chosen)))))
           ((language $_ $_1 $terms $equations $rules) $lang)
-          ($layer (gslt:search-layer $items $source $roots $ports $rules $equations $carrier $goals))
+          ($layer (gslt:search-layer $items $source $roots $first $ports $rules $equations $carrier $goals))
           ($normalize (and (not (== $equations LNil)) (not (== $ports LNil))))
           ($scope (if (or (or (or $checked $normalize) (and (not (== $ports LNil))
                           (or (not (== $rules LNil)) (not (== (gslt:computed-edges $ports) LNil)))))
