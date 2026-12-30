@@ -503,11 +503,7 @@ expect `MORK` and `PathMap` checkouts next to CeTTa:
 CeTTa's optional bridge build currently follows the same sibling-repo layout
 that MORK itself expects.
 
-The bridge is qualified against these upstream revisions:
-
-- PathMap 0.4.0: [`cb4e1e4`](https://github.com/Adam-Vandervorst/PathMap/commit/cb4e1e4eecb75f0be9846b4b75c69d5e2d2f647b) on `master`.
-- MORK: [`ed57c671`](https://github.com/trueagi-io/MORK/commit/ed57c6716d8c510296fb5fbb8be6fbfe2df241d7) on `main`.
-
+Use the [two dependency revisions listed with the bridge lockfile](#bridge-dependency-revisions).
 Cargo uses the checked-in lockfile. Upstream Rust source changes invalidate
 the bridge build. CeTTa's overlay adapter uses PathMap's public zipper traits;
 its traversal controls check branches formed across both source tries. MORK
@@ -976,6 +972,9 @@ test commands above for the checkout and feature set you intend to use.
 - Explicit bridge lanes passed for `BUILD=mork`, `BUILD=main`,
   and their compatibility aliases `BUILD=pathmap` and `BUILD=full`
 - Explicit runtime-stats lane bodies also passed for the checked bridge builds
+
+### Bridge dependency revisions
+
 The bridge lockfile is qualified with these dependency revisions:
 
 | Dependency | Revision |
