@@ -283,6 +283,8 @@ BUILTIN_SPELLING = {
     '"nCase"': "case",
     '"nMatch"': "match",
     '"nIf"': "if",
+    '"nProgn"': "progn",
+    '"nProg1"': "prog1",
     '"nSuperpose"': "superpose",
     '"nCollapse"': "collapse",
     '"nUnique"': "unique",

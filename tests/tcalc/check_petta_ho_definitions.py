@@ -37,6 +37,8 @@ NAME_TO_BUILTIN = {
     "case": "nCase",
     "match": "nMatch",
     "if": "nIf",
+    "progn": "nProgn",
+    "prog1": "nProg1",
     "superpose": "nSuperpose",
     "collapse": "nCollapse",
     "unique": "nUnique",
@@ -598,7 +600,7 @@ def obs_tokens_of_atom(node, env, seen: dict) -> tuple:
     if head == '"consCell"':
         return (
             ("expression", 3),
-            ("symbol", "cons"),
+            ("internal-tag", 5),  # CETTA_INTERNAL_TAG_PETTA_OPEN_CONS
             *obs_tokens_of_atom(node[1], env, seen),
             *obs_tokens_of_atom(node[2], env, seen),
         )

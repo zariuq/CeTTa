@@ -47,6 +47,8 @@ Module PeTTaHO {
       nCase . |- "nCase" : Name;
       nMatch . |- "nMatch" : Name;
       nIf . |- "nIf" : Name;
+      nProgn . |- "nProgn" : Name;
+      nProg1 . |- "nProg1" : Name;
       nSuperpose . |- "nSuperpose" : Name;
       nCollapse . |- "nCollapse" : Name;
       nUnique . |- "nUnique" : Name;
@@ -203,6 +205,7 @@ Module PeTTaHO {
       chPlus . |- "chPlus" : Asc;
       chDash . |- "chDash" : Asc;
       chSlash . |- "chSlash" : Asc;
+      chOne . |- "chOne" : Asc;
       chColon . |- "chColon" : Asc;
       chLt . |- "chLt" : Asc;
       chEq . |- "chEq" : Asc;
@@ -274,6 +277,7 @@ Module PeTTaHO {
       hkCase . |- "hkCase" : HeadKind;
       hkMatch . |- "hkMatch" : HeadKind;
       hkIf . |- "hkIf" : HeadKind;
+      hkSequence . |- "hkSequence" : HeadKind;
       hkSuperpose . |- "hkSuperpose" : HeadKind;
       hkCollapse . |- "hkCollapse" : HeadKind;
       hkUnique . |- "hkUnique" : HeadKind;
@@ -317,6 +321,7 @@ Module PeTTaHO {
         |- "kTestCheck" actual target next : Cont;
       kIf . yes:Atom, no:Atom, target:Target, next:Cont
         |- "kIf" yes no target next : Cont;
+      kRest . rest:Atoms, next:Cont |- "kRest" rest next : Cont;
       kLet . body:Body, target:Target, next:Cont
         |- "kLet" body target next : Cont;
       kLetVar . ^x.body:[Atom -> Body], target:Target, next:Cont
@@ -1197,6 +1202,7 @@ Module PeTTaHO {
       AscByte_chPlus . |- ascByte((chPlus), (byte (Off) (Off) (On) (Off) (On) (Off) (On) (On)));
       AscByte_chDash . |- ascByte((chDash), (byte (Off) (Off) (On) (Off) (On) (On) (Off) (On)));
       AscByte_chSlash . |- ascByte((chSlash), (byte (Off) (Off) (On) (Off) (On) (On) (On) (On)));
+      AscByte_chOne . |- ascByte((chOne), (byte (Off) (Off) (On) (On) (Off) (Off) (Off) (On)));
       AscByte_chColon . |- ascByte((chColon), (byte (Off) (Off) (On) (On) (On) (Off) (On) (Off)));
       AscByte_chLt . |- ascByte((chLt), (byte (Off) (Off) (On) (On) (On) (On) (Off) (Off)));
       AscByte_chEq . |- ascByte((chEq), (byte (Off) (Off) (On) (On) (On) (On) (Off) (On)));
@@ -1245,6 +1251,8 @@ Module PeTTaHO {
       NameText_nCase . t:Text | ascToText((ac (ch_c) (ac (ch_a) (ac (ch_s) (ac (ch_e) (an))))), t) |- nameText((nCase), t);
       NameText_nMatch . t:Text | ascToText((ac (ch_m) (ac (ch_a) (ac (ch_t) (ac (ch_c) (ac (ch_h) (an)))))), t) |- nameText((nMatch), t);
       NameText_nIf . t:Text | ascToText((ac (ch_i) (ac (ch_f) (an))), t) |- nameText((nIf), t);
+      NameText_nProgn . t:Text | ascToText((ac (ch_p) (ac (ch_r) (ac (ch_o) (ac (ch_g) (ac (ch_n) (an)))))), t) |- nameText((nProgn), t);
+      NameText_nProg1 . t:Text | ascToText((ac (ch_p) (ac (ch_r) (ac (ch_o) (ac (ch_g) (ac (chOne) (an)))))), t) |- nameText((nProg1), t);
       NameText_nSuperpose . t:Text | ascToText((ac (ch_s) (ac (ch_u) (ac (ch_p) (ac (ch_e) (ac (ch_r) (ac (ch_p) (ac (ch_o) (ac (ch_s) (ac (ch_e) (an)))))))))), t) |- nameText((nSuperpose), t);
       NameText_nCollapse . t:Text | ascToText((ac (ch_c) (ac (ch_o) (ac (ch_l) (ac (ch_l) (ac (ch_a) (ac (ch_p) (ac (ch_s) (ac (ch_e) (an))))))))), t) |- nameText((nCollapse), t);
       NameText_nUnique . t:Text | ascToText((ac (ch_u) (ac (ch_n) (ac (ch_i) (ac (ch_q) (ac (ch_u) (ac (ch_e) (an))))))), t) |- nameText((nUnique), t);
@@ -1513,6 +1521,8 @@ Module PeTTaHO {
       HkMatch . |- headKind((nMatch), (hkMatch));
 
       HkIf . |- headKind((nIf), (hkIf));
+      HkProgn . |- headKind((nProgn), (hkSequence));
+      HkProg1 . |- headKind((nProg1), (hkSequence));
       HkSuperpose . |- headKind((nSuperpose), (hkSuperpose));
       HkCollapse . |- headKind((nCollapse), (hkCollapse));
       HkUnique . |- headKind((nUnique), (hkUnique));
@@ -1690,6 +1700,7 @@ Module PeTTaHO {
       ComputedHeadCase . p:Prog, h:Name |- computedHeadKind((hkCase), p, h, (haData));
       ComputedHeadMatch . p:Prog, h:Name |- computedHeadKind((hkMatch), p, h, (haData));
       ComputedHeadIf . p:Prog, h:Name |- computedHeadKind((hkIf), p, h, (haData));
+      ComputedHeadSequence . p:Prog, h:Name |- computedHeadKind((hkSequence), p, h, (haData));
       ComputedHeadSuperpose . p:Prog, h:Name |- computedHeadKind((hkSuperpose), p, h, (haSuperpose));
       ComputedHeadCollapse . p:Prog, h:Name |- computedHeadKind((hkCollapse), p, h, (haData));
       ComputedHeadUnique . p:Prog, h:Name |- computedHeadKind((hkUnique), p, h, (haData));
@@ -1711,6 +1722,8 @@ Module PeTTaHO {
       BgCase . |- isBuiltinGrounded((nCase), (ff));
       BgMatch . |- isBuiltinGrounded((nMatch), (tt));
       BgIf . |- isBuiltinGrounded((nIf), (ff));
+      BgProgn . |- isBuiltinGrounded((nProgn), (ff));
+      BgProg1 . |- isBuiltinGrounded((nProg1), (ff));
       BgSuperpose . |- isBuiltinGrounded((nSuperpose), (tt));
       BgCollapse . |- isBuiltinGrounded((nCollapse), (ff));
       BgUnique . |- isBuiltinGrounded((nUnique), (ff));
@@ -2215,9 +2228,21 @@ Module PeTTaHO {
       PrimSortOk . p:Prog, w:World, b:Bindings, h:Name, xs:Atoms, ys:Atoms, target:Target, k:Cont, out:Outcome |
         sortAtoms(xs, ys), returnVal(p, w, b, (expr ys), target, k, out)
         |- applySortWalked(p, w, b, h, (expr xs), target, k, out);
-      PrimSortBad . p:Prog, w:World, b:Bindings, h:Name, x:Atom, target:Target, k:Cont, out:Outcome |
-        nonExpr(x), raiseFault((errInvalidArgs h), w, out)
-        |- applySortWalked(p, w, b, h, x, target, k, out);
+      -- sort-atom maps a known non-list to (). Open cells and variables
+      -- still go through the list check shared with msort.
+      PrimSortNonList . p:Prog, w:World, b:Bindings, x:Atom, tag:AtomTag, target:Target, k:Cont, out:Outcome |
+        atomTag(x, tag), [AtomTag] tag /= (tgExpr), [AtomTag] tag /= (tgCons), [AtomTag] tag /= (tgVar),
+        returnVal(p, w, b, (expr (aNil)), target, k, out)
+        |- applySortWalked(p, w, b, (nSortAtom), x, target, k, out);
+      PrimSortVar . p:Prog, w:World, b:Bindings, v:Var, target:Target, k:Cont, out:Outcome |
+        raiseFault((errInvalidArgs (nMsort)), w, out)
+        |- applySortWalked(p, w, b, (nSortAtom), (var v), target, k, out);
+      PrimSortCell . p:Prog, w:World, b:Bindings, x:Atom, y:Atom, target:Target, k:Cont, out:Outcome |
+        raiseFault((errInvalidArgs (nMsort)), w, out)
+        |- applySortWalked(p, w, b, (nSortAtom), (consCell x y), target, k, out);
+      PrimSortBad . p:Prog, w:World, b:Bindings, x:Atom, target:Target, k:Cont, out:Outcome |
+        nonExpr(x), raiseFault((errInvalidArgs (nMsort)), w, out)
+        |- applySortWalked(p, w, b, (nMsort), x, target, k, out);
 
       PrimGetMeta . p:Prog, w:World, b:Bindings, arg:Atom, a:Atom, target:Target, k:Cont, out:Outcome |
         walk(b, arg, a), applyGetMetaWalked(p, w, b, a, target, k, out)
@@ -2809,8 +2834,10 @@ Module PeTTaHO {
         returnVal(p, w, b, a, target, k, out) |- eval(p, w, b, (aLit a), target, k, out);
       EvalPartial . p:Prog, w:World, b:Bindings, h:Name, g:Atoms, target:Target, k:Cont, out:Outcome |
         returnVal(p, w, b, (aPartial h g), target, k, out) |- eval(p, w, b, (aPartial h g), target, k, out);
-      EvalConsCell . p:Prog, w:World, b:Bindings, e1:Atom, e2:Atom, target:Target, k:Cont, out:Outcome |
-        evalCons(p, w, b, e1, e2, target, k, out) |- eval(p, w, b, (consCell e1 e2), target, k, out);
+      -- Dereferencing has already turned closed lists into expressions.
+      -- An open or improper cell is data, including any effects in its head.
+      EvalConsCell . p:Prog, w:World, b:Bindings, hd:Atom, tl:Atom, target:Target, k:Cont, out:Outcome |
+        returnVal(p, w, b, (consCell hd tl), target, k, out) |- eval(p, w, b, (consCell hd tl), target, k, out);
       EvalLet . p:Prog, w:World, b:Bindings, rhs:Atom, cl:Clause, target:Target, k:Cont, out:Outcome |
         evalLetClause(p, w, b, rhs, cl, target, k, out) |- eval(p, w, b, (aLet rhs cl), target, k, out);
       EvalLetStarNil . p:Prog, w:World, b:Bindings, bd:Atom, target:Target, k:Cont, out:Outcome |
@@ -3060,6 +3087,23 @@ Module PeTTaHO {
         |- evalHeaded(p, w, b, h, args, target, k, out);
 
       -- Control forms (total on all arities)
+      -- Only the selected operand receives the caller's target. Every
+      -- successful branch of the other operands continues the sequence.
+      SeqEmpty . p:Prog, w:World, b:Bindings, h:Name, t:Target, k:Cont |-
+        evalHeadedStep((hkSequence), p, w, b, h, (aNil), t, k, (complete w (ansNil)));
+      SeqOne . p:Prog, w:World, b:Bindings, h:Name, a:Atom, t:Target, k:Cont, out:Outcome |
+        eval(p, w, b, a, t, k, out)
+        |- evalHeadedStep((hkSequence), p, w, b, h, (aCons a (aNil)), t, k, out);
+      SeqLast . p:Prog, w:World, b:Bindings, a:Atom, c:Atom, cs:Atoms, t:Target, k:Cont, out:Outcome |
+        eval(p, w, b, a, (tAny), (kLet (body (expr (aCons (sym (nProgn)) (aCons c cs)))) t k), out)
+        |- evalHeadedStep((hkSequence), p, w, b, (nProgn), (aCons a (aCons c cs)), t, k, out);
+      SeqFirst . p:Prog, w:World, b:Bindings, a:Atom, c:Atom, cs:Atoms, t:Target, k:Cont, out:Outcome |
+        eval(p, w, b, a, t, (kRest (aCons c cs) k), out)
+        |- evalHeadedStep((hkSequence), p, w, b, (nProg1), (aCons a (aCons c cs)), t, k, out);
+      SeqRest . p:Prog, w:World, b:Bindings, v:Atom, rest:Atoms, k:Cont, out:Outcome |
+        evalHeadedStep((hkSequence), p, w, b, (nProgn), rest, (tAny), (kLet (body (aLit v)) (tAny) k), out)
+        |- applyCont(p, w, b, v, (kRest rest k), out);
+
       HeadIf3 . p:Prog, w:World, b:Bindings, h:Name, cond:Atom, yes:Atom, no:Atom, target:Target, k:Cont, out:Outcome |
         eval(p, w, b, cond, (tAny), (kIf yes no target k), out)
         |- evalHeadedStep((hkIf), p, w, b, h, (aCons cond (aCons yes (aCons no (aNil)))), target, k, out);
