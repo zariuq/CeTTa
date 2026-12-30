@@ -1,0 +1,4 @@
+#include <assert.h>
+int f(int); void reset(unsigned); void released(void);
+int main(void){for(int n=0;n<8;++n){reset(0);@ASSERT@released();}
+for(unsigned fail=1;fail<=2;++fail){reset(fail);@FAIL@released();}return 0;}

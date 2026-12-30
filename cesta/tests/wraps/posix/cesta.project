@@ -1,0 +1,8 @@
+(cesta project/1 (out "out")
+  (profile hosted (flags "-std=c11" "-O2" "-Wall" "-Werror"))
+  (package posix
+    (include "packages/posix")
+    (headers "packages/posix/cesta_posix.h")
+    (sources "packages/posix/cesta_posix.c"))
+  (target app (profile hosted) (use posix)
+    (sources "src/main.c" "packages/posix/cesta_posix.c")))

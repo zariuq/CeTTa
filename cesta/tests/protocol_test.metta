@@ -1,0 +1,45 @@
+; Read the authored equation. Mutants, host declarations and the trace
+; interpreter all use this term, independently of Cesta's generated plan.
+!(import! &self "cesta_test.metta")
+
+(= (pt:source $stem) (ct:source (str:join "" ("protocols/" $stem ".module"))))
+(= (pt:declaration $stem)
+   (let* ((($header $tail) (str:split "==" (ct:read (pt:source $stem))))
+          (($name) (sread (str:trim (car-atom (reverse (str:split "{" $header))))))
+          ($data (sread (str:trim (car-atom (str:split ";" $tail)))))
+          ($_ (ct:require (== (car-atom $data) Protocol) (ExpectedProtocol $stem))))
+     ((str:symbol->string $name) $data)))
+
+(= (pt:module $name $data)
+   (str:join "" ("Module TestProtocol { Theory Protocols() { Empty Equations {\n("
+                 $name ") == " (repr $data) ";\n} } }\n")))
+(= (pt:write $label $name $data)
+   (let* (($path (ct:file (str:concat $label ".module")))
+          ($_ (ct:write $path (pt:module $name $data))))
+     $path))
+(= (pt:check $path) ((ct:cesta) "protocol" "check" $path "Protocols"))
+(= (pt:export $path $header)
+   (ct:run ((ct:cesta) "protocol" "export" $path "Protocols" "-o" $header) 0))
+
+(= (pt:get $term $path)
+   (foldl-atom $path $term $tree $i (index-atom $tree $i)))
+(= (pt:set $term $path $value)
+   (case $path
+     ((() $value)
+      ((cons $i $tail)
+       (let* (($_ (ct:require (< $i (size-atom $term)) (MissingField $path $term)))
+              ($new (pt:set (index-atom $term $i) $tail $value)))
+          (append (list:take $i $term) (cons-atom $new (list:drop (+ $i 1) $term))))))))
+(= (pt:add $term $path $value)
+   (pt:set $term $path (append (pt:get $term $path) ($value))))
+(= (pt:mutant $name $label $original $bad)
+   (let $_ (ct:require (not (== $bad $original)) (NoChange $label))
+     (pt:check (pt:write $label $name $bad))))
+
+(= (pt:flags) ("-std=c11" "-Wall" "-Wextra" "-Wpedantic" "-Werror"))
+(= (pt:modes) (("gcc" "0") ("gcc" "1") ("clang" "0") ("clang" "1")))
+(= (pt:build $compiler $checked $san $source $output)
+   (let* (($flags (append (pt:flags) ("-O2" (str:concat "-DCHECKED=" $checked) "-I" (ct:work))))
+          ($more (if $san ("-fsanitize=address,undefined" "-fno-sanitize-recover=all") ()))
+          ($cmd (cons-atom $compiler (append $flags (append $more ($source "-o" $output))))))
+      (ct:run $cmd 0)))

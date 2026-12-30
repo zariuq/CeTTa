@@ -1,0 +1,42 @@
+(cesta-tables/1
+  (Table Regions
+    (Columns
+      (Column id Identifier)
+      (Column context Identifier)
+      (Column guard Identifier)
+      (Column fast Identifier)
+      (Column fallback Identifier)
+      (Column theorem Text)
+      (Column counter_enter Identifier)
+      (Column counter_admitted Identifier)
+      (Column counter_declined Identifier)
+      (Column counter_fallback Identifier))
+    (Key id)
+    (Unique guard)
+    (Unique fast)
+    (Rows
+      ;; Region A: cites RuleSyntax.mem_matchesAt (Core.lean:139-153);
+      ;; L1 (dialect identity on identity terms) and L2 (guarded fast-path/fallback
+      ;; equivalence) are open in the Lean lane.
+      (Row cetta_nested_match
+           CettaNestedMatchCtx
+           cetta_nested_match_guard
+           cetta_nested_match_fast
+           cetta_nested_match_fallback
+           "Mettapedia.Languages.ProcessCalculi.ConstraintMultisetRewriting.RuleSyntax.mem_matchesAt"
+           CETTA_REG_NM_ENTER
+           CETTA_REG_NM_ADMITTED
+           CETTA_REG_NM_DECLINED
+           CETTA_REG_NM_FALLBACK)
+      ;; Region B (HE/PeTTa only; tcalc equality is identity): cites
+      ;; RuleSyntax.RegionalEquality (RegionalEquality.lean:24); L1/L2 open in Lean lane.
+      (Row cetta_eq_ids
+           CettaEqIdsCtx
+           cetta_eq_ids_guard
+           cetta_eq_ids_fast
+           cetta_eq_ids_fallback
+           "Mettapedia.Languages.ProcessCalculi.ConstraintMultisetRewriting.RuleSyntax.RegionalEquality"
+           CETTA_REG_EQ_ENTER
+           CETTA_REG_EQ_ADMITTED
+           CETTA_REG_EQ_DECLINED
+           CETTA_REG_EQ_FALLBACK))))

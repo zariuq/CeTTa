@@ -1,0 +1,65 @@
+; Convert binary-preserving analysis records and compare packed documents.
+(= (origin:hex) "0123456789abcdef")
+(= (origin:digit $n) (str:byte-slice (origin:hex) $n (+ $n 1)))
+
+(= (origin:escape $b)
+   (if (or (== $b 34) (== $b 92))
+      (str:concat "\\" (str:from-bytes ($b)))
+      (if (or (< $b 32) (>= $b 127))
+          (let* (($lo (% $b 16)) ($hi (/ (- $b $lo) 16)))
+            (str:join "" ("\\x" (origin:digit $hi) (origin:digit $lo))))
+          (str:from-bytes ($b)))))
+
+(= (origin:nibble $hex $i)
+   (let $n (str:find-ascii-uncased (origin:hex) (str:byte-slice $hex $i (+ $i 1)))
+     (if (>= $n 0) $n (ct:fail (InvalidByte $hex $i)))))
+
+(= (origin:bytes $hex)
+   (let* (($n (str:byte-length $hex))
+          ($_even (ct:require (== (% $n 2) 0) (OddHexLength $n)))
+          ($values (map-atom (list:range (/ $n 2)) $j
+                     (let $i (* 2 $j)
+                       (+ (* 16 (origin:nibble $hex $i)) (origin:nibble $hex (+ $i 1)))))))
+     (str:from-bytes $values)))
+
+(= (origin:payload $node)
+   (case (json:get-all $node "bytes")
+      (((JsonMatchesV1 ()) (diag:field $node "value"))
+       ((JsonMatchesV1 ($hex)) (origin:bytes $hex))
+       ($_ (ct:fail (MalformedBytes $node))))))
+
+(= (origin:wire $node)
+   (case (diag:field $node "kind")
+     (("list" (let (JsonArray $items) (diag:field $node "items")
+                (str:join "" ("(" (str:join " " (map-atom $items $x (origin:wire $x))) ")"))))
+      ("symbol" (origin:payload $node))
+      ("text" (let $bytes (tuple:from (str:byte-values (origin:payload $node)))
+                (str:join "" ("\"" (str:join "" (map-atom $bytes $b (origin:escape $b))) "\""))))
+      ($kind (ct:fail (UnknownAnalysisKind $kind))))))
+
+(= (origin:rows $command $args)
+   (let* (($argv (append ((ct:cesta) $command "--json-lines") $args))
+          (($text $_err) (ct:run $argv 0))
+          ($lines (filter-atom (str:split "\n" $text) $s (not (== $s ""))))
+          ($_present (ct:require (> (size-atom $lines) 0) (NoRows $command))))
+     (map-atom $lines $line
+       (let* (($doc (diag:object $line))
+              ($_command (diag:fields $doc (("command" $command)))))
+         (diag:field $doc "record")))))
+
+(= (origin:pack $name $data)
+   (let* (($file (ct:file $name))
+          ($_write (ct:write $file $data))
+          (($packed $_err) (ct:run ((ct:cesta) "pack" $file) 0)))
+     $packed))
+
+(= (origin:compare-rows $args $command $head $nodes)
+   (let* ((($original $_err) (ct:run (append ((ct:cesta) $command) $args) 0))
+          ($parts (map-atom $nodes $node (origin:wire $node)))
+          ($text (str:join "" ("(" $head " " (str:join " " $parts) ")")))
+          ($first (origin:pack "original.metta" $original))
+          ($again (origin:pack "restored.metta" $text)))
+     (ct:require (== $first $again) (ChangedAtoms $command $args))))
+
+(= (origin:compare $args ($command $head))
+   (origin:compare-rows $args $command $head (origin:rows $command $args)))

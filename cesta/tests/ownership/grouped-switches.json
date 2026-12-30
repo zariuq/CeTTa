@@ -1,0 +1,7 @@
+[
+  ["switch_grouped_returns",[9,7,7,9,9]],
+  ["switch_grouped_breaks",[9,7,7,9,9]],
+  ["switch_default_group",[7,7,7,7,7]],
+  ["switch_grouped_loop",[9,2,2,9,9]],
+  ["switch_disjoint_loan",[10,4,4,10,10]]
+]

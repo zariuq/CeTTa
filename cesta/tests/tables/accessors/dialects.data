@@ -1,0 +1,49 @@
+(cesta-tables/1
+  (Table Syntaxes
+    (Columns (Column code Identifier) (Column id Nat) (Column name Text))
+    (Key code)
+    (Unique id)
+    (Rows
+      (Row SYN_METTA 0 "metta")
+      (Row SYN_MRHO 1 "mrho")
+      (Row SYN_NDJSON 2 "ndjson")))
+  (Table Languages
+    (Columns
+      (Column code Identifier)
+      (Column id Nat)
+      (Column name Text)
+      (Column syntax (Ref Syntaxes code))
+      (Column bool_repr (Enum he petta))
+      (Column eq_dialect (Enum he petta prime strict))
+      (Column relational Bool)
+      (Column max_depth Nat)
+      (Column note Text))
+    (Key code)
+    (Unique id)
+    (Rows
+      (Row LANG_HE 0 "he" SYN_METTA he he true 18446744073709551615 "HE??=mode")
+      (Row LANG_PETTA 1 "petta" SYN_METTA petta petta false 64 "PeTTa\x01mode")
+      (Row LANG_PRIME 2 "prime" SYN_METTA he prime false 128 "Prime")
+      (Row LANG_RHOCALC 3 "rhocalc" SYN_MRHO he strict false 32 "Rho")))
+  (Table Modes
+    (Columns
+      (Column mode (Enum fast safe))
+      (Column label Text)
+      (Column enabled Bool))
+    (Key mode)
+    (Rows
+      (Row fast "fast-path" true)
+      (Row safe "safe-path" false)))
+  (Table Profiles
+    (Columns
+      (Column code Identifier)
+      (Column id Nat)
+      (Column language (Ref Languages code))
+      (Column group (Enum before after))
+      (Column enabled Bool))
+    (Key code)
+    (Unique id)
+    (Rows
+      (Row PROF_A 0 LANG_HE before true)
+      (Row PROF_B 1 LANG_PETTA before false)
+      (Row PROF_C 2 LANG_HE after true))))

@@ -1940,6 +1940,10 @@ static bool generic_builtin(Elab *e, const CeTree *t, CeText name, CeExpr **args
     }
     if (ce_is(name,"__builtin_add_overflow") || ce_is(name,"__builtin_sub_overflow") ||
         ce_is(name,"__builtin_mul_overflow")) { x->type = basic(e,CE_T_BOOL); return true; }
+    /* Clang: operations on arithmetic values, with the type of the first */
+    if (name.len > 22 && !memcmp(name.data,"__builtin_elementwise_",22) && n && ce_type_arithmetic(current(args[0]))) {
+        x->type = current(args[0]); return true;
+    }
     return fail(e,t,"unknown builtin %.*s",(int)name.len,name.data);
 }
 
@@ -2253,6 +2257,15 @@ static bool initializer(Elab *e, CeType *type, const CeTree *init, CeType **comp
 
 /* ---- declarations (§6.7) and function definitions (§6.9.1) ---------------- */
 
+static void redeclared(Elab *e, CeEntity *entity, const CeTree *node, CeType *type) {
+    CeSema *s = e->sema;
+    if (s->nredeclarations == s->redeclaration_capacity) {
+        s->redeclaration_capacity = s->redeclaration_capacity ? 2*s->redeclaration_capacity : 64;
+        s->redeclarations = ce_resize(s->redeclarations,s->redeclaration_capacity,sizeof(*s->redeclarations));
+    }
+    s->redeclarations[s->nredeclarations++] = (CeRedeclaration){entity,node,type};
+}
+
 static bool declaration(Elab *e, const CeTree *d) {
     switch (kind_of(e,d)) {
     case CE_K_GNUDeclarationExtension: return declaration(e,d->children[0]);
@@ -2303,6 +2316,7 @@ static bool declaration(Elab *e, const CeTree *d) {
         /* §6.7p4, §6.2.7p2: every declaration of one entity has compatible type */
         if (entity->type && entity->kind != CE_ENTITY_PARAMETER && !ce_type_compatible(e->sema,entity->type,type))
             return fail(e,item,"conflicting types for %.*s",(int)entity->name.len,entity->name.data);
+        if (entity->type && entity->kind == CE_ENTITY_FUNCTION) redeclared(e,entity,item,type);
         entity->type = entity->type && ce_type_compatible(e->sema,entity->type,type) ?
             ce_type_composite(e->sema,entity->type,type) : type;
         if (a.aligned || s.alignas_) entity->alignment = a.aligned > s.alignas_ ? a.aligned : s.alignas_;
@@ -2353,6 +2367,7 @@ static bool function_definition(Elab *e, const CeTree *t) {
         if (!complete_object(type->parameters[i])) return fail(e,t,"a parameter definition needs a complete type");
     if (entity->type && !ce_type_compatible(e->sema,entity->type,type))
         return fail(e,t,"conflicting types for %.*s",(int)entity->name.len,entity->name.data);
+    if (entity->type) redeclared(e,entity,t,type);
     entity->type = entity->type ? ce_type_composite(e->sema,entity->type,type) : type;
     entity->definition = t; entity->defined = true;
     if (e->sema->declarations_only) return true;

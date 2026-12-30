@@ -113,9 +113,8 @@ ifeq ($(CESTA_BUILD),1)
 # The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
 # the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
 # and a change of any of them exports (and checks) the core again.
-TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
-	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
-	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+CESTA_TOOL_INPUTS := $(addprefix $(CESTA_SOURCE)/,$(shell tools/cesta_tool.sh inputs "$(CESTA_SOURCE)"))
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) $(CESTA_TOOL_INPUTS)
 $(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \

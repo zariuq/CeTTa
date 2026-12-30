@@ -1,0 +1,108 @@
+{
+  "ValueTypes": [
+    "typedef struct {const int *item;} Payload;",
+    "typedef struct {Payload firing;const int *profile;} Event;",
+    ""
+  ],
+  "ValueRecords": [
+    "(record Payload (field item (borrow read nullable)))",
+    " (record Event (field profile (borrow read nullable)))"
+  ],
+  "Produce": [
+    "Event produce(const Payload *input,const int *profile) {",
+    "  Event result={{input->item},profile};return result;",
+    "}",
+    "Event forward(const Payload *input,const int *profile){return produce(input,profile);}",
+    ""
+  ],
+  "UseValue": [
+    "int main(void){",
+    "  int a=13,b=29;Payload input={&a};",
+    "  Event e=forward(&input,&b);",
+    "  if(!e.firing.item||!e.profile)return 1;",
+    "  if(*e.firing.item+*e.profile!=42)return 2;",
+    "  e=produce(&input,&b);",
+    "  if(!e.firing.item||!e.profile)return 3;",
+    "  return *e.firing.item+*e.profile==42?0:4;",
+    "}",
+    ""
+  ],
+  "SourceHolderEnds": [
+    "int main(void){int a=13,b=29;Event e={{0},0};",
+    "          {Payload input={&a};e=produce(&input,&b);}",
+    "          if(!e.firing.item||!e.profile)return 1;",
+    "          return *e.firing.item+*e.profile==42?0:2;}"
+  ],
+  "BoxTypes": [
+    "#include <stddef.h>",
+    "extern void *record_allocate(size_t);",
+    "extern void record_release(void *);",
+    "typedef struct {int *item;} Box;",
+    ""
+  ],
+  "BoxContracts": [
+    "(allocator heap record_allocate record_release",
+    "      (obligation \"Fresh initialized storage of the requested extent and matching release, including null.\"))",
+    "      (record Box (field item (owns heap nullable)))",
+    "      (function make (returns-record ((item) (owns heap))))",
+    "      (function relay (returns-record ((item) (owns heap))))"
+  ],
+  "BoxMake": [
+    "Box make(void){int *p=(int *)record_allocate(sizeof(int));",
+    "      if(!p){record_release(p);return (Box){0};}*p=41;Box result={p};return result;}",
+    "      Box relay(Box value){return value;}",
+    ""
+  ],
+  "UseBox": [
+    "int main(void){Box first=make();Box second=relay(first);",
+    "      int value=0;if(second.item)value=*second.item;",
+    "      record_release(second.item);return value==41?0:1;}",
+    ""
+  ],
+  "Assemble": [
+    "typedef struct {const int *item;} Cell;",
+    "      typedef struct {Cell rows[2];} Table;",
+    "      Table assemble(const int *a,const int *b){Table result={{{a},{b}}};return result;}",
+    "      int main(void){int a=13,b=29;Table table=assemble(&a,&b);",
+    "        return *table.rows[0].item+*table.rows[1].item==42?0:1;}",
+    "    "
+  ],
+  "AssembleContracts": [
+    "(record Cell (field item (borrow read))) (record Table)",
+    "      (function assemble (returns-record ((rows 0 item) (borrow 0)) ((rows 1 item) (borrow 1))))"
+  ],
+  "Pack": [
+    "typedef struct {Box rows[2];} Pair;",
+    "      Pair pack(Box a,Box b){Pair result={{a,b}};return result;}",
+    "      int main(void){Box a=make(),b=make();Pair result=pack(a,b);",
+    "        int total=0;if(result.rows[0].item)total+=*result.rows[0].item;",
+    "        if(result.rows[1].item)total+=*result.rows[1].item;",
+    "        record_release(result.rows[0].item);record_release(result.rows[1].item);",
+    "        return total==82?0:1;}",
+    "    "
+  ],
+  "PackContracts": [
+    " (record Pair)",
+    "      (function pack (returns-record ((rows 0 item) (owns heap)) ((rows 1 item) (owns heap))))"
+  ],
+  "CallerEscape": [
+    "int main(void){int b=29;Event e={{0},0};",
+    "          {int a=13;Payload input={&a};e=produce(&input,&b);}",
+    "          return e.firing.item?*e.firing.item:0;}"
+  ],
+  "BorrowResult": [
+    "(returns-record ((firing item) (borrow 0 item)) ((profile) (borrow 1)))"
+  ],
+  "Allocator": [
+    "#include <stdlib.h>",
+    "void *record_allocate(size_t n){return malloc(n);}",
+    "void record_release(void *p){free(p);}",
+    ""
+  ],
+  "FailedAllocator": [
+    "#include <stdlib.h>",
+    "void *record_allocate(size_t n){(void)n;return NULL;}",
+    "void record_release(void *p){free(p);}",
+    ""
+  ]
+}

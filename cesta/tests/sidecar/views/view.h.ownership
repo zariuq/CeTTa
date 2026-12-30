@@ -1,0 +1,8 @@
+(cesta ownership-interface/1
+  (record StoreView (field store (borrow read)))
+  (foreign store_view (returns-record ((store) (borrow 0)))
+    (obligation "Returns a read view borrowing s."))
+  (foreign store_view_read
+    (obligation "Reads through v without mutating v->store."))
+  (foreign store_write
+    (obligation "Mutates s exclusively.")))

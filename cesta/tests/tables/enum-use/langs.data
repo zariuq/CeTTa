@@ -1,0 +1,13 @@
+(cesta-tables/1
+  (Table Languages
+    (Columns
+      (Column code Identifier)
+      (Column id Nat)
+      (Column bool_repr (Enum he petta))
+      (Column relational Bool))
+    (Key code)
+    (Unique id)
+    (Rows
+      (Row LANG_HE 0 he true)
+      (Row LANG_PETTA 1 petta false)
+      (Row LANG_PRIME 2 he false))))

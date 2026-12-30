@@ -1,0 +1,5 @@
+(cesta native-c/1 compact-c/2
+  (unit
+    (ownership (check-all)
+      (foreign host_mix (obligation "Deterministic host scalar mixer; retains no pointers and touches no unit memory.")))
+    (native "extern int host_mix(int a, int b);\nstatic int combine(int a, int b) {\n    return host_mix(a + 1, b * 2);\n}\nint run_mix(int a, int b) {\n    return combine(a, b) + host_mix(b, a);\n}\n")))

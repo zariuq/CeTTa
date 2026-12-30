@@ -1,0 +1,95 @@
+; Count live allocations in a separately compiled provider. The same
+; assertions apply to the Cesta source, the export and the unannotated C.
+!(import! &self "ownership_cases.metta")
+!(ct:begin "ownership-runtime")
+
+(= (rt:provider) (ct:read (ct:source "tests/ownership/runtime-provider.c")))
+
+(= (rt:cases)
+   (("heap_move" 7 false) ("heap_borrow" 7 false) ("owned_argument" 1 false)
+    ("owned_result" 7 false) ("owning_view_move" 7 false) ("owning_view_borrow" 7 false)
+    ("owning_view_transfer" 1 false) ("value_record_projection" 7 true) ("nested_value_projection" 7 true)))
+(= (rt:flags $denied $san $expected $value)
+   (append ("-std=c11" "-O2" "-g0" "-Werror"
+             (if $denied "-DFAIL_ALLOCATION=1" "-DFAIL_ALLOCATION=0")
+             (format-args "-DEXPECTED={}" ($expected))
+             (if $value "-DVALUE_ONLY=1" "-DVALUE_ONLY=0"))
+           (if $san ("-fsanitize=address,undefined" "-fno-sanitize-recover=all") ())))
+(= (rt:export $cc $source $c)
+   (ct:run ((ct:cesta) "export-c" $source "--cc" $cc "--std=c11" "-o" $c) 0))
+
+; Dispose of each executable after its run, so no later command can use
+; an old output. Preserve equal input basenames for byte comparisons.
+(= (rt:execute $cc $route $flags $inputs $compare)
+   (let* ((($kind $path) $route)
+          ($exe (ct:file "exercise"))
+          ($compiler (if (== $kind authored) (ow:driver $cc) ($cc)))
+          ($args (cons-atom $path (append $inputs ("-o" $exe))))
+          ($_build (ct:run (append $compiler (append $flags $args)) 0))
+          ($_result (ct:run ($exe) 0))
+          ($bytes (case $compare ((digest (ct:sha256 $exe)) (binary (ct:read $exe)) (skip ()))))
+          ($_discard (ct:require (== (fs:remove $exe) ()) (RemoveExecutable $exe))))
+     $bytes))
+(= (rt:variant $name $cc $routes $denied $san $expected $value)
+   (let* (($flags (rt:flags $denied $san $expected $value))
+          ($compare (if $san skip digest))
+          ($hashes (map-atom $routes $route
+                     (rt:execute $cc $route $flags ((ct:file "provider.c")) $compare)))
+          ($_same (case $hashes
+                    ((($hash $hash $hash) true)
+                     ($_ (ct:fail (BinaryMismatch $name $cc $denied $hashes)))))))
+     (JsonObject ((JsonPair "case" $name) (JsonPair "compiler" $cc)
+                  (JsonPair "denied" $denied) (JsonPair "sanitized" $san)))))
+(= (rt:compiler $name $cc $routes $expected $value)
+   (let* ((($authored $exported $_baseline) $routes)
+          ($_export (rt:export $cc (index-atom $authored 1) (index-atom $exported 1)))
+          ($runs (ow:flatten (map-atom (false true) $denied
+                   (map-atom (false true) $san
+                     (rt:variant $name $cc $routes $denied $san $expected $value)))))
+          ($_discard (ct:require (== (fs:remove (index-atom $exported 1)) ()) (RemoveExport $name))))
+     $runs))
+(= (rt:case $rows $compilers $settings)
+   (let* ((($name $expected $value) $settings)
+          (($_label $code $contract) (oc:find $rows $name))
+          ($source (ow:authored "unit" $code $contract))
+          ($plain (ct:file "unit.c"))
+          ($_write (ct:write $plain $code))
+          ($routes ((authored $source) (exported (ct:file "plain/unit.c")) (erased $plain))))
+     (ow:flatten (map-atom $compilers $cc (rt:compiler $name $cc $routes $expected $value)))))
+
+(= (rt:example $dir $name $cc)
+   (let* (($source (str:join "/" ($dir $name)))
+          ($stem (str:byte-slice $name 0 (- (str:byte-length $name) 6)))
+          ($c (ct:file (str:concat $stem ".c")))
+          ($_export (rt:export $cc $source $c))
+          ($flags ("-std=c11" "-O2" "-g0"))
+          ($first (rt:execute $cc (authored $source) $flags () binary))
+          ($second (rt:execute $cc (exported $c) $flags () binary))
+          ($_same (ct:require (== $first $second) (ExampleMismatch $name $cc)))
+          ($_discard (ct:require (== (fs:remove $c) ()) (RemoveExport $name))))
+     2))
+(= (rt:test)
+   (let* (($quick (ct:member --quick (system:args)))
+          ($compilers (if $quick ("gcc") (ow:compilers)))
+          ($cases (if $quick
+                   (filter-atom (rt:cases) $row
+                       (ct:member (car-atom $row) ("heap_move" "owning_view_transfer" "nested_value_projection")))
+                   (rt:cases)))
+          ($_provider (ct:write (ct:file "provider.c") (rt:provider)))
+          ($_plain (ct:mkdir (ct:file "plain")))
+          ($rows (oc:positive))
+          ($results (ow:flatten (map-atom $cases $case (rt:case $rows $compilers $case))))
+          ($count (size-atom $results))
+          ($_full (ct:require (== $count (if $quick 12 72)) (IncompleteRuntime $count)))
+          ($dir (ct:source "ownership/examples"))
+          ($examples (ct:files $dir ".cesta"))
+          ($chosen (if $quick ((car-atom $examples)) $examples))
+          ($runs (foldl-atom $chosen 0 $n $example
+                    (foldl-atom $compilers $n $subtotal $cc
+                      (+ $subtotal (rt:example $dir $example $cc)))))
+          ($target (* 2 (* (size-atom $chosen) (size-atom $compilers))))
+          ($_coverage (ct:require (== $runs $target) (IncompleteExamples $runs $target)))
+          ($_summary (if $quick true (ct:summary "ownership-runtime.json" (JsonArray $results)))))
+     (Passed (format-args "Ownership executed {} heap and value programs plus {} compiled examples under {}."
+                         ((* $count 3) $runs (str:join "/" $compilers))))))
+!(ct:check (collapse (rt:test)))

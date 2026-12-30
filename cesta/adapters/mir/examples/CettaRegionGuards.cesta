@@ -1,0 +1,16 @@
+(cesta native-c/1 compact-c/2 (unit
+  (ownership
+    (record CettaTuSnapshot
+      (field entries (borrow read nullable) (count len))
+      (field blob_pool (borrow read nullable) (count blob_bytes))
+      (field blob_u32 (borrow read nullable) (count blob_words))
+      (field host_universe (static nullable)))
+    (record CettaNestedMatchCall
+      (field in_values (borrow read nullable) (count slot_cap))
+      (field out_values (borrow read nullable) (count slot_cap))
+      (field out_fresh (borrow read nullable) (count slot_cap)))
+    (record CettaNestedMatchCtx)
+    (record CettaEqIdsCtx)
+    (foreign cetta_tu_host_abi_version (obligation "Pure read-only host ABI version check."))
+    (check-all))
+  (native "#include \"cetta_tu_host.h\"\ntypedef struct CettaNestedMatchCtx {\n    CettaTuSnapshot snap;\n    CettaAtomId term;\n    uint32_t expected_store_format;\n    uint32_t slot_count;\n    CettaNestedMatchCall call;\n    int32_t match_status;\n} CettaNestedMatchCtx;\ntypedef struct CettaEqIdsCtx {\n    CettaTuSnapshot snap;\n    CettaAtomId lhs;\n    CettaAtomId rhs;\n    int32_t dialect;\n    uint32_t expected_store_format;\n    int32_t eq_result;\n} CettaEqIdsCtx;\nbool cetta_nested_match_guard(const CettaNestedMatchCtx *ctx) {\n    if (!ctx || !ctx->call.in_values || !ctx->call.out_values || !ctx->call.out_fresh || ctx->slot_count > 16u) return false;\n    if (ctx->snap.abi_version != CETTA_TU_HOST_ABI_VERSION) return false;\n    if (cetta_tu_host_abi_version() != CETTA_TU_HOST_ABI_VERSION) return false;\n    if (ctx->snap.store_format != ctx->expected_store_format) return false;\n    if (!ctx->snap.entries || !ctx->snap.blob_u32) return false;\n    return ctx->term < ctx->snap.len;\n}\nbool cetta_eq_ids_guard(const CettaEqIdsCtx *ctx) {\n    if (!ctx) return false;\n    if (ctx->dialect != CETTA_EQ_HE && ctx->dialect != CETTA_EQ_PETTA) return false;\n    if (ctx->snap.abi_version != CETTA_TU_HOST_ABI_VERSION) return false;\n    if (cetta_tu_host_abi_version() != CETTA_TU_HOST_ABI_VERSION) return false;\n    if (ctx->snap.store_format != ctx->expected_store_format) return false;\n    if (!ctx->snap.entries || !ctx->snap.blob_u32) return false;\n    return ctx->lhs < ctx->snap.len && ctx->rhs < ctx->snap.len;\n}\n")))

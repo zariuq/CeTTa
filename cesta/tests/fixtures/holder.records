@@ -1,0 +1,5 @@
+(cesta record-visitors/1 (owner values)
+      (visitor observe (owner values) (type "unsigned *") (call observe)
+        (argument value) (effects read) (obligation "Borrows the value during inspection."))
+      (record "Holder" (function read_holder) (context "ReadContext") (receiver read)
+        (field item (borrow read) (owner values) (visit observe))))

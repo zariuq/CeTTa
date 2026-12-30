@@ -1,0 +1,1 @@
+(unit (var (static int) ([] table 3) (init 1 2 3)) (var int (* (const) pointer) (& ([] table 2))) (fn void _start (void) (asm-input __asm__ (volatile) ("\"mov $60, %%eax\\n\\tsyscall\"") () ("\"D\"" ([] table 2))) (while 1 (block))))

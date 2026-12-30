@@ -1,0 +1,133 @@
+{
+  "PREFIX": [
+    "typedef struct { int value; } Context;",
+    "typedef const int *(*Read)(const Context *);",
+    "const int *first(const Context *c) { return &c->value; }",
+    "const int *second(const Context *c) { return &c->value; }",
+    "typedef struct { const Context *ctx; Read next; } Cursor;",
+    "const int *invoke(const Cursor *c) { return c->next(c->ctx); }",
+    ""
+  ],
+  "CONTRACTS": [
+    "(callback Read (targets first second))",
+    "(function first (returns-borrow 0 value))",
+    "(function second (returns-borrow 0 value))",
+    "(record Cursor (field ctx (borrow read)) (field next (callback Read)))",
+    "(function invoke (returns-borrow 0 ctx))"
+  ],
+  "NARROW_CONTRACTS": [
+    "(callback Read (targets first second)) (callback ReadFirst (targets first))",
+    "(function first (returns-borrow 0 value))",
+    "(function second (returns-borrow 0 value))"
+  ],
+  "OPTIONAL_CONTRACTS": [
+    "(callback Read (targets first second))",
+    "(function first (returns-borrow 0 value))",
+    "(function second (returns-borrow 0 value))",
+    "(record Cursor (field ctx (borrow read)) (field next (callback Read nullable)))"
+  ],
+  "factory": [
+    "Cursor capture(const Context *ctx) { return (Cursor){ctx,first}; }",
+    ""
+  ],
+  "cursor": [
+    "int main(void) { Context c={7}; Cursor cur={&c,first};",
+    "          int a=*invoke(&cur); cur.next=second; return a+*invoke(&cur)!=14; }"
+  ],
+  "parameter": [
+    "const int *apply(Read next,const Context *c) { return next(c); }",
+    "          int main(void) { Context c={9}; return *apply(second,&c)!=9; }"
+  ],
+  "local": [
+    "int main(void) { Context c={11}; Read fp=&first; return *fp(&c)!=11; }"
+  ],
+  "retained_context": [
+    "int main(void) { Context c={13};",
+    "          Cursor cur=capture(&c); return *invoke(&cur)!=13; }"
+  ],
+  "mutable_receiver": [
+    "typedef struct {int value;} Context;",
+    "          typedef int (*Step)(Context *);",
+    "          int step(Context *c) { return ++c->value; }",
+    "          int apply(Step next,Context *c) { return next(c); }",
+    "          int main(void) { Context c={0}; return apply(step,&c)!=1; }"
+  ],
+  "consumed_receiver": [
+    "#include <stdlib.h>",
+    "          typedef struct {int value;} Context; typedef void(*Consume)(Context*);",
+    "          void consume(Context*c){free(c);}",
+    "          void apply(Consume next,Context*c){next(c);}",
+    "          int main(void){Context*c=malloc(sizeof(Context));if(!c){free(c);return 0;}",
+    "            c->value=7;apply(consume,c);return 0;}"
+  ],
+  "stored_context": [
+    "typedef struct{int value;}Context;",
+    "          typedef void(*Save)(const Context*,const Context**);",
+    "          void save(const Context*c,const Context**out){*out=c;}",
+    "          void apply(Save next,const Context*c,const Context**out){next(c,out);}",
+    "          int main(void){Context c={7};const Context*out=0;apply(save,&c,&out);return out->value!=7;}"
+  ],
+  "narrow_into_wide": [
+    "const int *wide(Read next,const Context *c) { return next(c); }",
+    "          const int *relay(ReadFirst next,const Context *c) { return wide(next,c); }",
+    "          int main(void) { Context c={5}; return *relay(first,&c)!=5; }"
+  ],
+  "nullable_field_guarded": [
+    "int peek(const Cursor *c) { if (c->next) return *c->next(c->ctx); return -1; }",
+    "          int main(void) { Context x={3}; Cursor a={&x,first}; Cursor b={&x,0};",
+    "            int r=peek(&a)+peek(&b); a.next=0; return r+peek(&a)!=1; }"
+  ],
+  "context_read_then_mutate": [
+    "typedef struct{int value;}Context;typedef int(*Step)(Context*);",
+    "          int step(Context*c){return ++c->value;} int apply(Step f,Context*c){return f(c);}",
+    "          int main(void){Context c={0};const int*p=&c.value;return apply(step,&c)+*p;}"
+  ],
+  "owned_global": [
+    "static int value;typedef int(*Step)(void);int step(void){return ++value;}",
+    "          int apply(Step f){return f();}"
+  ],
+  "callee_changes_during_arguments": [
+    "typedef int(*Next)(int);int first(int n){return n;}",
+    "          int replace(Next*out){*out=first;return 1;}",
+    "          int main(void){Next f=first;return f(replace(&f));}"
+  ],
+  "wide_into_narrow": [
+    "const int *narrow(ReadFirst next,const Context *c) { return next(c); }",
+    "          const int *relay(Read next,const Context *c) { return narrow(next,c); }"
+  ],
+  "cast_function_type": [
+    "int first(int n){return n;} typedef int(*Wrong)(void);",
+    "          int main(void){Wrong f=(Wrong)first;return f();}"
+  ],
+  "ReadFirst": [
+    "typedef const int *(*ReadFirst)(const Context *);",
+    ""
+  ],
+  "unlisted_target": [
+    "const int *third(const Context*c){return &c->value;} int main(void){Context c={0};Cursor cur={&c,third};return *invoke(&cur);}"
+  ],
+  "null_callback": [
+    "int main(void){Context c={0};Cursor cur={&c,0};return *invoke(&cur);}"
+  ],
+  "wrong_prototype": [
+    "int other(Context*c){return c->value;}"
+  ],
+  "unknown_parameter": [
+    "const int *apply(Read next,const Context*c){return next(c);}"
+  ],
+  "dangling_context": [
+    "Cursor bad(void){Context c={0};return capture(&c);}"
+  ],
+  "borrowed_result_write": [
+    "int main(void){Context c={0};Cursor cur={&c,first};const int*p=invoke(&cur);c.value=2;return *p;}"
+  ],
+  "nullable_field_unguarded": [
+    "int peek(const Cursor *c) { return *c->next(c->ctx); }"
+  ],
+  "nullable_field_local_unguarded": [
+    "int main(void) { Context x={3}; Cursor b={&x,0}; return *b.next(b.ctx); }"
+  ],
+  "nullable_field_wrong_guard": [
+    "int peek(const Cursor *c) { if (!c->next) return *c->next(c->ctx); return -1; }"
+  ]
+}

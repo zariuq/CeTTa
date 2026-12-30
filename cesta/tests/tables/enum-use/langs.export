@@ -1,0 +1,5 @@
+(cesta-export/1 (header TEST_ENUM_USE_H) (profile c11)
+  (table-enum "langs.data" Languages (enum TestLangId) (id id) (name code))
+  (table-field-enum "langs.data" Languages bool_repr (enum TestBoolRepr) (prefix BOOL_REPR_) (case upper))
+  (table-accessor "langs.data" Languages (fn lang_bool_repr) (key code) (column bool_repr) (default he))
+  (table-accessor "langs.data" Languages (fn lang_is_relational) (key code) (column relational) (default false)))

@@ -1,0 +1,20 @@
+[
+  ["borrowed",
+   "const uint32_t *pick(const uint32_t *p);\n",
+   "const uint32_t *pick(const uint32_t *p) { return p; }\n",
+   "(function pick (returns-borrow 0))",
+   "(foreign pick (returns-borrow 0 nullable) (obligation \"The provider lends its input.\"))",
+   "int main(void) { const uint32_t value = 7; const uint32_t *p = pick(&value); if (!p) return 1; return *p != 7; }\n"],
+  ["static",
+   "const uint32_t *pick(void);\n",
+   "static const uint32_t value = 7;\nconst uint32_t *pick(void) { return &value; }\n",
+   "(function pick (returns-static))",
+   "(foreign pick (returns-static nullable) (obligation \"The provider returns static storage.\"))",
+   "int main(void) { const uint32_t *p = pick(); if (!p) return 1; return *p != 7; }\n"],
+  ["owned",
+   "uint32_t *pick(uint32_t *p);\n",
+   "uint32_t *pick(uint32_t *p) { return p; }\n",
+   "(allocator Heap malloc free (obligation \"Standard allocation family.\")) (function pick (owns 0 Heap) (returns-own Heap))",
+   "(allocator Heap malloc free (obligation \"Standard allocation family.\")) (foreign pick (owns 0 Heap) (returns-own Heap nullable) (obligation \"The provider consumes the input and transfers its returned owner.\"))",
+   "int main(void) { uint32_t *p = malloc(sizeof(uint32_t)); if (!p) { free(p); return 1; } *p = 7; uint32_t *q = pick(p); if (!q) { free(q); return 1; } int wrong = *q != 7; free(q); return wrong; }\n"]
+]

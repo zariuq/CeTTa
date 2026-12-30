@@ -1,0 +1,66 @@
+; A second reading can add advice. It must preserve the native result,
+; including failures and response-file arguments.
+!(import! &self "cesta_test.metta")
+
+(= (warnings:unit $cc $name $text $admit)
+   (let* (($cwd ((cwd (ct:work))))
+          ($flags ("-std=gnu11" "-O2" "-Werror" "-c" $name))
+          ($reader (append ("--read-warnings" "--cc" $cc) $flags))
+          ($base (format-args "{}-{}" ($cc $name)))
+          ($native (str:concat $base "-native.o"))
+          ($checked (str:concat $base "-checked.o"))
+          ($response (str:concat $base "-response.o"))
+          ($_file (ct:write (ct:file $name) $text))
+          ($_native (ct:run-options (cons-atom $cc (append $flags ("-o" $native))) $cwd 0))
+          ($command (append ((ct:cesta) "cc") (append $reader ("-o" $checked))))
+          (($_out $err) (ct:run-options $command $cwd 0))
+          ($_same (ct:same-bytes (ct:file $native) (ct:file $checked)))
+          ($_origin (ct:require (or (ct:contains $err "cesta cc: read:")
+                                   (ct:contains $err "cesta cc: warning:")) ($cc $name $err)))
+          ($message (if $admit "syntax and types admitted" "warning:"))
+          ($_advice (ct:require (ct:contains $err $message) ($cc $name $message $err)))
+          ($_args (ct:write (ct:file "args.rsp") (str:join " " (append $reader ("-o" $response)))))
+          ($_rsp (ct:run-options ((ct:cesta) "cc" "@args.rsp") $cwd 0)))
+     (ct:same-bytes (ct:file $native) (ct:file $response))))
+
+; Probe the compiler first. When the target is present, losing Cesta's
+; ABI model must only add a warning, even under -Werror.
+(= (warnings:target $cc $driver $cwd)
+   (let* (($target (if (== $cc "clang") "--target=riscv64-none-elf" "-mx32"))
+          ($flags ($target "-Werror" "-c" "good.c" "-o"))
+          ($native (str:concat $cc "-unknown-native.o"))
+          ($checked (str:concat $cc "-unknown.o"))
+          (($status $_out $_err) (ct:status (cons-atom $cc (append $flags ($native))) $cwd)))
+     (if (== $status 0)
+         (let* ((($_ok $message) (ct:run-options (append $driver (append $flags ($checked))) $cwd 0))
+                ($_advice (ct:require (and (ct:contains $message "warning:")
+                                           (ct:contains $message "no ABI model"))
+                                     ($cc $target $message))))
+           (ct:same-bytes (ct:file $native) (ct:file $checked)))
+         true)))
+
+(= (warnings:compiler $cc)
+   (let* (($cwd ((cwd (ct:work))))
+          ($driver ((ct:cesta) "cc" "--read-warnings" "--cc" $cc))
+          ($_good (warnings:unit $cc "good.c"
+             "struct S { int native, include; }; int f(void){return sizeof(struct S);}\n" true))
+          ($_extension (warnings:unit $cc "extension.c"
+             "typedef int v4 __attribute__((vector_size(16))); v4 f(v4 x){return __builtin_shufflevector(x,x,0,1,2,3);}\n" false))
+          ($_file (ct:write (ct:file "bad.c") "int f(void){return unknown;}\n"))
+          ($bad ("-Werror" "-c" "bad.c" "-o" "bad.o"))
+          (($code $_stdout $native) (ct:status (cons-atom $cc $bad) $cwd))
+          ($_rejected (ct:require (> $code 0) ($cc "accepted undeclared identifier" $native)))
+          ($_status (ct:run-options (append $driver $bad) $cwd $code))
+          ($_unknown (warnings:target $cc $driver $cwd))
+          (($_pp $messages) (ct:run-options (append $driver ("-E" "good.c")) $cwd 0))
+          ($_quiet (ct:require (not (ct:contains $messages "cesta cc:")) ($cc "preprocessor warning" $messages))))
+     2))
+
+(= (warnings:main)
+   (let* (($count (foldl-atom ("gcc" "clang") 0 $n $cc
+                    (if (ct:available $cc) (+ $n (warnings:compiler $cc)) $n)))
+          ($_present (ct:require (> $count 0) "no native C compiler available")))
+     (Passed (format-args "{} reader-warning cases preserved native objects, response files and failure statuses." ($count)))))
+
+!(ct:begin "read-warnings")
+!(ct:check (collapse (warnings:main)))

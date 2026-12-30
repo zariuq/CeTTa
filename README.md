@@ -17,6 +17,11 @@ make
 ./cetta -e '!(+ 1 2)'             # one inline PeTTa query
 ```
 
+**To use [Cesta](cesta/README.md) independently**, run `make cesta`.
+The resulting `cesta/build/cesta` checks ownership contracts, expands
+typed macros and exports plain C. Building this compiler requires only
+GNU Make and a host C compiler.
+
 **To check a Lean proof**, build the small native checker and try the
 [identity theorem](examples/lean/Identity.lean). The repository includes
 its export, so you can run this example without installing Lean or MeTTa.

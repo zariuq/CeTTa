@@ -1,0 +1,7 @@
+(cesta checked-c/1 (module owned_client) (failure owned_client_failure)
+  (allocator owners_allocate owners_release)
+  (import "lib/Owners.cesta" as Owners)
+  (fn consume (params (bytes own)) (returns usize) (effects heap)
+    (body (return (call Owners_consume bytes))))
+  (fn forward (params (bytes own)) (returns own) (effects)
+    (body (return (call Owners_identity bytes)))))

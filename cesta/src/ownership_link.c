@@ -322,6 +322,7 @@ bool ce_own_link_record(Ownership *o, FILE *file) {
     for (size_t i = 0; i < o->nfunctions; ++i) {
         Function *f = &o->functions[i];
         bool external = f->entity->linkage == CE_LINKAGE_EXTERNAL;
+        if (f->implied && !f->use) continue;   /* of a whole header, what checked bodies call */
         if (f->body && (f->checked || f->unchecked)) {
             fputs(" (define ",file); fwrite(f->name.data,1,f->name.len,file);
             fprintf(file," %s %s",f->unchecked ? "unchecked" : "checked",external ? "external" : "internal");
@@ -524,7 +525,7 @@ bool ce_own_jit_record(Ownership *o, const CeTree *tree, FILE *file) {
             for (size_t j = 0; j < n; ++j) edges[i*n + j] |= edges[k*n + j];
     size_t nglobals = 0, nunchecked = 0;
     for (size_t i = 0; i < o->sema->nentities; ++i) nglobals += o->global_owners[i].len != 0;
-    for (size_t i = 0; i < n; ++i) nunchecked += o->functions[i].unchecked != 0;
+    for (size_t i = 0; i < n; ++i) nunchecked += o->functions[i].unchecked && (!o->functions[i].implied || o->functions[i].use);
     bool unsigned_char = strstr((const char *)o->pp->predefined.data,"#define __CHAR_UNSIGNED__ 1\n") != NULL;
     fputs("(jit-unit (abi ",file); ce_own_abi_text(file,ce_cstr(o->arena,o->sema->abi->name));
     fprintf(file,") (char-signed %u) (globals %zu) (unchecked %zu) (pp-lines %zu) (header-inlines %zu)"
@@ -635,7 +636,8 @@ void ce_own_interface_items(Ownership *o, const char *header, FILE *file) {
     fputs("(cesta ownership-interface/1\n",file);
     for (size_t i = 1; i < o->declaration->len; ++i) {
         const CeAtom *spec = o->declaration->items[i];
-        bool typed = head(spec,"record") || head(spec,"view") || head(spec,"capability") || head(spec,"callback");
+        bool typed = head(spec,"record") || head(spec,"view") || head(spec,"capability") || head(spec,"callback") ||
+            head(spec,"parameter") || head(spec,"result");
         bool field_callback = head(spec,"callback") && spec->len >= 3 && head(spec->items[2],"field");
         if (typed && !field_callback && spec->len >= 2 && spec->items[1]->kind == CE_ATOM_SYMBOL &&
             declared_in(o,ce_own_typedef_named(o,spec->items[1]->text),header)) interface_item(file,written,&count,spec);
@@ -653,7 +655,7 @@ void ce_own_interface_items(Ownership *o, const char *header, FILE *file) {
     for (size_t i = 0; i < o->nfunctions; ++i) {
         Function *f = &o->functions[i];
         if (f->interface_callable) continue;
-        if (!declared_in(o,f->entity,header) || (f->entity->linkage == CE_LINKAGE_INTERNAL && !f->unchecked)) continue;
+        if (!declared_in(o,f->entity,header) || f->implied || (f->entity->linkage == CE_LINKAGE_INTERNAL && !f->unchecked)) continue;
         if (f->spec && head(f->spec,"allocator")) continue;
         CeAtom *item = NULL;
         if (f->spec && head(f->spec,"unchecked") && f->spec->len >= 2 && f->spec->items[1]->kind == CE_ATOM_LIST) {

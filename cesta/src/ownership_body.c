@@ -77,11 +77,6 @@ static bool apart(Range a, Range b) {
 static bool within(Range a, Range b) {
     return a.root == b.root && a.first <= b.first && b.first+b.count <= a.first+a.count;
 }
-static Loan *loan(Ownership *o, size_t id) {
-    for (size_t i = 0; i < o->state.nloans; ++i)
-        if (o->state.loans[i].id == id && o->state.loans[i].live) return &o->state.loans[i];
-    return NULL;
-}
 static bool reference_storage(Ownership *o, Range range) {
     for (size_t i = 0; i < o->sema->nentities; ++i) {
         Variable *v = &o->state.variables[i];
@@ -92,14 +87,6 @@ static bool reference_storage(Ownership *o, Range range) {
     }
     for (StoredField *f = o->state.fields; f; f = f->next)
         if (f->active && !apart(f->storage,range)) return true;
-    return false;
-}
-static bool ancestor(Ownership *o, size_t parent, const Loan *child) {
-    size_t next = child->parent;
-    while (next != SIZE_MAX) {
-        if (next == parent) return true;
-        Loan *l = loan(o,next); if (!l) return false; next = l->parent;
-    }
     return false;
 }
 static bool suspended(Ownership *o, size_t root);
@@ -244,18 +231,9 @@ static bool access(Ownership *o, const CeTree *site, size_t via, Range range, bo
     return true;
 }
 static bool drop_fields(Ownership *, const CeTree *, size_t);
-static void append_loan(Ownership *o, Loan value) {
-    if (o->state.nloans == o->state.capacity) {
-        size_t capacity = o->state.capacity ? o->state.capacity*2 : 32;
-        Loan *values = ce_alloc(o->arena,capacity*sizeof(*values));
-        if (o->state.nloans) memcpy(values,o->state.loans,o->state.nloans*sizeof(*values));
-        o->state.loans = values; o->state.capacity = capacity;
-    }
-    o->state.loans[o->state.nloans++] = value;
-}
 static size_t root(Ownership *o, unsigned long long count, bool write, const char *origin, unsigned brand) {
     size_t id = o->state.next++;
-    append_loan(o,(Loan){id,SIZE_MAX,{id,0,count},write,true,brand,o->state.scope,NULL});
+    append_loan(o,(Loan){.id=id,.parent=SIZE_MAX,.range={id,0,count},.write=write,.live=true,.family=brand,.scope=o->state.scope});
     if (o->plan) fprintf(o->plan," (root %zu %llu %s %s %u)\n",id,count,write ? "write" : "read",origin,brand);
     return id;
 }
@@ -264,7 +242,7 @@ static size_t root(Ownership *o, unsigned long long count, bool write, const cha
  * must never consume this unit as a concrete C pointee. */
 static size_t whole_root(Ownership *o, bool write) {
     size_t id = o->state.next++;
-    append_loan(o,(Loan){id,SIZE_MAX,{id,0,1},write,true,0,o->state.scope,NULL});
+    append_loan(o,(Loan){.id=id,.parent=SIZE_MAX,.range={id,0,1},.write=write,.live=true,.scope=o->state.scope});
     if (o->plan) fprintf(o->plan," (whole-root %zu %s)\n",id,write ? "write" : "read");
     return id;
 }
@@ -274,7 +252,7 @@ static size_t whole_root(Ownership *o, bool write) {
  * admission therefore needs no element-specific trusted action. */
 static size_t element_root(Ownership *o, unsigned long long count, bool write) {
     size_t id = o->state.next++;
-    append_loan(o,(Loan){id,SIZE_MAX,{id,0,count},write,true,0,o->state.scope,NULL});
+    append_loan(o,(Loan){.id=id,.parent=SIZE_MAX,.range={id,0,count},.write=write,.live=true,.scope=o->state.scope});
     if (o->plan) fprintf(o->plan," (whole-root %zu %s)\n",id,write ? "write" : "read");
     return id;
 }
@@ -342,16 +320,17 @@ static bool borrow(Ownership *o, const CeTree *site, Reference source, bool writ
     if (source.null) { *id = SIZE_MAX; return true; }
     if (!access(o,site,source.via,source.range,write)) return false;
     /* Copying a shared reference preserves the referent's lifetime, rather
-     * than making the new copy depend on the storage of an earlier copy. */
-    if (!write) {
-        Loan *parent = loan(o,source.via);
-        while (parent && !parent->write && parent->parent != SIZE_MAX) {
-            source.via = parent->parent;
-            parent = loan(o,source.via);
-        }
+     * than making the new copy depend on the storage of an earlier copy. A
+     * counted object can outlive what it was read from, so it is its own
+     * referent. */
+    Loan *parent = loan(o,source.via);
+    while (!write && parent && !parent->write && !parent->counted && parent->parent != SIZE_MAX) {
+        source.via = parent->parent;
+        parent = loan(o,source.via);
     }
-    *id = o->state.next++;
-    append_loan(o,(Loan){*id,source.via,source.range,write,true,0,o->state.scope,site});
+    *id = parent && parent->counted ? ce_own_next_object(o) : o->state.next++;
+    append_loan(o,(Loan){.id=*id,.parent=source.via,.range=source.range,.write=write,.live=true,.scope=o->state.scope,.site=site,
+                         .counted=parent ? parent->counted : 0,.alias=parent && parent->counted});
     if (o->plan) {
         size_t parent = source.via; Range shown = source.range;
         if (!plan_range(o,site,&parent,&shown)) return false;
@@ -390,6 +369,10 @@ static State clone(Ownership *o) {
         result.suspensions = ce_alloc(o->arena,result.nsuspensions*sizeof(*result.suspensions));
         memcpy(result.suspensions,o->state.suspensions,result.nsuspensions*sizeof(*result.suspensions));
     }
+    if (result.pending_cap) {
+        result.pending = ce_alloc(o->arena,result.pending_cap*sizeof(*result.pending));
+        memcpy(result.pending,o->state.pending,result.npending*sizeof(*result.pending));
+    }
     result.fields = NULL;
     StoredField **tail = &result.fields;
     for (StoredField *f = o->state.fields; f; f = f->next) {
@@ -423,7 +406,13 @@ static bool same_reference_origin(Reference a, Reference b) {
         a.range.root == b.range.root && a.range.first == b.range.first &&
         a.range.count == b.range.count && a.target == b.target && a.callback == b.callback;
 }
-static bool join(Ownership *o, const CeTree *site, State a, State b) {
+/* The state after two paths meet. FIRST and SECOND say how the plan reaches
+   the meeting; VA and VB are the values, if any, that an expression has on
+   the two paths; CHANGED reports that A alone did not cover both. */
+static bool join_paths(Ownership *o, const CeTree *site, State a, Path first, State b, Path second,
+                       Reference *va, Reference *vb, bool *changed) {
+    first.state = &a; second.state = &b;
+    if (a.reachable && b.reachable && !ce_own_merge_objects(o,site,first,second,va,vb,changed)) return false;
     size_t next = a.next > b.next ? a.next : b.next;
     if (!a.reachable || !b.reachable) { o->state = a.reachable ? a : b; o->state.next = next; return true; }
     for (size_t i = 0; i < o->sema->nentities; ++i) {
@@ -578,7 +567,7 @@ static bool loop_nullability(Ownership *o, const CeTree *site, State entry, Stat
     if (!backedge.reachable) return true;
     for (size_t i = 0; i < o->sema->nentities; ++i) {
         Variable *before = &entry.variables[i], *after = &backedge.variables[i];
-        if (!before->declared || !after->declared) continue;
+        if (!before->declared || !after->declared || ce_own_counted(o,o->sema->entities[i]->type)) continue;
         if ((before->initialized && after->initialized && !before->reference.nullable && after->reference.nullable) ||
             (before->output_initialized && after->output_initialized && !before->output.nullable && after->output.nullable))
             return ce_own_fail(o,site,"loop backedge weakens its non-null invariant; establish a nullable entry and recheck it on each iteration");
@@ -603,6 +592,7 @@ static bool view_initializer(Ownership *, const CeTree *, View *, Reference *);
 static bool drop_fields(Ownership *, const CeTree *, size_t);
 static bool record_initializer(Ownership *, const CeTree *, CeType *, Place);
 static StoredField *interface_part_cell(Ownership *, Function *, size_t, const CeTree *);
+static bool constant_reference(Ownership *, const CeTree *, Reference *);
 static bool call_with_record(Ownership *, const CeTree *, Reference *, const Place *);
 
 static bool view_component(Ownership *o, const CeTree *t) {
@@ -612,9 +602,6 @@ static bool view_component(Ownership *o, const CeTree *t) {
     return base && ce_own_view(o,k == CE_K_PointerMember && pointer(base->type) ? base->type->base : base->type);
 }
 
-static Reference static_reference(bool nullable) {
-    return (Reference){{0,0,ULLONG_MAX},0,false,false,nullable,0,0,0,NULL,NULL};
-}
 static size_t storage_scope_depth(Ownership *o, size_t root_id, size_t depth) {
     if (depth > o->next_field) return o->state.scope;
     for (StoredField *f = o->state.fields; f; f = f->next)
@@ -773,7 +760,7 @@ static bool drop_fields(Ownership *o, const CeTree *site, size_t root_id) {
             v->moved = true;
         }
         if (v->initialized && !v->moved && v->reference.via != SIZE_MAX && v->reference.via != 0 &&
-            !end(o,site,v->reference.via)) return false;
+            !ce_own_counted(o,f->entity.type) && !end(o,site,v->reference.via)) return false;
         f->active = false;
     }
     return true;
@@ -789,6 +776,7 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
         reference_storage(o,source.range))
         return ce_own_fail(o,site,"reference-bearing storage cannot lose its typed lifetime interface");
     StoredField *stored = stored_id(o,e->id);
+    if (!stored && ce_own_counted(o,e->type)) return ce_own_name_object(o,site,v,e->name,source);
     FieldPost *post = NULL;
     bool write = !shared_opaque && !ce_own_reference_read_only(o,e->type);
     if (stored && stored->value.initialized && !stored->value.moved && !stored->value.reference.null &&
@@ -866,7 +854,7 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
                 (int)spec->name.len,spec->name.data);
         if (spec->is_static && !source.null && source.range.root != 0)
             return ce_own_fail(o,site,"static field would retain a non-static reference");
-        if (spec->family && !source.null && source.family != spec->family)
+        if (spec->family && !source.null && source.family != spec->family && !ce_own_counted(o,e->type))
             return ce_own_fail(o,site,"owning field %.*s requires its declared allocation family",
                 (int)spec->name.len,spec->name.data);
         if (spec->family && !source.null && owns_storage(o,source.range.root,stored->storage.root,0))
@@ -904,7 +892,7 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
             }
             v->reference = source; return true;
         }
-        if (!(post && same_reference(v->reference,post->allowed)) &&
+        if (!(post && same_reference(v->reference,post->allowed)) && !ce_own_object(o,v->reference) &&
             !end(o,site,v->reference.via)) return false;
     }
     /* Restoring a field to the same caller origin named by its postcondition
@@ -929,7 +917,19 @@ static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
         source = static_reference(true);
         if (stored) source.callback = stored->spec->callback;
     }
-    if (source.family && (stored ? stored->spec->family != 0 : write)) {
+    if (stored && stored->spec->family && ce_own_counted(o,e->type)) {
+        /* the field holds a share of its own */
+        Loan *from = ce_own_object(o,source);
+        unsigned long long count = from ? from->range.count : 0; bool alone = from && from->write && !from->nshares;
+        if (!ce_own_take_share(o,site,&source,NULL,-1)) return false;
+        if (source.null) source = static_reference(false);
+        else {
+            Range range = {source.via,0,count};
+            append_loan(o,(Loan){.id=source.via,.parent=SIZE_MAX,.range=range,.write=alone,.live=true,.family=source.family,
+                                 .scope=v->scope,.site=site,.counted=source.family});
+            source = (Reference){.range=range,.via=source.via,.exact=true,.family=source.family,.owner=e->id,.authority=source.family};
+        }
+    } else if (source.family && (stored ? stored->spec->family != 0 : write)) {
         if (source.owner) {
             Variable *previous = binding_id(o,source.owner);
             Loan *old = loan(o,source.via);
@@ -1032,7 +1032,7 @@ static bool store_output(Ownership *o, const CeTree *site, size_t parameter, Ran
     if (r.null) r = static_reference(true);
     if (r.via != 0) {
         size_t id;
-        if (!borrow(o,site,r,!opaque_contract_input(f,source) && !read_only(target),&id)) return false;
+        if (!borrow(o,site,r,!opaque_contract_input(f,source) && !ce_own_reference_read_only(o,target),&id)) return false;
         r.via = id; r.family = 0; r.owner = 0;
     }
     v->output = r; v->output_initialized = true;
@@ -1040,6 +1040,15 @@ static bool store_output(Ownership *o, const CeTree *site, size_t parameter, Ran
 }
 
 static bool call_target(Ownership *, const CeTree *, Reference *, const Place *, Function *, size_t);
+/* The operand E of __builtin_expect(E, C), whose value the call has; NULL for
+ * any other expression. */
+static const CeTree *expected(Ownership *o, const CeTree *t) {
+    CeEntity *callee = kind(o,t) == CE_K_Call ? named_variable(o,t->children[0]) : NULL;
+    if (!callee || callee->kind != CE_ENTITY_BUILTIN || !ce_is(callee->name,"__builtin_expect") ||
+        kind(o,t->children[1]) != CE_K_Arguments) return NULL;
+    const CeTree *list = t->children[1]->children[0];
+    return list->len == 2 ? list->children[0] : NULL;
+}
 /* GCC's and Clang's __builtin_add_overflow, _sub_ and _mul_: two integer
  * operands, and the address of an integer object the call writes; nothing is
  * retained, and the result is a truth value. */
@@ -1071,6 +1080,8 @@ static bool call_with_record(Ownership *o, const CeTree *t, Reference *out, cons
     if (callee && callee->kind == CE_ENTITY_BUILTIN && (ce_is(callee->name,"__builtin_add_overflow") ||
         ce_is(callee->name,"__builtin_sub_overflow") || ce_is(callee->name,"__builtin_mul_overflow")))
         return overflow_builtin(o,t,out);
+    const CeTree *operand = expected(o,t); Reference likely;
+    if (operand) return expression(o,t->children[1]->children[0]->children[1],&likely) && expression(o,operand,out);
     Function *f = callee && callee->kind == CE_ENTITY_FUNCTION ? ce_own_function_named(o,callee->name) : NULL;
     if (f && !f->use) f->use = t;
     size_t callee_guard = SIZE_MAX;
@@ -1112,6 +1123,31 @@ static bool call_with_record(Ownership *o, const CeTree *t, Reference *out, cons
     return true;
 }
 
+/* An evaluated argument waits for its call; what later arguments do to the
+   object it stands on reaches it here. */
+static void wait_for_call(Ownership *o, Reference argument) {
+    State *s = &o->state;
+    if (s->npending == s->pending_cap) {
+        size_t cap = s->pending_cap ? 2*s->pending_cap : 16;
+        Reference *grown = ce_alloc(o->arena,cap*sizeof(*grown));
+        if (s->npending) memcpy(grown,s->pending,s->npending*sizeof(*grown));
+        s->pending = grown; s->pending_cap = cap;
+    }
+    s->pending[s->npending++] = argument;
+}
+
+/* An allocation, or a share of a counted object, that a call hands over. */
+static size_t owned_root(Ownership *o, const CeTree *site, CeType *type, unsigned long long count, unsigned family,
+                         bool alone, bool present) {
+    unsigned counted = ce_own_counted(o,type);
+    if (!counted) return root(o,count,true,"heap",family);
+    size_t id = ce_own_next_object(o);
+    append_loan(o,(Loan){.id=id,.parent=SIZE_MAX,.range={id,0,count},.write=alone,.live=true,.family=family,
+                         .scope=o->state.scope,.site=site,.counted=counted,.present=present});
+    if (o->plan) fprintf(o->plan," (root %zu %llu write heap %u)\n",id,count,family);
+    return id;
+}
+
 static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                         const Place *result_place, Function *f, size_t callee_guard) {
     size_t suspensions_before = o->state.nsuspensions;   /* a reallocation's own, linked to its result */
@@ -1149,8 +1185,22 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
         bool evaluated = expression(o,list->children[i],&refs[i]);
         o->output_argument = NULL;
         if (!evaluated) return false;
+        wait_for_call(o,refs[i]);
     }
     if (callee_guard != SIZE_MAX && !end(o,t,callee_guard)) return false;
+    /* Shares are handed on first: what the call borrows has to outlive that. */
+    size_t waiting = o->state.npending-count;
+    for (size_t i = 0; i < count && i < ft->nparameters; ++i) if (ce_own_counted(o,ft->parameters[i])) {
+        const CeTree *arg = list->children[i]; Reference *given = &o->state.pending[waiting+i];
+        if (f->objects[i] && !given->null && !ce_own_reads_object(o,arg,*given,f->name,f->objects[i] == 2)) return false;
+        if (f->modes[i] == 2) {
+            if ((given->null || given->nullable) && !f->nullable[i])
+                return ce_own_fail(o,arg,"nullable reference requires a non-null branch before access");
+            if (!ce_own_take_share(o,arg,given,"handoff",-1)) return false;
+        } else if (f->unshared[i] && !ce_own_lend_unshared(o,arg,*given)) return false;
+    }
+    if (count) memcpy(refs,&o->state.pending[waiting],count*sizeof(*refs));
+    o->state.npending = waiting;
     for (size_t i = 0; i < count; ++i) {
         loans[i] = SIZE_MAX; part_loans[i] = NULL;
         const CeTree *arg = list->children[i]; const CeExpr *at = typed(o,arg);
@@ -1311,6 +1361,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             continue;
         }
         if (i < ft->nparameters && f->nullable[i] && refs[i].null) continue;
+        if (i < ft->nparameters && f->modes[i] == 2 && ce_own_counted(o,ft->parameters[i])) continue;   /* handed on above */
         if (i < ft->nparameters && f->reallocates[i]) {
             if (refs[i].null || refs[i].target != ce_own_reallocation(o,f->reallocates[i]))
                 return ce_own_fail(o,arg,"a reallocation parameter takes its family's reallocation interface");
@@ -1341,7 +1392,8 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
         }
         if (i >= ft->nparameters && !f->variadic_read)
             return ce_own_fail(o,arg,"pointer variadic argument requires a non-retaining read contract");
-        bool write = i < ft->nparameters && !f->opaques[i] && !ce_own_reference_read_only(o,ft->parameters[i]);
+        bool write = i < ft->nparameters && !f->opaques[i] &&
+            (f->unshared[i] || !ce_own_reference_read_only(o,ft->parameters[i]));
         bool optional = i < ft->nparameters && f->nullable[i];
         if (optional && refs[i].null) continue;
         if (!checked_reference(o,arg,refs[i],!optional)) return false;
@@ -1398,7 +1450,12 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             }
             continue;
         }
-        if (part->owning) {
+        if (part->owning && ce_own_counted(o,part->field->type)) {
+            Variable *owner = binding_id(o,r.owner);
+            if (!ce_own_take_share(o,t,&r,"handoff",-1)) return false;
+            field_refs[i] = r;
+            if (owner) { owner->moved = true; owner->reference = (Reference){.null=true,.via=SIZE_MAX}; }
+        } else if (part->owning) {
             Loan *l = loan(o,r.via);
             if (r.family != part->field->family || !l || l->family != r.family)
                 return ce_own_fail(o,t,"record call requires matching release authority for field: %.*s",
@@ -1485,13 +1542,14 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             if (!extent) return ce_own_fail(o,t,"owned field result needs a complete element type");
             Reference before = field_refs[post->part];
             size_t id;
-            if (!before.null && before.via != SIZE_MAX && before.family == post->field->family) {
+            if (!before.null && before.via != SIZE_MAX && before.family == post->field->family &&
+                !ce_own_counted(o,post->field->type)) {
                 id = before.via;
-                append_loan(o,(Loan){id,SIZE_MAX,{id,0,extent},true,true,
-                    post->field->family,o->state.scope,NULL});
+                append_loan(o,(Loan){.id=id,.parent=SIZE_MAX,.range={id,0,extent},.write=true,.live=true,
+                    .family=post->field->family,.scope=o->state.scope});
                 if (o->plan) fprintf(o->plan," (root %zu %llu write heap %u)\n",
                     id,extent,post->field->family);
-            } else id = root(o,extent,true,"heap",post->field->family);
+            } else id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
             value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
                 post->field->family,0,0,NULL,NULL};
         } else {
@@ -1526,6 +1584,20 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 return ce_own_fail(o,arg,"output reference requires a local pointer slot or a contracted output parameter");
         }
     }
+    /* A callee that borrows an object may add a share of it and keep that. */
+    for (size_t i = 0; i < ft->nparameters; ++i)
+        if (ce_own_counted(o,ft->parameters[i]) && !f->unshared[i] && !f->reads[i]) ce_own_may_share(o,refs[i]);
+    for (size_t i = 0; i < f->nfields; ++i)
+        if (ce_own_counted(o,f->fields[i].field->type) && !(o->surveying && f->kept && !f->kept[i])) ce_own_may_share(o,field_refs[i]);
+    for (size_t i = 0; i < ft->nparameters; ++i) if (f->shares[i]) {
+        size_t n = 1;
+        if (f->share_counts[i] >= 0) {
+            const CeExpr *many = typed(o,list->children[f->share_counts[i]]);
+            if (!many->constant) return ce_own_fail(o,list->children[f->share_counts[i]],"the number of shares a call adds must be a constant");
+            n = (size_t)many->value;
+        }
+        if (!ce_own_add_shares(o,list->children[i],refs[i],n)) return false;
+    }
     *out = (Reference){.null=true,.via=SIZE_MAX};
     if (result_place) {
         if (!f->nresults || !result_place->exact) return ce_own_fail(o,t,"record result requires a precise destination");
@@ -1539,7 +1611,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             if (post->source == -3) {
                 unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
                 if (!extent) return ce_own_fail(o,t,"owned record result needs a complete field target type");
-                size_t id = root(o,extent,true,"heap",post->field->family);
+                size_t id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
                 value = (Reference){{id,0,extent},id,true,false,post->field->nullable,post->field->family,0,0,NULL,NULL};
             } else {
                 value = post->source == -2 ? static_reference(post->field->nullable) :
@@ -1575,7 +1647,11 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 *out = (Reference){{id,0,1},id,true,false,f->result_nullable,f->result_family,0,0,NULL,NULL};
             } else {
                 if (!count) return ce_own_fail(o,t,"owned result requires a nonempty declared extent");
-                size_t id = root(o,count,true,"heap",f->result_family);
+                /* A checked body is not held to what its typedef says of an
+                   object, so nobody can rely on that. */
+                bool present = f->result_is == CE_IS_OBJECT && !(f->checked && f->result_typed);
+                size_t id = owned_root(o,t,ft->base,count,f->result_family,f->result_unshared,present);
+                if (f->result_is == CE_IS_UNCOUNTED) loan(o,id)->vacant = true;
                 *out = (Reference){{id,0,count},id,true,false,f->result_nullable,f->result_family,0,0,NULL,NULL};
             }
             /* a reallocation: the buffer it suspended moved into this storage,
@@ -1584,9 +1660,13 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 o->state.suspensions[suspensions_before].link = out->via;
         }
         else if (f->result_static) *out = static_reference(f->result_nullable);
+        else if (f->result_from >= 0 && ce_own_counted(o,ft->base))
+            *out = ce_own_borrow_object(o,t,refs[f->result_from],ce_own_counted(o,ft->base),f->result_nullable);
         else if (f->result_from >= 0) {
             *out = refs[f->result_from]; out->nullable = f->result_nullable;
             out->family = 0; out->owner = 0;
+            /* what the interface shows of a counted object is not the object */
+            if (ce_own_counted(o,ft->parameters[f->result_from])) out->authority = 0;
             if (ce_own_view(o,ft->base) && !out->exact)
                 return ce_own_fail(o,t,"returned view requires a precise input extent");
             if (!narrow_result(o,t,out,ft->parameters[f->result_from],f->result_path)) return false;
@@ -1606,7 +1686,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             if (post->source == -3) {
                 unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
                 if (!extent) return ce_own_fail(o,t,"owned record pointer field needs a complete target type");
-                size_t id = root(o,extent,true,"heap",post->field->family);
+                size_t id = owned_root(o,t,post->field->type,extent,post->field->family,false,false);
                 value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
                     post->field->family,0,0,NULL,NULL};
             } else {
@@ -1634,6 +1714,8 @@ static bool call(Ownership *o, const CeTree *t, Reference *out) {
  * agreement), and where it would leave scope still known null, the plan
  * discharges that authority instead of reporting a leak (scope_exit). */
 static void null_owner(Ownership *o, Variable *v) {
+    Loan *l = v->initialized && !v->moved && v->reference.nullable ? ce_own_object(o,v->reference) : NULL;
+    if (l) l->vacant = true;   /* its other names are as empty, and stay nullable */
     if (v->initialized && !v->moved && v->reference.family && !v->reference.null &&
         v->reference.nullable && v->reference.via != SIZE_MAX) {
         v->reference.null = true;
@@ -1641,7 +1723,31 @@ static void null_owner(Ownership *o, Variable *v) {
     }
 }
 
+/* The variable or record field that T names, if it holds a value. */
+static Variable *held_by(Ownership *o, const CeTree *t) {
+    CeEntity *e = named_variable(o,t); Variable *v = NULL; Place p;
+    unsigned k = kind(o,t);
+    if (e && (e->kind == CE_ENTITY_OBJECT || e->kind == CE_ENTITY_PARAMETER)) v = &o->state.variables[e->id-1];
+    else if ((k == CE_K_Member || k == CE_K_PointerMember) && place(o,t,&p) && p.variable) v = binding_id(o,p.variable->id);
+    return v && v->initialized && !v->moved ? v : NULL;
+}
+/* The call returned a value other than 0, or not: what its contract's
+   (tests INDEX FACT) then states of the arguments. */
+static void tested(Ownership *o, const CeTree *call, bool truth) {
+    CeEntity *callee = named_variable(o,call->children[0]);
+    const Function *f = callee && callee->kind == CE_ENTITY_FUNCTION ? ce_own_function_named(o,callee->name) : NULL;
+    for (size_t i = 0; f && i < f->entity->type->nparameters; ++i) if (f->tests[i]) {
+        Variable *v = held_by(o,call->children[1]->children[0]->children[i]);
+        Loan *l = v ? ce_own_object(o,v->reference) : NULL;
+        if (!l) continue;
+        if (f->tests[i] == CE_TEST_UNCOUNTED) { if (truth) l->vacant = true; else l->present = !l->vacant; }
+        else if (truth && l->family && !l->nshares) l->write = true;
+    }
+}
+
 static void refine(Ownership *o, const CeTree *condition, bool truth) {
+    const CeTree *operand = expected(o,condition);
+    if (operand) { refine(o,operand,truth); return; }
     unsigned k = kind(o,condition);
     if (k == CE_K_SomeFullExpression || k == CE_K_SomeExpression) {
         refine(o,condition->children[0],truth); return;
@@ -1658,6 +1764,7 @@ static void refine(Ownership *o, const CeTree *condition, bool truth) {
         for (size_t i = 0; i < o->noutputs; ++i)
             if (o->outputs[i].call == condition && (o->outputs[i].mode == 1 || truth))
                 binding_id(o,o->outputs[i].variable)->initialized = true;
+        tested(o,condition,truth);
         return;
     }
     const CeTree *candidate = condition;
@@ -1666,6 +1773,8 @@ static void refine(Ownership *o, const CeTree *condition, bool truth) {
         if (!r || !r->null_pointer) return;
         candidate = condition->children[0]; truth = k == CE_K_NotEqual ? truth : !truth;
     }
+    while (kind(o,candidate) == CE_K_SomeExpression) candidate = candidate->children[0];
+    if (kind(o,candidate) == CE_K_Assign) candidate = candidate->children[0];   /* the value it has now */
     CeEntity *e = named_variable(o,candidate);
     if (truth && e && pointer(e->type) && o->state.variables[e->id-1].declared) {
         o->state.variables[e->id-1].reference.null = false;
@@ -1701,6 +1810,8 @@ static bool exit_refine(Ownership *o, const CeTree *site, const CeTree *conditio
 /* The guard is evaluated anew each iteration. A pointer tested by that guard
  * may enter the invariant as nullable and be refined again on the true edge. */
 static void loop_guard_entry(Ownership *o, const CeTree *condition) {
+    const CeTree *operand = expected(o,condition);
+    if (operand) { loop_guard_entry(o,operand); return; }
     unsigned k = kind(o,condition);
     if (k == CE_K_SomeFullExpression || k == CE_K_SomeExpression || k == CE_K_Not) {
         loop_guard_entry(o,condition->children[0]); return;
@@ -2015,6 +2126,35 @@ static bool uniform_array_reference(Ownership *o, const CeTree *site, Place stor
     common.nullable |= nullable; *out = common; return true;
 }
 
+/* The plans of a branch's two arms are kept apart until the arms meet, which
+   may add to the end of either. */
+typedef struct { FILE *outer, *arm[2]; char *text[2]; size_t length[2]; } Branch;
+static bool open_branch(Ownership *o, const CeTree *site, Branch *b) {
+    *b = (Branch){.outer=o->plan};
+    for (int a = 0; b->outer && a < 2; ++a) if (!(b->arm[a] = open_memstream(&b->text[a],&b->length[a]))) {
+        if (a) { fclose(b->arm[0]); free(b->text[0]); }
+        return ce_own_fail(o,site,"cannot allocate ownership plan");
+    }
+    return true;
+}
+static void close_branch(Ownership *o, Branch *b, bool ok) {
+    o->plan = b->outer;
+    for (int a = 0; b->outer && a < 2; ++a) fclose(b->arm[a]);
+    if (b->outer && ok) {
+        fputs(" (branch (then\n",b->outer); if (b->length[0]) fwrite(b->text[0],1,b->length[0],b->outer);
+        fputs(" ) (else\n",b->outer); if (b->length[1]) fwrite(b->text[1],1,b->length[1],b->outer);
+        fputs(" ))\n",b->outer);
+    }
+    free(b->text[0]); free(b->text[1]);
+}
+
+/* The value of T is used no further. Only one that owes nothing can be dropped. */
+static bool dropped(Ownership *o, const CeTree *t, Reference value) {
+    const Loan *object = ce_own_object(o,value);
+    return !value.family || value.owner || (object && object->vacant) ||
+        ce_own_fail(o,t,"discarded owned result loses its release authority");
+}
+
 static bool expression(Ownership *o, const CeTree *t, Reference *out) {
     *out = (Reference){.null=true,.via=SIZE_MAX};
     unsigned k = kind(o,t); const CeExpr *type = typed(o,t);
@@ -2044,7 +2184,10 @@ static bool expression(Ownership *o, const CeTree *t, Reference *out) {
         }
         if (!access(o,t,p.via,p.range,false)) return false;
         if (ce_own_record_spec(o,type->type)) { *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL}; return true; }
-        if (ce_own_reference_type(o,type->type)) { *out = v->reference; reference_authority(o,out,type->type); }
+        if (ce_own_reference_type(o,type->type)) {
+            if (!v->immortal || o->statics[e->id-1] || !constant_reference(o,t,out)) *out = v->reference;
+            reference_authority(o,out,type->type); ce_own_read_object(o,out,e->id);
+        }
         return true;
     }
     if (k == CE_K_AddressOf) {
@@ -2103,27 +2246,28 @@ static bool expression(Ownership *o, const CeTree *t, Reference *out) {
             return ce_own_fail(o,t,"an output's object is read before it is written");
         if (type->type->kind == CE_T_ARRAY) *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL};
         else if (ce_own_reference_type(o,type->type)) {
+            if (k == CE_K_Subscript && constant_reference(o,t,out)) return true;
             if (!p.exact && !p.variable && k == CE_K_Member)
                 return uniform_array_reference(o,t,p,out);
             if (p.variable && p.variable->id > o->sema->nentities) {
                 Variable *v = binding_id(o,p.variable->id);
                 if (!v || !v->initialized || v->moved) return ce_own_fail(o,t,"reference field is uninitialized or moved");
-                *out = v->reference; reference_authority(o,out,type->type); return true;
+                *out = v->reference; reference_authority(o,out,type->type); ce_own_read_object(o,out,p.variable->id);
+                return true;
             }
             if (p.output < 0) return ce_own_fail(o,t,"pointer-valued subobject requires a field lifetime contract");
             Variable *v = &o->state.variables[o->function->parameters[p.output]->id-1];
             if (!v->output_initialized) return ce_own_fail(o,t,"output reference read before initialization");
             *out = v->output;
         }
-        reference_authority(o,out,type->type);
+        reference_authority(o,out,type->type); ce_own_read_object(o,out,0);
         return true;
     }
     if (k == CE_K_Call) return call(o,t,out);
     if (k == CE_K_Cast) {
         Reference r;
         if (!expression(o,t->children[1],&r)) return false;
-        if (ce_type_void(type->type) && r.family && !r.owner)
-            return ce_own_fail(o,t,"discarded owned result loses its release authority");
+        if (ce_type_void(type->type) && !dropped(o,t,r)) return false;
         if (pointer(type->type)) {
             const CeExpr *from = typed(o,t->children[1]);
             if (!r.null && opaque_root(o,r.range.root) &&
@@ -2212,17 +2356,24 @@ static bool expression(Ownership *o, const CeTree *t, Reference *out) {
         Reference first;
         if (!expression(o,t->children[0],&first)) return false;
         State start = clone(o); Reference yes = {.null=true,.via=SIZE_MAX}, no = yes;
-        if (o->plan) fputs(" (branch (then\n",o->plan);
+        State left = {0}, right = {0}; Branch arms;
+        if (!open_branch(o,t,&arms)) return false;
+        o->plan = arms.arm[0];
         refine(o,t->children[0],true);
-        if (k != CE_K_Or && !expression(o,t->children[1],&yes)) return false;
-        State left = clone(o); o->state = start;
-        if (o->plan) fputs(" ) (else\n",o->plan);
-        refine(o,t->children[0],false);
-        if (k == CE_K_Or && !expression(o,t->children[1],&no)) return false;
-        if (k == CE_K_Conditional && !expression(o,t->children[2],&no)) return false;
-        State right = clone(o);
-        if (o->plan) fputs(" ))\n",o->plan);
-        if (!join(o,t,left,right)) return false;
+        bool ok = k == CE_K_Or || expression(o,t->children[1],&yes);
+        if (ok) {
+            left = clone(o); o->state = start; o->plan = arms.arm[1];
+            refine(o,t->children[0],false);
+            ok = k == CE_K_And || expression(o,t->children[k == CE_K_Or ? 1 : 2],&no);
+            if (ok) right = clone(o);
+        }
+        bool counted = ok && k == CE_K_Conditional &&
+            (ce_own_counted(o,type->type) || names_object(&left,yes) || names_object(&right,no));
+        ok = ok && join_paths(o,t,left,(Path){.text=arms.arm[0]},right,(Path){.text=arms.arm[1]},
+                              counted ? &yes : NULL,counted ? &no : NULL,NULL);
+        close_branch(o,&arms,ok);
+        if (!ok) return false;
+        if (counted) { *out = yes; ce_own_read_object(o,out,0); return true; }
         if (k == CE_K_Conditional && ce_own_reference_type(o,type->type)) {
             /* A borrowed origin or null keeps that origin's lifetime on both
              * paths. An optional owner instead needs a branch-specific move.
@@ -2241,9 +2392,7 @@ static bool expression(Ownership *o, const CeTree *t, Reference *out) {
     }
     if (k == CE_K_Comma) {
         Reference ignored;
-        if (!expression(o,t->children[0],&ignored)) return false;
-        if (ignored.family && !ignored.owner) return ce_own_fail(o,t,"discarded owned result loses its release authority");
-        return expression(o,t->children[1],out);
+        return expression(o,t->children[0],&ignored) && dropped(o,t,ignored) && expression(o,t->children[1],out);
     }
     if (k == CE_K_UnaryPlus || k == CE_K_Negate || k == CE_K_BitNot || k == CE_K_Not) {
         Reference ignored; return expression(o,t->children[0],&ignored);
@@ -2313,6 +2462,46 @@ static bool field(Ownership *o, const CeTree *site, Place base, CeType *record, 
     return ce_own_fail(o,site,"anonymous member projection is not an ownership place");
 }
 
+/* A file-scope constant pointer, or an array of them, holds what C lets its
+   initializer name: static storage or null. */
+static bool constant_pointers(const CeEntity *e) {
+    const CeType *type = e->type;
+    if (e->kind != CE_ENTITY_OBJECT || e->scope != CE_SCOPE_FILE || !object_read_only(type)) return false;
+    while (type->kind == CE_T_ARRAY) type = type->base;
+    return pointer(type);
+}
+static const CeTree *initializer_of(Ownership *o, const CeEntity *e) {
+    const CeTree *items = o->unit->children[0];
+    for (size_t i = 0; i < items->len; ++i) {
+        const CeTree *d = kind(o,items->children[i]) == CE_K_ExternalDeclaration ? items->children[i]->children[0] : NULL;
+        if (kind(o,d) != CE_K_Declaration || kind(o,d->children[1]) == CE_K_NoInitDeclarators) continue;
+        const CeTree *list = d->children[1]->children[0];
+        for (size_t j = 0; j < list->len; ++j)
+            if (kind(o,list->children[j]) == CE_K_InitDeclaratorValue &&
+                entity(o,ce_declarator_name(o->sema,list->children[j]->children[0])) == e) return list->children[j]->children[1];
+    }
+    return NULL;
+}
+/* Whether every pointer that initializes an object of TYPE is a string. */
+static bool all_strings(Ownership *o, const CeType *type, const CeTree *t) {
+    unsigned k = kind(o,t);
+    if (type->kind != CE_T_ARRAY) return k == CE_K_InitializerExpression && kind(o,t->children[0]) == CE_K_StringLiterals;
+    if (k != CE_K_InitializerList && k != CE_K_InitializerListComma) return false;
+    const CeTree *list = t->children[0]; bool all = (long long)list->len == type->length;
+    for (size_t i = 0; all && i < list->len; ++i)
+        all = kind(o,list->children[i]) == CE_K_InitializerElement && all_strings(o,type->base,list->children[i]->children[0]);
+    return all;
+}
+/* What a read of a constant pointer yields. */
+static bool constant_reference(Ownership *o, const CeTree *t, Reference *out) {
+    while (kind(o,t) == CE_K_Subscript) t = t->children[0];
+    const CeEntity *e = named_variable(o,t);
+    if (!e || !constant_pointers(e)) return false;
+    const CeTree *value = initializer_of(o,e);
+    *out = static_reference(!value || !all_strings(o,e->type,value));
+    return true;
+}
+
 static bool place(Ownership *o, const CeTree *t, Place *out) {
     unsigned k = kind(o,t);
     if (k == CE_K_Var) {
@@ -2324,6 +2513,7 @@ static bool place(Ownership *o, const CeTree *t, Place *out) {
             !same(o->global_owners[e->id-1],o->function->name) && !object_read_only(e->type))
             return ce_own_fail(o,t,"global access requires its declared owner");
         Variable *v = &o->state.variables[e->id-1];
+        if (o->statics[e->id-1] && !o->statics[e->id-1]->use) o->statics[e->id-1]->use = t;
         if (!v->declared && e->scope == CE_SCOPE_FILE && object_read_only(e->type) &&
             !ce_own_reference_record(e->type,0))
             *v = (Variable){.declared=true,.initialized=true,.immortal=true,.slot=0,
@@ -2423,6 +2613,7 @@ static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
         if (!l->live) continue;
         for (size_t i = 0; i < o->sema->nentities; ++i) {
             Variable *v = &o->state.variables[i];
+            if (ce_own_counted(o,o->sema->entities[i]->type)) continue;
             if (l->id != 0 && v->declared && v->scope >= scope && v->output_initialized && v->output.via == l->id) {
                 if (!end(o,site,l->id)) return false;
                 v->output_initialized = false;
@@ -2434,13 +2625,14 @@ static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
             }
         }
         for (StoredField *f = o->state.fields; f; f = f->next)
-            if (l->id != 0 && f->active && storage_scope(o,f->storage.root) >= scope &&
+            if (l->id != 0 && !l->counted && f->active && storage_scope(o,f->storage.root) >= scope &&
                 f->value.initialized && !f->value.moved && !f->value.reference.family &&
                 f->value.reference.via == l->id) {
                 if (!end(o,site,l->id)) return false;
                 f->active = false;
             }
     }
+    if (!ce_own_close_objects(o,site,scope)) return false;
     for (size_t n = o->sema->nentities; n > 0; --n) {
         Variable *v = &o->state.variables[n-1];
         if (!v->declared || v->scope < scope) continue;
@@ -2460,7 +2652,7 @@ static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
             v->reference = (Reference){.null=true,.via=SIZE_MAX};
         }
         if (!v->moved && v->initialized && v->reference.via != SIZE_MAX && v->reference.via != 0 &&
-            !end(o,site,v->reference.via)) return false;
+            !ce_own_counted(o,o->sema->entities[n-1]->type) && !end(o,site,v->reference.via)) return false;
         if (!end(o,site,v->slot)) return false;
         v->declared = false;
     }
@@ -2546,8 +2738,30 @@ static bool declaration(Ownership *o, const CeTree *t) {
     return true;
 }
 
+/* The share of a counted object that a record field hands to the caller as the
+   plan's record result KEY. */
+static bool give_field_share(Ownership *o, const CeTree *site, Variable *field, size_t key) {
+    Reference given = field->reference;
+    if (!ce_own_take_share(o,site,&given,"record-give",(long long)key)) return false;
+    if (given.null && o->plan) fprintf(o->plan," (null-record-result %zu)\n",key);
+    field->moved = true; field->reference = (Reference){.null=true,.via=SIZE_MAX};
+    return true;
+}
+
 static bool field_postconditions(Ownership *o, const CeTree *site) {
     Function *f = o->function;
+    for (size_t i = 0; i < f->nparameters; ++i) if (f->shares[i] || f->unshared[i]) {
+        Loan *l = loan(o,f->input_roots[i]); CeText name = f->parameters[i]->name;
+        if (f->unshared[i] && !l->write)
+            return ce_own_fail(o,site,"%.*s is lent as the object's one share, and may be shared here",(int)name.len,name.data);
+        if (!f->shares[i]) continue;
+        if (!l->nshares && !l->vacant)
+            return ce_own_fail(o,site,"the contract adds an owned share of %.*s for the caller, and none is left here",(int)name.len,name.data);
+        Reference given = {.range=l->range,.via=l->id};
+        size_t key = ce_own_plan_index(f,i);
+        if (!ce_own_take_share(o,site,&given,"record-give",(long long)key)) return false;
+        if (given.null && o->plan) fprintf(o->plan," (null-record-result %zu)\n",key);
+    }
     for (size_t i = 0; i < f->nposts; ++i) {
         FieldPost *post = &f->posts[i];
         StoredField *cell = interface_part_cell(o,f,post->part,site);
@@ -2558,6 +2772,12 @@ static bool field_postconditions(Ownership *o, const CeTree *site) {
         Reference value = cell->value.reference;
         if (post->source == -3) {
             size_t key = ce_own_plan_index(f,f->nparameters+post->part);
+            if (ce_own_counted(o,post->field->type)) {
+                if ((value.null || value.nullable) && !post->field->nullable)
+                    return ce_own_fail(o,site,"owned field postcondition is null but not nullable");
+                if (!give_field_share(o,site,&cell->value,key)) return false;
+                continue;
+            }
             if (value.null) {
                 if (!post->field->nullable)
                     return ce_own_fail(o,site,"owned field postcondition is null but not nullable");
@@ -2618,6 +2838,10 @@ static bool return_record_at(Ownership *o, const CeTree *site, Place storage, bo
         Reference r = cell->value.reference;
         if ((r.null || r.nullable) && !post->field->nullable)
             return ce_own_fail(o,site,"nullable record result violates its non-null field contract");
+        if (post->source == -3 && ce_own_counted(o,post->field->type)) {
+            if (!give_field_share(o,site,&cell->value,post->offset)) return false;
+            continue;
+        }
         if (post->source == -3 && r.null) {
             if (!post->field->nullable)
                 return ce_own_fail(o,site,"returned owning field is null but not nullable");
@@ -2689,6 +2913,23 @@ static bool return_record(Ownership *o, const CeTree *site, const CeTree *value)
     return return_record_at(o,site,storage,temporary);
 }
 
+/* Returns a value that points to a counted object. What it leaves unsettled is
+   a borrow, whose origin is still to be compared with the contract. */
+static bool object_result(Ownership *o, const CeTree *t, Reference r, bool *settled) {
+    const Function *f = o->function; const Loan *l = ce_own_object(o,r);
+    if (f->result_unshared && l && !l->vacant && (l->nshares || !l->family || !l->write))
+        return ce_own_fail(o,t,"the result may be shared, and its contract promises the object's one share");
+    if (f->result_is == CE_IS_UNCOUNTED && !(l && l->vacant))
+        return ce_own_fail(o,t,"the result may be a counted object, and its contract says that it is none");
+    if (f->result_is == CE_IS_OBJECT && (l ? l->vacant || (!f->result_typed && !l->present) : !f->result_typed))
+        return ce_own_fail(o,t,l && l->vacant ? "the result is no counted object, and its contract promises one" :
+                           "the result may be no counted object, and its contract promises one");
+    if (f->result_family && !ce_own_take_share(o,t,&r,"give",-1)) return false;
+    bool nothing = f->result_family ? r.null : !r.via || (l && l->vacant);
+    if (nothing && o->plan) fputs(" (null-result)\n",o->plan);
+    *settled = nothing || f->result_family;
+    return true;
+}
 static bool return_statement(Ownership *o, const CeTree *t) {
     Function *f = o->function;
     Reference r = {.null=true,.via=SIZE_MAX};
@@ -2718,7 +2959,11 @@ static bool return_statement(Ownership *o, const CeTree *t) {
         if (!r.null && r.authority && (!result_cap || result_cap->family != r.authority))
             return ce_own_fail(o,t,"opaque capability return must retain its typed provenance");
         if (r.nullable && !f->result_nullable) return ce_own_fail(o,t,"nullable value returned under a non-null contract");
-        if (r.null) {
+        bool settled = false;
+        if (ce_own_counted(o,result_type) && !r.null && !object_result(o,t,r,&settled)) return false;
+        if (settled) {
+            /* a share went to the caller, or there was no counted object */
+        } else if (r.null) {
             if (!f->result_nullable) return ce_own_fail(o,t,"null return requires a nullable result contract");
             if (o->plan) fputs(" (null-result)\n",o->plan);
         } else if (f->result_family) {
@@ -2777,7 +3022,7 @@ static bool end_dead_borrows(Ownership *o, const CeTree *items, size_t index, si
             v->reference.null || v->reference.via == 0 || v->reference.via == SIZE_MAX || v->output_initialized)
             continue;
         Loan *l = loan(o,v->reference.via);
-        if (!l || l->parent == SIZE_MAX) continue;   /* a root is storage, not a borrow */
+        if (!l || l->parent == SIZE_MAX || ce_own_counted(o,o->sema->entities[i]->type)) continue;   /* a root is storage, not a borrow */
         bool held = false;
         for (size_t j = 0; j < o->sema->nentities && !held; ++j) {
             const Variable *w = &o->state.variables[j];
@@ -2824,7 +3069,7 @@ static bool end_dead_borrows(Ownership *o, const CeTree *items, size_t index, si
                 f->value.reference.family || f->value.reference.null ||
                 f->value.reference.via == 0 || f->value.reference.via == SIZE_MAX) continue;
             Loan *l = loan(o,f->value.reference.via);
-            if (!l || !l->live || l->parent == SIZE_MAX || l->family) continue;
+            if (!l || !l->live || l->parent == SIZE_MAX || l->family || l->counted) continue;
             bool field_held = false;
             for (size_t j = 0; j < o->sema->nentities && !field_held; ++j) {
                 const Variable *w = &o->state.variables[j];
@@ -2855,7 +3100,7 @@ static bool block(Ownership *o, const CeTree *t) {
         if (kind(o,item) == CE_K_BlockDeclaration) { if (!declaration(o,item->children[0])) return false; }
         else if (kind(o,item) == CE_K_BlockStatement) { if (!statement(o,item->children[0])) return false; }
         else return ce_own_fail(o,item,"unsupported block item in checked ownership body");
-        if (o->state.reachable && !end_dead_borrows(o,items,i,scope)) return false;
+        if (o->state.reachable && (!end_dead_borrows(o,items,i,scope) || !ce_own_sweep_objects(o,item))) return false;
     }
     if (o->state.reachable && !cleanup(o,t,scope)) return false;
     o->state.scope = scope-1; return true;
@@ -2909,12 +3154,12 @@ static bool cleanup_jump(Ownership *o, const CeTree *jump) {
         }
     }
     State *saved_entry=o->loop_entry, *saved_exits=o->loop_exits, *saved_latch=o->loop_latch;
-    State *saved_switch=o->switch_entry; const CeTree *saved_step=o->loop_step;
-    bool *saved_exit=o->switch_exit;
+    State *saved_switch=o->switch_entry, *saved_target=o->switch_target; const CeTree *saved_step=o->loop_step;
+    bool *saved_switch_again=o->switch_again, *saved_again=o->loop_again, saved_out=o->break_out;
     size_t saved_loops=o->loops, saved_scope=o->loop_scope, saved_switches=o->switches,
            saved_switch_scope=o->switch_scope;
-    o->loop_entry=o->loop_exits=o->loop_latch=o->switch_entry=NULL;
-    o->loop_step=NULL; o->switch_exit=NULL; o->loops=o->switches=0;
+    o->loop_entry=o->loop_exits=o->loop_latch=o->switch_entry=o->switch_target=NULL;
+    o->loop_step=NULL; o->switch_again=o->loop_again=NULL; o->loops=o->switches=0;
     o->state.scope=1;
     bool ok=statement(o,target->children[1]);
     for (size_t i=at+1; ok && o->state.reachable && i<items->len; ++i) {
@@ -2936,96 +3181,253 @@ static bool cleanup_jump(Ownership *o, const CeTree *jump) {
         }
     }
     o->loop_entry=saved_entry; o->loop_exits=saved_exits; o->loop_latch=saved_latch;
-    o->switch_entry=saved_switch; o->loop_step=saved_step; o->switch_exit=saved_exit;
+    o->switch_entry=saved_switch; o->loop_step=saved_step; o->switch_target=saved_target;
+    o->switch_again=saved_switch_again; o->loop_again=saved_again; o->break_out=saved_out;
     o->loops=saved_loops; o->loop_scope=saved_scope; o->switches=saved_switches;
     o->switch_scope=saved_switch_scope;
     return ok;
 }
 
+/* A path back to a loop's entry keeps what the entry promises. What it
+   promises of counted objects is found by trying: a path that keeps less
+   weakens ENTRY, and the loop is checked AGAIN from there. Every such step
+   takes away a name, a common object or a fact, so the steps end. */
+static bool return_to(Ownership *o, const CeTree *site, State *entry, State outgoing, bool *again) {
+    bool changed = false; State promised = clone_from(o,*entry);
+    if (!join_paths(o,site,promised,(Path){.apart=true,.entry=true},outgoing,(Path){.text=o->plan},NULL,NULL,&changed)) return false;
+    if (changed) { *again = true; *entry = clone(o); }
+    return true;
+}
+/* A path that leaves a loop or a switch arm agrees with its ENTRY, except on
+   counted objects, which go on as the path has them. */
+static bool leave(Ownership *o, const CeTree *site, const State *entry) {
+    State outgoing = clone(o), promised = clone_from(o,*entry);
+    ce_own_graft_objects(o,&promised,&outgoing);
+    if (!join_paths(o,site,promised,(Path){.apart=true},outgoing,(Path){.apart=true},NULL,NULL,NULL)) return false;
+    o->state.loans = outgoing.loans; o->state.nloans = outgoing.nloans; o->state.capacity = outgoing.capacity;
+    return true;
+}
+/* The present path joins the others that left by the same door. The plan has
+   led each of them back to the entry. */
+static bool gather(Ownership *o, const CeTree *site, State *exits) {
+    if (exits->reachable && !join_paths(o,site,clone_from(o,*exits),(Path){.apart=true},clone(o),(Path){.apart=true},
+                                        NULL,NULL,NULL)) return false;
+    *exits = clone(o);
+    return true;
+}
+/* The present path arrives where the paths of TARGET met before; the plan then
+   follows TARGET's names. AGAIN says that those paths need another round, since
+   what a plan says of them is already written. */
+static bool arrive(Ownership *o, const CeTree *site, State *target, bool *again) {
+    bool changed = false; State arriving = clone(o);
+    if (target->reachable && !join_paths(o,site,clone_from(o,*target),(Path){.apart=true},arriving,(Path){.text=o->plan},
+                                         NULL,NULL,&changed)) return false;
+    if (changed && o->plan) *again = true;
+    *target = clone(o);
+    return true;
+}
+
+/* A loop whose condition never fails is left by its jumps alone. A recorded
+   plan has no word for that: there the exit by the condition stays possible. */
+static bool endless(Ownership *o, const CeTree *condition) {
+    const CeExpr *value = typed(o,condition);
+    return !o->recorded && (kind(o,condition) == CE_K_NoFullExpression || (value && value->constant && value->value));
+}
+
+/* The state in which a recorded loop ends. In the plan every way out of a loop
+   passes through its ENTRY, and from there the names go over to the state that
+   the check has at the end. */
+static bool after_loop(Ownership *o, const CeTree *t, State *entry, State *leaving) {
+    if (!o->plan) return true;
+    State through = clone_from(o,*entry);
+    ce_own_carry_facts(o,&through,leaving);
+    if (!join_paths(o,t,clone_from(o,*leaving),(Path){.apart=true},through,(Path){.text=o->plan},NULL,NULL,NULL)) return false;
+    *leaving = clone(o);
+    return true;
+}
+/* Goes round a loop until ROUND leaves its entry as it found it. RESUME starts
+   from the entry that settled when the loop around it was at its last round. */
+typedef bool (*Round)(Ownership *, const CeTree *, State *leaving);
+static bool go_round(Ownership *o, const CeTree *t, Round round, State *leaving, Head *head, bool resume) {
+    State before = clone(o), entry = before, exits = {.reachable=false}, *saved_entry = o->loop_entry, *saved_exits = o->loop_exits;
+    bool again = true, ok = true, *saved_again = o->loop_again;
+    FILE *outer = o->plan;
+    State left = *leaving, latched = o->loop_latch ? *o->loop_latch : left;
+    Heads within = {.of=t,.first=head && (resume || !head->settled) ? head->inner : NULL}, *saved_heads = o->heads;
+    if (resume) {
+        entry = clone_from(o,before);
+        State earlier = clone_from(o,head->entry);
+        if (!ce_own_resume_objects(o,t,&entry,&earlier)) entry = before;
+    }
+    o->heads = &within;
+    o->loop_entry = &entry; o->loop_exits = &exits; o->loop_again = &again;
+    while (ok && again) {
+        char *text = NULL; size_t length = 0;
+        if (outer && !(o->plan = open_memstream(&text,&length))) {
+            o->plan = outer; ok = ce_own_fail(o,t,"cannot allocate ownership plan"); break;
+        }
+        again = false; exits = (State){.reachable=false}; within.visits = 0;
+        if (!outer) {   /* a plan needs the names under which the paths of the last round met */
+            *leaving = left;
+            if (o->loop_latch) *o->loop_latch = latched;
+        }
+        o->state = clone_from(o,entry);
+        for (size_t i = 0; i < o->state.nloans; ++i) o->state.loans[i].moving = o->state.loans[i].displaced = false;
+        ok = round(o,t,leaving);
+        if (outer) {
+            fclose(o->plan); o->plan = outer;
+            if (ok && !again) {   /* the plan enters the loop with the objects as every round leaves them */
+                bool changed = false;
+                ok = join_paths(o,t,clone_from(o,entry),(Path){.apart=true},before,(Path){.text=outer},NULL,NULL,&changed) &&
+                    (!changed || ce_own_fail(o,t,"the plan cannot enter this loop with the objects that every round leaves"));
+                if (ok) fwrite(text,1,length,outer);
+            }
+            free(text);
+        }
+    }
+    o->loop_entry = saved_entry; o->loop_exits = saved_exits; o->loop_again = saved_again; o->heads = saved_heads;
+    if (!ok) return false;
+    if (head) { head->entry = entry; head->settled = true; head->inner = within.first; }
+    if (exits.reachable) {
+        if (!join_paths(o,t,leaving->reachable ? clone_from(o,*leaving) : *leaving,(Path){.apart=true},
+                        exits,(Path){.apart=true},NULL,NULL,NULL)) return false;
+        *leaving = clone(o);
+    }
+    return after_loop(o,t,&entry,leaving);
+}
+static bool settle_loop(Ownership *o, const CeTree *t, Round round, State *leaving) {
+    Head *head = ce_own_loop_head(o,t);
+    if (head && (head->settled || head->inner)) {
+        State start = clone(o), left = *leaving, latched = o->loop_latch ? *o->loop_latch : left;
+        CeError error = *o->error; CeDiagnostic said = o->diag ? *o->diag : (CeDiagnostic){0};
+        if (go_round(o,t,round,leaving,head,head->settled)) return true;
+        /* What helped before does not fit here: only the plain entry decides. */
+        o->state = start; *leaving = left; *o->error = error;
+        if (o->loop_latch) *o->loop_latch = latched;
+        if (o->diag) *o->diag = said;
+        *head = (Head){.loop=head->loop,.visit=head->visit,.next=head->next};
+    }
+    return go_round(o,t,round,leaving,head,false);
+}
+
+/* The body and the condition of a do statement once more; the paths that go on
+   to the condition meet at the latch. */
+static bool repeat_round(Ownership *o, const CeTree *t, State *leaving) {
+    const CeTree *condition=t->children[1]; Reference ignored;
+    if (o->plan) fputs(" (loop (iteration (first\n",o->plan);
+    if (!statement(o,t->children[0])) return false;
+    if (o->state.reachable && (!cleanup(o,t,o->loop_scope+1) || !arrive(o,t,o->loop_latch,o->loop_again))) return false;
+    if (o->plan) fputs(" ) (next\n",o->plan);
+    if (o->loop_latch->reachable) {
+        o->state=clone_from(o,*o->loop_latch); o->state.scope=o->loop_scope;
+        if (!expression(o,condition,&ignored) || !ce_own_sweep_objects(o,t)) return false;
+        State tested=clone(o);
+        if (!exit_refine(o,t,condition)) return false;
+        State ends=clone(o); ends.reachable=!endless(o,condition);
+        if (!join_paths(o,t,clone_from(o,*leaving),(Path){.apart=true},ends,(Path){.apart=true},NULL,NULL,NULL)) return false;
+        *leaving=clone(o);
+        o->state=tested; refine(o,condition,true);
+        State back=clone(o);
+        if (!loop_nullability(o,t,*o->loop_entry,back) || !return_to(o,t,o->loop_entry,back,o->loop_again)) return false;
+    }
+    if (leaving->next < o->state.next) leaving->next=o->state.next;
+    if (o->plan) fputs(" )))\n",o->plan);
+    return true;
+}
+static bool do_round(Ownership *o, const CeTree *t, State *latch, State *after, bool *again) {
+    const CeTree *condition=t->children[1]; Reference ignored;
+    size_t scope=o->loop_scope;
+    o->loop_latch=latch; o->loop_exits=after; o->loop_again=again; o->break_out=true;
+    if (o->plan) fputs(" (once (first\n",o->plan);
+    if (!statement(o,t->children[0])) return false;
+    if (o->state.reachable && (!cleanup(o,t,scope+1) || !arrive(o,t,latch,again))) return false;
+    if (o->plan) fputs(" ) (next\n",o->plan);
+    if (latch->reachable) {
+        o->state=clone_from(o,*latch); o->state.scope=scope;
+        if (!expression(o,condition,&ignored) || !ce_own_sweep_objects(o,t)) return false;
+        State tested=clone(o);
+        if (!exit_refine(o,t,condition)) return false;
+        State ends=clone(o); ends.reachable=!endless(o,condition);
+        const CeExpr *constant=typed(o,condition);
+        if (!constant || !constant->constant || constant->value!=0) {
+            State repeated={.reachable=false};
+            o->state=tested; refine(o,condition,true);
+            o->loop_latch=&repeated; o->break_out=false;
+            if (!settle_loop(o,t,repeat_round,&ends)) return false;
+        }
+        o->state=ends;
+        if (ends.reachable && !arrive(o,t,after,again)) return false;
+    }
+    if (o->plan) fputs(" ))\n",o->plan);
+    return true;
+}
+/* The first pass through a do statement usually is like all later ones: then
+   the state before it is the entry of a loop that tests at its end, and the
+   body is checked once. A break takes along what its path knows, as it does
+   from a first pass that is checked by itself. AFTER is the state behind. */
+static bool do_as_loop(Ownership *o, const CeTree *t, State *after) {
+    State latch={.reachable=false};
+    *after=clone(o); after->reachable=false;   /* no path has left it yet */
+    o->loop_latch=&latch; o->break_out=true;
+    return settle_loop(o,t,repeat_round,after);
+}
 static bool do_statement(Ownership *o, const CeTree *t) {
     size_t scope=++o->state.scope;
     State *saved_entry=o->loop_entry, *saved_exits=o->loop_exits, *saved_latch=o->loop_latch;
     const CeTree *saved_step=o->loop_step;
     size_t saved_scope=o->loop_scope, saved_switches=o->switches;
-    State entry=clone(o), breaks={.reachable=false}, latch={.reachable=false};
-    o->loop_entry=&entry; o->loop_exits=&breaks; o->loop_latch=&latch;
+    bool *saved_again=o->loop_again, saved_out=o->break_out, again=true, ok=true;
+    State start=clone(o), latch={.reachable=false}, after={.reachable=false};
+    Head *head=ce_own_loop_head(o,t);
+    Heads within={.of=t,.first=head ? head->inner : NULL}, *saved_heads=o->heads;
+    o->heads=&within;
     o->loop_step=NULL; o->loop_scope=scope; o->switches=0; ++o->loops;
-    if (o->plan) fputs(" (once (first\n",o->plan);
-    bool ok=statement(o,t->children[0]);
-    if (ok && o->state.reachable) ok=cleanup(o,t,scope+1);
-    if (ok) ok=join(o,t,clone(o),latch);
-    if (o->plan) fputs(" ) (next\n",o->plan);
-    const CeTree *condition=t->children[1]; Reference ignored;
-    State after={.reachable=false};
-    const CeExpr *constant=typed(o,condition);
-    bool repeats=!constant || !constant->constant || constant->value!=0;
-    if (ok && o->state.reachable) {
-        o->state.scope=scope;
-        ok=expression(o,condition,&ignored);
-        if (ok) {
-            State tested=clone(o);
-            ok=exit_refine(o,t,condition); after=clone(o);
-            o->state=tested; refine(o,condition,true);
-            if (ok && repeats) {
-                entry=clone(o); latch=(State){.reachable=false};
-                State repeated_breaks={.reachable=false}; o->loop_exits=&repeated_breaks;
-                if (o->plan) fputs(" (loop (iteration (first\n",o->plan);
-                ok=statement(o,t->children[0]);
-                if (ok && o->state.reachable) ok=cleanup(o,t,scope+1);
-                if (ok) ok=join(o,t,clone(o),latch);
-                if (o->plan) fputs(" ) (next\n",o->plan);
-                if (ok && o->state.reachable) {
-                    o->state.scope=scope;
-                    ok=expression(o,condition,&ignored);
-                    if (ok) {
-                        State back=clone(o);
-                        ok=exit_refine(o,t,condition) && join(o,t,clone_from(o,after),clone(o));
-                        if (ok) after=clone(o);
-                        o->state=back; refine(o,condition,true); back=clone(o);
-                        if (ok) ok=loop_nullability(o,t,entry,back) && join(o,t,clone_from(o,entry),back);
-                    }
-                }
-                if (ok && repeated_breaks.reachable)
-                    ok=join(o,t,clone_from(o,entry),repeated_breaks);
-                if (ok && o->state.next>after.next) after.next=o->state.next;
-                if (o->plan) fputs(" )))\n",o->plan);
-            }
+    FILE *outer=o->plan;
+    const CeExpr *condition=typed(o,t->children[1]);
+    bool saved_one=o->one_body, saved_two=o->two_bodies;
+    if (!o->recorded && !o->two_bodies && !(condition && condition->constant && !condition->value)) {
+        CeError error=*o->error; CeDiagnostic said=o->diag ? *o->diag : (CeDiagnostic){0};
+        o->one_body=true;
+        ok=do_as_loop(o,t,&after); again=false;
+        o->one_body=saved_one;
+        /* Otherwise the first pass is checked by itself; the outermost do
+           statement decides that for those within it. */
+        if (!ok && !o->one_body) {
+            *o->error=error; if (o->diag) *o->diag=said;
+            within=(Heads){.of=t}; after=(State){.reachable=false}; ok=again=o->two_bodies=true;
         }
     }
-    if (o->plan) fputs(" ))\n",o->plan);
-    if (ok) ok=join(o,t,after,breaks);
+    while (ok && again) {
+        char *text=NULL; size_t length=0;
+        if (outer && !(o->plan=open_memstream(&text,&length))) {
+            o->plan=outer; return ce_own_fail(o,t,"cannot allocate ownership plan");
+        }
+        again=false; within.visits=0; o->state=clone_from(o,start); o->loop_entry=&start;
+        ok=do_round(o,t,&latch,&after,&again);
+        if (outer) {
+            fclose(o->plan); o->plan=outer;
+            if (ok && !again) fwrite(text,1,length,outer);
+            free(text);
+        } else again=false;
+    }
+    if (ok && after.reachable) o->state=after;
+    else if (ok) { o->state=clone_from(o,start); o->state.reachable=false; }
     o->loop_entry=saved_entry; o->loop_exits=saved_exits; o->loop_latch=saved_latch;
     o->loop_step=saved_step; o->loop_scope=saved_scope; o->switches=saved_switches; --o->loops;
+    o->loop_again=saved_again; o->break_out=saved_out; o->heads=saved_heads; o->two_bodies=saved_two;
+    if (head) head->inner=within.first;
     if (ok && o->state.reachable) ok=cleanup(o,t,scope);
     o->state.scope=scope-1;
     return ok;
 }
 
-static bool switch_statement(Ownership *o, const CeTree *t) {
-    Reference ignored;
-    if (!expression(o,t->children[0],&ignored)) return false;
-    const CeTree *body = unwrap(o,t->children[1]);
-    if (kind(o,body) != CE_K_Block) return ce_own_fail(o,t,"checked switch requires a compound body");
-    State start = clone(o), joined = start; bool have = false;
-    const CeTree *items = body->children[0];
-    bool has_default = false, exits = false;
-    for (size_t i = 0; i < items->len; ++i) {
-        const CeTree *label = kind(o,items->children[i]) == CE_K_BlockStatement ? unwrap(o,items->children[i]->children[0]) : NULL;
-        while (kind(o,label) == CE_K_Case || kind(o,label) == CE_K_Default) {
-            has_default |= kind(o,label) == CE_K_Default;
-            label = unwrap(o,label->children[kind(o,label) == CE_K_Case ? 1 : 0]);
-        }
-    }
-    State *saved_entry = o->switch_entry; size_t saved_scope = o->switch_scope;
-    bool *saved_exit = o->switch_exit; o->switch_exit = &exits;
-    o->switch_entry = &start; o->switch_scope = start.scope; ++o->switches;
-    if (o->plan) fputs(has_default ? " (switch-total\n" : " (switch\n",o->plan);
+static bool switch_arms(Ownership *o, const CeTree *t, const CeTree *items, const State *start, size_t *next) {
     for (size_t i = 0; i < items->len;) {
         const CeTree *item = items->children[i];
         const CeTree *label = kind(o,item) == CE_K_BlockStatement ? unwrap(o,item->children[0]) : NULL;
         if (kind(o,label) != CE_K_Case && kind(o,label) != CE_K_Default)
             return ce_own_fail(o,item,"checked switch requires explicit arms without fall-through");
-        o->state = start; o->state = clone(o); o->state.next = joined.next;
+        o->state = clone_from(o,*start); o->state.next = *next;
         ++o->state.scope;
         if (o->plan) fputs(" (arm\n",o->plan);
         const CeTree *arm_body = label;
@@ -3037,139 +3439,184 @@ static bool switch_statement(Ownership *o, const CeTree *t) {
         if (!statement(o,arm_body)) return false;
         ++i;
         while (i < items->len) {
-            const CeTree *next = items->children[i];
-            const CeTree *st = kind(o,next) == CE_K_BlockStatement ? unwrap(o,next->children[0]) : NULL;
+            const CeTree *following = items->children[i];
+            const CeTree *st = kind(o,following) == CE_K_BlockStatement ? unwrap(o,following->children[0]) : NULL;
             if (kind(o,st) == CE_K_Case || kind(o,st) == CE_K_Default) break;
             if (o->state.reachable) {
-                if (kind(o,next) == CE_K_BlockDeclaration) { if (!declaration(o,next->children[0])) return false; }
+                if (kind(o,following) == CE_K_BlockDeclaration) { if (!declaration(o,following->children[0])) return false; }
                 else if (!st || !statement(o,st)) return false;
             }
             ++i;
         }
         if (o->state.reachable && i < items->len)
             return ce_own_fail(o,label,"checked switch forbids fall-through between distinct arms");
-        if (o->state.reachable && !cleanup(o,t,start.scope+1)) return false;
+        if (o->state.reachable && !cleanup(o,t,start->scope+1)) return false;
         /* break is represented as an arm exit, while return remains terminal. */
-        o->state.scope = start.scope;
-        State arm = clone(o);
+        o->state.scope = start->scope;
+        if (o->state.next > *next) *next = o->state.next;
+        if (o->state.reachable && !arrive(o,t,o->switch_target,o->switch_again)) return false;
         if (o->plan) fputs(" )\n",o->plan);
-        if (!have) { joined = arm; have = true; }
-        else { if (!join(o,t,joined,arm)) return false; joined = clone(o); }
     }
-    if (o->plan) fputs(" )\n",o->plan);
-    --o->switches; o->switch_entry = saved_entry; o->switch_scope = saved_scope;
-    o->switch_exit = saved_exit;
-    if (!has_default || exits) return join(o,t,joined,start);
-    o->state = joined;
     return true;
+}
+
+static bool switch_statement(Ownership *o, const CeTree *t) {
+    Reference ignored;
+    if (!expression(o,t->children[0],&ignored) || !ce_own_sweep_objects(o,t)) return false;
+    const CeTree *body = unwrap(o,t->children[1]);
+    if (kind(o,body) != CE_K_Block) return ce_own_fail(o,t,"checked switch requires a compound body");
+    State start = clone(o), target = {.reachable=false};
+    const CeTree *items = body->children[0];
+    bool has_default = false;
+    for (size_t i = 0; i < items->len; ++i) {
+        const CeTree *label = kind(o,items->children[i]) == CE_K_BlockStatement ? unwrap(o,items->children[i]->children[0]) : NULL;
+        while (kind(o,label) == CE_K_Case || kind(o,label) == CE_K_Default) {
+            has_default |= kind(o,label) == CE_K_Default;
+            label = unwrap(o,label->children[kind(o,label) == CE_K_Case ? 1 : 0]);
+        }
+    }
+    State *saved_entry = o->switch_entry, *saved_target = o->switch_target; size_t saved_scope = o->switch_scope;
+    bool *saved_again = o->switch_again, again = true, ok = true;
+    o->switch_target = &target; o->switch_again = &again;
+    o->switch_entry = &start; o->switch_scope = start.scope; ++o->switches;
+    size_t next = start.next;
+    FILE *outer = o->plan;
+    /* The plan of an arm that has ended cannot follow what a later arm changes
+       about the meeting, so a recorded switch is gone through again until its
+       arms meet as they did before. */
+    while (ok && again) {
+        char *text = NULL, *unmatched = NULL; size_t length = 0, rest = 0;
+        if (outer && !(o->plan = open_memstream(&text,&length))) {
+            o->plan = outer; return ce_own_fail(o,t,"cannot allocate ownership plan");
+        }
+        again = false;
+        ok = switch_arms(o,t,items,&start,&next);
+        if (outer) fclose(o->plan);
+        if (ok && !has_default) {   /* no arm matches */
+            if (outer && !(o->plan = open_memstream(&unmatched,&rest))) {
+                o->plan = outer; free(text); return ce_own_fail(o,t,"cannot allocate ownership plan");
+            }
+            o->state = start; o->state = clone(o); o->state.next = next;
+            ok = arrive(o,t,&target,&again);
+            if (outer) fclose(o->plan);
+        }
+        o->plan = outer;
+        if (outer && ok && !again) {
+            fputs(has_default || rest ? " (switch-total\n" : " (switch\n",outer);
+            fwrite(text,1,length,outer);
+            if (rest) { fputs(" (arm\n",outer); fwrite(unmatched,1,rest,outer); fputs(" )\n",outer); }
+            fputs(" )\n",outer);
+        }
+        free(text); free(unmatched);
+        if (!outer) again = false;
+    }
+    --o->switches; o->switch_entry = saved_entry; o->switch_scope = saved_scope;
+    o->switch_target = saved_target; o->switch_again = saved_again;
+    if (!ok) return false;
+    if (!target.reachable) { target = start; target.reachable = false; }   /* every arm returns or jumps */
+    if (target.next < next) target.next = next;
+    o->state = target;
+    return true;
+}
+
+static bool loop_round(Ownership *o, const CeTree *t, State *leaving) {
+    unsigned k = kind(o,t); Reference ignored;
+    const CeTree *condition = t->children[k == CE_K_While ? 0 : 1];
+    if (o->plan) fputs(" (loop\n",o->plan);
+    if (!expression(o,condition,&ignored) || !ce_own_sweep_objects(o,t)) return false;
+    State evaluated = clone(o);
+    if (!exit_refine(o,t,condition)) return false;
+    *leaving = clone(o); leaving->reachable = !endless(o,condition);
+    o->state = evaluated;
+    refine(o,condition,true);
+    if (!statement(o,t->children[k == CE_K_While ? 1 : 3])) return false;
+    if (o->state.reachable && k != CE_K_While &&
+        (!expression(o,t->children[2],&ignored) || !ce_own_sweep_objects(o,t))) return false;
+    if (o->state.reachable && !cleanup(o,t,o->loop_scope+1)) return false;
+    State backedge = clone(o);
+    if (!loop_nullability(o,t,*o->loop_entry,backedge) ||
+        !return_to(o,t,o->loop_entry,backedge,o->loop_again)) return false;
+    if (leaving->next < o->state.next) leaving->next = o->state.next;
+    if (o->plan) fputs(" )\n",o->plan);
+    return true;
+}
+static bool loop_statement(Ownership *o, const CeTree *t) {
+    unsigned k = kind(o,t); Reference ignored;
+    size_t scope = ++o->state.scope;
+    if (k == CE_K_ForDeclaration && !declaration(o,t->children[0])) return false;
+    if (k == CE_K_For && !expression(o,t->children[0],&ignored)) return false;
+    if (!ce_own_sweep_objects(o,t)) return false;
+    loop_guard_entry(o,t->children[k == CE_K_While ? 0 : 1]);
+    State *saved_latch = o->loop_latch, leaving = {.reachable=false};
+    const CeTree *saved_step = o->loop_step;
+    size_t saved_scope = o->loop_scope, saved_switches = o->switches;
+    o->loop_latch = NULL; o->loop_scope = scope; o->switches = 0; ++o->loops;
+    o->loop_step = k == CE_K_While ? NULL : t->children[2];
+    bool ok = settle_loop(o,t,loop_round,&leaving);
+    o->loop_scope = saved_scope; o->switches = saved_switches; --o->loops;
+    o->loop_latch = saved_latch; o->loop_step = saved_step;
+    if (!ok) return false;
+    o->state = leaving;
+    if (o->state.reachable && !cleanup(o,t,scope)) return false;
+    o->state.scope = scope-1; return true;
 }
 
 static bool statement(Ownership *o, const CeTree *raw) {
     const CeTree *t = unwrap(o,raw); unsigned k = kind(o,t); Reference ignored;
     if (k == CE_K_Block) return block(o,t);
     if (k == CE_K_ExpressionStatement) {
-        if (!expression(o,t->children[0],&ignored)) return false;
-        return !ignored.family || ignored.owner || ce_own_fail(o,t,"discarded owned result loses its release authority");
+        return expression(o,t->children[0],&ignored) && dropped(o,t,ignored);
     }
     if (k == CE_K_Return) return return_statement(o,t);
     if (k == CE_K_Label) return statement(o,t->children[1]);
     if (k == CE_K_Goto) return cleanup_jump(o,t);
     if (k == CE_K_DoWhile) return do_statement(o,t);
     if (k == CE_K_If || k == CE_K_IfElse) {
-        if (!expression(o,t->children[0],&ignored)) return false;
+        if (!expression(o,t->children[0],&ignored) || !ce_own_sweep_objects(o,t)) return false;
         State start = clone(o);
-        /* each arm's plan is kept apart until the join, which may discharge a
-           null owner in one arm (discharge_null_owners) */
-        FILE *outer = o->plan, *arm[2] = {NULL, NULL};
-        char *text[2] = {NULL, NULL}; size_t length[2] = {0, 0};
-        bool ok = true;
-        for (int a = 0; outer && ok && a < 2; a++) ok = (arm[a] = open_memstream(&text[a],&length[a])) != NULL;
-        if (!ok) {
-            for (int a = 0; a < 2; a++) if (arm[a]) fclose(arm[a]);
-            free(text[0]); free(text[1]);
-            return ce_own_fail(o,t,"cannot allocate ownership plan");
-        }
-        State left = {0}, right = {0};
-        o->plan = arm[0];
+        State left = {0}, right = {0}; Branch arms;
+        if (!open_branch(o,t,&arms)) return false;
+        o->plan = arms.arm[0];
         refine(o,t->children[0],true);
-        if ((ok = statement(o,t->children[1]))) {
-            left = clone(o); o->state = start; o->plan = arm[1];
+        bool ok = statement(o,t->children[1]);
+        if (ok) {
+            left = clone(o); o->state = start; o->plan = arms.arm[1];
             refine(o,t->children[0],false);
             ok = k != CE_K_IfElse || statement(o,t->children[2]);
             if (ok) right = clone(o);
         }
         if (ok && left.reachable && right.reachable)
-            ok = discharge_null_owners(o,t,&left,&right,arm[0]) && discharge_null_owners(o,t,&right,&left,arm[1]);
-        o->plan = outer;
-        for (int a = 0; a < 2; a++) if (arm[a]) fclose(arm[a]);
-        if (ok && outer) {
-            fputs(" (branch (then\n",outer); if (length[0]) fwrite(text[0],1,length[0],outer);
-            fputs(" ) (else\n",outer); if (length[1]) fwrite(text[1],1,length[1],outer);
-            fputs(" ))\n",outer);
-        }
-        free(text[0]); free(text[1]);
-        return ok && join(o,t,left,right);
+            ok = discharge_null_owners(o,t,&left,&right,arms.arm[0]) && discharge_null_owners(o,t,&right,&left,arms.arm[1]);
+        ok = ok && join_paths(o,t,left,(Path){.text=arms.arm[0]},right,(Path){.text=arms.arm[1]},NULL,NULL,NULL);
+        close_branch(o,&arms,ok);
+        return ok;
     }
-    if (k == CE_K_While || k == CE_K_For || k == CE_K_ForDeclaration) {
-        size_t scope = ++o->state.scope;
-        if (k == CE_K_ForDeclaration && !declaration(o,t->children[0])) return false;
-        if (k == CE_K_For && !expression(o,t->children[0],&ignored)) return false;
-        const CeTree *condition = t->children[k == CE_K_While ? 0 : 1];
-        loop_guard_entry(o,condition);
-        State entry = clone(o), exits = {.reachable=false}, *saved_entry = o->loop_entry, *saved_exits = o->loop_exits,
-            *saved_latch = o->loop_latch;
-        const CeTree *saved_step = o->loop_step;
-        size_t saved_scope = o->loop_scope, saved_switches = o->switches;
-        o->loop_entry = &entry; o->loop_exits = &exits; o->loop_scope = scope; o->switches = 0; ++o->loops;
-        o->loop_latch = NULL;
-        o->loop_step = k == CE_K_While ? NULL : t->children[2];
-        if (o->plan) fputs(" (loop\n",o->plan);
-        if (!expression(o,condition,&ignored)) return false;
-        State evaluated = o->state, condition_exit = clone(o);
-        o->state = condition_exit;
-        if (!exit_refine(o,t,condition)) return false;
-        condition_exit = clone(o);
-        o->state = evaluated;
-        refine(o,condition,true);
-        if (!statement(o,t->children[k == CE_K_While ? 1 : 3])) return false;
-        if (o->state.reachable && k != CE_K_While && !expression(o,t->children[2],&ignored)) return false;
-        if (o->state.reachable && !cleanup(o,t,scope+1)) return false;
-        State backedge = clone(o);
-        if (!loop_nullability(o,t,entry,backedge) || !join(o,t,clone_from(o,entry),backedge)) return false;
-        if (condition_exit.next < o->state.next) condition_exit.next = o->state.next;
-        o->state = condition_exit;
-        if (exits.reachable && !join(o,t,clone(o),exits)) return false;
-        if (o->plan) fputs(" )\n",o->plan);
-        o->loop_entry = saved_entry; o->loop_exits = saved_exits; o->loop_scope = saved_scope; o->switches = saved_switches; --o->loops;
-        o->loop_latch = saved_latch;
-        o->loop_step = saved_step;
-        if (!cleanup(o,t,scope)) return false;
-        o->state.scope = scope-1; return true;
-    }
+    if (k == CE_K_While || k == CE_K_For || k == CE_K_ForDeclaration) return loop_statement(o,t);
     if (k == CE_K_Continue || k == CE_K_Break) {
         if (k == CE_K_Break && o->switches) {
-            if (!cleanup(o,t,o->switch_scope+1) || !join(o,t,*o->switch_entry,clone(o))) return false;
-            *o->switch_exit = true;
+            if (!cleanup(o,t,o->switch_scope+1) || !leave(o,t,o->switch_entry) ||
+                !arrive(o,t,o->switch_target,o->switch_again)) return false;
             if (o->plan) fputs(" (arm-exit)\n",o->plan);
             o->state.reachable = false;
             return true;
         }
         if (!o->loop_entry || !cleanup(o,t,o->loop_scope+1)) return ce_own_fail(o,t,"loop transfer outside a checked loop");
-        if (o->loop_latch) {
+        if (o->loop_latch && (k == CE_K_Continue || o->break_out)) {
+            /* to the condition of a do statement, or past it */
             o->state.scope=o->loop_scope;
-            State *target=k==CE_K_Continue ? o->loop_latch : o->loop_exits;
-            if (!target || !join(o,t,*target,clone(o))) return false;
-            *target=clone(o);
+            if (!arrive(o,t,k==CE_K_Continue ? o->loop_latch : o->loop_exits,o->loop_again)) return false;
             if (o->plan) fputs(k==CE_K_Break ? " (break)\n" : " (continue)\n",o->plan);
             o->state.reachable=false; return true;
         }
-        if (k == CE_K_Continue && o->loop_step && !expression(o,o->loop_step,&ignored)) return false;
-        State outgoing = clone(o);
-        if (k == CE_K_Continue && !loop_nullability(o,t,*o->loop_entry,outgoing)) return false;
-        if (!join(o,t,clone_from(o,*o->loop_entry),outgoing)) return false;
         if (k == CE_K_Break) {
-            if (!o->loop_exits || !join(o,t,*o->loop_exits,clone(o))) return false;
-            *o->loop_exits = clone(o);
+            if (!leave(o,t,o->loop_entry)) return false;
+            if (!ce_own_restore_objects(o,o->loop_entry,&o->state)) *o->loop_again = true;
+            if (!gather(o,t,o->loop_exits)) return false;
+        } else {
+            if (o->loop_step && (!expression(o,o->loop_step,&ignored) || !ce_own_sweep_objects(o,t))) return false;
+            State outgoing = clone(o);
+            if (!loop_nullability(o,t,*o->loop_entry,outgoing) ||
+                !return_to(o,t,o->loop_entry,outgoing,o->loop_again)) return false;
         }
         if (o->plan) fputs(k == CE_K_Break ? " (break)\n" : " (continue)\n",o->plan);
         o->state.reachable = false; return true;
@@ -3205,15 +3652,18 @@ bool ce_own_function_body(Ownership *o, Function *f) {
     if (ce_own_record_spec(o,f->entity->type->base) && !f->nresults)
         return ce_own_fail(o,f->body,"reference-record results require field result contracts");
     o->state = (State){.next=1,.reachable=true};
+    o->objects = CE_FIRST_OBJECT;
     o->state.variables = ce_alloc(o->arena,o->sema->nentities*sizeof(*o->state.variables));
     memset(o->state.variables,0,o->sema->nentities*sizeof(*o->state.variables));
-    append_loan(o,(Loan){0,SIZE_MAX,{0,0,ULLONG_MAX},false,true,0,0,NULL});
+    append_loan(o,(Loan){.parent=SIZE_MAX,.range={0,0,ULLONG_MAX},.live=true});
     for (size_t i = 0; i < o->sema->nentities; ++i) {
         CeEntity *e = o->sema->entities[i];
         if (e->kind == CE_ENTITY_OBJECT && e->scope == CE_SCOPE_FILE && object_read_only(e->type) &&
-            !ce_own_reference_record(e->type,0))
+            (!ce_own_reference_record(e->type,0) || constant_pointers(e)))
             o->state.variables[e->id-1] = (Variable){.declared=true,.initialized=true,.immortal=true,.slot=0,
                 .reference={.null=true,.via=SIZE_MAX}};
+        if (o->statics[i]) o->state.variables[i] = (Variable){.declared=true,.initialized=true,.immortal=true,.slot=0,
+            .reference=static_reference(false)};
     }
     for (size_t i = 0; f->global_effects && i < o->sema->nentities; ++i) if (f->global_effects[i]) {
         CeEntity *e = o->sema->entities[i]; Variable *v = &o->state.variables[e->id-1];
@@ -3258,7 +3708,9 @@ bool ce_own_function_body(Ownership *o, Function *f) {
             Footprint *fp = f->footprints && f->footprints[i].framed ? &f->footprints[i] : NULL;
             FILE *plan = o->plan;
             if (fp) o->plan = NULL;   /* a framed parameter's inputs in the plan are its parts */
-            size_t id = root(o,size,!read_only(e->type),f->families[i] ? "heap" : "input",f->families[i]);
+            unsigned counted = ce_own_counted(o,e->type);
+            bool writing = counted ? f->families[i] || f->unshared[i] : !read_only(e->type);
+            size_t id = root(o,size,writing,f->families[i] ? "heap" : "input",f->families[i]);
             o->plan = plan;
             if (fp) {
                 fp->roots = ce_alloc(o->arena,(fp->nparts ? fp->nparts : 1)*sizeof(*fp->roots));
@@ -3270,6 +3722,10 @@ bool ce_own_function_body(Ownership *o, Function *f) {
             }
             f->input_roots[i] = id;
             v->reference = (Reference){{id,0,size},id,true,false,f->nullable[i],f->families[i],f->families[i] ? e->id : 0,0,NULL,NULL};
+            if (counted) {
+                Loan *l = loan(o,id); l->counted = counted; l->write = f->unshared[i]; l->present = f->objects[i] == 2;
+                v->reference.family = 0; v->reference.owner = 0; v->reference.authority = counted;
+            }
         } else if (ce_own_view(o,e->type)) {
             View *span = ce_own_view(o,e->type);
             if (span->family || f->families[i])
@@ -3303,6 +3759,8 @@ bool ce_own_function_body(Ownership *o, Function *f) {
             cell->value.reference = (Reference){{id,0,size},id,true,false,
                 part->field->nullable && (!part->field->counted || part->field->opaque),
                 part->owning ? part->field->family : 0,part->owning ? cell->entity.id : 0,0,NULL,NULL};
+            unsigned counted = ce_own_counted(o,part->field->type);
+            if (counted) { Loan *l = loan(o,id); l->counted = counted; l->write = false; }
         }
         cell->value.initialized = true; cell->value.parameter = !part->owning;
     }

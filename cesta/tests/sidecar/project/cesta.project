@@ -1,0 +1,3 @@
+(cesta project/1 (out "out")
+  (profile hosted (flags "-std=c11" "-O2" "-Wall" "-Werror"))
+  (target app (profile hosted) (sources "src/*.c") (include "include")))

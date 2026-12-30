@@ -4,11 +4,21 @@ SHELL = /bin/bash
 ifeq ($(origin CC),default)
 CC = gcc
 endif
-# Build through the bundled Cesta frontend. Its host compiler is independent
-# of the target compiler, which can also be used directly with CESTA_BUILD=0.
-CESTA_BUILD ?= 1
+# The standalone compiler builds with just its own sources and a host C
+# compiler. Keep this entry point independent of CeTTa's configuration.
 CESTA_SOURCE ?= cesta
+ifeq ($(MAKECMDGOALS),cesta)
+CESTA_BOOTSTRAP_CC ?= $(CC)
+endif
 CESTA_BOOTSTRAP_CC ?= gcc
+.PHONY: cesta
+cesta:
+	+$(MAKE) -C "$(CESTA_SOURCE)" CC="$(CESTA_BOOTSTRAP_CC)" build/cesta
+
+ifneq ($(MAKECMDGOALS),cesta)
+# The CeTTa build pins a host tool independently of the target compiler,
+# which can also be used directly with CESTA_BUILD=0.
+CESTA_BUILD ?= 1
 ifneq ($(origin CESTA_NATIVE_CC),command line)
 ifeq ($(origin CC),command line)
 CESTA_NATIVE_CC := $(CC)
@@ -17,19 +27,22 @@ endif
 ifeq ($(origin CESTA_NATIVE_CC),undefined)
 CESTA_NATIVE_CC := $(CC)
 endif
-# The tool's identity (tools/cesta_source.py: the sources its build reads, the recipe, the compiler) is
+# The tool's identity (the sources its build reads, the recipe, the compiler) is
 # computed once per make: a sub-make of the same source and compilers reads its parent's, and the
 # target compiler's is the bootstrap compiler's when they are one compiler.
-CESTA_IDS_KEY := $(CESTA_SOURCE)|$(CESTA_BOOTSTRAP_CC)|$(CESTA_NATIVE_CC)
+CESTA_IDS_KEY := $(abspath $(CESTA_SOURCE))|$(CESTA_BOOTSTRAP_CC)|$(CESTA_NATIVE_CC)
 ifeq ($(CETTA_CESTA_IDS_KEY),$(CESTA_IDS_KEY))
 CESTA_TOOL_ID := $(word 1,$(CETTA_CESTA_IDS))
 CESTA_TARGET_ID := $(word 2,$(CETTA_CESTA_IDS))
 else
-CESTA_TOOL_ID := $(strip $(shell sh tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_BOOTSTRAP_CC)"))
-CESTA_TARGET_ID := $(if $(filter-out $(CESTA_BOOTSTRAP_CC),$(CESTA_NATIVE_CC))$(filter-out $(CESTA_NATIVE_CC),$(CESTA_BOOTSTRAP_CC)),$(strip $(shell sh tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_NATIVE_CC)")),$(CESTA_TOOL_ID))
+CESTA_TOOL_ID := $(strip $(shell tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_BOOTSTRAP_CC)"))
+CESTA_TARGET_ID := $(if $(filter-out $(CESTA_BOOTSTRAP_CC),$(CESTA_NATIVE_CC))$(filter-out $(CESTA_NATIVE_CC),$(CESTA_BOOTSTRAP_CC)),$(strip $(shell tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_NATIVE_CC)")),$(CESTA_TOOL_ID))
 endif
 ifeq ($(CESTA_TOOL_ID),)
-$(error could not identify the bundled Cesta source and bootstrap compiler)
+$(error could not identify the Cesta source and bootstrap compiler)
+endif
+ifeq ($(CESTA_TARGET_ID),)
+$(error could not identify the Cesta source and target compiler)
 endif
 export CETTA_CESTA_IDS_KEY := $(CESTA_IDS_KEY)
 export CETTA_CESTA_IDS := $(CESTA_TOOL_ID) $(CESTA_TARGET_ID)
@@ -47,9 +60,11 @@ CESTA_COMPILER_ID := $(strip $(shell { printf '%s\n' '$(CESTA_BUILD)' '$(CESTA_T
 
 .PHONY: cesta-tool
 cesta-tool: $(CESTA)
-$(CESTA): tools/cesta_tool.sh tools/cesta_source.py
-	@CESTA_NATIVE_CC="$(CESTA_BOOTSTRAP_CC)" sh tools/cesta_tool.sh build "$(CESTA_SOURCE)" "$@"
+$(CESTA): tools/cesta_tool.sh
+	@CESTA_NATIVE_CC="$(CESTA_BOOTSTRAP_CC)" tools/cesta_tool.sh build "$(CESTA_SOURCE)" "$@" "$(CESTA_TOOL_ID)"
+endif
 
+ifneq ($(filter-out cesta cesta-tool,$(or $(MAKECMDGOALS),all)),)
 LLVM_OPT ?= opt
 LLVM_CLANG ?= clang
 .DEFAULT_GOAL := all
@@ -808,7 +823,7 @@ WERROR_FLAG = $(if $(filter 1,$(WERROR)),-Werror)
 CFLAGS = -O3 -Wall $(WERROR_FLAG) -std=c11 -pthread
 
 CESTA_CHECKER ?= $(CESTA)
-.PHONY: check-cesta check-cesta-space
+.PHONY: check-cesta check-cesta-space test-cesta-metta
 check-cesta: check-cesta-space check-tcalc-guest-abi
 check-cesta-space: $(CESTA_CHECKER) $(BUILD_CONFIG_HEADER)
 	python3 -B tests/support/check_cesta_space_contracts.py --cesta "$(CESTA_CHECKER)" --cc "$(CESTA_NATIVE_CC)" -- $(CPPFLAGS) $(CFLAGS)
@@ -832,9 +847,8 @@ ifeq ($(ENABLE_PIC),1)
 CFLAGS += -fPIC
 endif
 
-# The symbol table and the scalar trie its spelling index is kept in: a
-# standalone build that compiles the symbol table compiles both.
-SYMBOL_STANDALONE_SRC = src/symbol.c src/scalar_trie.c src/decimal_integer.c
+include mk/standalone_reader.mk
+SYMBOL_STANDALONE_SRC = $(addprefix src/,$(CETTA_SYMBOL_FILES))
 
 HE_COMPILED_READER_RUNTIME_SRC = \
 	src/he_compiled_reader.c \
@@ -869,7 +883,7 @@ EQUATION_PREPARE_V1_TOOL = runtime/bootstrap/prepare-equation-plan-v1-$(BUILD_OB
 EQUATION_PREPARE_V1_SRC = tools/prepare_equation_plan_v1.c \
 	native/deterministic_equation_plan_v1.c native/deterministic_equation_descent_v1.c \
 	native/gslt_composition_v1.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c \
-	src/parser.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c
+	$(addprefix src/,$(CETTA_READER_FILES))
 EQUATION_PREPARED_V1_DIR = runtime/generated/bnf/prepared-$(BUILD_OBJ_TAG)
 EQUATION_PREPARED_V1_OUTPUTS = $(addprefix $(EQUATION_PREPARED_V1_DIR)/,regular.ceq parser.ceq token-parser.ceq lexical.ceq regex-selection.ceq regex-extended.ceq)
 REGEX_SELECTION_COMPILER_SOURCE_V1 = langdef/regex/selection_compiler_v1.metta
@@ -4318,7 +4332,7 @@ test-frame-identity: $(FRAME_IDENTITY_TEST_BIN)
 
 # Frame identities are spelled by the layout declared in
 # langdef/layouts/runtime_words.module.  The accessors are checked-in
-# ordinary C; regenerating them uses the bundled Cesta tool.
+# ordinary C; regenerating them uses the Cesta tool built from this tree.
 # The test compares them with an independent reading of the word.
 LAYOUT_WORDS_TEST_BIN = runtime/test_layout_words-$(BUILD_OBJ_TAG)
 
@@ -52787,3 +52801,8 @@ include mk/proof_documents.mk
 include mk/proof_checkers.mk
 test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk
+
+# These tests use CeTTa after bootstrap. Building Cesta never needs CeTTa.
+test-cesta-metta: $(BIN)
+	+$(MAKE) -C "$(CESTA_SOURCE)" check-metta CETTA="$(abspath $(BIN))" CC="$(CESTA_BOOTSTRAP_CC)"
+endif # goals other than the two Cesta builds
