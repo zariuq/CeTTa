@@ -303,11 +303,13 @@ typedef struct {
                                                         of their searches in `member`, their
                                                         searches                               */
     uint32_t *member; size_t members, member_cap;    /* each index's searches, smallest first  */
+    TcReceiverPlan receivers;  /* dynamic declarations of the current state */
 } Planner;
 
 static void planner_free(Planner *pl) {
     free(pl->word); free(pl->probe); free(pl->search); free(pl->path); free(pl->op); free(pl->pending);
     free(pl->chain); free(pl->member);
+    tc_receiver_plan_free(&pl->receivers);
 }
 
 /* A search: its relation (head, length), its first path in `path`, its

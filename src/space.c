@@ -7951,7 +7951,8 @@ space_head_clocks_note_head_and_importers_slow(
     Space *s, SymbolId head, uint8_t roles);
 static bool space_replace_contents_classified(
     Space *dst, Space *src,
-    SpaceMutationEquationProjection equation_projection);
+    SpaceMutationEquationProjection equation_projection,
+    const uint8_t *stable_removals, CettaCount length);
 static SpaceMutationEquationProjection
 space_local_removal_equation_projection(const Space *s, CettaIndex raw_idx);
 static SpaceMutationEquationProjection
@@ -19410,9 +19411,10 @@ bool space_entry_follow(const SpaceEntry *entry, Space *copy) {
 }
 
 static void space_commit_replacement_classified(SpaceReplacement *plan,
-        SpaceMutationEquationProjection equation_projection) {
+        SpaceMutationEquationProjection equation_projection, bool stable_erasure) {
     Space *dst = plan->destination, *src = plan->source;
     uint64_t dst_instance_id = space_instance_id(dst);
+    uint64_t old_modules = space_module_dependency_epoch(dst);
     uint64_t old_revision = space_revision(dst);
     uint64_t src_revision = space_revision(src);
     uint64_t old_equation_revision = space_equation_revision(dst);
@@ -19508,6 +19510,10 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
     dst->importers = importers;
     dst->importer_count = importer_count;
     dst->importer_cap = importer_cap;
+    /* A copy of the survivors changed no module link. Replacing the
+     * physical storage cleared the clock together with the old identity. */
+    if (stable_erasure)
+        atomic_store_explicit(&dst->module_dependency_epoch, old_modules, memory_order_relaxed);
     for (uint32_t i = 0; i < importer_count; ++i)
         space_journal_link(importers[i], dst, space_imported_length(dst), space_length64(dst), 1);
     for (uint32_t i = 0u; i < plan->added_count; ++i) {
@@ -19553,8 +19559,8 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
             : old_equational_revision > src_equational_revision
                 ? old_equational_revision : src_equational_revision,
         memory_order_relaxed);
-    space_publish_mutation(
-        dst, equation_projection, SPACE_MUTATION_PREFIX_REWRITTEN);
+    space_publish_mutation_noted(
+        dst, equation_projection, SPACE_MUTATION_PREFIX_REWRITTEN, stable_erasure);
     /* Native contents know whether they declare a subtype, also where the
      * replacement as a whole is opaque. */
     if (dst->match_backend.kind == SPACE_ENGINE_NATIVE)
@@ -19663,20 +19669,38 @@ bool space_prepare_replacements(SpaceReplacement *plans, size_t count,
 }
 
 void space_commit_replacement(SpaceReplacement *plan) {
-    space_commit_replacement_classified(plan, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE);
+    space_commit_replacement_classified(plan, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE, false);
 }
 
 static bool space_replace_contents_classified(Space *dst, Space *src,
-        SpaceMutationEquationProjection projection) {
+        SpaceMutationEquationProjection projection,
+        const uint8_t *stable_removals, CettaCount length) {
     SpaceReplacement plan = {.destination = dst, .source = src};
     bool ok = space_prepare_replacements(&plan, 1, NULL, NULL);
-    if (ok) space_commit_replacement_classified(&plan, projection);
+    if (ok) {
+        /* A checked copy of the survivors is the same ordered erasure
+         * as an in-place compaction. Preserve the destination clocks
+         * and its seals only for that operation, after all preparation
+         * has succeeded and before the removed atoms leave storage. */
+        bool stable = stable_removals && !plan.added_count && !space_has_local_write_seals(src);
+        if (stable && space_theory_any_head_clocks_active()) {
+            for (CettaIndex i = 0; i < length; ++i)
+                if (stable_removals[i])
+                    space_head_clocks_note_atom_and_importers_slow(dst, dst,
+                        space_get_atom_id_at64(dst, i), NULL, CETTA_ATOM_ID_NONE, projection);
+            space_head_clocks_free(plan.write_seals);
+            plan.write_seals = dst->head_clocks;
+            dst->head_clocks = NULL;
+        }
+        space_commit_replacement_classified(&plan, projection, stable);
+    }
     space_discard_replacement(&plan);
     return ok;
 }
 
 bool space_replace_contents(Space *dst, Space *src) {
-    return space_replace_contents_classified(dst, src, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE);
+    return space_replace_contents_classified(dst, src, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
+                                              NULL, 0);
 }
 
 bool space_publish_native_replacements(Space *const *destinations,
@@ -21640,7 +21664,8 @@ static bool space_contract_occurrence_mask(
         if (ok) {
             empty.payload_owner_epoch = s->payload_owner_epoch;
             empty.payload_export_owner_epoch = s->payload_export_owner_epoch;
-            ok = space_replace_contents_classified(s, &empty, equation_projection);
+            ok = space_replace_contents_classified(s, &empty, equation_projection, remove_mask,
+                                                   logical_len);
             if (ok) {
                 cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_PRIVATE_RESET);
                 if (out_removed) *out_removed = removed;
@@ -21733,14 +21758,20 @@ static bool space_contract_occurrence_mask(
                         source_index))
                     exact_current = false;
             }
+            /* Stable contraction preserves the relative order of every
+             * surviving posting. Notify readers of each removed occurrence
+             * while its header is still available. Settled marks were
+             * already reported when they left the logical view. */
+            bool track_heads = space_theory_any_head_clocks_active();
             for (CettaIndex source_index = 0u;
                  !settling && source_index < logical_len; source_index++) {
-                if (remove_mask[source_index] != 0u)
-                    term_universe_release(
-                        s->native.universe,
-                        space_atom_id_storage_load_at(
-                            s->native.atom_ids, s->native.atom_id_width_bits,
-                            source_index));
+                if (!remove_mask[source_index]) continue;
+                AtomId id = space_atom_id_storage_load_at(
+                    s->native.atom_ids, s->native.atom_id_width_bits, source_index);
+                if (track_heads)
+                    space_head_clocks_note_atom_and_importers_slow(
+                        s, s, id, NULL, CETTA_ATOM_ID_NONE, equation_projection);
+                term_universe_release(s->native.universe, id);
             }
             CettaCount moved = 0u;
             for (CettaIndex source_index = 0u;
@@ -21785,8 +21816,8 @@ static bool space_contract_occurrence_mask(
                 !exact_index_transport(&s->native.exact_idx,
                                        source_to_target, logical_len);
             if (!settling)
-                space_publish_mutation(
-                    s, equation_projection, SPACE_MUTATION_PREFIX_REWRITTEN);
+                space_publish_mutation_noted(
+                    s, equation_projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
             space_order_adopt(s, order_follows);
             cetta_runtime_stats_add(
                 CETTA_RUNTIME_COUNTER_SPACE_STABLE_COORDINATE_TRANSPORT_RETAINED_MOVE,
@@ -21862,7 +21893,7 @@ static bool space_contract_occurrence_mask(
         replacement->payload_export_owner_epoch =
             s->payload_export_owner_epoch;
         ok = space_replace_contents_classified(
-            s, replacement, equation_projection);
+            s, replacement, equation_projection, remove_mask, logical_len);
     }
     space_free(replacement);
     free(replacement);
@@ -24046,6 +24077,15 @@ const Atom *space_single_symbol_declaration(Space *s, SymbolId head) {
                                               true, &found))
             return NULL;
     return found;
+}
+
+const Atom *space_single_arrow_declaration(Space *s, SymbolId head, CettaExprLen arity) {
+    const Atom *type = space_single_symbol_declaration(s, head);
+    if (!type || type->kind != ATOM_EXPR || type->expr.len < 2u ||
+        type->expr.len - 2u != arity ||
+        !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+        return NULL;
+    return type;
 }
 
 /* The distinct types, up to the names of their variables, that the occurrences of

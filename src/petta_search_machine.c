@@ -37538,21 +37538,39 @@ static bool petta_machine_effect_head(SymbolId head) {
  * compiled tier gives a state value's variables a cell per read, where a
  * query's reads of one state share them) or an effect, whose order and
  * whose running at all the machine's evaluation defines. */
+static bool petta_machine_ordered_operation(const Atom *atom, void *context) {
+    SymbolId *previous = context;
+    if (atom->kind != ATOM_EXPR || !atom->expr.len ||
+        atom->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId head = atom->expr.elems[0]->sym_id;
+    if (head == *previous) return false;
+    PeTTaForm form = petta_semantics_form(head);
+    if (form == PETTA_FORM_GET_STATE || form == PETTA_FORM_CHANGE_STATE ||
+        form == PETTA_FORM_BIND_STATE || form == PETTA_FORM_NEW_STATE ||
+        petta_machine_effect_head(head))
+        return true;
+    *previous = head;
+    return false;
+}
+
 static bool petta_machine_body_stays_on_machine(const Atom *atom,
-                                                uint32_t depth) {
-    if (!atom || atom->kind != ATOM_EXPR || depth > 64u)
-        return depth > 64u;
-    if (atom->expr.len > 0u && atom->expr.elems[0]->kind == ATOM_SYMBOL) {
-        SymbolId head = atom->expr.elems[0]->sym_id;
-        PeTTaForm form = petta_semantics_form(head);
-        if (form == PETTA_FORM_GET_STATE || form == PETTA_FORM_CHANGE_STATE ||
-            form == PETTA_FORM_BIND_STATE || form == PETTA_FORM_NEW_STATE ||
-            petta_machine_effect_head(head))
-            return true;
+                                                uint32_t depth, SymbolId *previous) {
+    if (!atom || atom->kind != ATOM_EXPR) return false;
+    if (depth > 64u) {
+        /* A long closed value need not be deep control flow. Check the
+         * remaining graph for effects without descending the C stack.
+         * An incomplete inspection leaves the ordinary machine in charge. */
+        bool complete = false;
+        return atom_has_vars(atom) ||
+            atom_graph_any_checked(atom, petta_machine_ordered_operation, NULL,
+                                   previous, PETTA_ACTIVATION_PLAN_DEPTH_LIMIT,
+                                   &complete) || !complete;
     }
+    if (petta_machine_ordered_operation(atom, previous)) return true;
     for (CettaExprLen index = 0u; index < atom->expr.len; index++)
         if (petta_machine_body_stays_on_machine(atom->expr.elems[index],
-                                                depth + 1u))
+                                                depth + 1u, previous))
             return true;
     return false;
 }
@@ -37575,6 +37593,7 @@ static bool petta_machine_start_open_body_answers(
     *taken_out = false;
     Atom *body = goal->first;
     Atom *expected = goal->second;
+    SymbolId previous = SYMBOL_ID_NONE;
     if (goal->kind != PETTA_GOAL_SOLVE || !machine->host.open_body_cursor ||
         !machine->host.answer_authority_token ||
         machine->host.admit_branch_capture ||
@@ -37591,7 +37610,7 @@ static bool petta_machine_start_open_body_answers(
             petta_semantics_form(body->expr.elems[0]->sym_id)) ||
         petta_machine_program_defines_head(
             machine, body->expr.elems[0]->sym_id) ||
-        petta_machine_body_stays_on_machine(body, 0u) ||
+        petta_machine_body_stays_on_machine(body, 0u, &previous) ||
         !expected || expected->kind != ATOM_VAR ||
         !machine->answer_variable ||
         machine->answer_variable->kind != ATOM_VAR ||
@@ -44718,9 +44737,14 @@ translated:
     if (petta_semantics_boolean_relation_arity(
             head_id, &boolean_arity) &&
         nargs == (CettaExprLen)boolean_arity) {
+        /* Relational Booleans can enumerate bindings. A host that
+         * supplies a strict operation must see its evaluated arguments
+         * even when a value is unknown or has the wrong type. */
+        bool strict = machine->host.scalar_value && boolean_arity == 2u &&
+            cetta_eager_binary_operation(head_id);
         if (!petta_push_evaluated_expression_planned(
                 machine, expression, expected,
-                PETTA_GOAL_BOOLEAN_READY, 1u,
+                strict ? PETTA_GOAL_HOST_STRICT_READY : PETTA_GOAL_BOOLEAN_READY, 1u,
                 goal->barrier, plan)) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;

@@ -26,44 +26,135 @@
           ($bad $bad))))
       ($bad $bad))))
 
-; Only a completed search with no outstanding work can give a verdict.
-(= (checker:run $page $image $prepare $request $limit)
+; Both observations start with the receiver's own grammar and image.
+(= (checker:request $page $image $prepare $request $limit $observation)
    (case ($prepare $request)
      (((Goal $name $job)
        (if (== $name $page)
-         (case (guest:replies $image (Goal $page $job) $limit)
-           (((Report () (Unproved $n) (Withheld 0) (Waiting 0))
-             (if (> $n 0) (NotDerived $page) (Outside response)))
-            ((Report ($one) (Unproved $n) (Withheld 0) (Waiting 0)) (Reply $one))
-            ((Report $many $failed $held $waiting) (Outside selection))
-            ($other $other)))
+         (if (== $observation Whole)
+           (guest:replies $image (Goal $page $job) $limit)
+           (guest:frontier $image (Goal $page $job) $limit $observation))
          (Outside theory)))
       ($other $other))))
 
-(= (checker:judge $page $image $prepare $claim $limit)
-   (case (checker:run $page $image $prepare (quote (For $claim $limit)) $limit)
+; Keep one decision rule for whole and interrupted searches. Even
+; a single visible reply is provisional while another arm is waiting.
+(= (checker:decision $page $report)
+   (case $report
+     (((Report () (Unproved $n) (Withheld 0) (Waiting 0))
+        (if (> $n 0) (NotDerived $page) (Outside response)))
+      ((Report ($one) (Unproved $n) (Withheld 0) (Waiting 0)) (Reply $one))
+      ((Report $many $failed (Withheld 0) (Waiting 0)) (Outside selection))
+      ((Report $many $failed $held $waiting) (Pending $held $waiting))
+      ($other $other))))
+
+(= (checker:verdict $page $result)
+   (case $result
      (((Reply (accepted)) (Checked $page))
       ((Reply $other) (Outside response))
       ($other $other))))
 
-; Re-read the returned fields as Relay terms, then check the proposed
-; statement with the same proof at the receiver's original boundary.
-(= (checker:recover $page $image $prepare $inputs $limit)
-   (case (checker:run $page $image $prepare (quote (Infer $inputs $limit)) $limit)
+(= (checker:judge $page $image $prepare $claim $limit)
+   (let $result (checker:request $page $image $prepare (quote (For $claim $limit)) $limit Whole)
+     (checker:verdict $page (checker:decision $page $result))))
+
+; Re-read the returned fields as Relay terms. The statement remains
+; private until a fresh request with the original proof checks it.
+(= (checker:readback $inputs $result)
+   (case $result
      (((Reply $row)
        (if (== (car-atom $row) answer)
-         (let* (($fields (map-atom (cdr-atom $row) $x (theory:read-result $x)))
-                ($claim (union-atom $inputs $fields)))
-           (case (checker:judge $page $image $prepare $claim $limit)
-             (((Checked $name) (quote (Inferred $name $claim)))
-              ((NotDerived $name) (Outside readback))
-              ($other $other))))
+         (let $fields (map-atom (cdr-atom $row) $x (theory:read-result $x))
+           (Candidate (union-atom $inputs $fields)))
          (Outside response)))
       ($other $other))))
 
+(= (checker:confirmed $claim $verdict)
+   (case $verdict
+     (((Checked $name) (quote (Inferred $name $claim)))
+      ((NotDerived $name) (Outside readback))
+      ($other $other))))
+
+(= (checker:recover $page $image $prepare $inputs $limit)
+   (let $result (checker:request $page $image $prepare (quote (Infer $inputs $limit)) $limit Whole)
+     (case (checker:readback $inputs (checker:decision $page $result))
+       (((Candidate $claim)
+         (checker:confirmed $claim (checker:judge $page $image $prepare $claim $limit)))
+        ($other $other)))))
+
+; A visit advances only the current search. On completing inference
+; the caller receives a new reader for the closed claim, before its
+; first firing. Callers cannot supply a report to the continuation.
+(= (checker:review $page $phase $reader $finish)
+   (case $reader
+     (((NativeHandle "relay-proof-work" $id)
+        (Reviewing $phase (fn request (checker:advance $page $reader $finish request))))
+      ($other $other))))
+
+(= (checker:advance $page $reader $finish $request)
+   (if (not (theory:closed $request)) (Outside open)
+     (case $request
+       ((Close (work:cancel $reader))
+        (View (work:view $reader))
+        ((Visit $n)
+         (let $result (guest:visit $reader $n)
+           (case $result
+             (((Report $rows $bad $held $waiting)
+               (let $_ (work:cancel $reader)
+                 ($finish (checker:decision $page $result))))
+              ((Pending $states $used $cycle) (let $_ (work:cancel $reader) $result))
+              ($other $other)))))
+        ($other (Outside request))))))
+
+(= (checker:replay $page $image $prepare $inputs $limit $mode $result)
+   (case (checker:readback $inputs $result)
+     (((Candidate $claim)
+        (let $job (checker:request $page $image $prepare (quote (For $claim $limit)) $limit $mode)
+           (checker:review $page Replay $job
+             (fn reply (checker:confirmed $claim (checker:verdict $page reply))))))
+      ($other $other))))
+
+(= (checker:begin-review $page $image $prepare $question $mode)
+   (if (not (or (== $mode Outcomes) (== $mode Probes))) (Outside observation)
+     (case $question
+       (((For $claim $limit)
+          (let $job (checker:request $page $image $prepare $question $limit $mode)
+            (checker:review $page Check $job (fn reply (checker:verdict $page reply)))))
+        ((Infer $inputs $limit)
+          (let $job (checker:request $page $image $prepare $question $limit $mode)
+            (checker:review $page Infer $job
+               (fn reply (checker:replay $page $image $prepare $inputs $limit $mode reply)))))
+        ($other (Outside request))))))
+
+; Compare a requested edition with the receiver's own compiled
+; rules, declarations and modes. This optional guard only selects a
+; destination. The nested request still has to pass every check.
+(= (checker:edition $page $image)
+   (let* (($rules (sha256 $image))
+          ($decls (sha256 (theory:text $page)))
+          ($modes (sha256 (theory:modes $page))))
+     (quote (Checker $page (GuestRules $rules) (Declarations $decls) (Modes $modes)))))
+
+; Check the envelope before matching. An open command would otherwise
+; unify with the first compatible choice of operation.
 (= (checker:submit $page $image $prepare $request)
+   (if (not (theory:closed $request)) (Outside open)
+     (case $request
+       ((Edition (checker:edition $page $image))
+        ((At $edition $question)
+          (if (== $edition (checker:edition $page $image))
+             (checker:dispatch $page $image $prepare $question)
+             (Outside revision)))
+        ($other (checker:dispatch $page $image $prepare $other))))))
+
+(= (checker:dispatch $page $image $prepare $request)
    (case $request
-     (((For $claim $limit) (checker:judge $page $image $prepare $claim $limit))
+     (((Review $question $mode) (checker:begin-review $page $image $prepare $question $mode))
+      ((Search ($action $terms $limit))
+        (checker:request $page $image $prepare (quote ($action $terms $limit)) $limit Outcomes))
+      ((Search ($action $terms $limit) Probes)
+        (checker:request $page $image $prepare (quote ($action $terms $limit)) $limit Probes))
+      ((For $claim $limit) (checker:judge $page $image $prepare $claim $limit))
       ((Infer $inputs $limit) (checker:recover $page $image $prepare $inputs $limit))
       ($other (Outside request)))))
 

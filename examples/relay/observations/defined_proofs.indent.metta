@@ -19,17 +19,26 @@ def ask(Compiled{$n, $frames, $image}, Ready{$prepare}, $request, $budget):
         Report{$rows, Unproved{$nmiss}, Withheld{0}, Waiting{0}} => $rows
         $other => $other
 
-def recover($proof, $budget):
-    case ask(&checker, &ports, @Infer{has{$proof}, 60000}, $budget):
-        [answer{$t, $a}] => Has(theory:read-result($t), theory:read-result($a))
-        $other => $other
+def inquiry($proof):
+    @Infer{has{$proof}, 60000}
 
 def check($proof, Has{$t, $a}):
     let $reply = ask(&checker, &ports, @For{has{$proof, $t, $a}, 60000}, 250000) in
         Program(car-atom(type:check($t, $a)), Proof($reply))
 
-recover(&proof, 1)
-bind!(&statement, recover(&proof, 250000))
+# Contrast an exhausted total allowance with a paused state expansion.
+ask(&checker, &ports, inquiry(&proof), 1)
+bind!(&stream,
+    let* Compiled{$_n, $_frames, $image} = &checker, Ready{$prepare} = &ports in
+        guest:frontier($image, [$prepare, inquiry(&proof)], 250000))
+guest:visit(&stream, 1)
+work:view(&stream)
+bind!(&statement,
+    let Report{[answer{$t, $a}], Unproved{$n}, Withheld{0}, Waiting{0}} =
+            guest:visit(&stream, 250000) in
+        Has(theory:read-result($t), theory:read-result($a)))
+work:view(&stream)
+work:cancel(&stream)
 let $statement = &statement in $statement
 check(&proof, &statement)
 

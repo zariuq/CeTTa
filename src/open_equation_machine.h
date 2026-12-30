@@ -527,6 +527,9 @@ typedef struct {
     bool (*execute_pure_relation)(void *context, Space *space, Arena *arena,
                                   SymbolId head, Atom *const *arguments,
                                   uint32_t arity, CettaCallOutcome *outcome);
+    /* A current, unmetered observation that permits reuse of a completed
+     * pure scalar. This permission alone says nothing about the arguments. */
+    bool (*may_share_result)(void *context, Space *space, SymbolId head, uint32_t arity);
     /* A stable compilation refusal, owned and revalidated by the callee's
      * program cache. Read before resolving operands. Input-specific or
      * observer refusals cannot disable this relation for other calls. */

@@ -282,6 +282,25 @@
       ((Contextual 0 $bad) InvalidRecord)
       ($open OpenQuery))))
 
+; Select a theory for a judgment and the inputs that will accompany it.
+; The old judgment is bound to the larger signature. Both judgments must
+; check, and the declarations used by the question must be unchanged.
+(= (family:excerpt $m $record $inputs)
+   (case (scope:generalize (quote (Send $record $inputs)))
+     (((Contextual 0 (Send (Judged $_s $q (Checked $_T)) $_data))
+       (case (module:query $m (quote (type:declarations)))
+         (((Answers ($all))
+           (case (family:basis-for $all (quote (Use $q $inputs)))
+             (((Basis $_names $source)
+               (case (family:revisit $m (module:install $source) $record)
+                 (((Reviewed (SameBasis $_kept) SameAnswer $fresh)
+                   (quote (Excerpt $source $fresh)))
+                  ($why (Withheld $why)))))
+              ($bad $bad))))
+          ($bad (NotRecorded $bad)))))
+      ((Contextual 0 $_) NotACheck)
+      ($_ OpenQuery))))
+
 ; A catalogue contains the actual headers and constructor types. Its
 ; names live beside the logical question. All translation under Pi and
 ; Sigma stays indexed by the context, including a type parameter used

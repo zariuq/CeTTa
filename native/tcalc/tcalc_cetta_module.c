@@ -238,13 +238,14 @@ static Atom *output_atoms(Arena *a, const char *text, size_t n) {
 }
 
 TcalcProofStream *cetta_tcalc_frontier_open(Arena *a, const Atom *source,
-                                           uint64_t budget, Atom **refused) {
+                                           uint64_t budget, CettaFrontierMode mode, Atom **refused) {
     char message[1024] = {0};
     FILE *err = fmemopen(message, sizeof message, "w");
     if (!err) return NULL;
     int status;
-    TcalcProofStream *reader = tcalc_stream_open(source->ground.sval, source->ground.slen,
-                                                budget, err, &status);
+    TcalcProofStream *reader = (mode == CETTA_FRONTIER_PROBES ? tcalc_probes_open :
+                                mode == CETTA_FRONTIER_OUTCOMES ? tcalc_outcomes_open : tcalc_stream_open)(
+        source->ground.sval, source->ground.slen, budget, err, &status);
     fclose(err);
     if (!reader && status == 2) {
         Atom *why = atom_string(a, message);
@@ -263,16 +264,19 @@ Atom *cetta_tcalc_frontier_page(Arena *a, TcalcProofStream *reader,
     if (!out) return NULL;
     bool ok = true;
     while (count && advances && tcalc_stream_view(reader).state == TC_STREAM_ACTIVE) {
-        TcTerm claim;
-        ok = tcalc_stream_next(reader, &claim) &&
-             (!claim || tcalc_stream_write(reader, claim, out));
+        bool emitted;
+        ok = tcalc_stream_visit(reader, out, &emitted);
         if (!ok) break;
         --advances;
-        if (claim) --count;
+        if (emitted) --count;
     }
     ok = tc_text_close(out) && ok;
     Atom *items = ok ? (length ? output_atoms(a, text, length) : atom_expr(a, NULL, 0)) : NULL;
     free(text);
+    /* Each terminal has its own unknowns. Read separate forms as in
+     * tcalc:outcomes before placing the single full report in a page. */
+    if (items && length && tcalc_stream_view(reader).outcomes)
+        return atom_expr(a, &items, 1);
     return items;
 }
 

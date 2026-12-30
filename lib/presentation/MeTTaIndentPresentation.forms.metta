@@ -4,10 +4,12 @@
 ; Blocks are printed by indentation where the layout rules allow it, and with
 ; explicit braces where more text follows the block on its line.
 
-(pres:version indent "1.3")
+(pres:version indent "1.4")
 
 (pres:forms indent
   ((Program (cs:arg 0))
+   (STheorem (cs:run (cs:x by-refl &self (cs:x quote (cs:x (cs:arg 0) (cs:arg 1) (cs:arg 2))))))
+   (ParameterType (cs:x (cs:arg 0) (cs:arg 1)))
    (SRun (cs:run (cs:arg 0)))
    (SDef (cs:x = (cs:arg 0) (cs:arg 1)))
    (SEq (cs:x = (cs:arg 0) (cs:arg 1)))
@@ -82,6 +84,8 @@
 
 ; Roles and looks as in the C style (see MeTTaCStylePresentation.forms.metta).
 (pres:roles indent SRun (run))
+(pres:roles indent STheorem (data data run))
+(pres:roles indent ParameterType (data run))
 (pres:roles indent SFact (data))
 (pres:roles indent SBlock (data data))
 (pres:roles indent OneRow (data))

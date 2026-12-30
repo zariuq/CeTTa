@@ -109,6 +109,14 @@ static Atom *relay_generalize(TmMachine *m, const AbtSignature *sig, Atom *term)
     return atom_expr3(a, atom_symbol(a, "Contextual"), atom_int(a, count), body);
 }
 
+/* Read one generated record without installing a module or granting
+ * authority. The caller supplies the signature that owns the binders. */
+static Atom *relay_read_record(TmMachine *m, const AbtSignature *sig, Atom *row) {
+    Atom *error = NULL;
+    Atom *term = relay_scope(sig, &m->arena, row, &error);
+    return term ? relay_generalize(m, sig, term) : error;
+}
+
 static Atom *relay_reopen(TmMachine *m, TmBranch *b, Atom *cut) {
     Arena *a = &m->arena;
     uint64_t count;
@@ -127,9 +135,10 @@ static bool relay_cut_call(TmMachine *m, TmBranch *b, Atom *call, bool *handled)
     Atom **xs = call->expr.elems;
     bool show = call->expr.len == 2 && tm_named(xs[0], "scope:view");
     bool make = call->expr.len == 3 && tm_named(xs[0], "scope:make");
+    bool read = call->expr.len == 2 && tm_named(xs[0], "scope:read");
     bool generalize = call->expr.len == 2 && tm_named(xs[0], "scope:generalize");
     bool fresh = call->expr.len == 2 && tm_named(xs[0], "scope:fresh");
-    if (!show && !make && !generalize && !fresh) return true;
+    if (!show && !make && !read && !generalize && !fresh) return true;
     *handled = true;
     uint64_t width = 0;
     Atom *body = relay_peel_cut(xs[1], &width);
@@ -137,6 +146,7 @@ static bool relay_cut_call(TmMachine *m, TmBranch *b, Atom *call, bool *handled)
     if (m->program->mixed.in_term_binders)
         result = atom_symbol(&m->arena, "NamedContext");
     else if (!relay_data(call)) result = atom_symbol(&m->arena, "InvalidScope");
+    else if (read) result = relay_read_record(m, &m->program->binders, xs[1]);
     else if (generalize) result = relay_generalize(m, &m->program->binders, xs[1]);
     else if (fresh) result = relay_reopen(m, b, xs[1]);
     else if (!body || !abt_scope_check(&m->program->binders, width, body))

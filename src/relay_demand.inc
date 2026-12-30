@@ -1,3 +1,5 @@
+#include "answer_projection.h"
+
 /* A constructor context is injective in each field. Inside an immutable
  * search the ground result demanded by a surrounding let can therefore
  * travel down its last pending field. This is a shape restriction, never
@@ -10,16 +12,22 @@ static Atom *relay_wanted(TmMachine *m, TmContinuation *k) {
         ? k->code->pattern : NULL;
 }
 
-static bool relay_shape_head(TmMachine *m, TmBranch *branch, TmCode *c, bool constructor) {
+typedef enum { RELAY_PRODUCER, RELAY_CONSTRUCTOR, RELAY_OBSERVATION } RelayShapeRole;
+
+static bool relay_shape_head(TmMachine *m, TmBranch *branch, TmCode *c, RelayShapeRole role) {
     if (!c->head || !c->arity || c->op != TM_CALL || c->home || c->contextual) return false;
     Atom *name = c->head->source;
     if (!relay_equation_head(name, c->arity) || tm_named(name, "ABTBind") ||
-        tm_named(name, "NativeHandle") || registry_lookup_ref(m->registry, name) ||
-        !relay_plain_head(m->program, name, c->arity)) return false;
+        tm_named(name, "NativeHandle") || registry_lookup_ref(m->registry, name)) return false;
+    if (role == RELAY_OBSERVATION) {
+        if (!relay_undeclared_head(m->program, name) ||
+            cetta_relay_word_interpreted(&m->program->binders, name->sym_id, c->arity))
+            return false;
+    } else if (!relay_plain_head(m->program, name, c->arity)) return false;
     size_t i, end;
     tm_equation_range(m->program, SYMBOL_ID_NONE, &i, &end);
     if (i != end) return false;
-    if (constructor) {
+    if (role != RELAY_PRODUCER) {
         tm_equation_range(m->program, name->sym_id, &i, &end);
         if (i != end) return false;
     }
@@ -40,6 +48,17 @@ static bool relay_variable_fields(const TmCode *code) {
     return true;
 }
 
+static bool relay_projection_name(void *scope, Atom *field) {
+    TmMachine *m = scope;
+    if (field->kind == ATOM_VAR) return true;
+    if (!relay_equation_head(field, 0) || !relay_plain_head(m->program, field, 0) ||
+        cetta_relay_word_has_meaning(&m->program->binders, field->sym_id) ||
+        registry_lookup_ref(m->registry, field)) return false;
+    size_t i, end;
+    tm_equation_range(m->program, field->sym_id, &i, &end);
+    return i == end;
+}
+
 /* A direct question needs neither a retained-search grant nor a new
  * evaluator. Limit it to one open call, a ground result and a passive
  * observation. No active sibling or answer handler may edit the theory.
@@ -48,9 +67,9 @@ static bool relay_direct_question(TmMachine *m, TmBranch *branch) {
     TmCode *root = branch->code;
     if (!root || root->op != TM_LET || !root->local || atom_has_vars(root->pattern)) return false;
     TmCode *call = root->children[2 - root->binding], *result = root->children[2];
-    return relay_shape_head(m, branch, call, false) && relay_variable_fields(call) &&
-        (result->source->kind == ATOM_VAR || (relay_shape_head(m, branch, result, true) &&
-            relay_variable_fields(result)));
+    return relay_shape_head(m, branch, call, RELAY_PRODUCER) && relay_variable_fields(call) &&
+        (result->source->kind != ATOM_EXPR || relay_shape_head(m, branch, result, RELAY_OBSERVATION)) &&
+        cetta_answer_projection(result->source, m, relay_projection_name);
 }
 
 /* This fragment is closed under the recursive call. Each equation
@@ -63,7 +82,8 @@ static bool relay_result_clash(TmMachine *m, TmBranch *b, TmCode *body, Atom *ca
         body->head->source->kind != ATOM_SYMBOL || relay_same_form(wanted, body) ||
         b->bindings.eq_len || b->bindings.prime_ext || call->kind != ATOM_EXPR ||
         atom_may_be_contextual(call) || atom_structural_may_have_internal_tag(call) ||
-        !relay_shape_head(m, b, b->code, false) || !relay_shape_head(m, b, body, true)) return false;
+        !relay_shape_head(m, b, b->code, RELAY_PRODUCER) ||
+        !relay_shape_head(m, b, body, RELAY_CONSTRUCTOR)) return false;
     Atom *head = b->code->head->source;
     if (!atom_eq(head, call->expr.elems[0])) return false;
     size_t i, end;
@@ -73,11 +93,11 @@ static bool relay_result_clash(TmMachine *m, TmBranch *b, TmCode *body, Atom *ca
         TmCode *rhs = e->body;
         if (!e->local || e->home || atom_may_be_contextual(e->left)) return false;
         if (rhs->source->kind == ATOM_VAR) continue;
-        if (!relay_shape_head(m, b, rhs, true)) return false;
+        if (!relay_shape_head(m, b, rhs, RELAY_CONSTRUCTOR)) return false;
         for (uint32_t j = 0; j < rhs->arity; ++j) {
             TmCode *field = rhs->children[j];
             if (field->source->kind == ATOM_VAR) continue;
-            if (j + 1 != rhs->arity || !relay_shape_head(m, b, field, false) ||
+            if (j + 1 != rhs->arity || !relay_shape_head(m, b, field, RELAY_PRODUCER) ||
                 !atom_eq(field->head->source, head) || field->arity != b->code->arity) return false;
             if (!relay_variable_fields(field)) return false;
         }

@@ -45,3 +45,38 @@
          (type:normal $v)))
       (False (Outside vector $n))
       ($other $other))))
+
+; Which ordinals belong to the image of a partially read vector?
+; Position n is the marker. Below it a missing entry matters exactly
+; when the two checked images differ. Each question keeps its place.
+(= (set:image-bit $samples $n $no $yes $i)
+   (if (>= $i $n) (== $i $n)
+     (if (== $no $yes) $no
+       (case (index-atom $samples $i)
+         ((True $yes) (False $no) (Unknown (Residual (reading $i))))))))
+
+(= (set:image-table $f)
+   (case (type:check $f (Pi b Bool Bool))
+     (((Checked $_)
+       (let $images (map-atom (False True) $b
+                      (type:normal (App (Ann (Pi x Bool Bool) $f) $b)))
+          (case $images
+            ((((Normal Bool $no) (Normal Bool $yes))
+               (if (and (ev:has (True False) $no) (ev:has (True False) $yes))
+                 (Table $no $yes) (Unresolved images $images)))
+             ($_ (Unresolved images $images))))))
+      ($other $other))))
+
+(= (set:mapped-bits $f $samples $positions)
+   (if (not (set:closed (quote ($f $samples $positions)))) (Unresolved open observer)
+     (if (not (and (== (get-metatype $samples) Expression)
+                   (== (get-metatype $positions) Expression))) (Invalid inputs)
+       (if (not (foldl-atom $samples True $ok $s (and $ok (ev:has (True False Unknown) $s))))
+           (Invalid reading)
+         (if (not (foldl-atom $positions True $ok $i (and $ok (set:nat $i))))
+             (Invalid position)
+           (case (set:image-table $f)
+             (((Table $no $yes)
+               (let $n (size-atom $samples)
+                 (Answers (map-atom $positions $i (set:image-bit $samples $n $no $yes $i)))))
+              ($other $other))))))))

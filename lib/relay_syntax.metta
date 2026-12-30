@@ -273,10 +273,11 @@
           ($bad $bad))))))
 
 (= (syntax:goal $name $modes $verify $request)
-   (case $request
-     (((For $claim $budget) (syntax:prepare $name $modes $verify $claim $budget False))
-      ((Infer $inputs $budget) (syntax:prepare $name $modes $verify $inputs $budget True))
-      ($bad (Outside request)))))
+   (if (not (theory:closed $request)) (Outside open)
+     (case $request
+       (((For $claim $budget) (syntax:prepare $name $modes $verify $claim $budget False))
+        ((Infer $inputs $budget) (syntax:prepare $name $modes $verify $inputs $budget True))
+        ($bad (Outside request))))))
 
 (= (syntax:prepare $name $modes $verify $claim $budget $infer)
    (case (theory:preflight $claim $budget)

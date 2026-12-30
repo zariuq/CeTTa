@@ -1,0 +1,30 @@
+(: Numbers (Inductive 0 (Sort 0)
+     (Constructors (Nil Numbers) (Cons (Pi x Nat (Pi tail Numbers Numbers))))))
+(: join-lists (-> Numbers Numbers Numbers))
+(= (join-lists Nil $ys) $ys)
+(= (join-lists (Cons $x $xs) $ys) (Cons $x (join-lists $xs $ys)))
+
+(: total (-> Numbers Nat))
+(= (total Nil) 0)
+(= (total (Cons $x $xs)) (+ $x (total $xs)))
+
+!(include "retained_score.metta")
+!(bind! &book (develop &self (quote (
+  (known Nat)
+  (theorem add-base (n : Nat) (== (+ zero n) n))
+  (theorem add-left (m n : Nat) (== (+ (succ m) n) (succ (+ m n))))
+  (theorem add-zero (m : Nat) (== (+ m zero) m) (induction m) (using add-base add-left))
+  (theorem add-succ (m n : Nat) (== (+ m (succ n)) (succ (+ m n))) (induction m) (using add-base add-left))
+  (theorem add-comm (m n : Nat) (== (+ m n) (+ n m)) (induction m) (using add-base add-left add-zero add-succ))
+  (theorem add-assoc (k m n : Nat) (== (+ (+ k m) n) (+ k (+ m n))) (induction k) (using add-base add-left))
+  (known Numbers)
+  (existing join-lists)
+  (existing total))) Context))
+
+!(bind! &append-goal (quote (theorem total-join (l r : Numbers)
+  (== (total (join-lists l r)) (+ (total l) (total r))) (using add-assoc))))
+(= (rotation-law $lemma)
+   (let $claim &append-goal
+     (quote (theorem total-rotate (l r : Numbers)
+       (== (total (join-lists r l)) (total (join-lists l r)))
+       (using (by $claim $lemma) add-comm)))))

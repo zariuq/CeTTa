@@ -12,6 +12,11 @@
 # The table names a program, its module and theory, and the Strategy block by which the module computes its judgments.
 # Proof readers with supplied derivations request the inference declarations directly.
 PROOF_CHECKER_DIR ?= runtime/checkers
+
+.PHONY: test-relay-shared-tactic
+test-relay-shared-tactic: $(BIN) $(PROOF_CHECKER_DIR)/lean.tcalc
+	@python3 -B tests/relay/check_shared_tactic.py --binary ./$(BIN) --program $(PROOF_CHECKER_DIR)/lean.tcalc
+
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanReduction.module Checking --strategy-from langdef/lean/LeanComputation.module Kernel Answers
 PROOF_CHECKER_lean-reconstruct := langdef/lean/LeanReduction.module Reconstruct --strategy-from langdef/lean/LeanComputation.module Kernel Answers
@@ -92,6 +97,8 @@ test-proof-checker-texts: $(BIN)
 # The grammars of the files that are checked belong to the readers.
 PROOF_CHECKER_MODULES := $(filter-out %Syntax.module,$(wildcard \
 	$(foreach name,$(PROOF_CHECKERS),$(dir $(firstword $(PROOF_CHECKER_$(name))))*.module)))
+# Both Relay proof profiles come from this one authored definition.
+PROOF_CHECKER_MODULES += langdef/relay/Dependent.module
 test-proof-checker-modules:
 	@from="$(METTAPEDIA_LEAN_CHECKOUT)/../../metta/gslt/module"; \
 	test -d "$$from" || { echo 'Set METTAPEDIA_LEAN_ROOT to the MeTTapedia Lean project' >&2; exit 2; }; \

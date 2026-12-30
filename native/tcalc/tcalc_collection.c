@@ -197,7 +197,7 @@ TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, 
  * the whole remaining search, including choices in nested carriers. */
 static bool advance(TcCollectionSearch *search) {
     while (search->length) {
-        TcCollectionChoice *choice = &search->choice[search->length - 1];
+        TcCollectionChoice *choice = &search->choice[search->base + search->length - 1];
         if (++choice->index < choice->count) return true;
         --search->length;
     }
@@ -207,12 +207,14 @@ static bool advance(TcCollectionSearch *search) {
 static bool choose(TcCollectionSearch *search, size_t at, size_t count, size_t *index) {
     if (count == 1) { *index = 0; return true; }
     if (at == search->length) {
-        TcCollectionChoice *choices = grow(search->choice, &search->capacity, at + 1, sizeof(*choices));
+        if (at >= SIZE_MAX - search->base) return false;
+        TcCollectionChoice *choices = grow(search->choice, &search->capacity,
+                                           search->base + at + 1, sizeof(*choices));
         if (!choices) return false;
         search->choice = choices;
-        search->choice[search->length++] = (TcCollectionChoice){0, count};
+        search->choice[search->base + search->length++] = (TcCollectionChoice){0, count};
     }
-    *index = search->choice[at].index;
+    *index = search->choice[search->base + at].index;
     return true;
 }
 
@@ -242,7 +244,7 @@ TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search) {
     if (!fields) return 0;
     fields[0] = tc_symbol(terms, "choose", 6);
     for (size_t i = 0; i < search->length; ++i)
-        fields[i + 1] = tc_integer(terms, (int64_t)search->choice[i].index);
+        fields[i + 1] = tc_integer(terms, (int64_t)search->choice[search->base + i].index);
     TcTerm choices = tc_expression(terms, fields, (uint32_t)(search->length + 1));
     free(fields);
     return choices;
@@ -1056,14 +1058,22 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     return status;
 }
 
+TcDecision tc_collection_try(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
+                             TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
+                             TcTerm *view, uint64_t *remaining) {
+    if (search->advance && !advance(search)) return TC_DECIDED_DECLINED;
+    TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, NULL, remaining);
+    search->advance = status != TC_DECIDED_INTERRUPTED;
+    return status;
+}
+
 TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
                               TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
                               TcTerm *view, uint64_t *remaining) {
-    while (!search->advance || advance(search)) {
-        TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, NULL, remaining);
-        search->advance = status != TC_DECIDED_INTERRUPTED;
+    do {
+        TcDecision status = tc_collection_try(terms, search, pattern, subject, program, opened, openings, view, remaining);
         if (status != TC_DECIDED_DECLINED) return status;
-    }
+    } while (search->length);
     return TC_DECIDED_DECLINED;
 }
 

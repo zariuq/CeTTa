@@ -1,0 +1,41 @@
+; The two installed definitions and the caller deliberately share names.
+; Neither the caller's registry nor its equations enter the installed code.
+(= (f $x) (outer $x))
+(= (f $x) (outer $x))
+(= (w $x) 90)
+!(bind! &role 42)
+!(bind! &left (module:install (quote (Source
+    (Record (= (w $x) (+ 1 $x)))
+    (Record (= (f $x) (w 0)))
+    (Record (= (f $x) (w $x)))
+    (Record (= (f $x) (w $x)))))))
+!(bind! &right (module:install (quote (Source
+    (Record (= (w $x) (* 2 $x)))
+    (Record (= (f $x) (w $x)))
+    (Record (= (f $x) (w 4)))))))
+!(module:query &left (quote (f 10)))
+!(module:query &right (quote (f 10)))
+!(module:query &left (quote (f 10)))
+!(f 10)
+!(w 10)
+!(bind! &readonly (module:install (quote (Source
+    (Record (= (f $x) (w $x)))
+    (Record (= (f $x) 6))
+    (Record (= (w $x) (add-atom &self (effect $x))))))))
+!(module:query &readonly (quote (f 7)))
+!(module:query &readonly (quote (match &self (effect 7) found)))
+!(match &self (effect 7) bad)
+!(bind! &names (module:install (quote (Source
+    (Record (= (f $x) &role))
+    (Record (= (f $x) (w $x)))))))
+!(module:query &names (quote (f 10)))
+!(let $r &role (result $r (w 0)))
+!(bind! &page (module:search &left (quote (f 10))))
+!(take &page 1 1)
+!(take &page 1 1000)
+!(take &page 4 1000)
+; A query nested in counted work must respect its parent's budget.
+!(bind! &hold (work:live (module:query &left (quote (f 10)))))
+!(take &hold 1 1)
+!(take &hold 1 1000)
+!(work:cancel &hold)

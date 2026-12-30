@@ -11,8 +11,13 @@
 (= (eqs:node $site $head $args)
    (scope:make $site (Children (cons-atom (eqs:symbol $site $head) $args))))
 (= (eqs:abs $site $body) (eqs:node $site Lam (cons-atom $body ())))
+; An empty site needs just the nested binders and their final count.
+; No intermediate body is inspected while making this telescope.
 (= (eqs:site $width)
-   (foldl-atom (range-atom 0 $width) (eqs:root) $site $i (eqs:deeper $site)))
+   (let* (($levels (range-atom 0 $width))
+          ($n (size-atom $levels))
+          ($body (foldl-atom $levels () $inside $_ (quote (lam $inside)))))
+     (quote (Contextual $n $body))))
 (= (eqs:close $body)
    (let $n (pattern:width $body)
      (foldl-atom (range-atom 0 $n) $body $inside $i

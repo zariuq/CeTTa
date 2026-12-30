@@ -9,7 +9,7 @@ Verifies:
    and non-constant DependentSquash, dependent observer unable to descend / factor,
    wrong endpoint/direction/section/region/no-global-UIP/no-K neighbours, and
    DependentQuotient derived from ordinary Quotient + local UIP Q alone)
-2. Independent Python bidirectional intensional MLTT kernel checking all 33
+2. Independent Python bidirectional intensional MLTT kernel checking all
    pure-J definitions parsed directly from lib/relay_set_laws.metta (with strict
    J elimination and no global UIP, Axiom K, function extensionality, choice, or
    unrestricted squash elimination), verifying split-quotient-dependent has zero
@@ -637,6 +637,7 @@ def verify_set_laws_independently() -> None:
         "split-quotient-dependent",
         "dependent-descent-unique",
         "dependent-factors-respects",
+        "factors-respects",
         "quotient-from-dependent",
         "DependentSquash",
         "dependent-squash-by-quotient",
@@ -667,7 +668,7 @@ def verify_set_laws_independently() -> None:
         known.add(name)
         checked_count += 1
         check(name in mltt.defs, f"independent intensional MLTT checked {name}")
-    check_eq(checked_count, len(expected_pure_defs), "all 33 pure-J set-laws definitions independently verified")
+    check_eq(checked_count, len(expected_pure_defs), "all pure-J set-laws definitions independently verified")
 
     # Verify split-quotient-dependent (and all its transitive dependencies) never references UIP,
     # whereas quotient-dependent-by-uip genuinely uses local UIP.

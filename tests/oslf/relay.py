@@ -484,6 +484,24 @@ def pages(binary, folder):
     accept(SOURCE, "(mu X (or (is Blue) (and (dia top) (box X))))", "A", "refuted")
     accept(Path("tests/tcalc/modules/oslf/Levels.module"), "(mu X (or (is High) (dia X)))",
            "Low", "established")
+    # Observe all smaller values. A second way to the same value is
+    # invisible here. A missing move or a new kind of move is observable.
+    smaller = SOURCE.with_name("Smaller.module")
+    zero = "(box bot)"
+    one = f"(and (dia {zero}) (box {zero}))"
+    required = f"(and (dia {zero}) (dia {one}))"
+    two = f"(and {required} (box (or {zero} {one})))"
+    accept(smaller, zero, "Stop", "established")
+    accept(smaller, one, "Once", "established")
+    accept(smaller, required, "Extra", "established")
+    for who in ("Pair", "Copy", "Gap", "Extra"):
+        expected = "established" if who in ("Pair", "Copy") else "refuted"
+        accept(smaller, two, who, expected)
+    claim, record, proof = accept(smaller, two, "Pair", "established")
+    page.write_text(smaller.read_text().replace('Right: "Pair" ~> "Once";',
+                                               'Right: "Pair" ~> "Pair";'))
+    reject(claim, record)
+    reject(claim, proof, mode="term")
     print("Receiver-owned pages checked typed steps, an empty sort and both fixed-point polarities, rejecting",
           rejected, "edits or unsupported requests")
 

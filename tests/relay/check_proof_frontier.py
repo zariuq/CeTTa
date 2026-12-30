@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 from check_together import check, run
@@ -124,11 +125,154 @@ def ownership(binary):
 """, "(0 1 2)", "cancelled")
 
 
+def outcomes(binary):
+    # A report is an observation of all terminals, including two distinct
+    # branches that later meet. No partial prefix may give a verdict.
+    split = """(step one)
+(A)
+(rule left (take (A)) (make (B)))
+(rule right (take (A)) (make (C)))
+(rule last (take (B)) (make (D)))"""
+    circle = "(step one) (A) (rule again (take (A)) (make (A)))"
+    scoped = """(step one)
+(native-binder lam)
+(A (x. (x x)))
+(rule move (take (A $body)) (make (B $body)))"""
+    count = 0
+    for program in (split, split + "\n(rule join (take (C)) (make (D)))",
+                    circle, scoped, "(step one) (A) (A)"):
+        text = json.dumps(program)
+        for budget in (1, 2, 4, 256):
+            for chunk in (1, 3):
+                rows = run(binary, f"""
+!(transform:outcomes {text} "budget={budget},binders=indices")
+!(bind! &front (transform:frontier {text} {budget} Outcomes))
+!(work:view &front)
+!(take &front 1 0)
+!(take &front 0 1)
+!(work:view &front)
+""" + f"!(take &front 1 {chunk})\n!(work:view &front)\n" * 6)
+                reference = read(rows[0])
+                end = reference[-1]
+                if end[0] != Symbol("explored"):
+                    raise AssertionError((program, rows))
+                complete = end[3] == (Symbol("finished"), Symbol("true"))
+                finished = Symbol("complete" if complete else "incomplete")
+                view = read(rows[1])
+                if (rows[1] != rows[4] or rows[2:4] != ["[(Page () paused)]", "[(Page () more)]"]
+                        or view[0] != Symbol("OutcomeFrontier") or view[2] != 0):
+                    raise AssertionError(rows)
+                reports = []
+                for i in range(5, len(rows), 2):
+                    tag, items, status = read(rows[i])
+                    prev = view
+                    view = read(rows[i + 1])
+                    label, terminals, steps, spent, left, reached, state = view
+                    if (tag != Symbol("Page") or label != Symbol("OutcomeFrontier") or
+                            not prev[2] <= steps <= prev[2] + chunk or spent + left != budget or
+                            terminals < prev[1] or reached < prev[5] or spent < prev[3]):
+                        raise AssertionError((program, prev, view))
+                    if state == Symbol("more"):
+                        if items or status != Symbol("paused"):
+                            raise AssertionError(("early", program, rows[i]))
+                    elif (status != finished or state != finished or reached != end[1][1] or
+                          spent != end[2][1] or (prev[-1] == finished and view != prev)):
+                        raise AssertionError((program, reference, view))
+                    reports.extend(items)
+                if reports != [reference]:
+                    raise AssertionError((program, reference, reports))
+                count += 1
+    for text in ("(A)", "(step one) (observe run) (A)", LOOP):
+        result, = run(binary, f"!(transform:frontier {json.dumps(text)} 100 Outcomes)")
+        if not result.startswith("[(Refused "):
+            raise AssertionError(result)
+    check(binary, (ROOT / "tests/relay/outcome_visits.metta").read_text(),
+          "(Trace 2 True True)", "(Pending 1 1 true)", "(OutcomeFrontier 0 1 1 99 1 complete)",
+          "(Page () complete)", "(Page () paused)", "(OutcomeFrontier 1 2 2 98 3 more)",
+          "(Report ((accepted) (answer b)) (Unproved 0) (Withheld 0) (Waiting 0))",
+          "(Pending 3 2 false)", "(OutcomeFrontier 1 3 2 0 3 incomplete)",
+          "(Page () incomplete)", "(Pending budget)", "(Outside budget)",
+          "(Outside advances)", "(Page () complete)",
+          "(Reading (OutcomeFrontier 1 2 2 98 3 more) ((answer 1) (answer 2)) "
+          "(OutcomeFrontier 2 3 3 97 3 complete))",
+          *(f"(Reading (OutcomeFrontier 0 2 2 98 4 more) ((answer 2) (answer {n})) "
+            "(OutcomeFrontier 2 4 4 96 4 complete))" for n in (4, 5)))
+    print(f"PASS: {count} outcome streams with exact charges, budgets, cycles and scoped terms")
+
+
+def probes(binary):
+    # A rejected pair costs real cursor work. In the state observer
+    # every n by n attempt still lies within one logical expansion.
+    example = ROOT / "benchmarks/relay/join_visits.metta"
+    for n in (0, 1, 4, 17, 64):
+        steps = 2 * n * n + 3 * n + 3
+        # Include the boundaries of packed runs, allowance zero, and
+        # both sides of the actual graph publication.
+        for at in (0, 1, 8, 511, 512, 513, steps - 1, steps, steps + 1):
+            job = subprocess.run([binary, "--quiet", "--lang", "relay", example, str(n), str(at)],
+                                 cwd=ROOT, timeout=30, text=True, capture_output=True)
+            if job.returncode or job.stderr:
+                raise AssertionError((n, at, job.returncode, job.stderr[:180]))
+            [row] = job.stdout.splitlines()
+            name, cut, end, same, _ = read(row)
+            assert name == Symbol("Visits") and same == (Symbol("Same"), Symbol("True")), row
+            assert end == (Symbol("ProbeFrontier"), 1, steps, 1, 999999, 1,
+                           n + n * n, 0, Symbol("complete")), row
+            if at >= steps:
+                assert cut == end, row
+            else:
+                assert cut[:4] == (Symbol("ProbeFrontier"), 0, at, int(at > 0)), row
+                assert cut[3] + cut[4] == 1000000 and cut[5] == 1 and cut[-1] == Symbol("more"), row
+                assert 0 <= cut[6] <= min(at, n + n*n) and not cut[7], row
+    for text in ("(step bag) (A)", "(step one) (observe run) (A)", LOOP):
+        result, = run(binary, f"!(transform:frontier {json.dumps(text)} 100 Probes)")
+        if not result.startswith("[(Refused "):
+            raise AssertionError(result)
+    print("PASS: 45 pauses, resumptions and complete postings across rejected joins")
+
+
+def watched(binary):
+    grant = """!(bind! &world (world:recorded (quote ((Active)))))
+!(bind! &grant (world:grant &world (quote (Rule (read (Active)) (,)))))
+!(bind! &ticket (propose &grant))
+"""
+    send = "(step one) (A) (rule send (take (A)) (make (B)))"
+    for mode, program in (("", LOOP), (" Outcomes", send), (" Probes", send)):
+        rows = run(binary, grant + f"""
+!(bind! &job (transform:frontier {json.dumps(program)} 2000{mode}))
+!(bind! &other (work:fork &job))
+!(work:view &job)
+!(work:watch &job &grant &ticket)
+!(work:watch &job &grant &ticket)
+!(work:fork &job)
+!(bind! &new (work:transfer &job))
+!(take &job 1)
+!(work:view &new)
+!(take &other 1)
+!(world:revoke &world &grant)
+!(work:revalidate &new)
+!(work:view &new)
+!(work:fork &new)
+!(work:transfer &new)
+!(take &new 3)
+!(work:cancel &new)
+!(work:cancel &other)
+""")
+        if (len(rows) != 15 or rows[0] != rows[5] or
+                rows[1:5] != ["[watching]", "[protected]", "[protected]", "[moved]"] or
+                not read(rows[6])[1] or rows[7:] != ["[revoked]", *(["[(interrupted revoked)]"] * 4),
+                    "[(Page () (interrupted revoked))]", "[cancelled]", "[cancelled]"]):
+            raise AssertionError(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     binary = parser.parse_args().binary.resolve(strict=True)
     ownership(binary)
+    outcomes(binary)
+    probes(binary)
+    watched(binary)
     queries = [
         DIAMOND + "(derivations T (A) ~>* (C))",
         DIAMOND + "(derivations T (A) ~>* (C) (proofs 1))",

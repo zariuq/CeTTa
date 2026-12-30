@@ -342,6 +342,35 @@ command argument, supply that term alone in the article file. The
 receiver checks it against its own question in a fresh process. Another
 term choosing different valid witnesses may also check.
 
+Recognizing two by its smaller values
+-------------------------------------
+
+In examples/oslf/Smaller.module a step offers a smaller value. Zero
+offers none. One offers zero and only zero. Two must offer both and
+may offer nothing else. The formulas use only steps.
+
+    zero='(box bot)'
+    one="(and (dia $zero) (box $zero))"
+    required="(and (dia $zero) (dia $one))"
+    two="(and $required (box (or $zero $one)))"
+    ./cetta --oslf examples/oslf/Smaller.module "$two" Pair 4
+
+Try Copy, Gap and Extra in place of Pair. Copy passes despite its
+second route to zero. Gap lacks zero. Extra offers both required
+values and a loop, so it passes the required test and fails the full
+test. The receiver checks the positive and negative answers against
+its own definition in tests/oslf/relay.py. Changing Pair's right
+step invalidates the saved proof.
+
+    ./cetta --quiet --lang he --profile extended --syntax indent examples/oslf/observed_numbers.indent.metta
+
+The same file works in PeTTa extended. It collects the replies from
+three terminating calls to smaller, including one through an =e alias,
+then asks OSLF for evidence and replays it. Adding a self-loop changes
+established to refuted. Removing the loop restores established.
+An answer outside the three declared positions gives Outside. This
+observation depends on having all the replies from each call.
+
 A finite frame from a module
 ----------------------------
 

@@ -413,6 +413,20 @@ typedef struct {
 typedef struct TcOutcomes TcOutcomes;
 
 TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how);
+/* Keep the ordinary breadth-first runner between expansions. The program,
+ * terms and interpretation resources belong to the caller for the entire
+ * search. A visit returns true while further work remains. The borrowed
+ * observation gives cumulative work, reached states and terminal counts.
+ * Its final verdict is available only after a visit returns false. */
+typedef struct TcExploration TcExploration;
+/* A probe visit advances at most one plan operation. Decisions and the
+ * publication of a completed expansion remain atomic to this observer. */
+TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe);
+bool tc_exploration_visit(TcExploration *search);
+const TcOutcomes *tc_exploration_view(const TcExploration *search);
+/* Release the owned fields. The caller frees the enclosing allocation
+ * before releasing the program and the borrowed term arena. */
+void tc_exploration_release(TcExploration *search);
 /* Whether tc_explore runs the interpretation in one store, by delta (step
  * every over a set store, of a program that propagates, from atoms of fixed
  * terms; tcalc_core.c, section 7), rather than state by state. */

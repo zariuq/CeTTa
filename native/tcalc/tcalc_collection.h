@@ -19,6 +19,9 @@ typedef struct {
     TcTerm pattern; /* original pattern of a premise before binding its inputs */
     TcTerm source_sort; /* expected sort when the selected subject itself binds */
     bool by_value;      /* a part of the pattern without unknowns is one value */
+    /* Earlier ports of a suspended join own the choices before base.
+     * length counts this port only. capacity counts the whole allocation. */
+    size_t base;
 } TcCollectionSearch;
 typedef struct {
     TcTerm part, frame, selection;
@@ -47,6 +50,11 @@ TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, 
 TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
                               TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
                               TcTerm *view, uint64_t *remaining);
+/* One attempted alignment. On a decline a nonempty choice trail can
+ * still have alternatives. The caller retains the trail across visits. */
+TcDecision tc_collection_try(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
+                             TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
+                             TcTerm *view, uint64_t *remaining);
 /* The successive decisions of a pattern, including choices between
  * equal occurrences. Determined positions take no space. */
 TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search);

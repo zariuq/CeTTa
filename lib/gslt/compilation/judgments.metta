@@ -80,14 +80,18 @@
 (= (gslt:opening-tokens (LCons (Opening $name $sort) $rest))
    (LCons (format-args "${}" ($name)) (gslt:opening-tokens $rest)))
 
+; All occurrences of a name matter. A constructor with parameters can
+; precede a nullary declaration of the same name.
+(= (gslt:declared-nullary $name $terms)
+   (gslt:member $name (gslt:nullaries (gslt:rules-of-label $name $terms))))
 (= (gslt:inference-pattern $terms $context $pattern)
-   (gslt:explicit-subst (gslt:resolve (gslt:nullaries $terms) (gslt:inference-names $context) $pattern)))
+   (gslt:explicit-subst (gslt:resolve-by gslt:declared-nullary $terms (gslt:inference-names $context) $pattern)))
 (= (gslt:inference-patterns $terms $context LNil) LNil)
 (= (gslt:inference-patterns $terms $context (LCons $pattern $rest))
    (LCons (gslt:inference-pattern $terms $context $pattern) (gslt:inference-patterns $terms $context $rest)))
 (= (gslt:inference-value $language $context $scope $type $pattern)
    (gslt:formed-inference-value $language $context $scope $type
-      (gslt:inference-pattern (gslt:language-terms $language) $context $pattern)))
+      (gslt:inference-pattern (gslt:language-term-index $language) $context $pattern)))
 (= (gslt:formed-inference-value $language $context $scope $type $resolved)
    (gslt:read-inference-value unique $language $context $scope $type $resolved))
 
@@ -119,7 +123,7 @@
        (if (or $read (gslt:plain-observation $observation))
            (if (== (+ (gslt:length $inputs) (gslt:length $outputs)) (gslt:length $arguments))
                (let* (($values (gslt:port-patterns $telescope
-                                 (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments)))
+                                 (gslt:inference-patterns (gslt:language-term-index $lang) $context $arguments)))
                       ($types (gslt:port-instance $telescope $values))
                       ($fields (gslt:inference-arguments $mode $lang $context $scope $types $values)))
                  (if (== $mode source) (judgment $head $fields)
@@ -191,7 +195,7 @@
       ((proving $op $a $b $lhs $rhs)
        (if (gslt:all-member (gslt:append (gslt:base-sorts $a) (gslt:base-sorts $b)) (gslt:language-types $lang))
            (if (== $mode source)
-               (let $terms (gslt:language-terms $lang)
+               (let $terms (gslt:language-term-index $lang)
                  (proving $op $a $b
                    (gslt:read-inference-value source $lang $context $scope $a (gslt:inference-pattern $terms $context $lhs))
                    (gslt:read-inference-value source $lang $context $scope $b (gslt:inference-pattern $terms $context $rhs))))
@@ -808,9 +812,10 @@
 (= (gslt:transform-theory-at $lang $value $observations $support)
    (gslt:compile-judgment-theory Inferences $lang $value $observations $support))
 
-(= (gslt:compile-judgment-theory $target $lang (gvalue $items $exports $origins $collections $bare) $observations $support)
+(= (gslt:compile-judgment-theory $target $source (gvalue $items $exports $origins $collections $bare) $observations $support)
    (let (JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items)
-     (let* (($declarations (gslt:declaration-bodies $judgments))
+     (let* (($lang (if (== $rules LNil) $source (gslt:prepare-language $source)))
+            ($declarations (gslt:declaration-bodies $judgments))
             ($choices (gslt:read-projections $observations (gslt:judgment-names $declarations) LNil)))
        (case (gslt:bad-in $choices)
          (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))

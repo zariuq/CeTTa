@@ -27,10 +27,25 @@ const TmDeclaration *tm_declaration(const TmProgram *program, const Atom *head) 
         &program->declarations[index] : NULL;
 }
 
+/* These written heads can acquire a different root under binding or
+ * contextual substitution. A successful absence check for open rules
+ * depends on their clocks as well as the store's open-rule clock. */
+static const char *const contextual_roots[] = {"ABTBind", "ctx"};
+
+static bool contextual_root(const Atom *head) {
+    for (size_t i = 0; i < sizeof contextual_roots / sizeof *contextual_roots; ++i)
+        if (tm_named(head, contextual_roots[i])) return true;
+    return false;
+}
+
+void tm_note_open_equation_heads(SpaceTheoryReads *reads) {
+    for (size_t i = 0; i < sizeof contextual_roots / sizeof *contextual_roots; ++i)
+        space_theory_reads_note(reads, symbol_intern_cstr(g_symbols, contextual_roots[i]));
+}
+
 SymbolId tm_equation_head(const Atom *term) {
     const Atom *head = term->kind == ATOM_EXPR && term->expr.len ? term->expr.elems[0] : term;
-    /* ABT presentation and contextual substitution can change the root. */
-    return head->kind == ATOM_SYMBOL && !tm_named(head, "ABTBind") && !tm_named(head, "ctx") ?
+    return head->kind == ATOM_SYMBOL && !contextual_root(head) ?
         head->sym_id : SYMBOL_ID_NONE;
 }
 
@@ -260,6 +275,24 @@ static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool rel
     }
     bindings_frame_schema_release(whole);
     return pattern;
+}
+
+/* A value crossing a contract can contain an unentered let or case.
+ * The variables a caller can supply are the free ones under the same
+ * binding rules used to construct equation frames. */
+bool tm_lexical_inputs(Atom *term, VarId *variables, uint32_t *count) {
+    TmText scratch = {.relay = true};
+    if (!arena_try_init_detached(&scratch.arena)) return false;
+    TmCode *code = tm_compile(&scratch, term);
+    bool ok = code != NULL;
+    if (ok && code->lexical) {
+        uint32_t used = 0;
+        for (uint32_t i = 0; i < *count; ++i)
+            if (relay_free_in(code, variables[i])) variables[used++] = variables[i];
+        *count = used;
+    }
+    tm_text_dispose(&scratch);
+    return ok;
 }
 
 /* The allocation list owns code. This index borrows entries, including
@@ -837,7 +870,7 @@ static bool nonlocal(const Atom *term, void *unused) {
         return !cetta_frame_identity_is_none(term->var_id.epoch);
     if (term->kind != ATOM_EXPR || !term->expr.len) return false;
     Atom *head = term->expr.elems[0];
-    return tm_named(head, "ctx") || tm_named(head, "capture") || tm_named(head, "ABTBind");
+    return contextual_root(head) || tm_named(head, "capture");
 }
 
 /* Whether a pattern can be matched by giving each of its names a value.
@@ -1128,6 +1161,39 @@ static bool declares_same_binders(const TmSignature *signature, TmText *const *t
             known = known->next;
         }
     return !known;
+}
+
+/* A declaration can introduce binders, constructors or an evaluation
+ * strategy under a name other than that of the operation being checked.
+ * Compare the declaration streams independently of incremental text cuts. */
+static const TmStatement *context_statement(const TmProgram *p, uint32_t *next, bool families) {
+    while (*next < p->text_count) {
+        const TmText *t = p->texts[(*next)++];
+        const TmStatement *it = families ? t->families.first : t->strategies.first;
+        if (it) return it;
+    }
+    return NULL;
+}
+
+bool tm_same_typing_context(const TmProgram *before, const TmProgram *after) {
+    if (before->signature != after->signature &&
+        !declares_same_binders(before->signature, after->texts, after->text_count)) return false;
+    for (unsigned group = 0; group < 2; ++group) {
+        uint32_t i = 0, j = 0;
+        const TmStatement *a = NULL, *b = NULL;
+        for (;;) {
+            if (!a) a = context_statement(before, &i, group == 0);
+            if (!b) b = context_statement(after, &j, group == 0);
+            if (!a || !b) {
+                if (a != b) return false;
+                break;
+            }
+            if (!atom_eq(a->atom, b->atom)) return false;
+            a = a->next;
+            b = b->next;
+        }
+    }
+    return true;
 }
 
 /* The signature that TEXTS give together: that of one already read, if it

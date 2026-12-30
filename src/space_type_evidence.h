@@ -10,6 +10,31 @@
  * Reading this syntax never instantiates its variables. */
 const Atom *space_single_symbol_declaration(Space *space, SymbolId head);
 
+/* The unique written ordinary arrow at this arity. Its domains still
+ * need checking. This lookup neither executes code nor proves a result. */
+const Atom *space_single_arrow_declaration(Space *space, SymbolId head, CettaExprLen arity);
+
+/* The common scalar predicates used by ordinary arrow contracts and
+ * pure calls. Each caller still checks shadowing and the admissible
+ * representation of an operand. Structural equality has no such
+ * uniform domain. */
+typedef enum {
+    CETTA_PREDICATE_OTHER,
+    CETTA_PREDICATE_BOOLEAN,
+    CETTA_PREDICATE_NUMERIC
+} CettaPredicateDomain;
+
+static inline CettaPredicateDomain cetta_predicate_domain(SymbolId head, CettaExprLen arity) {
+    if (arity == 1 && head == g_builtin_syms.op_not) return CETTA_PREDICATE_BOOLEAN;
+    if (arity != 2) return CETTA_PREDICATE_OTHER;
+    if (head == g_builtin_syms.op_and || head == g_builtin_syms.op_or)
+        return CETTA_PREDICATE_BOOLEAN;
+    if (head == g_builtin_syms.op_lt || head == g_builtin_syms.op_le ||
+        head == g_builtin_syms.op_gt || head == g_builtin_syms.op_ge)
+        return CETTA_PREDICATE_NUMERIC;
+    return CETTA_PREDICATE_OTHER;
+}
+
 /* Every type annotation of `s` has a symbol subject, no subject is declared
  * twice and no equation can extend get-type.  The intrinsic type relation of
  * `s` then has at most one answer in every mode, and exactly one for a fresh

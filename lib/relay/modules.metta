@@ -39,7 +39,10 @@
 (module stream relay_stream)
 
 ; Judgments about them
-(module mathematics relay_math (prefix math))
+(module mathematics relay_math (prefix math)
+        (exports document freeze stamp question reviewer review compare-records recheck
+                 pointwise agreement replay-agreement carry carry-all fibre-law respects
+                 observer batch estimate break-even priced-batch row-claim replay-batch replay-calls receive))
 (module algebra relay_math_algebra)
 (module rewrite relay_math_rewrite)
 (module level relay_levels)
@@ -55,7 +58,8 @@
 
 ; Functions given by equations, and their proofs
 (module equations relay_equations (prefix eqs))
-(module develop relay_develop (prefix dev) (exports develop by-cases by-term by-family by-symmetry))
+(module develop relay_develop (prefix dev)
+        (exports develop by-cases by-term by-refl auto by-family by-symmetry equation-scope))
 (module affine relay_equation_method relay_equation_contract
                relay_equation_observation (prefix aff))
 (module demand relay_equation_demand)
@@ -116,7 +120,9 @@
 (module race relay_race)
 (module coherence relay_coherence (prefix qc))
 (module recall relay_recall)
-(module learn relay_learn)
+(module learn relay_learn
+        (exports study slice snoc dot clear rows solve solve-order exact order formed next
+                 advance extend forecast check discover search fit affine generate))
 (module skill relay_skill)
 
 ; Graphs and sets
@@ -203,7 +209,7 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
-(module guest gslt_source relay_guest (exports book compile firings open scoped program equation invoke project readings replies))
+(module guest gslt_source relay_guest (exports book compile firings open scoped program equation invoke project readings replies frontier visit))
 (module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))
@@ -213,6 +219,7 @@
 (module tcalc tcalc)
 (module dk_source dk_source relay_dedukti (prefix dk))
 (module lib_lean lib_lean relay_lean_evidence (prefix lean))
+(module lean-terms relay_lean_terms (prefix out) (exports proposition extend receiver from-module))
 (module megalodon megalodon (prefix mg))
 (module holkernel holkernel (prefix hol))
 (module hol-beta relay_hol_beta (prefix beta) (exports step check))

@@ -134,6 +134,13 @@ reported once per matching input occurrence. Use inert, closed records.
 Variable names are local, and an equality proof covers only the equation.
 Validate the underlying record separately after changing the source.
 
+eq:same compares evaluated values. eq:explain, eq:core and eq:check
+take terms as data. With an empty Space, (eq:same &s (+ 3 4) 7) succeeds
+and (eq:explain &s (+ 3 4) 7) gives NoEquality. Use let to compute the
+sum first when the proof should concern its value. A proof of the
+written sum against itself retains (+ 3 4) on replay. A command that
+contains a live handle such as a Space gives InvalidCommand.
+
 eq:explain returns an equality DAG or NoEquality. eq:core additionally
 tries to remove each unnecessary premise from the selected support.
 It can cost much more and gives no minimum-length guarantee. eq:check

@@ -2792,10 +2792,11 @@ static void layout_newline(SB *out, size_t *start, size_t indent) {
 static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
     const GSLTPresentationTablesV1 *tb = p->tb;
     size_t n = to - from;
-    bool *implicit = calloc(n ? n : 1, sizeof *implicit); /* by the index of "{" */
+    enum { BRACED, INDENTED, INLINE_FIELD };
+    uint8_t *implicit = calloc(n ? n : 1, sizeof *implicit); /* by the index of "{" */
     size_t *match = calloc(n ? n : 1, sizeof *match);     /* "}" -> its "{" */
     size_t *stk = calloc(n ? n : 1, sizeof *stk);
-    bool *stk_imp = calloc(n ? n : 1, sizeof *stk_imp);
+    uint8_t *stk_imp = calloc(n ? n : 1, sizeof *stk_imp);
     if (!implicit || !match || !stk || !stk_imp) goto out;
     size_t sp = 0;
     for (size_t i = 0; i < n; i++) {
@@ -2815,7 +2816,15 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             PTok *t = &p->toks[from + j];
             if (t->glue) continue;
             if (t->term == tb->layout_close) {
-                implicit[match[j]] = tail;
+                /* The argument delimiter closes an inline annotation.
+                 * Data braces have no preceding layout word. */
+                size_t open = match[j];
+                int intro = open ? p->toks[from + open - 1].term : -1;
+                bool field = open >= 3 && intro >= 0 && tb->terminal_layout[intro] == 1 &&
+                    (tok_is(p, from + open - 3, "(") || tok_is(p, from + open - 3, ",")) &&
+                    j + 1 < n &&
+                    (tok_is(p, from + j + 1, ",") || tok_is(p, from + j + 1, ")"));
+                implicit[open] = tail ? INDENTED : field ? INLINE_FIELD : BRACED;
                 stk_imp[sp++] = tail;
                 continue;
             }
@@ -2841,7 +2850,9 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             PTok *t = &p->toks[from + i];
             if (t->glue) { nospace = true; continue; }
             if (t->term == tb->layout_open) {
-                if (implicit[i]) {
+                if (implicit[i] == INLINE_FIELD && group > 0) {
+                    stk_imp[sp++] = INLINE_FIELD;
+                } else if (implicit[i] == INDENTED) {
                     stk[sp] = line_indent;
                     match[sp] = margin;
                     stk_imp[sp++] = true;
@@ -2858,7 +2869,8 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
                 continue;
             }
             if (t->term == tb->layout_close) {
-                bool imp = sp > 0 ? stk_imp[--sp] : false;
+                uint8_t imp = sp > 0 ? stk_imp[--sp] : BRACED;
+                if (imp == INLINE_FIELD) continue;
                 if (imp) {
                     line_indent = stk[sp];
                     margin = match[sp];
@@ -2876,7 +2888,7 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
                 continue;
             }
             if (t->term == tb->layout_sep && sp > 0) {
-                if (stk_imp[sp - 1]) {
+                if (stk_imp[sp - 1] == INDENTED) {
                     margin = line_indent;
                     layout_newline(out, &start, margin);
                     nospace = true;

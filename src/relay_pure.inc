@@ -77,7 +77,7 @@ void tm_relay_pure_drop(struct RelayPureCache *cache) {
     free(cache);
 }
 
-static bool relay_pure_enabled(void) {
+bool cetta_relay_pure_enabled(void) {
     static _Thread_local int enabled = -1;
     if (enabled < 0) {
         const char *ref = getenv("CETTA_PREPARED_PURE_REFERENCE");
@@ -255,6 +255,7 @@ static bool relay_pure_symbol_reserved_syntax(const Atom *sym) {
 }
 
 static bool relay_pure_whitelisted_op(SymbolId head, CettaExprLen arity) {
+    if (cetta_predicate_domain(head, arity) != CETTA_PREDICATE_OTHER) return true;
     if (arity == 2u) {
         return head == g_builtin_syms.op_plus ||
                head == g_builtin_syms.op_minus ||
@@ -262,19 +263,12 @@ static bool relay_pure_whitelisted_op(SymbolId head, CettaExprLen arity) {
                head == g_builtin_syms.op_div ||
                head == g_builtin_syms.op_mod ||
                head == g_builtin_syms.op_eq ||
-               head == g_builtin_syms.op_lt ||
-               head == g_builtin_syms.op_gt ||
-               head == g_builtin_syms.op_le ||
-               head == g_builtin_syms.op_ge ||
-               head == g_builtin_syms.op_and ||
-               head == g_builtin_syms.op_or ||
                head == g_builtin_syms.cons_atom ||
                head == g_builtin_syms.index_atom ||
                head == g_builtin_syms.pow_math;
     }
     if (arity == 1u) {
-        return head == g_builtin_syms.op_not ||
-               head == g_builtin_syms.decons_atom ||
+        return head == g_builtin_syms.decons_atom ||
                head == g_builtin_syms.car_atom ||
                head == g_builtin_syms.cdr_atom ||
                head == g_builtin_syms.size_atom ||
@@ -647,7 +641,7 @@ static bool relay_pure_registry_clear(Registry *registry, const SymbolId *symbol
 }
 
 static bool relay_pure_machine_ok(TmMachine *m, TmBranch *b) {
-    return relay_pure_enabled() && m && b && m->query.relay &&
+    return cetta_relay_pure_enabled() && m && b && m->query.relay &&
            m->answer_use == TM_VALUES_ONLY && !m->read_only && !m->transaction &&
            !m->retain_reads && !m->checkpoint.instance_id && !m->collectors &&
            b->collector == &m->root && !b->provider && !b->pull && !b->producer &&

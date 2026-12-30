@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Private adapter, available only in the evaluator's test-hook build. */
 extern bool cetta_test_transaction_state_views(Space *, Arena *, int64_t[8]);
@@ -49,7 +50,16 @@ static void checked_removal_reservation(TermUniverse *u, Arena *arena) {
     space_init_with_universe(&s, u);
     for (int i = 0; i < 160; ++i)
         space_add(&s, atom_int(arena, i));
-    assert(space_remove_logical_positions(&s, (CettaIndex[]){1}, 1));
+    bool rebuild = getenv("CETTA_SPACE_STABLE_OCCURRENCE_TRANSPORT_REFERENCE") != NULL;
+    SpaceReadToken initial = space_read_token(&s);
+    bool marked = space_remove_logical_positions(&s, (CettaIndex[]){1}, 1);
+    assert(marked == !rebuild);
+    if (rebuild) {
+        /* Marks are disabled on this route. A declined reservation
+         * must leave every occurrence available to the copying removal. */
+        assert(space_read_token_matches_live_space(initial, &s));
+        assert(space_erase_position(&s, 1));
+    }
     SpaceReadToken before = space_read_token(&s);
     CettaIndex positions[] = {4, 149};
     for (unsigned fail = 1; fail <= 2; ++fail) {
@@ -60,7 +70,13 @@ static void checked_removal_reservation(TermUniverse *u, Arena *arena) {
         for (int i = 0; i < 159; ++i)
             assert(space_get_at64(&s, i)->ground.ival == i + (i > 0));
     }
-    assert(space_remove_logical_positions(&s, positions, 2));
+    if (rebuild) {
+        uint8_t mask[159] = {[4] = 1, [149] = 1};
+        CettaCount removed = 0;
+        assert(space_remove_occurrence_mask_stable(&s, mask, 159, &removed) && removed == 2);
+    } else {
+        assert(space_remove_logical_positions(&s, positions, 2));
+    }
     assert(space_length64(&s) == 157);
     for (int i = 0; i < 157; ++i)
         assert(space_get_at64(&s, i)->ground.ival == i + (i > 0) + (i >= 4) + (i >= 148));
@@ -162,6 +178,38 @@ static void checked_renamed_authority(TermUniverse *u, Arena *arena) {
     free(copy);
     cetta_seal_release(a);
     cetta_seal_release(b);
+}
+
+static void stable_erasure_authority(TermUniverse *u, Arena *a) {
+    Space s, module;
+    space_init_with_universe(&s, u);
+    space_init_with_universe(&module, u);
+    assert(space_add_dependency(&s, &module));
+    Atom *f = atom_symbol(a, "kept-function"), *g = atom_symbol(a, "removed-function");
+    Atom *call = atom_expr2(a, f, atom_int(a, 2));
+    Atom *eq = atom_symbol_id(a, g_builtin_syms.equals);
+    space_add(&s, atom_expr3(a, eq, atom_expr2(a, g, atom_int(a, 1)), atom_int(a, 2)));
+    space_add(&s, atom_expr3(a, eq, call, atom_int(a, 3)));
+    CettaSealStatus status;
+    CettaSealObject *brand = cetta_seal_brand_new("erasure", &status);
+    assert(brand && space_theory_head_attach_write_seal(&s, f->sym_id, brand, NULL));
+    SpaceTheoryReads reads = {0};
+    space_theory_reads_note(&reads, f->sym_id);
+    SpaceRuleGuard *rules = space_rule_guard_capture(a, &s, space_theory_token(&s), &reads);
+    uint64_t links = space_module_dependency_epoch(&s);
+    CettaCount removed = 0;
+    assert(space_remove_occurrence_mask_stable(&s, (uint8_t[]){1,0}, 2, &removed));
+    assert(removed == 1 && space_module_dependency_epoch(&s) == links);
+    assert(space_rule_guard_current(rules, &s));
+    assert(!space_theory_atom_check_head_seal(&s, call, NULL, NULL));
+    assert(space_theory_atom_check_head_seal(&s, call, brand, NULL));
+    assert(space_remove_occurrence_mask_stable(&s, (uint8_t[]){1}, 1, &removed));
+    assert(removed == 1 && !space_rule_guard_current(rules, &s));
+    assert(!space_theory_atom_check_head_seal(&s, call, NULL, NULL));
+    assert(space_theory_atom_check_head_seal(&s, call, brand, NULL));
+    space_free(&s);
+    space_free(&module);
+    cetta_seal_release(brand);
 }
 
 static void checked_swap_authority(TermUniverse *u, Arena *arena) {
@@ -343,6 +391,7 @@ int main(void) {
     cetta_test_transaction_space_publication(&registry_root, &arena);
     cetta_test_transaction_dependency_reservation(&universe, &arena);
     puts("PASS: failed reverse-link reservation leaves two dirty spaces and their binding unchanged; retry registers both importers");
+    stable_erasure_authority(&universe, &arena);
     checked_swap_authority(&universe, &arena);
     checked_authority_paths(&universe, &arena);
     checked_removal_reservation(&universe, &arena);

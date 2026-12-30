@@ -51222,6 +51222,7 @@ test-relay-theories: all
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_standing_readings.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_learner_support.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_dependent_descent.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_clock_transport.py --binary ./$(BIN)

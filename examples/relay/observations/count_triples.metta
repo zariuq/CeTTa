@@ -1,0 +1,37 @@
+; Count ordered triples by whether their first position is on the
+; left or the right of a cut. Repetition is allowed.
+!(include "retained_score.metta")
+(: triples (-> Nat Nat Nat))
+(= (triples $left $right)
+   (plus (times $left (times (plus $left $right) (plus $left $right)))
+         (times $right (times (plus $left $right) (plus $left $right)))))
+
+!(bind! &book (plan:book &self (quote ((existing triples)))))
+!(bind! &goal (quote (theorem count-triples (left right : Nat)
+    (== (triples left right)
+        (times (plus left right) (times (plus left right) (plus left right))))
+    (using times-over-plus))))
+!(bind! &answer (plan:proof &book &goal 12000000))
+!(bind! &desk (world:recorded (quote ((Active)))))
+!(bind! &pass (world:grant &desk (quote (Rule (read (Active)) (,)))))
+!(bind! &ticket (propose &pass))
+!(bind! &plain (live:prepare &measure &goal none &pass &ticket))
+!(bind! &ready (live:prepare &measure &goal &answer &pass &ticket))
+
+!(triples 1 1)
+!(live:ask &plain (Query Results 2))
+!(live:ask &ready (Query Results 2))
+!(live:ask &ready (Query Work 2))
+; This illustration still returns 8 for both end cuts if the second
+; group uses the right-hand size twice. The middle distinguishes it.
+!(remove-atom &self (= (triples $left $right)
+     (plus (times $left (times (plus $left $right) (plus $left $right)))
+           (times $right (times (plus $left $right) (plus $left $right))))))
+!(add-atom &self (= (triples $left $right)
+     (plus (times $left (times (plus $left $right) (plus $left $right)))
+           (times $right (times $right $right)))))
+!(triples 1 1)
+!(live:ask &ready Current)
+!(live:ask &ready (Query Results 2))
+!(world:revoke &desk &pass)
+!(live:ask &ready (Query Results 2))

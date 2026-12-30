@@ -43,6 +43,8 @@ def run_cetta(
     *,
     timeout: int = 60,
     cwd: Path | None = None,
+    language: str = "relay",
+    arguments: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     for key in (
@@ -52,12 +54,19 @@ def run_cetta(
         "CETTA_PREPARED_PURE_NATIVE",
         "CETTA_PREPARED_PURE_DEBUG",
         "CETTA_OPEN_EQUATIONS_REFERENCE",
+        "CETTA_OPEN_EQUATIONS_DEBUG",
+        "CETTA_OPEN_QUERY_BODIES",
+        "CETTA_PETTA_WHOLE_CONSTANTS",
+        "CETTA_OEM_COLLECT_STRESS",
+        "CETTA_MAM_MEASURE_REFERENCE",
+        "CETTA_MAM_FINITE_SCAN_REFERENCE",
+        "CETTA_MAM_CHARGED_REFERENCE",
         "CETTA_PETTA_MACHINE_STATS",
     ):
         env.pop(key, None)
     env.update(extra_env)
     return subprocess.run(
-        [str(binary), "--lang", "relay", str(program_path)],
+        [str(binary), "--lang", language, *arguments, str(program_path)],
         cwd=cwd or ROOT,
         env=env,
         capture_output=True,
@@ -1169,7 +1178,174 @@ def test_closed_destinations(binary: Path) -> None:
         "(Split nil (cell 2 (cell 1 nil)))]\n[nil]\n"
         "[(Info (s z) v), (Info (s z) v), (Info z (t v)), (Info z (t v))]\n[3]\n"
     )
-    verify_differential(binary, "closed_outputs", source, expected_stdout=expected)
+    check_shared_answers(binary, "closed_outputs", source, expected, ["3", "1", "4", "1", "0"])
+
+    # A missing input, or a call in the output, breaks the argument
+    # that the variables in a successful split must denote closed data.
+    verify_differential(binary, "open_and_computed_fields", """
+(= (project $x $y) (K $x))
+!(let (K 3) (project $a $b) (Pair $a $b))
+(= (wrap $x) (K $x))
+(= (K $x) (Y $x))
+!(let (Y 3) (wrap $x) $x)
+""")
+
+
+def test_split_publication(binary: Path) -> None:
+    """A closed destination gives one publication per cut, in the caller's order."""
+    def cells(values: range) -> str:
+        return "".join(f"(cell {n} " for n in values) + "nil" + ")" * len(values)
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "cuts.metta"
+        # Cross the limits for keeping a literal whole and for inspecting
+        # a deep pattern. Use the actual workload at its published size.
+        for n in (21, 22, 25, 63, 64, 100):
+            xs = range(n, 0, -1)
+            path.write_text("(= (join nil $y) $y)\n"
+                            "(= (join (cell $a $x) $y) (cell $a (join $x $y)))\n"
+                            f"!(let {cells(xs)} (join $a $b) (S $a $b))\n")
+            source = ROOT / "benchmarks/relay/closed_splits.metta" if n == 25 else path
+            cuts = [f"(S {cells(xs[:i])} {cells(xs[i:])})" for i in range(n + 1)]
+            for language in ("relay", "petta"):
+                expected = ("[" + ", ".join(reversed(cuts)) + "]\n" if language == "relay"
+                            else "\n".join(cuts) + "\n")
+                for flags in ({}, {"CETTA_OPEN_QUERY_BODIES": "0"},
+                              {"CETTA_OEM_COLLECT_STRESS": "1", "CETTA_PETTA_WHOLE_CONSTANTS": "eager"}):
+                    run = run_cetta(binary, source, {"CETTA_PETTA_MACHINE_STATS": "1", **flags},
+                                    language=language, arguments=("--quiet",))
+                    label = f"{language} {n} cells {flags}"
+                    check(run.returncode == 0 and run.stdout == expected,
+                          f"{label}: different ordered cuts {run.stdout[:120]!r} {run.stderr[:120]}")
+                    if not flags:
+                        stats = dict(re.findall(r"(\w+)=(\d+)", run.stderr))
+                        check(stats.get("answers") == stats.get("transitions") == str(n + 1) and
+                              stats.get("atom_copy_visible_variable_calls") == "0",
+                              f"{label}: expected one transition per cut without exporting variables")
+
+        # A long prefix of ordinary constructors does not make the tail
+        # passive. The machine must still inspect the last field.
+        deep = cells(range(72)).replace("nil", "(print! hit)")
+        path.write_text("(= (glue nil $ys) $ys)\n"
+                        "(= (glue (cell $x $xs) $ys) (cell $x (glue $xs $ys)))\n"
+                        f"!(let {deep} (glue $a $b) (S $a $b))\n")
+        runs = [run_cetta(binary, path, {"CETTA_PETTA_MACHINE_STATS": "1",
+                                         "CETTA_OPEN_QUERY_BODIES": mode},
+                          language="petta", arguments=("--quiet",)) for mode in ("0", "1")]
+        transitions = [re.findall(r"^PETTA_MACHINE_STATS transitions=(\d+)", run.stderr, re.M)
+                       for run in runs]
+        check(all(run.returncode == 0 for run in runs) and runs[0].stdout == runs[1].stdout and
+              transitions[0] == transitions[1] and len(transitions[0]) == 1 and
+              int(transitions[0][0]) > 73, "a deep effect was admitted as plain data")
+
+
+def test_split_observations(binary: Path) -> None:
+    source = """(= (glue nil $ys) $ys)
+(= (glue (cell $x $xs) $ys) (cell $x (glue $xs $ys)))
+!(let (cell 2 (cell 1 nil)) (glue $a $b) Ok)
+!(let (cell 2 (cell 1 nil)) (glue $a $b) (Pair tag $a))
+!(let (cell 2 (cell 1 nil)) (glue $a $b) (Seen $b $b 7))
+!(let (cell 2 (cell 1 nil)) (glue $a $b) 7)
+!(let (cell 2 (cell 1 nil)) (glue $a $b) (Pair $a $b))
+"""
+    expected = """[Ok, Ok, Ok]
+[(Pair tag (cell 2 (cell 1 nil))), (Pair tag (cell 2 nil)), (Pair tag nil)]
+[(Seen nil nil 7), (Seen (cell 1 nil) (cell 1 nil) 7), (Seen (cell 2 (cell 1 nil)) (cell 2 (cell 1 nil)) 7)]
+[7, 7, 7]
+[(Pair (cell 2 (cell 1 nil)) nil), (Pair (cell 2 nil) (cell 1 nil)), (Pair nil (cell 2 (cell 1 nil)))]
+"""
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "answers.metta"
+        path.write_text(source)
+        for flags, args in (({}, ()), ({"CETTA_PREPARED_PURE_REFERENCE": "1"}, ()),
+                            ({}, ("--fuel", "600"))):
+            run = run_cetta(binary, path, {"CETTA_PETTA_MACHINE_STATS": "1", **flags},
+                            arguments=args, timeout=8)
+            counts = re.findall(r"^PETTA_MACHINE_STATS transitions=\d+.*? answers=(\d+)\b",
+                                run.stderr, re.M)
+            check(run.returncode == 0 and run.stdout == expected and
+                  counts == ([] if flags or args else ["3"] * 5),
+                  f"split observations {flags} {args}: {counts} {run.stdout[:240]!r}")
+
+        # A binder captures its argument. An equation for the previously
+        # passive constructor changes its meaning on the next query.
+        path.write_text("""(= (pack $n) (K $n))
+!(let (K 3) (pack $x) (Fst (Pair $x 9)))
+!(let (K 3) (pack $x) (Lam $x))
+!(let (K 3) (pack $x) (Pair $x))
+!(let (K 3) (pack $x) (App $x 8))
+(= (Pair $a $b) (Swapped $b $a))
+!(let (K 3) (pack $x) (Pair $x 9))
+(= (Mark $x) (+ $x 1))
+!(let (K 3) (pack $x) (Mark $x))
+""")
+        run = run_cetta(binary, path, {"CETTA_PETTA_MACHINE_STATS": "1"})
+        check(run.returncode == 0 and "PETTA_MACHINE_STATS" not in run.stderr and
+              run.stdout == "[3]\n[(Closure (Env 3) (Lam (Lam (idx 1))))]\n"
+                            "[(Pair 3)]\n[(App 3 8)]\n[(Swapped 9 3)]\n[4]\n",
+              f"admitted an active answer field: {run.stdout!r} {run.stderr[:140]}")
+
+
+def test_inverse_clauses(binary: Path) -> None:
+    """Keep clause order, repeated slots, discarded fields and open answers observable."""
+    base = "(= (rev n $y) $y)"
+    step = "(= (rev (C $x $xs) $y) (C $x (rev $xs $y)))"
+    swap = "(= (rev (C $x $xs) $y) (C $x (rev $y $xs)))"
+    programs = (
+        (base, step), (base, base, step), (base, "(= (rev m $y) $y)", swap),
+        ("(= (rev $x $x) (T $x))", "(= (rev $y $x) (C $x $y))"),
+        ("(= (rev a b) (Z))", "(= (rev $x $y) (C $y $x))"),
+        ("(= (rev $x $y) (C $x $y))", step),
+        ("(= (rev a $y) (T $y))", "(= (rev (T $x) $y) (C $y $x))"),
+        ("(= (rev n $x) (T $x))", step), ("(= (rev z $y) (T $y))", swap),
+        ("(= (rev $x $y) (C $x $x))", "(= (rev (C $x $xs) $y) (C $x $y))"),
+        ("(= (rev (K $x $x) m) (T $x))", "(= (rev m (K $x $x)) (T $x))"),
+    )
+    targets = ("m", "n", "(C m n)", "(C n n)", "(C m (C n n))", "(T n)", "(N 3)",
+               "(C (N 7) n)", "(C (C n m) (C n m))", "(C n (T m))")
+    outputs = ("$a", "$b", "(Show $a $b)", "(Show $b $a $a)", "Ok", "7",
+               "(Pair $a $b)", "(Result $b 3)", "(Pair tag $a)")
+    queries = [f"!(let {t} (rev $a $b) {o})" for t in targets for o in outputs]
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "inverse.metta"
+        for program in programs:
+            for clauses in (program, program[::-1]):
+                path.write_text("\n".join([*clauses, *queries]) + "\n")
+                ref = run_cetta(binary, path, {"CETTA_PREPARED_PURE_REFERENCE": "1"})
+                check(ref.returncode == 0 and bool(ref.stdout), f"{clauses}: {ref.stderr[:120]}")
+                for flags in ({}, {"CETTA_OPEN_EQUATIONS_REFERENCE": "1"},
+                              {"CETTA_OPEN_QUERY_BODIES": "0"}, {"CETTA_OEM_COLLECT_STRESS": "1"}):
+                    run = run_cetta(binary, path, flags)
+                    check(run.returncode == 0 and run.stdout == ref.stdout and run.stderr == ref.stderr,
+                          f"inverse observation mismatch {clauses} {flags}: {run.stderr[:140]}")
+
+
+def test_fresh_constructor_fields(binary: Path) -> None:
+    # Keep both occurrences of the same answer and all nine combinations.
+    # A repeated name and a shadowing name require the general binder rules.
+    source = """(= (choices demo) (Cut 1 11))
+(= (choices demo) (Other 2 22))
+(= (choices demo) (Cut 1 11))
+(= (choices demo) (Cut 3 33))
+!(let (Cut $a $b) (choices demo) (Answer $b $a))
+!(let* (((Cut $a $b) (choices demo)) ($c (+ $a $b))) (Answer $a $c))
+!(let (Missing $a $b) (choices demo) (Answer $a $b))
+!(let (Cut $a $a) (choices demo) $a)
+!(let $a 100 (let (Cut $a $b) (choices demo) (Answer $a $b)))
+!(let (Cut $a $b) (choices demo) (let (Cut $c $d) (choices demo) (Seen $a $c)))
+"""
+    expected = (
+        "[(Answer 33 3), (Answer 11 1), (Answer 11 1)]\n"
+        "[(Answer 3 36), (Answer 1 12), (Answer 1 12)]\n"
+        "[(Answer 3 33), (Answer 1 11), (Answer 1 11)]\n"
+        "[" + ", ".join(f"(Seen {x} {y})" for x in (3, 1, 1) for y in (3, 1, 1)) + "]\n"
+    )
+    check_shared_answers(binary, "fresh_fields", source, expected, ["3", "3", "0", "9"])
+
+
+def check_shared_answers(binary: Path, label: str, source: str, expected: str,
+                         answers: list[str]) -> None:
+    verify_differential(binary, label, source, expected_stdout=expected)
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "outputs.metta"
         path.write_text(source)
@@ -1179,15 +1355,391 @@ def test_closed_destinations(binary: Path) -> None:
                 flags[mode] = "1"
             run = run_cetta(binary, path, flags)
             counts = re.findall(r"^PETTA_MACHINE_STATS transitions=[1-9].*? answers=(\d+)\b", run.stderr, re.M)
-            want = [] if mode == "CETTA_PREPARED_PURE_REFERENCE" else ["3", "1", "4", "1", "0"]
+            want = [] if mode == "CETTA_PREPARED_PURE_REFERENCE" else answers
             check(run.returncode == 0 and run.stdout == expected and counts == want,
-                  f"closed outputs {mode or 'default'}: shared answer counts {counts}, {run.stdout!r}")
+                  f"{label} {mode or 'default'}: shared answer counts {counts}, {run.stdout!r}")
+
+
+def test_closed_calls_in_choices(binary: Path) -> None:
+    # A missing head and a selected empty body have different meanings
+    # even under a constructor returned from a recursive call.
+    verify_differential(binary, "partial_recursive_call", """
+(= (source row) Nil)
+(= (source row) (Cons 1 Nil))
+(= (source row) unknown)
+(= (source row) (Cons 2 unknown))
+(= (source row) (Cons 3 (Cons 4 Nil)))
+(= (walk Nil) End)
+(= (walk (Cons $x $xs)) (Node $x (walk $xs)))
+(= (optional Nil) (empty))
+(= (optional (Cons $x $xs)) (Node $x (optional $xs)))
+(= (run-walk $s) (let $item (source $s) (At $item (walk $item))))
+(= (run-opt $s) (let $item (source $s) (Seen $item (optional $item))))
+!(run-walk row)
+!(run-opt row)
+""", expected_stdout=(
+        "[(At (Cons 3 (Cons 4 Nil)) (Node 3 (Node 4 End))), "
+        "(At (Cons 2 unknown) (Node 2 (walk unknown))), (At unknown (walk unknown)), "
+        "(At (Cons 1 Nil) (Node 1 End)), (At Nil End)]\n"
+        "[(Seen (Cons 2 unknown) (Node 2 (optional unknown))), (Seen unknown (optional unknown))]\n"
+    ))
+    verify_differential(binary, "undecided_in_choice", """
+(= (values in) 0)
+(= (values in) 1)
+(= (values in) 2)
+(= (choices in) True)
+(= (choices in) False)
+(= (choices in) unknown)
+(= (rec $n) (if (== $n 0) 0 (+ 1 (rec (- $n 1)))))
+(= (branch $x $n) (if $x (rec $n) empty-value))
+(= (outer $s) (let $n (values $s) (let $x (choices $s) (Row $n (branch $x $n)))))
+!(outer in)
+""", expected_stdout="[" + ", ".join(
+        f"(Row {n} {value})" for n in (2, 1, 0)
+        for value in (f"(if unknown (rec {n}) empty-value)", "empty-value", str(n))) + "]\n")
+
+    # Keep the caller fixed. After the last edit the answers still
+    # coincide, but there must be one visit per recursive step again.
+    program = """(= (source row) 2)
+(= (source row) 2)
+(= (source row) 3)
+(= (leaf $x) (+ $x 1))
+(= (sum-of $n) (if (== $n 0) 0 (+ (leaf $n) (sum-of (- $n 1)))))
+(= (run-sum $s) (let $n (source $s) (score $n (sum-of $n))))
+!(run-sum row)
+!(add-atom &self unrelated)
+!(run-sum row)
+!(remove-atom &self (= (leaf $x) (+ $x 1)))
+!(add-atom &self (= (leaf $x) (+ $x 2)))
+!(run-sum row)
+!(remove-atom &self (= (leaf $x) (+ $x 2)))
+!(add-atom &self (= (leaf $x) (let $u (add-atom &self (visited $x)) (+ $x 2))))
+!(run-sum row)
+!(match &self (visited $x) $x)
+"""
+    first = "[(score 3 9), (score 2 5), (score 2 5)]\n"
+    later = "[(score 3 12), (score 2 7), (score 2 7)]\n"
+    expected = first + "[()]\n" + first + "[()]\n" * 2 + later + "[()]\n" * 2 + later
+    expected += "[1, 2, 1, 2, 1, 2, 3]\n"
+    verify_differential(binary, "revised_recursive_callee", program, expected_stdout=expected)
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "recursive.metta"
+        path.write_text(program)
+        for enabled, want in (("1", [3, 3, 3, 10]), ("0", [10] * 4)):
+            run = run_cetta(binary, path, {"CETTA_RELAY_PURE": enabled,
+                                           "CETTA_OPEN_EQUATIONS_DEBUG": "calls:sum-of"})
+            calls = [int(n) for n in re.findall(r"^open-equations body calls: sum-of=(\d+)$",
+                                                 run.stderr, re.M)]
+            check(run.returncode == 0 and run.stdout == expected and calls == want,
+                  f"recursive callee {enabled}: {calls!r}, {run.stdout!r}, {run.stderr!r}")
+
+
+def test_installed_equations(binary: Path) -> None:
+    """Keep the caller's names, closed bags and fair pages distinct."""
+    path = Path(__file__).with_name("installed_equations.metta")
+    expected = (
+        "[(Answers (1 11 11))]\n[(Answers (8 20))]\n[(Answers (1 11 11))]\n"
+        "[(outer 10), (outer 10)]\n[90]\n[(Fault ReadOnlyCollection)]\n[(Answers ())]\n"
+        "[(Answers (&role (w 10)))]\n[(result 42 90)]\n"
+        "[(Page () paused)]\n[(Page (11) more)]\n[(Page (11 1) complete)]\n"
+        "[(Page () paused)]\n[(Page ((Answers (1 11 11))) complete)]\n[cancelled]\n"
+    )
+    for mode, args, visits in (
+        ({}, (), [3, 2, 3, 0]),
+        ({"CETTA_OEM_COLLECT_STRESS": "1"}, (), [3, 2, 3, 0]),
+        ({"CETTA_OPEN_EQUATIONS_REFERENCE": "1"}, (), []),
+        ({"CETTA_PREPARED_PURE_REFERENCE": "1"}, (), []),
+        ({}, ("--fuel", "10000"), []),
+    ):
+        result = run_cetta(binary, path, dict(mode, CETTA_OPEN_EQUATIONS_DEBUG="calls:w"),
+                           arguments=("--quiet", *args))
+        check(result.returncode == 0 and result.stdout == expected and
+              result.stderr.splitlines() == [f"open-equations body calls: w={n}" for n in visits],
+              f"module isolation {mode} {args}: {result.stdout} {result.stderr}")
+
+
+def test_charged_module_reads(binary: Path) -> None:
+    """A read crossing a page boundary owes the complete original debit."""
+    source = Path(__file__).with_name("charged_queries.metta").read_text()
+    prefix = source.split("!(bind! &work", 1)[0]
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "charged.metta"
+
+        def run(code: str, *, log=False, reference=False, canonical=False):
+            path.write_text(code)
+            flags = {"CETTA_MAM_CHARGED_REFERENCE": str(int(reference))}
+            if log:
+                flags["CETTA_OPEN_EQUATIONS_DEBUG"] = "charged:weigh"
+            if canonical:
+                flags["CETTA_PREPARED_PURE_REFERENCE"] = "1"
+            p = run_cetta(binary, path, flags, arguments=("--quiet",))
+            check(not p.returncode and (log or not p.stderr), f"metered read {p.stderr[:320]}")
+            return p.stdout, p.stderr.splitlines()
+
+        def trace(code: str, events: list[str]):
+            out, log = run(code, log=True)
+            plain, evaluations = run(code, log=True, reference=True)
+            canonical, _ = run(code, canonical=True)
+            check(out == plain == canonical, f"metered read changed {out[:280]} / {plain[:280]}")
+            debits = [line.rsplit(" ", 1)[-1] for line in evaluations]
+            check(len(events) == len(debits) and
+                  all(n.isdigit() and int(n) > 0 for n in debits) and
+                  evaluations == [f"module charge: evaluated {n}" for n in debits] and
+                  log == [f"module charge: {event} {n}" for event, n in zip(events, debits)],
+                  f"wrong debit or call count {log} / {evaluations}, wanted {events}")
+            return out
+
+        once = ["evaluated", "reused", "reused", "reused"]
+        out = trace(source, once)
+        views = [int(n) for n in re.findall(r"\(Frontier \d+ \d+ 0 dfs (\d+)\)", out)]
+        check(len(views) == 4 and "[moved]" in out and out.count("(At 2 5)") == 2,
+              f"transfer lost repeated row: {out}")
+        trace(source.replace("dfs", "fifo"), once)
+        idle = source.split("!(take &work", 1)[0]
+        stopped = trace(idle + "!(take &work 0 0) !(work:cancel &work)", [])
+        check(stopped.endswith("[(Page () more)]\n[cancelled]\n"),
+              f"zero demand computed a score: {stopped}")
+        no_rows = trace(source.replace("(amb 1 2 2 3)", "(empty)"), [])
+        check("(At " not in no_rows and "(Page () complete)" in no_rows,
+              f"empty producer returned a score: {no_rows}")
+        # One more than the exact price, plus every shorter allowance.
+        second = views[2] - views[1]
+        check(second > 1, f"missing nested work {views}")
+        for begin in range(0, second + 2, 32):
+            budgets = range(begin, min(begin + 32, second + 2))
+            code = prefix + "".join(f"!(inspect-row {n})\n" for n in budgets)
+            got, _ = run(code)
+            ref, _ = run(code, reference=True)
+            check(got == ref and len(got.splitlines()) == len(budgets),
+                  f"changed frontier, choices, suffix or debit for {budgets}: {got[:270]}")
+        # A change in the input, module instance, operation or owner must
+        # not inherit a number from the previous observation.
+        trace(source.replace("(probe $i 3)", "(probe $i $i)"),
+              ["evaluated", "evaluated", "reused", "evaluated"])
+        changed = prefix + """
+!(bind! &other (module:install (quote (Source
+    (Record (= (weigh $k) (+ $k 100)))
+    (Record (= (plus-two $k) (+ $k 2)))))))
+!(bind! &job (work:live (let* (($a (module:query &calc (quote (weigh 3))))
+                              ($b (module:query &other (quote (weigh 3))))
+                              ($c (module:query &other (quote (plus-two 3))))
+                              ($d (module:query &other (quote (weigh 3)))))
+                         (values $a $b $c $d))))
+!(take &job 2 100000)
+"""
+        got = trace(changed, ["evaluated"] * 3)
+        check("(values (Answers (5)) (Answers (103)) (Answers (5)) (Answers (103)))" in got,
+              f"mixed module cells: {got}")
+        trace(source + source[source.index("!(bind! &work"):], once * 2)
+        for extra in ("(Record (= (weigh $k) 5))",
+                      "(Record (= (weigh $k) (match &self (x $n) $n)))"):
+            trace(source.replace("(Record (= (cost $m)", extra + "\n    (Record (= (cost $m)"), [])
+
+
+def test_measured_calls(binary: Path) -> None:
+    """Compare actual calls and ordered answers with the same law disabled."""
+    source = (ROOT / "benchmarks/relay/rotation.metta").read_text()
+    revisions = Path(__file__).with_name("rotation_revisions.metta").read_text()
+    fast = source.replace("(cost (+ 19 $n))", "(+ 1 $n)")
+    for lang in ("relay", "petta"):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "rows.metta"
+
+            def observe(code, active, original, head="weigh"):
+                path.write_text(code)
+                flags = {"CETTA_OPEN_EQUATIONS_DEBUG": f"calls:{head}"}
+                run = run_cetta(binary, path, flags, language=lang)
+                ref = run_cetta(binary, path, dict(flags, CETTA_MAM_MEASURE_REFERENCE="1"),
+                                language=lang)
+                check(not run.returncode and not ref.returncode and run.stdout == ref.stdout,
+                      f"{lang}: changed row observations {run.stdout[:240]} {ref.stdout[:240]}")
+                for proc, counts in ((run, active), (ref, original)):
+                    got = re.findall(rf"^open-equations body calls: {head}=([0-9]+)$",
+                                     proc.stderr, re.M)
+                    check(list(map(int, got)) == counts,
+                          f"{lang}: expected {counts}, got {proc.stderr[:300]} {code[-240:]}")
+                return run.stdout
+
+            def scores(out):
+                return [(int(i), int(x)) for i, x in re.findall(r"\(At (\d+) (\d+)\)", out)]
+
+            def order(n):
+                return range(n, -1, -1) if lang == "relay" else range(n + 1)
+
+            check(scores(observe(source, [1], [4])) == [(i, 17711) for i in order(3)],
+                  f"{lang}: wrong scores")
+            for n in (0, 1, 4, 32, 192):
+                out = observe(fast.replace("(cells 3)", f"(cells {n})"), [1], [n+1])
+                check(scores(out) == [(i, n+1) for i in order(n)], f"{lang}: cut positions {n}")
+            # A different spelling and two different occurrences of each
+            # piece both admit the same reasoning.
+            renamed = fast.replace("Cut ", "Slice ").replace("Cons ", "Node ").replace(
+                "Nil", "End").replace("weigh ", "report ").replace("join-lists ", "glue ")
+            observe(renamed, [1], [4], "report")
+            twice = fast.replace("(join-lists $r $l)",
+                                 "(join-lists (join-lists $r $l) (join-lists $l $r))")
+            check(scores(observe(twice, [1], [4])) == [(i, 7) for i in order(3)],
+                  f"{lang}: incorrect slope")
+            empty = fast.replace("(let (Cut $l $r) (cuts $xs)\n     (At",
+                                 "(let (NoCut $l $r) (cuts $xs)\n     (At")
+            check(not scores(observe(empty, [0], [0])), f"{lang}: demanded absent score")
+            observe(fast.replace("(Cut (Cons $x $l) $r)", "(Cut $l $r)"), [4], [4])
+            observe(fast.replace("(+ 1 (len $xs))", "(+ 2 (len $xs))"), [4], [4])
+            choices = fast.replace("!(measure-cuts", "(= (weigh 3) 4)\n!(measure-cuts")
+            check(len(scores(observe(choices, [4], [4]))) == 8, f"{lang}: discarded choices")
+            # The same operation also sees a varying argument at another
+            # site. The one-call permission must not follow the name.
+            second = fast.replace("(At (len $l)", "(At (weigh (len $l))")
+            check(scores(observe(second, [5], [8])) == [(i+1, 4) for i in order(3)],
+                  f"{lang}: crossed call sites")
+            row = "(= (cuts (Cons $x $xs)) (Cut Nil (Cons $x $xs)))"
+            repeated = fast.replace(row, row + "\n" + row)
+            check(scores(observe(repeated, [1], [7])) ==
+                  [(i, 4) for i in order(3) for _ in range(1 if i == 3 else 2)],
+                  f"{lang}: coalesced equal cuts")
+            sizes = fast + "\n!(measure-cuts (cells 0))\n!(measure-cuts (cells 6))"
+            check(scores(observe(sizes, [1, 1, 1], [4, 1, 7])) ==
+                  [(i, n+1) for n in (3, 0, 6) for i in order(n)],
+                  f"{lang}: shared a score between cursors")
+            # Relay returns to its general evaluator for the writing helper.
+            writes = [4] if lang == "petta" else []
+            effect = fast.replace("(+ 1 $n)", "(let $u (add-atom &self (touch)) (+ 1 $n))")
+            effect += "\n!(match &self (touch) seen)"
+            check(observe(effect, writes, writes).count("seen") == 4,
+                  f"{lang}: sharing skipped a callee effect")
+            out = observe(fast + "\n" + revisions, [1, 1, 4, 1] + writes, [4]*4 + writes)
+            check(out.count("seen") == 4 and len(scores(out)) == 20,
+                  f"{lang}: missing effect or row after editing the helper")
+            # Only the outer score may be retained when its input is
+            # independent of the current pair. The operand still runs.
+            outer = fast.replace("(len (rotate $l $r))", "(total $xs)").replace(
+                "!(measure-cuts", "(= (total Nil) 0)\n"
+                "(= (total (Cons $x $xs)) (+ $x (total $xs)))\n!(measure-cuts")
+            more_inputs = outer + "\n!(measure-cuts (Cons 1 (Cons 1 (Cons 1 Nil))))"
+            check(scores(observe(more_inputs, [1, 1], [4, 4])) ==
+                  [(i, s) for s in (7, 4) for i in order(3)], f"{lang}: different lists of one size")
+            mixed = outer.replace("(At (len $l)", "(At (weigh (len $l))")
+            check(scores(observe(mixed, [5], [8])) == [(i+1, 7) for i in order(3)],
+                  f"{lang}: reused a second call site")
+            none = outer.replace("(let (Cut $l $r) (cuts $xs)\n     (At",
+                                 "(let (NoCut $l $r) (cuts $xs)\n     (At")
+            check(not scores(observe(none, [0], [0])), f"{lang}: unused score ran")
+            choice = outer.replace("(weigh (total $xs))", "(weigh (pick $xs))")
+            def picking(values):
+                rows = "".join(f"(= (pick $ys) {v})\n" for v in values)
+                return choice.replace("!(measure-cuts", rows + "!(measure-cuts")
+
+            check(scores(observe(picking([2, 2]), [1], [8])) ==
+                  [(i, 3) for i in order(3) for _ in range(2)], f"{lang}: lost identical choices")
+            # Only the second occurrence is saved. The mismatch retires
+            # this site's permission for the rest of the cursor.
+            changed = [2, 2, 3, 2, 2]
+            check(scores(observe(picking(changed), [19], [20])) ==
+                  [(i, v+1) for i in order(3) for v in changed], f"{lang}: reused after operand change")
+            observe(picking([2.5]), writes, writes)
+            varied = picking([3]).replace("!(measure-cuts", "(= (weigh 3) 42)\n!(measure-cuts")
+            check(len(scores(observe(varied, [4], [4]))) == 8,
+                  f"{lang}: erased one of the score's alternatives")
+            effectful = picking(["(let $t (add-atom &self touched) (total $ys))"])
+            effectful += "\n!(match &self touched seen)"
+            counts = [1] if lang == "petta" else []
+            check(observe(effectful, counts, writes).count("seen") == 4,
+                  f"{lang}: skipped a read of the operand")
+
+            for body, expected in ((fast, 4), (outer, 7)):
+                path.write_text(body)
+                # A request to measure the machine's representation observes
+                # the dispatches. Knowing the equation does not erase them.
+                measured = run_cetta(binary, path, {"CETTA_PETTA_MACHINE_STATS": "1",
+                                     "CETTA_OPEN_EQUATIONS_DEBUG": "calls:weigh"}, language=lang)
+                check(measured.returncode == 0 and
+                      scores(measured.stdout) == [(i, expected) for i in order(3)] and
+                      "open-equations body calls: weigh=4" in measured.stderr,
+                      f"{lang}: changed the observed work")
+                for fuel in (1, 43, 20000):
+                    flags = {"CETTA_OPEN_EQUATIONS_DEBUG": "measure"}
+                    args = ("--fuel", str(fuel))
+                    run = run_cetta(binary, path, flags, language=lang, arguments=args)
+                    ref = run_cetta(binary, path, dict(flags, CETTA_MAM_MEASURE_REFERENCE="1"),
+                                    language=lang, arguments=args)
+                    check((run.returncode, run.stdout, run.stderr) ==
+                          (ref.returncode, ref.stdout, ref.stderr) and
+                          "measure: reused" not in run.stderr and
+                          (bool(scores(run.stdout)) if fuel == 20000 else "fuel-exhausted" in run.stderr),
+                          f"{lang}: altered metered observation at {fuel}")
+
+
+def test_finite_scan(binary: Path) -> None:
+    """Compare indexed guards to the same full programs with indexing disabled."""
+    source = Path(__file__).with_name("finite_scan.metta").read_text()
+    stateful = Path(__file__).with_name("finite_scan_rows.metta").read_text()
+    queens = (ROOT / "examples/relay/queens.metta").read_text()
+    for lang in ("relay", "petta"):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "guard.metta"
+
+            def observe(code, *, indexed=True, wide=False, flags=None, error=False):
+                path.write_text(code)
+                env = {"CETTA_OPEN_EQUATIONS_DEBUG": "finite-scan", **(flags or {})}
+                run = run_cetta(binary, path, env, language=lang)
+                ref = run_cetta(binary, path, dict(env, CETTA_MAM_FINITE_SCAN_REFERENCE="1"),
+                                language=lang)
+                check(run.returncode == ref.returncode and bool(run.returncode) == error and
+                      run.stdout == ref.stdout and (not error or run.stderr == ref.stderr),
+                      f"{lang}: changed guard answers {run.stdout[:240]} {ref.stdout[:240]}")
+                check("finite-scan:" not in ref.stderr and
+                      ("finite-scan: indexed" in run.stderr) == indexed and
+                      ("finite-scan: reused" in run.stderr) == indexed and
+                      ("finite-scan: outside window" in run.stderr) == wide,
+                      f"{lang}: wrong scan decision {run.stderr[:240]} {code[-170:]}")
+                return run
+
+            edits = observe(source, wide=True)
+            check(edits.stdout.count("(answer 0 extra)") == 2 and
+                  edits.stderr.count("finite-scan: indexed") == 5 and
+                  edits.stderr.count("finite-scan: reused") == 20,
+                  f"{lang}: lost a repeated witness or used a stale guard")
+            first = source.split("!(ask (link 0", 1)[0]
+            for lo in (-(1 << 63), -53, (1 << 63) - 64):
+                result = observe(first.replace(" 63", f" {lo+63}").replace(" 0", f" {lo}"))
+                hits = re.findall(r"\(answer (-?\d+) (?:True|true)\)", result.stdout)
+                check(sorted(map(int, hits)) == [lo, lo, lo + 63],
+                      f"{lang}: window starting at {lo} changed {hits}")
+            observe(first.replace("(link 63 (link 0 end))",
+                                  "(link 9223372036854775807 (link -9223372036854775808 end))"),
+                    indexed=False, wide=True)
+            shifted = observe(stateful)
+            check(shifted.stderr.count("finite-scan: indexed") == 6 and
+                  shifted.stderr.count("finite-scan: reused") == 24 and
+                  shifted.stdout.count("(answer 3 ") == 12,
+                  f"{lang}: changed initial state or repeated candidate")
+            observe(queens)
+            observe(queens, indexed=False, flags={"CETTA_PETTA_MACHINE_STATS": "1"})
+            observe(queens.replace("(or (or", "(and (or").replace("8 8 nil", "4 4 nil"),
+                    indexed=False)
+            observe(stateful.replace("(miss (+ $d -2)", "(miss (+ $d $q)"), indexed=False)
+            observe(stateful.replace("(* $d $x)", "(* $q $x)"), indexed=False)
+            observe(stateful.replace(" end)", " open)"), indexed=False)
+            # With an inert tail, no suffix can be indexed. PeTTa reports
+            # an arithmetic error where Relay leaves the operation open.
+            observe(re.sub(r"\(link [45] end\)", "(link unknown open)", stateful),
+                    indexed=False, error=lang == "petta")
+            observe(stateful.replace("link 3", "link 9223372036854775807"),
+                    indexed=False, wide=True)
 
 
 def test_eager_region_shared_machine_agreement(binary: Path) -> None:
     """Differential checks between Relay's shared-machine eager region and
     Relay's canonical evaluator (CETTA_PREPARED_PURE_REFERENCE=1), plus the
     canonical search machine (CETTA_OPEN_EQUATIONS_REFERENCE=1)."""
+    # A Boolean in a recursive guard must not eject the enclosing search.
+    # Check entry separately from the detailed board oracle in conformance.
+    queens = (ROOT / "examples/relay/queens.metta").read_text()
+    check_shared_answers(
+        binary, "boolean_guard", queens.replace("!(place 8 8 nil)", "!(place 4 4 nil)"),
+        "[(cell 3 (cell 1 (cell 4 (cell 2 nil)))), "
+        "(cell 2 (cell 4 (cell 1 (cell 3 nil))))]\n", ["2"],
+    )
     cases: list[tuple[str, str, str | None]] = [
         (
             "rewritten_duplicate_unused_and_effectful_fields",
@@ -1220,6 +1772,35 @@ def test_eager_region_shared_machine_agreement(binary: Path) -> None:
             "[second, first, second, first]\n"
             "[(p second 5), (p second 6), (p first 5), (p first 6)]\n"
             "[second, first, second, first]\n",
+        ),
+        (
+            "eager_booleans_keep_all_products",
+            """
+(= (coin 0) True)
+(= (coin 0) False)
+(= (combine $x $y) (result (or $x $y) (and $x $y) (xor $x $y)))
+!(combine (coin 0) (coin 0))
+!(let $x (coin 0) (or $x (coin 0)))
+!(let $x (coin 0) (if (and (== $x True) (or (== 1 1) (== 2 3))) a b))
+!(let $x (coin 0) (or True (empty)))
+!(let $x (coin 0) (and False (empty)))
+""",
+            "[(result False False False), (result True False True), "
+            "(result True False True), (result True True False)]\n"
+            "[False, True, True, True]\n[b, a]\n",
+        ),
+        (
+            "eager_booleans_unknowns_errors_and_edits",
+            """
+(= (coin 0) True)
+(= (coin 0) False)
+(= (combine $x $y) (result (or $x $y) (and $x $y) (xor $x $y)))
+!(combine (coin 0) 3)
+!(combine (coin 0) unknown)
+!(let $x (coin 0) (let $y (add-atom &self (seen $x)) (or $x unknown)))
+!(match &self (seen $x) $x)
+""",
+            None,
         ),
         (
             "eager_multimatch_order_duplicates_and_shadows",
@@ -1404,6 +1985,15 @@ def main(argv: list[str]) -> int:
     test_bounded_reads(binary)
     test_stream_positions(binary)
     test_closed_destinations(binary)
+    test_split_publication(binary)
+    test_split_observations(binary)
+    test_inverse_clauses(binary)
+    test_fresh_constructor_fields(binary)
+    test_closed_calls_in_choices(binary)
+    test_installed_equations(binary)
+    test_charged_module_reads(binary)
+    test_measured_calls(binary)
+    test_finite_scan(binary)
     test_eager_region_shared_machine_agreement(binary)
 
     print(f"PASS: relay pure differential suite ({PASSED} checks passed)")

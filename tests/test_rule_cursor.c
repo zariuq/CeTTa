@@ -81,13 +81,18 @@ static void check_visible_declaration(Arena *arena, TermUniverse *universe) {
     space_add(&left, decl);
     const Atom *visible = space_single_symbol_declaration(&root, id);
     assert(visible && atom_eq((Atom *)visible, arrow));
+    assert(space_single_arrow_declaration(&root, id, 1) == visible);
+    assert(!space_single_arrow_declaration(&root, id, 0));
+    assert(!space_single_arrow_declaration(&root, id, 2));
 
     SpaceTheoryToken captured = space_theory_token(&root);
     space_add(&right, decl);
     assert(!space_theory_token_is_current(captured));
     assert(!space_single_symbol_declaration(&root, id));
+    assert(!space_single_arrow_declaration(&root, id, 1));
     assert(space_remove(&right, decl));
     assert(space_single_symbol_declaration(&root, id));
+    assert(space_single_arrow_declaration(&root, id, 1));
     space_add(&root, hidden);
     assert(!space_single_symbol_declaration(&root, id));
     assert(space_remove(&root, hidden));

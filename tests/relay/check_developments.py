@@ -3,9 +3,10 @@
 
 The checker judges full terms. That the short form was read correctly is a separate
 question, so the statements are compared with types written out by hand, and random
-equations are compared with their values on small numbers.
+equations are compared by their polynomial coefficients.
 """
 import argparse
+from collections import Counter
 from itertools import product
 from pathlib import Path
 import random
@@ -55,7 +56,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--equations", type=int, default=80)
+    parser.add_argument("--search-fuel", type=int, default=1_000_000)
+    parser.add_argument("--resume-fuel", type=int, default=0, help="another visit to every paused search")
+    parser.add_argument("--show-open", action="store_true", help="print identities without a checked proof")
     options = parser.parse_args()
+    if min(options.search_fuel, options.resume_fuel) < 0:
+        parser.error("search fuel must be nonnegative")
     binary = options.binary.resolve(strict=True)
 
     def ask(source, *flags):
@@ -68,6 +74,78 @@ def main():
     text = EXAMPLE.read_text()
     if (got := ask(text)) != EXPECTED:
         raise AssertionError(got)
+
+    def numeral(n):
+        return "zero" if n == 0 else f"(succ {numeral(n - 1)})"
+
+    # Keep one executable clause and the original arrow contract. The
+    # saved reference and the current body must diverge after an edit.
+    def pending(name, reason):
+        return f"[(({name} (Residual {reason})))]"
+
+    expected = [
+        f"[{numeral(3)}]", "[((forward Accepted))]", "[1]", "[Definition, ->]",
+        f"[{numeral(3)}]", "[Checked]", "[Rejected]", "[2]", "[Rejected]",
+        "[Checked]", "[Checked]", "[Residual]", "[Checked]", "[Residual]",
+        *(pending(name, "equation-pattern") for name in ("ambiguous", "escape", "diagonal")),
+        pending("nested", "equation-coverage"), pending("action", "open-equation"),
+        pending("literal", "unknown"), "[0]", "[1]", pending("floating", "unknown"),
+        *(f"[(({name} NoDefinition))]" for name in ("no-type", "many", "opaque")), "[0]",
+        "[Rejected]", "[0]", "[(Typed Nat)]", "[((wrong Accepted))]", "[7]", "[1]",
+    ]
+    existing = Path(__file__).with_name("existing_equations.metta")
+    if (got := ask(existing.read_text())) != expected:
+        raise AssertionError((existing.name, expected, got))
+
+    # One call may change its trailing accumulator, or have several
+    # children. A repeated clause is observable even at the same value.
+    recursive = Path(__file__).with_name("recursive_equations.metta")
+    expected = [
+        f"[{numeral(5)}]", f"[{numeral(6)}]",
+        "[((advance Accepted) (total Accepted) (copy Accepted))]", "[2]", "[1]",
+        f"[(Normal Nat {numeral(5)})]", f"[(Normal Nat {numeral(6)})]", f"[{numeral(6)}]",
+        "[(Page () paused)]", "[(Reading Checked Checked)]", "[(Reading Checked Rejected)]",
+        "[(Page () complete)]", f"[(Normal Nat {numeral(3)})]", "[2]", "[zero, zero]", "[zero]",
+        pending("copies", "equation-overlap"), pending("no-step", "equation-coverage"),
+        pending("no-base", "equation-coverage"), pending("constant-step", "recursive-equation"),
+        "[((hidden (Rejected type-mismatch)))]", pending("writing", "open-equation"),
+        pending("missing", "recursive-equation"), pending("pinned", "recursive-equation"),
+        "[0]", "[3]", "[zero, zero]", "[((copies Accepted))]", "[zero]",
+        pending("Mark", "family-description"), pending("UnknownFamily", "family-description"),
+        "[(Typed Nat)]", "[((count-up Accepted) (twice Accepted) (raise-to Accepted))]",
+        "[5]", "[42]", "[8]", *(["[(Found Checked)]"] * 3), *(["[(Page () complete)]"] * 2),
+        "[8]", "[((last-of Accepted) (last-value Accepted) (next-value Accepted))]",
+        f"[(Normal Nat {numeral(8)})]", "[Checked]", "[Rejected]", "[((rightmost Accepted))]",
+        f"[(Normal Nat {numeral(2)})]",
+    ]
+    if (got := ask(recursive.read_text())) != expected:
+        raise AssertionError((recursive.name, expected, got))
+
+    # Exercise the same proof at several cuts, with a second observer
+    # comparing against fixed mathematical definitions after live edits.
+    rotation = (EXAMPLE.parent / "observations/rotation.metta").read_text()
+    indented = (EXAMPLE.parent / "observations/rotation.indent.metta").read_text()
+    if ask(rotation, "--print-syntax", "atoms") != ask(indented, "--syntax", "indent", "--print-syntax", "atoms"):
+        raise AssertionError("different rotation clauses or proof requests")
+    if ask(rotation) != ask(indented, "--syntax", "indent"):
+        raise AssertionError("different rotation results")
+    plain = rotation.split("!(import!", 1)[0]
+    controls = Path(__file__).with_name("rotation_observers.metta").read_text()
+    for size in (0, 1, 3, 5):
+        chain = "Nil"
+        for i in range(size):
+            chain = f"(Cons {i % 2} {chain})"
+        cuts = range(size, -1, -1)
+        same = "[" + ", ".join(f"(At {i} {size})" for i in cuts) + "]"
+        twice = "[" + ", ".join(f"(At {i} {2*i})" for i in cuts) + "]"
+        if ask(plain + f"!(measure-cuts {chain})") != [same]:
+            raise AssertionError(("ordinary program before any development", size))
+        program = rotation.replace("(Cons zero (Cons zero (Cons zero Nil)))", chain)
+        got = ask(program + f"\n!(bind! &input {chain})\n" + controls)
+        if got[-9:] != [twice, "[(Reading Checked Rejected)]", "[(Reading Checked Checked)]",
+                        "[(Reading Checked Checked)]", "[Rejected]", "[(Reading Checked Residual)]",
+                        "[0]", same, f"[{size+1}]"] or same not in got[:-9]:
+            raise AssertionError(("live length theorem", size, got))
 
     # Check every row before admitting the name. A refused declaration
     # must leave the previous definition available and the unused names free.
@@ -635,8 +713,6 @@ def main():
         raise AssertionError(readings)
 
     # A function that runs as written gives what its checked definition computes.
-    def numeral(n):
-        return "zero" if n == 0 else f"(succ {numeral(n - 1)})"
     calls = [(f, m, n) for f in ("plus", "times") for m, n in product(range(4), repeat=2)]
     ran = ask(f"!(import! &self develop (develop))\n!(develop &self (quote ({ARITHMETIC})))\n" + "\n".join(
         f"!({f} {numeral(m)} {numeral(n)})\n!(type:normal (Ref {f} {numeral(m)} {numeral(n)}))" for f, m, n in calls))[1:]
@@ -653,7 +729,10 @@ def main():
         if got != ["[((f NoDefinition))]"]:
             raise AssertionError((equations, got))
 
-    # Random equations. Every accepted one holds on small numbers.
+    # This fragment denotes polynomials over the naturals. Keep one
+    # coefficient per monomial, counting repeated variables and terms.
+    # A finite grid can miss an error. For k = 0,1,2,3 the two sides
+    # k^4 + 11k^2 and 6k^3 + 6k agree, then differ by 24 at k = 4.
     rng = random.Random(20261226)
 
     def term(depth):
@@ -665,24 +744,31 @@ def main():
     def show(t):
         return t if isinstance(t, str) else f"({' '.join(map(show, t))})"
 
-    def value(t, at):
+    def coefficients(t):
         match t:
             case "zero":
-                return 0
+                return Counter()
             case str():
-                return at[t]
+                return Counter({(t,): 1})
             case ("succ", a):
-                return value(a, at) + 1
+                return coefficients(a) + Counter({(): 1})
             case ("plus", a, b):
-                return value(a, at) + value(b, at)
+                return coefficients(a) + coefficients(b)
             case ("times", a, b):
-                return value(a, at) * value(b, at)
+                terms = Counter()
+                for (u, n), (v, m) in product(coefficients(a).items(), coefficients(b).items()):
+                    terms[tuple(sorted(u + v))] += n * m
+                return terms
+            case _:
+                raise AssertionError(t)
 
-    worlds = [dict(zip("kmn", v)) for v in product(range(4), repeat=3)]
+    square = ("times", ("plus", "k", "m"), ("plus", "k", "m"))
+    if coefficients(square) != {("k", "k"): 1, ("k", "m"): 2, ("m", "m"): 1}:
+        raise AssertionError("incorrect cross term")
     pairs = []
     while len(pairs) < options.equations:
         a, b = term(3), term(3)
-        true = all(value(a, w) == value(b, w) for w in worlds)
+        true = coefficients(a) == coefficients(b)
         # Most random equations are false. Keep the true ones and as many false ones.
         if a != b and (true or sum(not p[2] for p in pairs) < options.equations // 2):
             pairs.append((a, b, true))
@@ -703,6 +789,57 @@ def main():
     print(f"PASS: {len(EXPECTED)} developments, {2 * len(STATEMENTS)} statements compared, "
           f"{len(calls)} calls run and computed, "
           f"{len(pairs)} random equations: {truths} true, {accepted} of them proved, no false one")
+
+    # Search the same goals without a supplied induction variable. A
+    # received proof must survive a fresh reading of both endpoints and
+    # fail when the right endpoint is replaced by its successor.
+    methods = {
+        "addition": "(using plus-zero plus-succ plus-assoc)",
+        "addition and multiplication": "(using times-zero times-succ plus-zero plus-succ plus-assoc)",
+    }
+    verdicts = {label: Counter() for label in methods}
+    for start in range(0, len(pairs), 10):
+        group = pairs[start:start+10]
+        questions = ['!(include "arithmetic_search.metta")',
+                     '!(seek-law (quote (times k zero)) zero (quote (using times-zero)) 0 0)']
+        trials = [(label, a, b, true) for a, b, true in group for label in methods]
+        questions.extend(f'!(seek-law (quote {show(a)}) (quote {show(b)}) '
+                         f'(quote {methods[label]}) {options.search_fuel} {options.resume_fuel})'
+                         for label, a, b, _ in trials)
+        responses = subprocess.run(
+            [binary, "--quiet", "--lang", "relay", "-e", "\n".join(questions)],
+            cwd=Path(__file__).resolve().parent, text=True, capture_output=True, timeout=90, check=True)
+        result = responses.stdout.splitlines()
+        if responses.stderr or result[:1] != ["[Paused]"]:
+            raise AssertionError((start, responses.stderr, result[:1]))
+        for (label, a, b, true), line in zip(trials, result[1:], strict=True):
+            if line.startswith("[(Resumed ") and line.endswith(")]"):
+                if not options.resume_fuel:
+                    raise AssertionError(("unexpected second visit", line))
+                verdicts[label][true, "resumed"] += 1
+                line = "[" + line[len("[(Resumed "):-2] + "]"
+                if line == "[(Proof Checked Rejected)]":
+                    verdicts[label][true, "proved on resume"] += 1
+            if line == "[(Proof Checked Rejected)]":
+                if not true:
+                    raise AssertionError(("automatic false proof", show(a), show(b)))
+            elif line not in {"[Paused]", "[Exhausted]"}:
+                raise AssertionError(("unexpected search result", show(a), show(b), line))
+            elif options.show_open and true:
+                print(label, line, show(a), "==", show(b))
+            verdicts[label][true, line] += 1
+    for label, counts in verdicts.items():
+        proved = counts[True, "[(Proof Checked Rejected)]"]
+        if options.search_fuel >= 1_000_000 and not proved:
+            raise AssertionError(("no proof reached the independent goal check", label))
+        print(f"PASS: auto with {label} lemmas proved {proved}/{truths} identities, "
+              f"{counts[True, '[Exhausted]']} exhausted, {counts[True, '[Paused]']} paused, "
+              f"{proved} altered goals refused. For {len(pairs)-truths} false equations "
+              f"{counts[False, '[Exhausted]']} exhausted and {counts[False, '[Paused]']} paused.")
+        if options.resume_fuel:
+            print(f"Second visit with {label} lemmas proved {counts[True, 'proved on resume']} "
+                  f"of {counts[True, 'resumed']} paused identities. "
+                  f"Also resumed {counts[False, 'resumed']} false equations.")
 
 
 if __name__ == "__main__":

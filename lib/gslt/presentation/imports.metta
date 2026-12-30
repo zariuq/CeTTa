@@ -65,7 +65,7 @@
 (= (gslt:logical-library (LCons $dir $dirs))
    (let $tail (gslt:logical-library $dirs)
      (case (gslt:canonical-file $dir)
-       (((some $key) (cons-atom (gslt:logical-key $key) $tail))
+       (((some $key) (let $name (gslt:logical-key $key) (cons-atom $name $tail)))
         (none $tail)))))
 (= (gslt:env-lookup (gslt:collect $env $files) $key) (gslt:env-lookup $env $key))
 (= (gslt:env-add (gslt:collect $env $files) $key $scope)

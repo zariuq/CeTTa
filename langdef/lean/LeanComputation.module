@@ -2596,7 +2596,7 @@ Module LeanComputation {
     helper: all;
     comparison: all;
     equality: all;
-    WayMet: 2000; MeetsParts: 2000; MeetsFirst: 2000; MeetsSecond: 2000; MeetsBoth: 2000; MeetsFirstLate: 2000;
+    ComputedTypes: 2000; WayMet: 2000; MeetsParts: 2000; MeetsFirst: 2000; MeetsSecond: 2000; MeetsBoth: 2000; MeetsFirstLate: 2000;
     *: first;
   }
   theory Kernel()

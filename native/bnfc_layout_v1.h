@@ -32,6 +32,7 @@ typedef struct {
     int32_t term;
     uint32_t line, col;  /* from 1; columns count code points */
     bool virt, starts_line;
+    uint8_t punctuation; /* single-byte token, zero for longer spellings */
     int32_t extra;       /* carried for the caller; -1 on inserted tokens */
 } CettaBnfcLayoutTokenV1;
 
@@ -73,6 +74,8 @@ static inline void cetta_bnfc_layout_v1_positions(const uint8_t *bytes, size_t l
         }
         toks[i].line = line;
         toks[i].col = col;
+        toks[i].punctuation = toks[i].start < len && toks[i].end == toks[i].start + 1
+            ? bytes[toks[i].start] : 0;
         /* Only a line break between tokens can open a new statement.
          * A multiline token can end just before a comma or parenthesis. */
         toks[i].starts_line = i == 0 || line_start > toks[i - 1].end;
@@ -87,6 +90,7 @@ static inline int cetta_bnfc_layout_v1_kind(const CettaBnfcLayoutRulesV1 *r, int
 static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *rules,
                                                 const CettaBnfcLayoutTokenV1 *in, size_t n,
                                                 CettaBnfcLayoutTokensV1 *out, char *err, size_t errsz) {
+    enum { GROUP = -1, FIELD = -2 };
     int *stack = NULL; /* 0: explicit; c > 0: implicit at column c */
     size_t sp = 0, cap = 0;
     bool ok = false;
@@ -112,6 +116,22 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
             CettaBnfcLayoutTokenV1 t0 = in[i];
             int top = stack[sp - 1];
             int kind = cetta_bnfc_layout_v1_kind(rules, t0.term);
+            /* A comma closes an inline field (name: type). Elsewhere it
+             * may belong to the expression, e.g. a list of let bindings.
+             * Nested groups protect their own delimiters. */
+            uint8_t punct = t0.punctuation;
+            if (punct == ')' || punct == ']' || punct == ',') {
+                size_t base = sp;
+                while (base > 1 && stack[base - 1] > 0) --base;
+                if (stack[base - 1] == FIELD || (punct != ',' && stack[base - 1] == GROUP)) {
+                    while (sp > base) { BL_VIRTUAL(rules->close); --sp; }
+                    if (punct == ',') stack[sp - 1] = GROUP;
+                    else --sp;
+                    BL_EMIT(t0);
+                    ++i;
+                    continue;
+                }
+            }
             if (t0.term == rules->open) {
                 BL_PUSH(0);
                 BL_EMIT(t0);
@@ -168,6 +188,9 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
                     v.extra = -1;
                     BL_EMIT(v);
                 }
+                if (top == GROUP && punct == ':' && i >= 2 &&
+                    (in[i - 2].punctuation == '(' || in[i - 2].punctuation == ','))
+                    stack[sp - 1] = FIELD;
                 BL_PUSH(col);
                 i++;
                 continue;
@@ -187,10 +210,8 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
             if (top > 0 && t0.starts_line && t0.col == (uint32_t)top) {
                 if (out->n && out->v[out->n - 1].term != rules->sep && out->v[out->n - 1].term != rules->open)
                     BL_VIRTUAL(rules->sep);
-                BL_EMIT(t0);
-                i++;
-                continue;
             }
+            if (punct == '(' || punct == '[') BL_PUSH(GROUP);
             BL_EMIT(t0);
             i++;
         }
@@ -198,7 +219,7 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
     /* the end of the input */
     while (out->n && sp > 0) {
         int top = stack[sp - 1];
-        if (top == 0) {
+        if (top <= 0) {
             if (sp == 1) break;
             sp--;
             continue;

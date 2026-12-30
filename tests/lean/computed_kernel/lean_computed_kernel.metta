@@ -58,15 +58,15 @@
 ; row is (RULE LINE OTHER INFERENCES), with the line of the theorem, the term of this proposition, and
 ; the inferences that the definition has for the rule.
 (= (conversions) (
-   ("a function at an argument" 45 15 ("NearRedex"))
-   ("a definition and its value" 74 39 ("Stepped" "FunctionConstant"))
-   ("a local definition" 95 56 ("NearLet"))
+   ("a function at an argument" 45 15 ("NearRedex" "ExposeBeta"))
+   ("a definition and its value" 74 39 ("Stepped" "FunctionConstant" "ExposeDefinition"))
+   ("a local definition" 95 56 ("NearLet" "ExposeLet"))
    ("a function and the function that applies it" 122 77 ("AtProduct"))
    ("a recursor at a constructor" 174 115 ("ShownByHead" "SeenByHead" "ReduceRecursion"))
    ("a projection of a constructor" 254 174 ("ArgumentLast"))
    ("a value of a structure and its parts" 298 210 ("AtConstructor"))
    ("two values of a type with one value" 342 243 ("AtUnits"))
-   ("two proofs of a proposition" 369 265 ("AtProposition"))
+   ("two proofs of a proposition" 369 265 ("AtProposition" "CommonTypedPrefix" "MatchedProof"))
    ("the recursor of equality at x = x" 487 346 ("ShownByK"))
    ("a function on a quotient at a class" 599 449 ("NearLift"))
    ("max u v and max v u" 625 478 ("WithinFirst"))))
@@ -108,6 +108,15 @@
        (12 (("a recursor at a constructor" (Undecided 174)))))
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines without-the-theorem))))
        (12 (("a function at an argument" (Refused 121 kernel)))))
+; The comparison through fields may itself expose a redex or a definition.
+; Removing just the ordinary route leaves the first two conversions intact.
+; The later eta proof still needs the ordinary reduction under a binder.
+(= (conversions-without $rules)
+   (let* (($lines (lines "files/conversion")) ($less (without-inferences (definition) $rules)))
+     (said-by Session $less $lines)))
+!(test (conversions-without ("NearRedex")) (Refused 122 kernel))
+!(test (conversions-without ("Stepped" "FunctionConstant")) (Stated 36))
+!(test (conversions-without ("ExposeBeta" "ExposeDefinition")) (Stated 36))
 ; The closed computation supplies a third derivation. It needs the
 ; authorized equation just as the other two routes do.
 (= (closed-recursor $also)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native Relay conformance. The reference evaluates closures, not indices."""
 from collections import Counter
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import argparse
 import random
@@ -83,10 +83,10 @@ class Relay:
         return "".join(line for line in written.stdout.splitlines(keepends=True)
                        if not line.startswith("!") or line.startswith(setup))
 
-    def check(self, source, *expected, args=()):
+    def check(self, source, *expected, args=(), status=0):
         result = self.execute(source, *args)
-        if result.returncode:
-            raise AssertionError((source, result.stderr, result.stdout))
+        if result.returncode != status:
+            raise AssertionError((source, status, result.returncode, result.stderr, result.stdout))
         actual = [bag(line) for line in result.stdout.splitlines() if line.strip()]
         want = [Counter([item] if isinstance(item, str) else map(str, item)) for item in expected]
         if actual != want:
@@ -265,6 +265,7 @@ def replay(r):
 
 def observed_functions(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
+    keyed_answers(r, root)
     source = (root / "observed_functions.metta").read_text()
     expected = [
         "(Rejected not-convertible (type:equal (Code (Pi Nat Nat)) (quote (Ref copy)) (quote (Ref plain))))",
@@ -320,6 +321,105 @@ def observed_functions(r):
                  (ObserveValue (run $term) (== $value (run $term)) (== $value (Ref {name} {x}))))""")
             answers.append(f"(ObserveValue (Pair {x} {tag}) True True)")
     r.check("\n".join(program), *answers, args=("--quiet",))
+
+
+def keyed_answers(r, root):
+    def run(file, expected, *args):
+        cmd = [r.binary, "--quiet", "--lang", "relay", *args, str(file)]
+        got = subprocess.run(cmd, text=True, capture_output=True, timeout=30, check=True)
+        if got.stdout.splitlines() != [f"[{x}]" for x in expected] or got.stderr:
+            raise AssertionError((file.name, got.stdout, got.stderr))
+        r.count += len(expected)
+
+    def report(mode, tags, values):
+        rows = " ".join(f"(Result {tag} {value} Checked)" for tag, value in zip(tags, values, strict=True))
+        return f"(Report {mode} ({rows}))"
+
+    direct = ["Computed"] * 5
+    widths = [4, 4, 0, 4, 0]
+    lists = ["(1 2)", "(2 1)", "()", "(1 2)", "()"]
+    run(root / "observations/keyed_answers.indent.metta", [
+        report("(Direct NoProof)", direct, widths),
+        report("Shared", ["Computed", "Reused", "Computed", "Reused", "Reused"], widths),
+        report("(Direct ChangedQuestion)", direct, lists),
+        report("Shared", ["Computed"] * 3 + ["Reused"] * 2, lists),
+    ], "--syntax", "indent")
+    cold = "(Computed Computed Computed Computed)"
+    run(Path(__file__).with_name("keyed_answers.metta"), [
+        "((plus Accepted) (join Accepted) (len Accepted) (twice Accepted) (width Accepted) (put-back Accepted))",
+        "(succ (succ (succ (succ zero))))", "Checked", "Checked",
+        "(Route Shared ())", "(Route Shared (Computed Invalid Computed Reused))",
+        "(CheckedRows (Pending 1) (Refused 2) (Refused 3))", "OpenQuery",
+        f"(Route (Direct ChangedQuestion) {cold})",
+        f"(Controls (Route (Direct ChangedAnswer) {cold}) (Route (Direct ChangedSignature) {cold}))",
+        "Rejected", "(Claims Checked Rejected)",
+        "(Edited (Direct ChangedSignature) ((Computed zero) (Computed zero) (Computed zero) (Computed zero)))",
+        "(Route Shared (Computed Reused Computed Reused))",
+        "(Fresh (Route Shared (Computed Reused Computed Reused)) "
+        "(Route Shared (Computed Reused Computed Reused)))",
+        "Replayed", "Replayed", "(Refused batch)", "Replayed",
+        "(Mutations (Refused batch) (Refused 0) (Refused 0) (Refused 0) "
+        "(Refused 1) (Refused 1) (Refused 1) (Refused 1))",
+        "Replayed", "Replayed", "(Withheld Residual)", "(Withheld Rejected)",
+        "(succ zero)", "Replayed", "Replayed", "(Withheld Residual)", "0",
+    ])
+    hit = "(Computed Reused Computed Reused)"
+    run(Path(__file__).with_name("priced_answers.metta"), [
+        "(Inspect 40 22 4)", "(Skip 40 40)", "Unpriced", "Unpriced",
+        "(Defer 0 4 (Prices 4 1 10 1 1))", "(Defer 40 49 (Prices 5 0 10 1 12))",
+        "(Defer 40 40 (Prices 0 1 10 1 1))", "(Inspect 20 14 2)",
+        "(Defer 40000000000000000000 60000000000000000000 (Prices 20000000000000000000 0 10000000000000000000 0 0))",
+        "Unpriced",
+        "(Seen (Skip 0 4) (Direct Price) () Replayed)",
+        "(Seen (Skip 10 16) (Direct Price) (Computed) Replayed)",
+        f"(Seen (Skip 40 40) (Direct Price) {cold} Replayed)",
+        f"(Seen (Skip 40 44) (Direct Price) {cold} Replayed)",
+        f"(Seen (Inspected 2 4 40 40) (Direct Price) {cold} Replayed)",
+        f"(Seen (Inspected 2 4 40 38) Shared {hit} Replayed)",
+        f"(Seen (Inspected 2 4 40 28) Shared {hit} Replayed)",
+        "(Seen (Inspected 3 4 40 38) Shared (Computed Computed Computed Reused) Replayed)",
+        "(Seen (Inspected 2 2 20 26) (Direct Price) (Computed Computed) Replayed)",
+        "(Seen (UnknownKey 3) (Direct Price) (Computed Unresolved Computed) (Pending 1))",
+        f"(Seen NoLaw (Direct Price) {cold} Replayed)",
+        f"(Seen (Inspected 2 4 40 28) (Direct ChangedQuestion) {cold} Replayed)",
+        f"(Claims (Seen (Inspected 2 4 40 28) (Direct ChangedAnswer) {cold} Replayed) "
+        f"(Seen (Inspected 2 4 40 28) (Direct ChangedSignature) {cold} Replayed))",
+        "(Refused 1)",
+        f"(Seen (Inspected 2 0 40000000000000000000 20000000000000000000) Shared {hit} Replayed)",
+        *[f"(Seen Unpriced (Direct Price) {cold} Replayed)"] * 3,
+        "OpenQuery", "OpenQuery",
+        "(Tried True (Direct Price) Replayed)", "(Tried True (Direct Price) Replayed)",
+        "(Tried Rejected (Direct NoProof) Replayed)", "(Tried Residual (Direct NoProof) Replayed)",
+        "(Tried Checked Shared Replayed)",
+        f"(Seen (Inspected 2 4 40 28) Shared {hit} Replayed)",
+        "(Outside bounds)", "(Outside bounds)",
+    ])
+    # Compare against all possible class counts, including the empty
+    # batch. Keep a single price across the whole sequence of requests.
+    cases, expected = ["!(import-as! &self mathematics math)"], []
+    for setup, key, body, keep, hit in ((28, 1, 8, 2, 1), (12, 0, 3, 0, 7),
+                                       (0, 0, 5, 0, 0), (71, 2, 6, 1, 2)):
+        sizes = (0, 1, 3, 2, 0, 4, 8, 4, 11, 12, 5, 1)
+        fees = f"{key} {body} {keep} {hit}"
+        initial = f"(Defer 0 0 (Prices {setup} {fees}))"
+        total, answer = 0, initial
+        for i, size in enumerate(sizes, 1):
+            classes = range(1, size + 1) if size else [0]
+            floor = size * key + min(d * (body + keep) + (size - d) * hit for d in classes)
+            direct = size * body
+            best = setup - total + floor
+            total += max(0, direct - floor)
+            if total > setup:
+                answer = f"(Inspect {direct} {best} {size * key})"
+            else:
+                answer = f"(Defer {direct} {best} (Prices {setup - total} {fees}))"
+            ns = " ".join(map(str, sizes[:i]))
+            cases.append(f"!(foldl-atom ({ns}) {initial} $s $n "
+                         "(case $s (((Defer $d $b $p) (math:break-even $n $p)) ($_ $s))))")
+            expected.append(answer)
+            if total > setup:
+                break
+    r.check("\n".join(cases), *expected, args=("--quiet",))
 
 
 def elimination_levels(r):
@@ -1090,7 +1190,7 @@ def families(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     r.check((root / "families.metta").read_text(),
             ["(Refl zero)", "(Refl (succ zero))"], "True", "zero", "(Refl zero)",
-            "(Error (Refl zero) (TypeMismatch (Id Nat zero (succ zero))))")
+            "(Error (Refl zero) (TypeMismatch (Id Nat zero (succ zero))))", status=1)
     r.check("""!(J Nat zero (fn y Nat (fn p (Id Nat zero y) Nat)) zero zero (Refl zero))
 !(Fst (Pair zero True))
 !(Snd (Pair (quote (add-atom &self bad)) (quote (+ 1 1))))
@@ -1098,10 +1198,10 @@ def families(r):
     # What a program says about binding elsewhere is no part of such a type.
     r.check("""(: terms (AbtSignature Abs (Fields pat body) (BindPattern pat (Scope body))))
         (: next (Pi Nat Nat)) (= (next $n) (succ $n)) !(next zero) !(next True)""",
-            "(succ zero)", "(Error True (TypeMismatch Nat))")
+            "(succ zero)", "(Error True (TypeMismatch Nat))", status=1)
     r.check("(: accept (Pi n Nat (Pi q (Id Nat n n) Nat))) (= (accept $n $q) $n) !(accept zero (Refl zero)) !(accept (succ zero) (Refl zero))", "zero",
-            "(Error (Refl zero) (TypeMismatch (Id Nat (succ zero) (succ zero))))")
-    r.check("!(App (App (fn a (Sort 0) (fn x a x)) Nat) True)", "(Error True (TypeMismatch Nat))")
+            "(Error (Refl zero) (TypeMismatch (Id Nat (succ zero) (succ zero))))", status=1)
+    r.check("!(App (App (fn a (Sort 0) (fn x a x)) Nat) True)", "(Error True (TypeMismatch Nat))", status=1)
     r.check((root / "vectors.metta").read_text(),
             "(Typed (Sort 0))", "(Typed (Vec Bool zero))", "(Typed (Vec Bool (succ zero)))",
             "(Rejected type-mismatch (type:infer (Cons Bool (succ zero) True (Nil Bool))))",
@@ -1458,13 +1558,13 @@ def presentations_io(r):
             "49", "42", "5", "(Checked (Pi Nat Nat))", ["blue", "blue"],
             "(blue green)", args=("--syntax", "spoken"))
 
-    def run(text, *args):
+    def run(text, *args, status=0):
         # Whole examples include compilation and many proof searches.
         # Keep the short per-query deadline for parsing and printing.
         result = (r.execute(text, *args) if "--print-syntax" in args else
                   r.execute(text, *args, timeout=None))
-        if result.returncode:
-            raise AssertionError((text[:100], args, result.stderr))
+        if result.returncode != status:
+            raise AssertionError((text[:100], args, status, result.returncode, result.stderr))
         return result.stdout
 
     authored = (root / "roots.atoms").read_text()
@@ -1492,7 +1592,9 @@ def presentations_io(r):
             r.count += 1
             continue
         form = run(code, "--print-syntax", "atoms")
-        expected = run(code)
+        # families deliberately ends with a proof at the wrong index.
+        status = 1 if source.name == "families.metta" else 0
+        expected = run(code, status=status)
         if source.name in documents:
             document, marker = documents[source.name]
             grant = ("--relay-text", "source", str(root / document))
@@ -1503,7 +1605,7 @@ def presentations_io(r):
             translated = run(code, "--print-syntax", syntax)
             if run(translated, "--syntax", syntax, "--print-syntax", "atoms") != form:
                 raise AssertionError((source.name, syntax, "changed structure"))
-            if run(translated, "--syntax", syntax) != expected:
+            if run(translated, "--syntax", syntax, status=status) != expected:
                 raise AssertionError((source.name, syntax, "changed observation"))
             r.count += 2
             if source.name in documents:
@@ -2987,6 +3089,14 @@ def typing_articles(r):
 
 def generalization(r):
     r.check("""
+        !(let $t (cons-atom fn (quote (x (f x)))) (scope:read $t))
+        !(let $t (cons-atom fn (quote (x (f x)))) (take (search (scope:read $t)) 2 3000))
+        !(scope:read &self)
+        !(let $t (cons-atom fn (quote ((bad name) x))) (scope:read $t))
+    """, "(Contextual 0 (Lam (f (idx 0))))",
+            "(Page ((Contextual 0 (Lam (f (idx 0))))) complete)",
+            "InvalidScope", "(Error (fn (bad name) x) IllScopedTerm)")
+    r.check("""
         !(=alpha (p $x $x) (p $z $z))
         !(=alpha (p $x $x) (p $z $y))
         !(=alpha (p $x $y) (p $z $z))
@@ -3509,6 +3619,433 @@ def paired_presentations(r, root, name, *expected, args=()):
     r.check(code, *expected, args=args)
 
 
+def ordinary_claims(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    four = "(succ (succ (succ (succ zero))))"
+    checked = f"(Checked (Id Nat {four} {four}))"
+    paired_presentations(r, root, "ordinary_proof", "()", "42", "(Checked (Id Nat zero zero))",
+                         "()", checked, "()", "()", "22",
+                         "(Rejected type-mismatch (type:check (Ref twice-add 2) (Id Nat (twice 2) 4)))",
+                         checked)
+    source = "(: twice (-> Nat Nat)) (= (twice $n) (+ $n $n))"
+    law = "(Pi n Nat (Id Nat (twice n) (+ n n)))"
+    proof = "(fn n Nat (Refl (+ n n)))"
+    # The exported theorem checks in a fresh program with no live equations.
+    saved = r.execute(source + f" !(type:check {proof} {law} Definition)")
+    saved.check_returncode()
+    text = saved.stdout.strip()
+    if not text.startswith("[(Checked (Definition ") or "twice" in text or not text.endswith(")]"):
+        raise AssertionError(text)
+    definition = text[len("[(Checked "):-2]
+    r.check(f"(: stored {definition}) !(type:check (Ref stored 2) (Id Nat 4 4))", checked)
+    r.check(source + f" !(car-atom (type:check {proof} {law}))", "Checked")
+    r.check(source.replace("(+ $n $n)", "(+ $n zero)") +
+            f" !(car-atom (type:check {proof} {law}))", "Rejected")
+    r.check(source + """
+        !(car-atom (type:check (Refl (twice zero)) (Id Nat zero zero)))
+        !(car-atom (type:check (Refl zero) (Id Nat (twice (succ zero)) zero)))
+        !(car-atom (type:elaborate (Id Nat (twice zero) zero)))
+        !(car-atom (type:check (Refl zero) (Id Nat (twice zero) zero) (Levels 0 0 0)))
+        !(car-atom (type:infer (Ref twice zero)))
+    """, "Checked", "Rejected", "Elaborated", "Checked", "Residual")
+    # Keep outer unchanged. Remove the helper, make it effectful, change
+    # its result, then restore it with a different parameter name.
+    r.check("""
+        (: helper (-> Nat Nat))
+        (= (helper $x) (+ $x $x))
+        (: outer (-> Nat Nat))
+        (= (outer $n) (helper $n))
+        !(car-atom (type:check (Refl 6) (Id Nat (outer 3) 6)))
+        !(remove-atom &self (= (helper $x) (+ $x $x)))
+        !(car-atom (type:check (Refl 6) (Id Nat (outer 3) 6)))
+        !(add-atom &self (= (helper $x) (add-atom &self touched)))
+        !(car-atom (type:check (Refl 6) (Id Nat (outer 3) 6)))
+        !(count (reify (match &self touched yes)))
+        !(remove-atom &self (= (helper $x) (add-atom &self touched)))
+        !(add-atom &self (= (helper $x) (+ $x 1)))
+        !(car-atom (type:check (Refl 6) (Id Nat (outer 3) 6)))
+        !(remove-atom &self (= (helper $x) (+ $x 1)))
+        !(add-atom &self (= (helper $z) (+ $z $z)))
+        !(car-atom (type:check (Refl 6) (Id Nat (outer 3) 6)))
+        !(type:equal Nat (outer 3) 6)
+    """, "Checked", "()", "Residual", "()", "Residual", "0", "()", "()", "Rejected",
+            "()", "()", "Checked", "(Residual unknown (type:equal Nat (outer 3) 6))")
+    r.check("""
+        (: Shape (Inductive 0 (Sort 0) (Constructors
+            (rect (Pi w Nat (Pi h Nat Shape))) (square (Pi s Nat Shape)))))
+        (: area (-> Shape Nat))
+        (= (area (rect $w $h)) (* $w $h))
+        (= (area (square $s)) (* $s $s))
+        !(area (rect 3 4)) !(area (square 5)) !(area (rect 0 8))
+        !(type:infer (area (rect 3 4)))
+        !(car-atom (type:check (Refl 12) (Id Nat (area (rect 3 4)) 12)))
+        !(car-atom (type:check (Refl 11) (Id Nat (area (rect 3 4)) 11)))
+        !(car-atom (type:check (fn w Nat (fn h Nat (Refl (* w h))))
+                     (Pi w Nat (Pi h Nat (Id Nat (area (rect w h)) (* w h))))))
+        !(type:check (* 0 -1) Nat)
+        !(type:check (* zero False) Nat)
+        !(type:equal Nat (* 3 4) 11)
+        !(type:equal Nat (* 11111111111111111111111 3) 33333333333333333333333)
+        !(type:normal (* 3 4))
+        !(type:check (* 3 4) Nat (Levels 0 0 0))
+        (: broken (-> Shape Nat))
+        (= (broken (rect $w $h)) (* $w $h))
+        (= (broken (square $s)) True)
+        !(car-atom (type:check (Refl 12) (Id Nat (broken (rect 3 4)) 12)))
+    """, "12", "25", "0", "(Typed Nat)", "Checked", "Rejected", "Checked",
+            "(Rejected type-mismatch (type:check (* 0 -1) Nat))",
+            "(Rejected type-mismatch (type:check (* zero False) Nat))",
+            "(Rejected not-convertible (type:equal Nat (* 3 4) 11))",
+            "(Equal Nat)", "(Normal Number 12)", "(Checked Nat)", "Rejected")
+
+
+def theorem_search(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    indent = ("--syntax", "indent")
+    paired_presentations(r, root, "theorem", "()", "(Proved twice_add)", "42", "Checked")
+    # app has a meaning inside the proof producer. It can also be the
+    # programmer's name for an ordinary function with two operands.
+    r.check("""
+import!(&self, develop, [by-refl])
+def app($n, $m):
+    $n + $m
+theorem sum(n: Nat, m: Nat):
+    app(n, m) == n + m
+car-atom(type:check(Ref(sum, 3, 5), Id(Nat, app(3, 5), 8)))
+""", "()", "(Proved sum)", "Checked", args=indent)
+    twice = (root / "theorem.indent.metta").read_text()
+    r.check(twice.replace("twice :: Nat -> Nat", ""), "()", "(Proved twice_add)",
+            "42", "Checked", args=indent)
+    # A failed proof must leave the name free. The live call still runs.
+    r.check(twice.replace("$n + $n", "$n + 1") + """
+theorem twice_add(n: Nat):
+    twice(n) == n + 1
+""", "()", "(Rejected endpoints (type:check (Lam (Refl (+ (idx 0) (idx 0)))) "
+            "(Pi Nat (Id Nat (twice (idx 0)) (+ (idx 0) (idx 0)))) Definition))",
+            "22", "Residual", "(Proved twice_add)", args=indent)
+    r.check(twice + """
+theorem two_inputs(a: Nat, b: Nat):
+    a + b == a + b
+theorem closed():
+    twice(3) == 6
+theorem duplicate(n: Nat, n: Nat):
+    n == n
+theorem twice_add(n: Nat):
+    twice(n) == n + n
+theorem missing(n: Nat):
+    mystery(n) == n
+""", "()", "(Proved twice_add)", "42", "Checked", "(Proved two_inputs)",
+            "(Proved closed)", "(Rejected ambiguous-inputs)", "(Rejected already-declared)",
+            "(Residual unknown (type:check (Lam (Refl (idx 0))) "
+            "(Pi Nat (Id Nat (mystery (idx 0)) (idx 0))) Definition))", args=indent)
+    auto = (root / "observations/automatic_proof.indent.metta").read_text()
+    r.check(auto + "\ntake(auto(@Id{Nat, zero, missing{zero}}, []), 3, 20000)",
+            "()", "(result (Page () paused) Checked)", "(Page () complete)",
+            "(Page ((Proved (Definition Nat zero))) complete)",
+            "(Page ((Residual unknown (type:check (Refl (missing zero)) "
+            "(Id Nat zero (missing zero)) Definition))) complete)", args=indent)
+
+
+def induction_search(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay/observations"
+    code = (root / "rotation.metta").read_text()
+
+    def lengths(changed):
+        return [f"(At {i} {2*i if changed else 3})" for i in range(4)]
+
+    pause = "(Page () paused)"
+    quiet = ("--quiet",)
+    r.check(code, pause, "Checked", pause, "(Evidence Checked Checked)", "Residual",
+            lengths(False), "(Evidence Checked Rejected)", "(Page () complete)",
+            lengths(True), args=quiet)
+    # Without the induction hypothesis or with a substitute proof of
+    # the wrong type the search must not manufacture a declaration.
+    setup, _ = code.split("!(bind! &job", 1)
+    wrong = setup.replace("(by $law $p)", "(by $law (Refl zero))")
+    r.check(wrong + """
+        !(take (auto &self &book &claim) 4 3000000)
+        !(take (auto &self &book (quote (theorem wrong (l r : Numbers)
+             (== (len (join-lists l r)) (plus (len r) (len r)))))) 4 2000000)
+        !(auto &self &book (quote (theorem duplicate (l l : Numbers) (== l l))))
+        !(auto &self &book (quote (theorem missing (l : Numbers))))
+        !(auto &self &book (quote (theorem extra (l : Numbers) (== l l) (== l Nil))))
+        !(auto &self &book (quote (other)))
+    """, pause, "Checked", "(Page () complete)", "(Page () complete)",
+            "(Rejected ambiguous-inputs)", "(Rejected expected-equation)",
+            "(Rejected expected-equation)", "(Rejected expected-theorem)", args=quiet)
+
+
+def queens(r):
+    # The specification enumerates permutations, independently of the
+    # search program's incremental row test. Compare multiplicities too.
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+
+    def board(columns):
+        term = "nil"
+        for col in reversed(columns):
+            term = f"(cell {col} {term})"
+        return term
+
+    def legal(size):
+        return [board(cols) for cols in permutations(range(1, size + 1))
+                if len({c - i for i, c in enumerate(cols)}) ==
+                   len({c + i for i, c in enumerate(cols)}) == size]
+
+    solutions = legal(8)
+    if len(solutions) != 92:
+        raise AssertionError(len(solutions))
+    paired_presentations(r, root, "queens", solutions)
+    rules = r.preamble((root / "queens.metta").read_text())
+    sets = (root / "observations/queens_sets.indent.metta").read_text()
+    for n in range(9):
+        source = rules + f"!(place {n} {n} nil)"
+        if n < 8:
+            solutions = legal(n)
+            r.check(source, *([solutions] if solutions else []))
+        scan = r.execute(source, "--quiet")
+        indexed = r.execute(sets.replace("place(0, 8,", f"place(0, {n},"),
+                            "--quiet", "--syntax", "indent")
+        if scan.returncode or indexed.returncode or scan.stdout != indexed.stdout:
+            raise AssertionError(("different board stream", n, scan, indexed))
+        r.count += 1
+    # A missing diagonal guard admits 2x2 boards, and a repeated
+    # choice changes the bag even though it preserves the solution set.
+    wrong = rules.replace("(== $q (- $r $d))", "False")
+    r.check(wrong + "!(place 2 2 nil)", [board((1, 2))])
+    r.check(rules + "(= (pick 1) 1) !(place 1 1 nil)", [board((1,)), board((1,))])
+
+
+def running_annotations(r):
+    # The producer may be partial. A declared arrow still checks its
+    # arguments when no rule fires, without making a mathematical witness.
+    for producer in ("", "(: first (-> Nat Nat))"):
+        for consumer in ("", "(: any (-> Nat Nat))"):
+            expected = (["7", "8"] if producer or not consumer else
+                        "(Residual unknown (type:check (first 5) Nat))")
+            r.check(f"""
+                {producer} (= (first 0) 1)
+                {consumer} (= (any $x) 7) (= (any $x) 8)
+                !(any (first 5)) !(first (first 5))
+            """, expected, "(first (first 5))")
+    r.check("""
+        (: first (-> Nat Nat)) (= (first 0) 1)
+        (: any (-> Nat Nat)) (= (any $x) 7) (= (any $x) 8)
+        !(let $v (first 5) (any $v))
+        !(let $job (search (any (first 5))) (take $job 3 100000))
+        !(type:check (first 5) Nat)
+        !(type:check (Refl (first 5)) (Id Nat (first 5) (first 5)))
+        (: indexed (Pi n Nat Nat)) (= (indexed $x) 41)
+        !(indexed (first 5))
+        !(any (quote (first 0)))
+        !(add-atom &self (= (first 5) (add-atom &self fired)))
+        !(any (quote (first 5)))
+        !(count (reify (match &self fired yes)))
+        !(remove-atom &self (= (first 5) (add-atom &self fired)))
+        !(any (first 5))
+        !(any (quote (first True)))
+    """, ["7", "8"], "(Page (8 7) complete)",
+         "(Residual equation-pattern (type:check (first 5) Nat))",
+         "(Residual equation-pattern (type:check (Refl (first 5)) (Id Nat (first 5) (first 5))))",
+         "(Residual unknown (type:check (first 5) Nat))",
+         "(Residual unknown (type:check (first 0) Nat))",
+         "()", "(Residual unknown (type:check (first 5) Nat))", "0", "()", ["7", "8"],
+         "(Error (first True) (TypeMismatch Nat))", status=1)
+    # A different range with no admitted interpretation stays open.
+    # The same consumer still rejects an actual wrong scalar value.
+    r.check("""
+        (: keep (-> Nat Nat)) (= (keep $x) $x)
+        (: deferred (-> Nat Later))
+        (: family-call (-> Nat (Maybe Nat)))
+        (: flag (-> Nat Bool))
+        !(keep (deferred 7))
+        !(keep (family-call 7))
+        !(keep (quote (flag (mystery 1))))
+        !(keep (flag 7))
+        !(keep True)
+        !(keep 5)
+    """, "(Residual unknown (type:check (deferred 7) Nat))",
+         "(Residual unknown (type:check (family-call 7) Nat))",
+         "(Residual unknown (type:check (flag (mystery 1)) Nat))",
+         "(Error (flag 7) (TypeMismatch Nat))",
+         "(Error True (TypeMismatch Nat))", "5", status=1)
+    # A conditional blocked on a Bool keeps its unevaluated alternatives.
+    # Their pattern variables are local. Unknown types and effects stay open.
+    r.check("""
+        (: reading (-> Nat Bool)) (= (reading 0) True)
+        (: first (-> Nat Nat)) (= (first 0) 1)
+        (: keep (-> Nat Nat)) (= (keep $x) $x)
+        (: give (-> Nat)) (= (give) (first 5))
+        (: Row (Inductive 0 (Sort 0) (Constructors (End Row) (Put (Pi x2 Nat (Pi x1 Row Row))))))
+        (: row (-> Bool Row)) (= (row True) End)
+        (: keep-row (-> Row Row)) (= (keep-row $x) $x)
+        !(give)
+        !(keep-row (Put (first 5) (row False)))
+        !(keep (* 2 (first 5)))
+        !(keep (if (reading 5) (case 3 (($v $v))) 3))
+        !(keep (if (reading 5) (let $v 9 (let $v 7 $v)) 3))
+        !(keep (if (reading 5) (superpose (10 15)) 3))
+        !(keep (if (< 2 (first 5)) 99 0))
+        !(keep (if (first 5) 1 2))
+        !(keep (if (reading 5) (add-atom &self bad-hit) 3))
+        !(count (reify (match &self bad-hit yes)))
+        (: hidden (-> Atom Nat))
+        !(keep (quote (hidden (add-atom &self bad-hit))))
+        !(count (reify (match &self bad-hit yes)))
+    """, "(first 5)", "(Put (first 5) (row False))", "(* 2 (first 5))",
+         "(if (reading 5) (case 3 (($local $local))) 3)",
+         "(if (reading 5) (let $local 9 (let $local 7 $local)) 3)",
+         "(if (reading 5) (superpose (10 15)) 3)",
+         "(if (< 2 (first 5)) 99 0)",
+         "(Residual unknown (type:check (if (first 5) 1 2) Nat))",
+         "(Residual unknown (type:check (if (reading 5) (add-atom &self bad-hit) 3) Nat))",
+         "0", "(Residual unknown (type:check (hidden (add-atom &self bad-hit)) Nat))", "0")
+    # Both arguments can change shape between the written expression
+    # and matching. Neither form of a possible write is inert evidence.
+    r.check("""
+        (: cell (-> Nat Nat Nat))
+        (= (cell zero zero) (add-atom &self fired))
+        (: keep (-> Nat Nat)) (= (keep $x) $x)
+        !(keep (quote (cell 0 0)))
+        !(keep (cell 0 2))
+        !(keep (quote (cell 0 2)))
+        !(keep (quote (cell (+ 0 0) (* 0 1))))
+        !(count (reify (match &self fired yes)))
+    """, "(Residual unknown (type:check (cell 0 0) Nat))",
+         "(cell zero (succ (succ zero)))", "(cell 0 2)",
+         "(Residual unknown (type:check (cell (+ 0 0) (* 0 1)) Nat))", "0")
+    # A symbolic return at an empty type confers no proof or declaration.
+    r.check("""
+        (: Void (Inductive 0 (Sort 0) (Constructors)))
+        (: phantom (-> Nat Void))
+        (: dep (Pi x Void Nat)) (= (dep $x) 1)
+        (: text (-> Void Nat)) (= (text $x) 2)
+        !(phantom 5)
+        !(type:check (phantom 5) Void)
+        !(dep (phantom 5))
+        !(text (phantom 5))
+        !(type:check (phantom 5) Void Definition)
+        !(match &self (: phantom $t) $t)
+    """, "(phantom 5)", "(Residual unknown (type:check (phantom 5) Void))",
+         "(Residual unknown (type:check (phantom 5) Void))", "2",
+         "(Residual unknown (type:check (phantom 5) Void Definition))", "(-> Nat Void)")
+    # A Boolean operation with one unknown operand can itself be
+    # a well-typed symbolic operand. A wrong domain gives no such evidence.
+    r.check("""
+        (: flag (-> Nat Bool)) (= (flag 0) False)
+        (: b (-> Bool Bool)) (= (b $x) $x)
+        !(b (and True (flag 3))) !(b (or (flag 4) False)) !(b (not (flag 4)))
+        !(b (and True (flag 0))) !(b (and (flag 0) (flag 1)))
+        !(b (quote (and 2 (flag 3))))
+    """, "(and True (flag 3))", "(or (flag 4) False)", "(not (flag 4))",
+         "False", "(and False (flag 1))", "(Residual unknown (type:check (and 2 (flag 3)) Bool))")
+    # A branch-local pattern name is never a missing input. Resume
+    # only at the actual free variable and keep its binder sibling.
+    r.check("""
+        (: read1 (-> Nat Bool)) (= (read1 0) True)
+        (: numeric (-> Nat Nat)) (= (numeric $x) $x)
+        !(numeric (if (read1 5) (case 3 (($v False))) False))
+        !(numeric (if (read1 5) (let $v 3 False) True))
+        !(let $job (search (numeric (if (read1 5) (case 3 (($v False))) $missing)))
+            (let $a (take $job 4 200000)
+              (Report $a (work:input $job $missing 9) (take $job 4 200000))))
+        !(let $job (search (numeric (if (read1 5) (case 3 (($v $v))) $missing)))
+            (let $a (take $job 4 200000)
+              (Report $a (work:input $job $missing 9) (take $job 4 200000))))
+        !(numeric 3)
+    """, "(Residual unknown (type:check (if (read1 5) (case 3 (($local False))) False) Nat))",
+         "(Residual unknown (type:check (if (read1 5) (let $local 3 False) True) Nat))",
+         "(Report (Page () waiting) 1 (Page ((Residual unknown "
+         "(type:check (if (read1 5) (case 3 (($local False))) 9) Nat))) complete))",
+         "(Report (Page () waiting) 1 (Page ((if (read1 5) (case 3 (($local $local))) 9)) complete))", "3")
+    # A diagnostic crosses each surrounding case as one terminal result.
+    # No empty arm can run a second, possibly effectful, continuation.
+    error = "(Error 3 (TypeMismatch Bool))"
+    r.check("""
+        (: bad (-> Nat Bool)) (= (bad $x) $x)
+        (: w (-> Nat Nat)) (= (w $x) 3)
+        !(case (bad 3) ((Empty (add-atom &self bad-hit)) ($x (wrong $x))))
+        !(case (case (bad 3) ((Empty (add-atom &self bad-hit)) ($x (wrong $x))))
+           ((Empty outer-empty) ($x (wrong2 $x))))
+        !(case (case (w mystery) ((Empty residual-empty) ($x (wrong $x))))
+           ((Empty residual-outer) ($x bad)))
+        !(case (empty) ((Empty good) ($x wrong)))
+        !(case (amb (bad 3) (empty) True) ((Empty synthetic) ($x (ok $x))))
+        !(count (reify (match &self bad-hit yes)))
+        !(+ 2 3)
+    """, error, error, "(Residual unknown (type:check mystery Nat))", "good",
+         [error, "(ok True)"], "0", "5", status=1)
+    r.check("""
+        (: pending (-> Nat Nat))
+        (: exact (-> Nat Nat)) (= (exact 3) 7)
+        (: Square (-> Nat Shape))
+        (: Tile (Inductive 0 (Sort 0) (Constructors (tile (Pi n Nat Tile)))))
+        (: area (-> Tile Nat)) (= (area (tile $n)) (* $n $n))
+        !(pending 4) !(exact 3) !(Square 4) !(area (tile 4))
+        !(let $s (search (area (tile 4))) (take $s 9))
+    """, "(pending 4)", "7", "(Square 4)", "16", "(Page (16) complete)")
+    r.check("""
+        (: Box (Inductive 0 (Sort 0) (Constructors (box (Pi n Nat Box)))))
+        (= (open (box $n)) $n)
+        (: open (-> Box Nat))
+        !(== (open (box 4)) 4)
+        !(case (open (box 4)) ((4 four) ($x other)))
+    """, "True", "four")
+    r.check("""
+        (: Shape Type) (: Square (-> Nat Shape))
+        (: ignore (-> Shape Nat)) (= (ignore $x) 9)
+        !(ignore (quote (Square 4)))
+        !(ignore (quote (Square True)))
+        !(ignore (quote (Square (mystery 3))))
+        !(+ 3 2)
+    """, "9", "(Error (Square True) (TypeMismatch Shape))",
+            "(Residual unknown (type:check (Square (mystery 3)) Shape))", "5", status=1)
+    for signature in ("(-> (-> Nat Nat) Nat Nat)", "(-> (-> $a $b) $a $b)"):
+        r.check(f"""
+            (: apply {signature}) (= (apply $h $x) ($h $x))
+            (= (inc $x) (+ $x 1))
+            !(apply inc 4)
+            !(apply (fn x (+ x 1)) 4)
+            !(apply (fn x Nat (+ x 1)) 4)
+            (: inc (-> Nat Nat))
+            !(apply inc 4)
+        """, "5", "5", "5", "5")
+    r.check("""
+        (: apply (-> (-> Nat Nat) Nat Nat)) (= (apply $h $x) ($h $x))
+        !(apply (fn x True) 4)
+        !(apply (fn x x) 4)
+    """, "(Error (Lam True) (TypeMismatch (-> Nat Nat)))", "4", status=1)
+    # Neither a rejected answer nor its continuation may hide other answers.
+    error = "(Error 1 (TypeMismatch Bool))"
+    r.check("""
+        (: pick (-> Bool)) (= (pick) 1) (= (pick) True)
+        !(pick)
+        !(let $job (search (pick)) (take $job 3 20000))
+        !(let $x (pick) (add-atom &self (got $x)))
+        !(match &self (got $x) $x)
+        !(later)
+    """, ["True", error], f"(Page (True {error}) complete)", ["()", error],
+            "True", "(later)", status=1)
+    r.check("""
+        !(import! &self develop (develop))
+        !(develop &self (quote (
+            (data Shape (Square Nat)) (area : Shape -> Nat)
+            (= (area (Square $n)) $n))))
+        !(area (Square 4))
+        !(type:infer (area (Square 4)))
+        !(type:check (area (Square 4)) Nat)
+        !(area (Square True))
+        !(area (Square 5))
+        !(remove-atom &self (= (area (Square $n)) $n))
+        !(add-atom &self (= (area (Square $n)) True))
+        !(area (Square 4))
+        !(car-atom (type:check (area (Square 4)) Nat))
+        !(car-atom (type:check (Ref area (Square 4)) Nat))
+        !(later)
+    """, "()", "((area Accepted))", "4", "(Typed Nat)", "(Checked Nat)",
+            "(Error (Square True) (TypeMismatch Shape))", "5", "()", "()",
+            "(Error True (TypeMismatch Nat))", "Rejected", "Checked", "(later)", status=1)
+
+
 def contracts(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     two = "(succ (succ zero))"
@@ -3518,7 +4055,14 @@ def contracts(r):
             "(Typed (Pi Nat Nat))", "(Ref plus-one zero)")
     paired_presentations(r, root, "typed_readings", "8", "(Typed Nat)",
                          "(Rejected type-mismatch (type:check (warmer 7) Bool))",
-                         ["8", "5", "8"], ["9", "6", "9"])
+                         ["8", "5", "8"], ["9", "6", "9"],
+                         ["(audit 9)", "(reading 9)"],
+                         "()", "(Page () waiting)", "()", "(Page () waiting)", "True",
+                         "(Page () waiting)",
+                         "(Page ((Samples 9 (calibrate 3) (audit (calibrate 5))) "
+                         "(Samples 9 (calibrate 3) (reading (calibrate 5)))) complete)", "1",
+                         "(Residual equation-pattern (type:check (calibrate 5) Nat))",
+                         ["(audit 6)", "(reading 6)"])
     for signature in ("(Pi n Nat Nat)", "(-> Nat Nat)"):
         source = f"(: shift {signature}) (= (shift $n) (+ $n 1))"
         r.check(source + """
@@ -3589,25 +4133,25 @@ def contracts(r):
         (: witnessed (Pi n Nat (Pi h (Id Nat n n) Nat))) (= (witnessed $n $h) $n)
         !(witnessed 3 (Refl 3)) !(witnessed 3 (Refl 2))
     """, "42", "2", two, "42", "31", "32", "33", "18446744073709551615", "3",
-            f"(Error (Refl 2) (TypeMismatch (Id Nat {three} {three})))")
+            f"(Error (Refl 2) (TypeMismatch (Id Nat {three} {three})))", status=1)
     # A shorter equation must still produce a function of the residual type.
     r.check("""
         (: konst (Pi n Nat (Pi m Nat Nat)))
         (= (konst $n) (fn m True))
         !(App (konst zero) zero)
-    """, "(Error (Lam True) (TypeMismatch (Pi Nat Nat)))")
+    """, "(Error (Lam True) (TypeMismatch (Pi Nat Nat)))", status=1)
     r.check("""
         (: liar (Pi n Nat (Pi m Nat (Id Nat m m)))) (= (liar $n) (fn m (Refl zero))) !(App (liar zero) zero)
     """,
-            "(Error (Lam (Refl zero)) (TypeMismatch (Pi Nat (Id Nat (idx 0) (idx 0)))))")
+            "(Error (Lam (Refl zero)) (TypeMismatch (Pi Nat (Id Nat (idx 0) (idx 0)))))", status=1)
     r.check("""
         (: mk (Pi n Nat (Pi m Nat (Id Nat m m)))) (= (mk $n) (fn m (Refl $n))) !(mk zero)
     """,
             "(Error (Closure (Env zero) (Lam (Lam (Refl (idx 1))))) "
-            "(TypeMismatch (Pi Nat (Id Nat (idx 0) (idx 0)))))")
+            "(TypeMismatch (Pi Nat (Id Nat (idx 0) (idx 0)))))", status=1)
     r.check("""
         (: keep (Pi n Nat (Pi m Nat Nat))) (= (keep $n) (fn m $n)) !(App (keep True) (succ zero))
-    """, "(Error True (TypeMismatch Nat))")
+    """, "(Error True (TypeMismatch Nat))", status=1)
     r.check("""
         (: mk (Pi n Nat (Pi k Bool (Pi m Nat (Sigma i Nat Bool))))) (= (mk $n $y) (fn m (Pair $n $y))) !(App (mk (succ zero) True) zero)
     """, "(Pair (succ zero) True)")
@@ -4275,6 +4819,23 @@ def linked_equations(r):
 
 
 def indexed_equations(r):
+    # Each opening has its own variables. Repeated occurrences within
+    # a row refer to one slot, and a slot from another row cannot escape.
+    r.check("""
+        !(import! &self family-equations (tel:slots tel:fresh tel:cut tel:apply))
+        !(tel:slots 0)
+        !(tel:slots 3)
+        !(let* (($x (tel:fresh 2)) ($y (tel:fresh 2)))
+           (scope:generalize (quote (Test $x $y $x))))
+        !(let ($a $b $c) (tel:fresh 3)
+           (tel:apply (tel:cut (quote ($a $b $c)) (quote (Test $c $a $c))) (quote (one two three))))
+        !(let* ((($a $b) (tel:fresh 2)) (($c) (tel:fresh 1)))
+           (tel:cut (quote ($a $b)) (quote (Test $a $c))))
+    """, "()", "(Contextual 0 (Slots))",
+         "(Contextual 3 (lam (lam (lam (Slots (idx 2) (idx 1) (idx 0))))))",
+         "(Contextual 4 (lam (lam (lam (lam (Test ((idx 3) (idx 2)) ((idx 1) (idx 0)) ((idx 3) (idx 2))))))))",
+         "(Test three one three)", "Escaped")
+
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     mapping = (root / "indexed_equations.metta").read_text()
     branch = (root / "branch_equations.metta").read_text()
@@ -4483,9 +5044,17 @@ def inspections(r):
     eq = ("(Answers ((Equal (Pi (Sort 0) (Pi Nat (Pi (Inquiry (idx 1) (idx 0)) "
           "(Sigma (idx 2) (Id Nat (idx 2) (idx 2)))))))))")
     first = f"(Compared (Exposed {one}) {value} {value})"
+    # The opaque reference is closed. The strict parent reports the
+    # unanswered argument contract. No free slot could wake that call.
+    demand = "(type:check (rec.both Nat zero (Ref sealed)) (Sigma Nat (Id Nat zero zero)))"
     r.check(program, *["()"]*6, eq, "()",
-            f"(Compared (Obstructed ({right}) {incomplete}) {value} waiting)",
+            f"(Compared (Obstructed ({right}) {incomplete}) {value} (Answers ((Residual unknown {demand}))))",
             first, "()", f"(Compared (Exposed {both}) {value} {value})", first)
+    r.check(program.split("!(module:query &m")[0] + """
+        !(module:query &m (quote (rec.both Nat zero (Ref sealed))))
+        !(module:query &m (quote (rec.both Nat zero (noted Nat zero zero))))
+    """, *["()"]*6, "(Answers ((rec.both Nat zero (Ref sealed))))",
+            "(Answers ((Pair zero (Refl zero))))")
 
     # Ordinals address the actual projection, not just the parent horizon.
     r.check(program.split("!(module:query &m")[0] + """
@@ -5959,6 +6528,48 @@ def path_transport(r):
 
 def live_policy(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
+    # The theorem comes from a paused proof search. It mentions the live
+    # caller. A helper edit interrupts its module and blocks publication.
+    for syntax, suffix in (("sexpr", ".metta"), ("indent", ".indent.metta")):
+        program = root / "observations" / ("proved_permission" + suffix)
+        r.check(program.read_text(), "(Page () paused)", "Checked", "((Reply 21 42))", "42",
+                "watching", "(Page () paused)", "((Reply 21 42))", "(Page (42) more)",
+                "22", "Rejected", "(Page () (interrupted changed-theory))",
+                "changed-theory", "((Request 21))", "cancelled", "Checked",
+                "changed-theory", "unauthorized", "(Committed ((Reply 21 42)))", "((Reply 21 42))",
+                args=("--quiet", "--syntax", syntax))
+
+    # Capture failed lookups, transitive reads and an open equation
+    # alongside the explicit call. Equations elsewhere leave it intact.
+    ordinary = """(: scale (-> Nat Nat))
+(= (scale $n) (+ $n $n))
+(: twice (-> Nat Nat))
+(= (twice $n) (scale $n))
+!(bind! &hall (world:recorded (quote ((Active)))))
+!(bind! &pass (world:grant &hall (quote (Requires (Has (Refl zero) (Id Nat (twice zero) zero)) (Rule (read (Active)) (Granted))))))
+!(bind! &ticket (propose &pass))
+!(preview &ticket)
+"""
+    for removed, keep in (("(= (unrelated 0) zero)", True), ("(= (scale $n) (+ $n $n))", False)):
+        r.check("(= (unrelated 0) zero)\n" + ordinary + f"""
+!(remove-atom &self (quote {removed}))
+!(commit &pass &ticket)
+!(world:facts &hall)""", "((Granted))", "(Committed ((Granted)))" if keep else "changed-theory",
+                "((Active) (Granted))" if keep else "((Active))", args=("--quiet",))
+    for edit in ("(= (unrelated $x) $x)",
+                 "(= (twice $x) $x)",
+                 "(= (scale $x) $x)",
+                 "(= (+ $x $y) zero)",
+                 "(= ($fn $x) $x)",
+                 "(= (ctx $f $x) bad)",
+                 "(= (Id $x $y $z) Nat)",
+                 "(: (Strategy scale) (demand eager))"):
+        keep = edit.startswith("(= (unrelated ")
+        r.check(ordinary + f"""!(add-atom &self (quote {edit}))
+!(commit &pass &ticket)
+!(world:facts &hall)""", "((Granted))", "(Committed ((Granted)))" if keep else "changed-theory",
+                "((Active) (Granted))" if keep else "((Active))", args=("--quiet",))
+
     r.check((root / "live_policy.metta").read_text(),
             *["()"]*5, "Allowed", "()", "()", "((Sent send))", "()", "()",
             "(Blocked 2)", "changed-theory", "((Waiting send))", "(NoGrant endpoints)",
@@ -6181,7 +6792,12 @@ def main():
     typed_channels(r)
     typed_views(r)
     communities(r)
+    running_annotations(r)
     contracts(r)
+    ordinary_claims(r)
+    theorem_search(r)
+    induction_search(r)
+    queens(r)
     pattern_equations(r)
     implicit_arguments(r)
     local_regions(r)

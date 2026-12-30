@@ -1583,6 +1583,35 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         space_free(&neg_s);
     }
 
+    /* A live fork can inspect a different application of the same
+     * operation. The join must remember both inputs, even on failure. */
+    {
+        SpaceRuleHistory root = {0};
+        SpaceTheoryReads all;
+        space_rule_history_add(&scratch, &root, &s, rel_1, rel_2);
+        SpaceRuleHistory child = root;
+        space_rule_history_add(&scratch, &child, &s, rel_2, rel_2);
+        assert(root.count == 1 && child.count == 2);
+        assert(root.uses->written == rel_1 && root.uses->effective == rel_2);
+        space_rule_history_merge(&scratch, &root, &child);
+        assert(root.count == 2 && root.uses->previous == child.uses->previous);
+        space_rule_history_names(&root, &all);
+        assert(all.count == 1 && all.heads[0] == rel_sym && !all.broad);
+        space_rule_history_forget_inputs(&root);
+        assert(!root.uses && root.count == 0 && root.fixed.count == 1);
+        assert(child.count == 2 && child.fixed.count == 0);
+        for (int i = 0; i < 80; ++i) {
+            Atom *call = atom_expr2(&scratch, atom_symbol_id(&scratch, other_sym), atom_int(&scratch, i));
+            space_rule_history_add(&scratch, &child, &s, call, call);
+        }
+        assert(!child.uses && child.fixed.count == 2);
+        assert(child.fixed.heads[0] == other_sym && child.fixed.heads[1] == rel_sym);
+        space_rule_history_add(&scratch, &child, &s, noise_1, noise_1);
+        assert(child.count == 1 && child.uses->written == noise_1);
+        space_rule_history_merge(&scratch, &root, &child);
+        assert(root.fixed.count == 2 && root.count == 1 && root.uses->written == noise_1);
+    }
+
     /* G. Compact multi-head SpaceHeadSetStamp: survives disjoint rules/decls/data
      * and invalidates on any member head edit, subtype, alias, or space reuse. */
     {
@@ -1594,6 +1623,12 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         space_theory_reads_note(&reads, other_sym);
         space_theory_reads_capture(&reads, space_view(&set_s));
         assert(space_theory_reads_current(&reads, &set_s));
+        SpaceTheoryToken at_start = space_theory_token(&set_s);
+        SpaceRuleGuard *rules = space_rule_guard_capture(&scratch, &set_s, at_start, &reads);
+        SpaceRuleGuard *all = space_rule_guard_capture(&scratch, &set_s, at_start,
+                                                       &(SpaceTheoryReads){.broad = true});
+        assert(space_rule_guard_current(rules, &set_s));
+        assert(space_rule_guard_current(all, &set_s));
         SpaceHeadSetStamp set_stamp = {0};
         assert(space_theory_head_set_clock_capture(
             &set_s, watched, 2u,
@@ -1615,12 +1650,19 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         assert(space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
 
         /* Rule on 2nd watched head invalidates stamp. */
+        assert(space_rule_guard_current(rules, &set_s));
+        assert(!space_rule_guard_current(all, &set_s));
         assert(space_theory_reads_current(&reads, &set_s));
         space_add(&set_s, dir_other);
+        assert(!space_rule_guard_current(rules, &set_s));
+        /* Taking a stamp after an edit cannot legitimize the old read. */
+        assert(!space_rule_guard_current(
+            space_rule_guard_capture(&scratch, &set_s, at_start, &reads), &set_s));
         assert(!space_theory_reads_current(&reads, &set_s));
         assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
 
         /* Re-capture; decl on 1st watched head invalidates stamp. */
+        rules = space_rule_guard_capture(&scratch, &set_s, space_theory_token(&set_s), &reads);
         assert(space_theory_head_set_clock_capture(
             &set_s, watched, 2u,
             SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
@@ -1628,6 +1670,8 @@ static void test_space_theory_head_clocks_and_sealing(void) {
             &set_stamp));
         space_add(&set_s, decl_rel);
         assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+        assert(space_rule_guard_current(rules, &set_s));
+        assert(!space_theory_token_declarations_current(rules->token, &set_s));
 
         /* Re-capture; alias invalidates stamp. */
         assert(space_theory_head_set_clock_capture(
@@ -1637,8 +1681,10 @@ static void test_space_theory_head_clocks_and_sealing(void) {
             &set_stamp));
         space_add(&set_s, alias_atom);
         assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+        assert(!space_rule_guard_current(rules, &set_s));
 
         /* Address reuse invalidates via fresh table_id. */
+        rules = space_rule_guard_capture(&scratch, &set_s, space_theory_token(&set_s), &reads);
         assert(space_theory_head_set_clock_capture(
             &set_s, watched, 2u,
             SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
@@ -1649,7 +1695,37 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         assert(space_theory_watch_head(&set_s, rel_sym));
         assert(space_theory_watch_head(&set_s, other_sym));
         assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
+        assert(!space_rule_guard_current(rules, &set_s));
         space_free(&set_s);
+    }
+
+    /* A stable erasure shifts physical positions but keeps the order
+     * and multiplicity of the surviving rule posting. A deletion in
+     * that posting must still invalidate its own reader. */
+    {
+        Space stable;
+        space_init_with_universe(&stable, &universe);
+        Atom *noise_rule = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.equals),
+            atom_expr2(&scratch, atom_symbol_id(&scratch, noise_sym), atom_int(&scratch, 1)),
+            atom_int(&scratch, 2));
+        space_add(&stable, noise_rule);
+        space_add(&stable, dir_other);
+        space_add(&stable, noise_rule);
+        space_add(&stable, dir_other);
+        SpaceTheoryReads reads = {0};
+        space_theory_reads_note(&reads, other_sym);
+        SpaceRuleGuard *rules = space_rule_guard_capture(
+            &scratch, &stable, space_theory_token(&stable), &reads);
+        SpaceReadToken prefix = space_read_token(&stable);
+        CettaCount removed = 0;
+        assert(space_remove_occurrence_mask_stable(
+            &stable, (uint8_t[]){1,0,1,0}, 4, &removed) && removed == 2);
+        assert(!space_read_token_prefix_intact(prefix));
+        assert(space_rule_guard_current(rules, &stable));
+        assert(space_remove_occurrence_mask_stable(
+            &stable, (uint8_t[]){0,1}, 2, &removed) && removed == 1);
+        assert(!space_rule_guard_current(rules, &stable));
+        space_free(&stable);
     }
 
     /* G. Sealing, protecting imports, and cross-importer head-clock propagation. */

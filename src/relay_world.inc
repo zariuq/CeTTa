@@ -10,7 +10,7 @@ typedef struct {
     Arena arena;
     Atom *owner;
     Atom *rule;
-    SpaceTheoryToken *basis; /* only for a checked premise, in the grant arena */
+    SpaceRuleGuard *basis; /* only for a checked premise, in the grant arena */
     int64_t issued;
     int64_t withdrawn;
     bool revoked;
@@ -97,30 +97,35 @@ static Atom *relay_facts(TmMachine *m, Space *space) {
     return atom_expr(&m->arena, xs, n);
 }
 
-/* The issuer chooses the proposition, not the delegate. Inspect proof
- * syntax only at issue; neither preview nor publication evaluates code
- * in the issuer's environment. Ordinary equations are not conversion rules. */
+/* Elaboration can read ordinary clauses in either endpoint or in the
+ * proof. Pin those reads at issue. Checking a later visit or commitment
+ * must never execute user code in the issuer's environment. */
 static Atom *relay_issue(TmMachine *m, Atom *owner, Atom *rule, RelayHistory *h,
                          Atom *premise) {
     Arena *a = &m->arena;
+    SpaceTheoryReads reads;
     if (premise) {
         if (!relay_tagged(premise, "Has") || premise->expr.len != 3 ||
             atom_has_vars(premise) || !relay_data(premise))
             return atom_symbol(a, "invalid-premise");
-        RelayJudgment j = relay_judge(m->program, a, &m->episode,
-            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SYNTHESIZE, NULL);
+        CETTA_SCOPED_SPACE_OBSERVE(observe, m->space);
+        reads = (SpaceTheoryReads){0};
+        RelayJudgment j = relay_judge_record(m->program, a, &m->episode,
+            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SOURCE, NULL, &reads);
         if (m->episode.completion != CETTA_EVAL_COMPLETE) return NULL;
         if (j.declaration || j.outcome != CETTA_NIK_OUTCOME_ESTABLISHED)
             return relay_failed_judgment(a, j, premise);
-        if (!space_theory_token_declarations_current(m->program->token, m->space))
+        if (reads.count || reads.broad) {
+            if (!space_theory_token_matches_live_space(m->program->token, m->space))
+                return atom_symbol(a, "changed-theory");
+        } else if (!space_theory_token_declarations_current(m->program->token, m->space))
             return atom_symbol(a, "changed-theory");
     }
     RelayGrant *g = calloc(1, sizeof *g);
     if (!g || !arena_try_init_detached(&g->arena)) { free(g); return NULL; }
     if (premise) {
-        g->basis = arena_alloc(&g->arena, sizeof *g->basis);
+        g->basis = space_rule_guard_capture(&g->arena, m->space, m->program->token, &reads);
         if (!g->basis) { relay_free_grant(g); return NULL; }
-        *g->basis = m->program->token;
     }
     g->owner = atom_deep_copy(&g->arena, owner);
     g->rule = atom_deep_copy(&g->arena, rule);
@@ -141,7 +146,9 @@ static Atom *relay_issue(TmMachine *m, Atom *owner, Atom *rule, RelayHistory *h,
 }
 
 static bool relay_grant_current(const TmMachine *m, const RelayGrant *g) {
-    return !g->basis || space_theory_token_declarations_current(*g->basis, m->space);
+    const SpaceRuleGuard *basis = g->basis;
+    return !basis || (space_theory_token_declarations_current(basis->token, m->space) &&
+                      space_rule_guard_current(basis, m->space));
 }
 
 /* Selection has already checked the whole substitution and the negatives.

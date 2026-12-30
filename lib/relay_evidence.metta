@@ -71,11 +71,36 @@
    (let (Proof $p $s) (ev:derive $proof) $s))
 (= (ev:minimal $proof) (if (ev:formed $proof) (ev:reduce $proof) Unknown))
 (= (ev:reduce $proof)
-   (let $all (answers (quote (ev:support $proof)))
-     (let $unique (foldl-atom $all () $acc $s (ev:insert $acc $s))
-       (filter-atom $unique $s
-         (foldl-atom $unique True $keep $t
-            (and $keep (or (== $s $t) (not (ev:subset $t $s)))))))))
+   (ev:minima (answers (quote (ev:support $proof)))))
+(= (ev:minima $all)
+   (let $unique (foldl-atom $all () $acc $s (ev:insert $acc $s))
+     (filter-atom $unique $s
+       (foldl-atom $unique True $keep $t
+          (and $keep (or (== $s $t) (not (ev:subset $t $s))))))))
+
+; Source identifiers include those occurring only on redundant paths.
+(= (ev:tokens (Given $id)) (cons-atom $id ()))
+(= (ev:tokens (Via $id $p)) (ev:insert (ev:tokens $p) $id))
+(= (ev:tokens (Either $p $q)) (ev:union (ev:tokens $p) (ev:tokens $q)))
+(= (ev:tokens (Both $p $q)) (ev:union (ev:tokens $p) (ev:tokens $q)))
+
+; Keep only inclusion minima between requirements. Adding a token
+; can make two previously incomparable sets comparable. Counting or
+; listing proofs still uses the original tree, including every copy.
+(= (ev:extend $basis (Given $id) $live)
+   (if (ev:has $live $id)
+      (ev:minima (map-atom $basis $s (ev:union $s (cons-atom $id ()))))
+      ()))
+(= (ev:extend $basis (Via $id $p) $live)
+   (ev:extend $basis (Both (Given $id) $p) $live))
+(= (ev:extend $basis (Both $p $q) $live)
+   (let $left (ev:extend $basis $p $live)
+     (if (== $left ()) () (ev:extend $left $q $live))))
+(= (ev:extend $basis (Either $p $q) $live)
+   (ev:combine $basis (quote ($p $q)) $live))
+(= (ev:combine $basis $alternatives $live)
+   (foldl-atom $alternatives () $found $p
+     (ev:minima (ev:union $found (ev:extend $basis $p $live)))))
 
 ; A distribution is over complete joint availability states. Count
 ; a live state once, even when several proofs hold in it.

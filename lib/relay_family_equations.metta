@@ -3,13 +3,18 @@
 ; object variable is printed as a name and read back for substitution.
 !(import-as! &self equations eqs)
 !(import! &self pattern)
-(= (tel:var $w $i) (scope:make (eqs:site $w) (Bound (- $w (+ $i 1)))))
+(= (tel:var $site $i)
+   (scope:make $site (Bound (- (pattern:width $site) (+ $i 1)))))
+; Build the enclosing scope once for all the slots. Reopening just
+; this row suffices when a caller needs only fresh variables.
+(= (tel:slots $w)
+   (let* (($site (eqs:site $w))
+          ($vars (map-atom (range-atom 0 $w) $i (tel:var $site $i))))
+     (eqs:node $site Slots $vars)))
 ; Store the slot layout under the same binders as the expression.
 ; Only reopening the package allocates fresh logical variables.
 (= (tel:pack $site)
-   (let* (($w (pattern:width $site))
-          ($vars (map-atom (range-atom 0 $w) $i (tel:var $w $i)))
-          ($slots (eqs:node $site Slots $vars)))
+   (let $slots (tel:slots (pattern:width $site))
      (eqs:node $site Packed ($slots $site))))
 (= (tel:open $site) (scope:fresh (tel:pack $site)))
 (= (tel:fill $package $values)
@@ -42,7 +47,29 @@
        (tel:inst $term (cons-atom Slots $args))))
 (= (tel:fresh $count)
    (if (== $count 0) ()
-      (let (Packed $slots $body) (tel:open (eqs:site $count)) (cdr-atom $slots))))
+      (cdr-atom (scope:fresh (tel:slots $count)))))
+; Scope both sides together before collecting the answers. Each clause
+; keeps its own slots, including repeated uses and any free right side
+; variable. This is a bag. Two copies of a clause remain two copies.
+(= (tel:row $sp $name $n)
+   (let* (($lhs (cons-atom $name (tel:fresh $n)))
+          ($row (match $sp (= $lhs $term) (quote (Clause $lhs $term)))))
+     (scope:generalize $row)))
+(= (tel:clauses $sp $name $n)
+   (answers:values (reify (tel:row $sp $name $n))))
+
+; Select just the single, linear case. The head must account for
+; every slot, once, in telescope order.
+(= (tel:clause $sp $name $n)
+   (let* ((($site) (tel:clauses $sp $name $n))
+          ((Contextual $width $_) $site)
+          (True (== $width $n))
+          ((Children ($_tag $head $body)) (scope:view $site))
+          ((Children $parts) (scope:view $head))
+          ((Children $slots) (scope:view (tel:slots $n)))
+          (True (== (cdr-atom $slots) (cdr-atom $parts))))
+     (Equation $body)))
+
 (= (tel:discharge $prefix $cut)
    (let* (($n (pattern:width $cut)) ($p (size-atom $prefix))
           ($out (foldl-atom (range-atom $p $n) $cut $acc $i
@@ -148,7 +175,7 @@
         (let $w (pattern:width $site)
           (foldl-atom $paths NotChild $old (At $field $ih $shape)
             (if (== (+ $i $field) (- $w 1))
-                (Along $shape (tel:var $w $ih)) $old))))
+                (Along $shape (tel:var $site $ih)) $old))))
       ((Children ($op $a $b))
         (case ((scope:view $op) (ind:path $paths $a))
           ((((Leaf App) (Along (Each $next) $ih))
@@ -170,8 +197,7 @@
    (if (and (== (size-atom $args) $arity)
             (foldl-atom $args True $ok $arg
                (case $arg (((Contextual $n $body) $ok) ($bad False)))))
-      (let* (($w (pattern:width $site))
-             ($prefix (map-atom (range-atom 0 $p) $i (tel:var $w $i))))
+      (let $prefix (map-atom (range-atom 0 $p) $i (tel:var $site $i))
         (if (== $prefix (tel:take $args $p))
            (case (ind:path $paths (index-atom $args (- $arity 1)))
              (((Along Child $ih) $ih) ($bad NotChild)))
@@ -274,15 +300,20 @@
           (Escaped ExtraVariable)
           ($bad Coverage))))))
 
-(= (ind:build $F $sig (Context $name $prefix $ps $types $out $xs) $arms)
-   (let* (($p (size-atom $prefix)) ($arity (size-atom $xs)) ($last (- $arity 1))
+(= (ind:abstract $F (Context $_name $prefix $ps $_types $out $xs) $methods)
+   (let* (($p (size-atom $prefix)) ($last (- (size-atom $xs) 1))
           ($domain (cons-atom Params $ps))
           ($motive (tel:bind $xs $p (tel:apply $out $xs)))
-          ($methods (map-atom $arms (Arm $a $b $c) $a))
           ($cases (cons-atom Cases $methods))
           ($indices (cons-atom Indices (tel:slice $xs $p $last)))
-          ($x (index-atom $xs $last))
-          ($value (tel:bind $xs 0 (quote (IndG $F $domain $motive $cases $indices $x))))
+          ($x (index-atom $xs $last)))
+     (tel:bind $xs 0 (quote (IndG $F $domain $motive $cases $indices $x)))))
+
+(= (ind:build $F $sig $context $arms)
+   (let* (((Context $name $_prefix $_ps $_types $_out $xs) $context)
+          ($arity (size-atom $xs))
+          ($methods (map-atom $arms (Arm $a $b $c) $a))
+          ($value (ind:abstract $F $context $methods))
           ($rows (map-atom $arms (Arm $a $b $c) $b))
           ($laws (map-atom $arms $arm (ind:law $name $arm)))
           ($head (quote (Record (: $name $sig))))
@@ -384,3 +415,66 @@
    (ind:document $base (quote ((On $F $source)))))
 (= (ind:install $base $F $source)
    (ind:library $base (quote ((On $F $source)))))
+
+; For a goal g(x) = x, lift every recursive hypothesis through the
+; constructor. The kernel checks that g actually respects each case.
+; Indices for the recursive call come from the child's own domain.
+(= (ind:change $prefix $n $out $slots $types $all (At $i $j Child))
+   (let* (($v (index-atom $slots $i))
+          ($domain (tel:apply (index-atom $types $i) (tel:take $slots $i)))
+          ($is (tel:drop (tel:args $domain) $n))
+          ($args (eqs:append $prefix (eqs:append $is (cons-atom $v ()))))
+          ((Id $A $from $to) (tel:apply $out $args))
+          (True (== $domain $A)) (True (== $v $to))
+          ($place (+ $n (- $i (size-atom $prefix))))
+          ($proof (index-atom $all $j)))
+     (quote (Change $place $domain $from $v $proof))))
+
+(= (ind:replace $args $i $value)
+   (eqs:append (tel:take $args $i) (cons-atom $value (tel:drop $args (+ $i 1)))))
+
+; J changes one field at a time. No equality of the endpoints alone
+; can substitute for equality of the two subterms.
+(= (ind:lift $C $T $start $all (Along $args $proof) (Change $i $A $from $to $ih))
+   (let* (($vars (tel:fresh 2))
+          ($slot (car-atom $vars))
+          ($vary (tel:app $C (ind:replace $args $i $slot)))
+          ($motive (tel:bind (eqs:append $all $vars) (size-atom $all) (quote (Id $T $start $vary))))
+          ($next (ind:replace $args $i $to)))
+     (quote (Along $next (J $A $from $motive $proof $to $ih)))))
+
+(= (ind:congruence-case (Context $_ $prefix $ps $_types $out $_xs)
+                       (Branch $C $slots $domains $fields $inputs (Id $T $_lhs $rhs)))
+   (let* (($p (size-atom $prefix))
+          ($v (index-atom $inputs (- (size-atom $inputs) 1)))
+          (True (== $v $rhs))
+          ($paths (ind:paths $p $fields))
+          ($all (eqs:append $slots (tel:fresh (size-atom $paths))))
+          ($changes (map-atom $paths $path
+                      (ind:change $prefix (size-atom $ps) $out $slots $domains $all $path)))
+          (True (== (size-atom $changes) (size-atom $paths)))
+          ($args (foldl-atom $changes (tel:args $v) $before (Change $i $_A $u $_v $_ih)
+                   (ind:replace $before $i $u)))
+          ($start (tel:app $C $args))
+          ((Along $_after $proof) (foldl-atom $changes (quote (Along $args (Refl $start)))
+              $part $change (ind:lift $C $T $start $all $part $change)))
+          ($method (tel:bind $all $p $proof)))
+      (quote (Case $C $method))))
+
+(= (ind:congruence $m $T)
+   (let* (((Telescope $domains $_goal) (tel:spine (Contextual 0 $T)))
+          ($arity (size-atom $domains))
+          (True (> $arity 0))
+          ($last (index-atom $domains (- $arity 1)))
+          ($F (tel:head (tel:apply $last (tel:fresh (- $arity 1)))))
+          (True (== (get-metatype $F) Symbol))
+          ((Answers ((Induction $_f (Inductive $n $kind $ctors))))
+            (module:query $m (quote (type:induction $F))))
+          ((Telescope $args $_level) (tel:spine (Contextual 0 $kind)))
+          ($width (- (size-atom $args) $n))
+          ($context (ind:context Proof $F $width $n $arity $T))
+          ((Context $_label $_prefix $_ps $_types $_out $_xs) $context)
+          ($methods (map-atom (cdr-atom $ctors) $row
+                      (ind:congruence-case $context (ind:branch $context $row))))
+          (True (== (size-atom (cdr-atom $ctors)) (size-atom $methods))))
+     (ind:abstract $F $context $methods)))

@@ -244,7 +244,9 @@ static inline bool tm_named(const Atom *atom, const char *name) {
 }
 TmDemand tm_type_demand(const Atom *type);
 const TmDeclaration *tm_declaration(const TmProgram *program, const Atom *head);
+bool tm_same_typing_context(const TmProgram *before, const TmProgram *after);
 SymbolId tm_equation_head(const Atom *term);
+void tm_note_open_equation_heads(SpaceTheoryReads *reads);
 void tm_equation_range(const TmProgram *program, SymbolId head,
     size_t *begin, size_t *end);
 TmOpcode tm_expression_opcode(const Atom *source, bool relay);
@@ -257,6 +259,7 @@ TmCode *tm_compile_in(TmText *text, const Space *home, Atom *source);
 /* Whether TEXT calls a word that is no module's name and no operation. */
 bool tm_calls_shared_word(const Atom *text);
 TmCode *tm_compile(TmText *text, Atom *source);
+bool tm_lexical_inputs(Atom *term, VarId *variables, uint32_t *count);
 void tm_text_dispose(TmText *text);
 TmProgram *tm_program(CettaLibraryContext *context, Space *space);
 TmProgram *tm_bare_program(CettaLibraryContext *context);

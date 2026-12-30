@@ -82,13 +82,17 @@ static bool relay_emit(RelayLower *l, PpnCode ins) {
 
 /* Each entered symbol is resolved in the live registry. A binding can
  * redirect a primitive too, independently of the Space's revision. */
-static bool relay_plain_head(const TmProgram *program, Atom *head, uint32_t arity) {
+static bool relay_undeclared_head(const TmProgram *program, Atom *head) {
     if (!head || head->kind != ATOM_SYMBOL || tm_named(head, "&self") ||
-        tm_declaration(program, head) ||
-        abt_signature_lookup(&program->binders, head->sym_id, arity)) return false;
+        tm_declaration(program, head)) return false;
     for (TmStrategy *p = program->strategies; p; p = p->next)
         if (head->sym_id == p->head) return false;
     return true;
+}
+
+static bool relay_plain_head(const TmProgram *program, Atom *head, uint32_t arity) {
+    return relay_undeclared_head(program, head) &&
+        !abt_signature_lookup(&program->binders, head->sym_id, arity);
 }
 
 static bool relay_read_head(RelayLower *l, Atom *head, uint32_t arity) {

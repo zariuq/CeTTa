@@ -1,0 +1,23 @@
+-- Observe the smaller values a state offers. Names carry no numeric meaning.
+Module Smaller {
+  Theory Smaller {
+    Types { Position; }
+    Terms {
+      Stop . |- : Position; Once . |- : Position; Pair . |- : Position;
+      Copy . |- : Position; Gap . |- : Position; Extra . |- : Position;
+    }
+    Rewrites {
+      End: "Once" ~> "Stop";
+      Left: "Pair" ~> "Stop";
+      Right: "Pair" ~> "Once";
+      Again: "Copy" ~> "Once";
+      First: "Copy" ~> "Stop";
+      Second: "Copy" ~> "Stop";
+      Missing: "Gap" ~> "Once";
+      Short: "Extra" ~> "Stop";
+      Long: "Extra" ~> "Once";
+      Loop: "Extra" ~> "Extra";
+    }
+  }
+  theory Smaller
+}
