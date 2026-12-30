@@ -15,9 +15,8 @@ both's.  A run has to end within the timeout, in seconds of processor time.
 A program whose output varies between two default runs (a clock, an address)
 is compared on the lines that do not vary, where both runs have as many
 lines; one whose line count varies is reported as unsteady and not compared.
-Where branches run in parallel, the one that ends first can differ from run to
-run: a program that does not agree is compared again on one thread, which runs
-them in order, and what it shows there counts.
+The first-demand fixture specifies a single worker. In the map fixture,
+either concurrent writer may report the duplicate key first.
 
 With --corpus, the PeTTa example corpus (scripts/petta_corpus_manifest.py)
 runs too, in both profiles under every setting, as its own targets run it:
@@ -76,9 +75,13 @@ def run(cetta, flags, program, setting, timeout):
         return None
     if done.returncode in (-signal.SIGKILL, -signal.SIGXCPU):
         return None
-    return (done.returncode,
-            done.stdout.decode("utf-8", "replace"),
-            done.stderr.decode("utf-8", "replace"))
+    output = done.stdout.decode("utf-8", "replace")
+    if program == ROOT / "tests/petta/map_space.metta":
+        # Both branches must fail with DuplicateKey. Only their order can vary.
+        line = "(one-of (Error (add-atom &settled (pear {})) DuplicateKey))"
+        output = output.replace("\n" + line.format(40) + "\n",
+                                "\n" + line.format(30) + "\n")
+    return done.returncode, output, done.stderr.decode("utf-8", "replace")
 
 
 def same_as_bags(cetta, flags, program, setting, reference, output, timeout):
@@ -121,6 +124,8 @@ def same_outside(reference, output, varying):
 
 def check_program(cetta, program, timeout):
     """(program, profile, verdict, detail) for each profile and setting."""
+    if program == ROOT / "tests/petta/hyperpose_first_demand.metta":
+        cetta = [*cetta, "--num-threads", "1"]
     results = []
     for profile, flags in written_for(program) or PROFILES:
         first = run(cetta, flags, program, "", timeout)
@@ -159,16 +164,6 @@ def check_program(cetta, program, timeout):
             else:
                 results.append((program, profile, "differs", setting))
     return results
-
-
-def check_in_order(cetta, program, timeout):
-    """check_program, on one thread where the program does not agree."""
-    results = check_program(cetta, program, timeout)
-    if all(verdict == "agrees" for _, _, verdict, _ in results):
-        return results
-    return [(name, profile, verdict, f"{detail}, on one thread")
-            for name, profile, verdict, detail in check_program(
-                [*cetta, "--num-threads", "1"], program, timeout)]
 
 
 def corpus_run(cetta, petta_dir, out, setting):
@@ -263,12 +258,11 @@ def main():
     failures = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         for results in pool.map(
-                lambda program: check_in_order(cetta, program,
-                                               arguments.timeout), programs):
+                lambda program: check_program(cetta, program,
+                                              arguments.timeout), programs):
             for program, profile, verdict, detail in results:
                 counts[verdict] += 1
-                if verdict == "agrees" and "," not in detail and \
-                        "varying" not in detail:
+                if verdict == "agrees" and "varying" not in detail:
                     continue
                 name = program.relative_to(ROOT) \
                     if program.is_relative_to(ROOT) else program
