@@ -3228,7 +3228,12 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             ? he_canonical_place_materialize(
                   g_he_canonical_driver, frame->place_scope, a, raw_pattern)
             : raw_pattern;
-        bool use_places = g_he_canonical_driver &&
+        bool state_read =
+            frame->state_var_reads != g_he_canonical_state_var_reads;
+        /* The table answers for the variables written in the body.  A
+         * binding that an open state cell can see stays in the environment,
+         * here as in case and let. */
+        bool use_places = g_he_canonical_driver && !state_read &&
             g_he_canonical_driver->place_gc_linked &&
             he_environment_vacant(&source->env) &&
             !atom_has_vars(value) &&
@@ -3239,7 +3244,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                atom_is_he_evaluated(body) ||
                (frame->let_star_index + 1u < blist->expr.len &&
                 !he_let_proven_library_snapshot(frame->space))));
-        if (use_places && pattern->kind == ATOM_VAR) {
+        if (use_places && pattern->kind == ATOM_VAR &&
+            !he_cells_use_variable(pattern)) {
             CettaMamPlaceScope next_scope = 0u;
             if (he_canonical_place_bind_one(
                     g_he_canonical_driver, frame->place_scope,
@@ -3318,7 +3324,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             const Bindings *bb = bindings_builder_bindings(&matched);
             CettaExprIndex next_idx = frame->let_star_index + 1u;
             CettaMamPlaceScope next_scope = 0u;
-            if (use_places && !witnessed &&
+            if (use_places && !witnessed && !he_cells_use_bindings(bb) &&
                 he_canonical_place_bind_from_bindings(
                     g_he_canonical_driver, frame->place_scope, bb, &next_scope)) {
                 bindings_builder_free(&matched);
@@ -3388,7 +3394,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     (atom_eval_is_immediate_value(frame->live[0], frame->fuel) ||
                      !he_environment_vacant(&frame->env));
                 bool retained = !single || collapse_retained ||
-                    (frame->preserve_bindings && !frame->query_closed);
+                    (frame->preserve_bindings && !frame->query_closed) ||
+                    state_read || he_cells_use_bindings(bb);
                 he_canonical_control_body(
                     frame, cont, retained ? bb : &empty, single,
                     he_canonical_undefined_range_demand(frame));
@@ -3437,7 +3444,9 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                 return;
             }
             Atom *arm_body = branch->expr.elems[1];
-            bool case_use_places = g_he_canonical_driver &&
+            bool state_read =
+                frame->state_var_reads != g_he_canonical_state_var_reads;
+            bool case_use_places = g_he_canonical_driver && !state_read &&
                 g_he_canonical_driver->place_gc_linked &&
                 he_environment_vacant(&source->env) &&
                 !atom_has_vars(value) &&
@@ -3448,7 +3457,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                   (atom_is_he_evaluated(arm_body) ||
                    (arm_body->structural_facts &
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED) != 0u));
-            if (case_use_places && pattern->kind == ATOM_VAR) {
+            if (case_use_places && pattern->kind == ATOM_VAR &&
+                !he_cells_use_variable(pattern)) {
                 CettaMamPlaceScope arm_scope = 0u;
                 if (he_canonical_place_bind_one(
                         g_he_canonical_driver, frame->place_scope,
@@ -3472,7 +3482,6 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                 const Bindings *env = bindings_builder_bindings(&matched);
                 CettaMamPlaceScope arm_scope = 0u;
                 if (case_use_places && !he_cells_use_bindings(env) &&
-                    frame->state_var_reads == g_he_canonical_state_var_reads &&
                     he_canonical_place_bind_from_bindings(
                         g_he_canonical_driver, frame->place_scope, env, &arm_scope)) {
                     Bindings empty;
@@ -3491,7 +3500,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     bool retained = !single ||
                         atom_head_symbol_id(body) == g_builtin_syms.collapse_bind ||
                         (frame->preserve_bindings && !frame->query_closed) ||
-                        frame->state_var_reads != g_he_canonical_state_var_reads || he_cells_use_bindings(env);
+                        state_read || he_cells_use_bindings(env);
                     he_canonical_control_body(frame, body, retained ? env : &empty,
                         single, he_canonical_undefined_range_demand(frame));
                 }
@@ -3612,7 +3621,9 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
               g_he_canonical_driver, frame->place_scope, a, raw_pattern)
         : raw_pattern;
     Atom *body = expr_arg(frame->atom, frame->control.last);
-    bool let_use_places = g_he_canonical_driver &&
+    bool state_read =
+        frame->state_var_reads != g_he_canonical_state_var_reads;
+    bool let_use_places = g_he_canonical_driver && !state_read &&
         g_he_canonical_driver->place_gc_linked &&
         he_environment_vacant(&source->env) &&
         !atom_has_vars(value) &&
@@ -3621,7 +3632,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         !(active_eval_session()->profile == cetta_profile_he_compat() &&
           (atom_is_he_evaluated(body) ||
            (body->structural_facts & ATOM_STRUCTURAL_HAS_HE_EVALUATED) != 0u));
-    if (let_use_places && pattern->kind == ATOM_VAR) {
+    if (let_use_places && pattern->kind == ATOM_VAR &&
+        !he_cells_use_variable(pattern)) {
         CettaMamPlaceScope next_scope = 0u;
         if (he_canonical_place_bind_one(
                 g_he_canonical_driver, frame->place_scope,
@@ -3672,7 +3684,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     if (admitted) {
         const Bindings *bb = bindings_builder_bindings(&matched);
         CettaMamPlaceScope next_scope = 0u;
-        if (let_use_places && !witnessed &&
+        if (let_use_places && !witnessed && !he_cells_use_bindings(bb) &&
             he_canonical_place_bind_from_bindings(
                 g_he_canonical_driver, frame->place_scope, bb, &next_scope)) {
             Bindings empty;
@@ -3711,7 +3723,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             body = bindings_apply_projected_body_visible(&visible, a, body);
             Bindings empty;
             bindings_init(&empty);
-            bool retained = frame->state_var_reads != g_he_canonical_state_var_reads ||
+            bool retained = state_read ||
                 (frame->selected
                 ? !(pattern->kind == ATOM_VAR &&
                     !atom_contains_vars(expr_arg(frame->atom, frame->control.last)))

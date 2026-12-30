@@ -43771,6 +43771,13 @@ static bool he_cells_use_bindings(const Bindings *env) {
     return shared;
 }
 
+/* The same for a variable about to be bound. */
+static bool he_cells_use_variable(const Atom *variable) {
+    return he_open_cells_possible() &&
+        (g_eval_payload_transactional || cetta_parallel_worker_active() ||
+         state_cell_images_may_share_variables(&variable->var_id, 1u));
+}
+
 static bool eval_transform_equation_computed(const Atom *value, void *unused) {
     (void)unused;
     return atom_is_he_evaluated(value);
