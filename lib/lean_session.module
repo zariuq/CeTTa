@@ -1,9 +1,9 @@
-import "../langdef/lean/LeanComputation.module" as core
+import "../langdef/lean/LeanReduction.module" as reduction
 
 -- A library question computes the statement visible to later declarations.
 -- A reader records that statement only after the entire question succeeds.
 Module LeanSession {
-  Theory Library(kernel: core.Kernel) {
+  Theory Library(kernel: reduction.Projections) {
     kernel
     Judgments {
       publish(Policy, Name, Scheme) -> (Scheme);
@@ -43,6 +43,16 @@ Module LeanSession {
         structure(D, c, k, (WithEta), maker, "lean:pi"(B, ^z.D))
         |- compareFirst((Says "lean:app"("lean:app"(F, p), q) (Proved "lean:app"(h, a))));
 
+      -- Compare a typed diagonal with a constructor before unfolding it.
+      CompareData . F:Expr, p:Expr, q:Expr, h:Expr, a:Expr, D:Expr, u:Level,
+          c:Name, k:Place, d:Head |
+        typeConstant(F, c, k), maker(a, d),
+        type(F, "lean:pi"(D, ^x."lean:pi"(D, ^y."lean:sort"(u)))), bareData(D)
+        |- compareFirst((Says "lean:app"("lean:app"(F, p), q) (Proved "lean:app"(h, a))));
+      -- Compare indices before opening a proof of accessibility.
+      CompareIndexed . F:Expr, p:Expr, q:Expr, v:Expr | indexedCall(p)
+        |- compareFirst((Says "lean:app"("lean:app"(F, p), q) (Proved v)));
+
       -- An earlier term can supply a candidate for a counterexample.
       NamedSample . c:Name, d:Name, v:Value |
         issued(c, (Says (Const (Declared d)) v)) |- sample((Const (Declared d)), (Const (Declared c)));
@@ -74,5 +84,5 @@ Module LeanSession {
         |- stated(h, (Encoded b K ^a.?P[a] o), (Encoded b K ^a.?P[a] o));
     }
   }
-  theory Library(core.Kernel())
+  theory Library(reduction.Checking())
 }

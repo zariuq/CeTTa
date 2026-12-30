@@ -27,16 +27,16 @@ def compile_variant(binary, directory, variant, label):
     end = source.index(';', begin) + 1
     theory = directory / name
     theory.write_text(source[:begin] + source[end:])
-    output = directory / (label + '.tcalc')
+    output = directory / (label + '.inferences.tcalc')
     subprocess.run([binary, '--no-results', '--lang', 'petta', 'tools/compile_module.metta',
-                    output, theory, variant, 'Check' + variant], cwd=ROOT, check=True)
+                    output, theory, variant, '--inferences', 'Check' + variant], cwd=ROOT, check=True)
     return output
 
 
 def exercise(binary, programs, directory):
-    base = programs / 'dedukti.tcalc'
-    patterns = programs / 'dedukti-patterns.tcalc'
-    eta = programs / 'dedukti-eta.tcalc'
+    base = programs / 'dedukti.inferences.tcalc'
+    patterns = programs / 'dedukti-patterns.inferences.tcalc'
+    eta = programs / 'dedukti-eta.inferences.tcalc'
     strict = ['--type-lhs', 'true']
     count = 0
 

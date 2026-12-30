@@ -15,3 +15,15 @@
       ((cons $name $more)
        (let $less (proof-test:disable $body $name)
          (without-inferences (typed $less $table) $more))))))
+
+; The declaration writer emits one complete inference per line. Require
+; exactly one occurrence of the designated name for each mutation.
+(= (without-inferences (inferences $body) $names)
+   (case $names
+     ((() (inferences $body))
+      ((cons $name $more)
+       (let* (($head (str:join "" ("\n(infer " $name " ")))
+              (($before $suffix) (str:split $head $body))
+              ((cons $_line $after) (str:split "\n" $suffix))
+              ($less (str:join "\n" (cons $before $after))))
+         (without-inferences (inferences $less) $more))))))

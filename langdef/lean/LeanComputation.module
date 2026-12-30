@@ -4,11 +4,11 @@ import "LeanFiles.module" as lean
 --
 -- The files before this one say when e ≡ f : T holds and which declarations are admitted.
 -- This one says how to find it out.  Each judgment takes what is known and gives what is
--- computed.  What it means is said at the end of the file, in Kernel(), and below where the
--- judgment is introduced.  With these meanings every inference is a theorem of the files
--- before, and a new one is added only with its proof.  So whatever is computed here holds
--- there, in whichever order the inferences are used.  Where several inferences answer a
--- question, the first in the order of this file that succeeds is enough.
+-- computed.  Interpretation gives the meaning of the kernel judgments.
+-- Kernel uses the observations below. Other presentations can supply
+-- additional observations and must justify their own inference rules.
+-- Where several inferences answer a question, a strategy may select
+-- the first answer.
 Module LeanComputation {
   -- Numbers by their digits: the operations that take away.
   Theory Digits() {
@@ -477,9 +477,11 @@ Module LeanComputation {
       family(Expr) -> (Head, Place, Head -> Expr);
       indexAt(Expr -> Expr, Expr) -> (Expr);
       fromIndices(Expr, Expr, Expr) -> (Expr);
+      premiseCandidate(Expr, Expr) -> (Expr);
       candidate(Expr, Expr) -> (Expr);
       earlierProof(Head) -> (Scheme);                      -- a suggestion, kept only in the earlier editions
       proposal(Expr) -> (Expr);
+      suggestedMaker(Expr) -> (Expr);
       byProof(Expr) -> (Expr, Expr);                       -- a ≡ w : W by irrelevance at this proposition
       eager(Level);                                       -- the release permits forcing a proof
       canBeData(Level);                                   -- some level assignment makes this nonzero
@@ -1076,8 +1078,21 @@ Module LeanComputation {
         earlierProof(h, (Says T (Proved v))) |- proposal((Const h), v);
       ProposalAt . f:Expr, a:Expr, g:Expr | proposal(f, g)
         |- proposal("lean:app"(f, a), "lean:app"(g, a));
-      CandidateEarlier . a:Expr, W:Expr, v:Expr, w:Expr, Q:Expr |
-        proposal(a, v), head(v, w, Q), constructed(w) |- candidate(a, W, w);
+      -- Projecting a prior witness can expose another theorem, for
+      -- example the well-foundedness component of a relation. Follow
+      -- only the exposed head. The proposed constructor must still be
+      -- checked by ByProof at the original proposition.
+      SuggestedHere . w:Expr | constructed(w) |- suggestedMaker(w, w);
+      SuggestedEarlier . a:Expr, v:Expr, x:Expr, Q:Expr, w:Expr |
+        proposal(a, v), head(v, x, Q), suggestedMaker(x, w) |- suggestedMaker(a, w);
+      -- The strategy can supply a small constructor candidate using a
+      -- field of the major itself. Only ByProof can authorize its use.
+      CandidateFromPremise . a:Expr, W:Expr, w:Expr |
+        premiseCandidate(a, W, w) |- candidate(a, W, w);
+      CandidateEarlier . a:Expr, W:Expr, w:Expr |
+        suggestedMaker(a, w) |- candidate(a, W, w);
+      CandidateExposed . a:Expr, W:Expr, x:Expr, Q:Expr, w:Expr |
+        head(a, x, Q), [Expr] a /= x, suggestedMaker(x, w) |- candidate(a, W, w);
 
       -- These are proposals. No equality follows until both terms check
       -- at the very same proposition, with all of its indices.
@@ -1301,6 +1316,9 @@ Module LeanComputation {
       counting(Head) -> (Expr, Expr, Expr);               -- the numbers of h, and the successor is a function on them
       digits(Head, Expr) -> (Digits);                     -- v ≡ a number
       raises(Head, Expr) -> (Expr, Expr, Expr);           -- e ≡ x ^ y : T
+      shiftsLeft(Head, Expr) -> (Expr, Expr, Expr);
+      lowerBound(Head, Expr, Expr, Digits);
+      smallBound(Digits);
       evaluated(Expr) -> (Expr, Expr);                    -- e ≡ w : T for a closed term e
       known(Expr, Origin) -> (Expr, Expr);                -- the same for a term or a call e
       eligible(Expr, Expr, Origin);                       -- a form: neither of the two has a variable
@@ -1311,6 +1329,12 @@ Module LeanComputation {
       -- (Met): e ≡ f : W.  (Computed v w): e ≡ v : W and f ≡ w : W, for two values v and w that show whether
       -- they are equal.  (Compared): nothing.
       way(Expr, Expr, Expr, Origin) -> (Way);
+      -- A closed computation at a checked type. An extension may supply
+      -- this comparison by reducing to the requested constructor.
+      reduceDecision(Expr, Expr, Expr);
+      propositionCall(Expr);
+      directInput(Expr);
+      differentValues(Expr, Expr);
       alike(Expr, Expr, Expr);                            -- v ≡ w : W for two values of the type W
       alongside(Expr, Expr) -> (Expr, Expr);              -- C as ≡ C bs : T for calls as and bs, and C bs : R
       matches(Expr, Expr, Expr);                          -- a ≡ b : A for two calls of the type A
@@ -1844,6 +1868,33 @@ Module LeanComputation {
       RaisesHere . h:Head, a:Expr, T:Expr, x:Expr, y:Expr | runs(a, T, (Operate h (Pow) x y)) |- raises(h, a, T, x, y);
       RaisesFurther . h:Head, a:Expr, T:Expr, d:Expr, S:Expr, R:Expr, x:Expr, y:Expr |
         runs(a, T, (Goto d S)), raises(h, d, R, x, y), agree(R, S) |- raises(h, a, T, x, y);
+      ShiftsHere . h:Head, a:Expr, T:Expr, x:Expr, y:Expr |
+        runs(a, T, (Operate h (ShiftLeft) x y)) |- shiftsLeft(h, a, T, x, y);
+      ShiftsFurther . h:Head, a:Expr, T:Expr, d:Expr, S:Expr, R:Expr, x:Expr, y:Expr |
+        runs(a, T, (Goto d S)), shiftsLeft(h, d, R, x, y), agree(R, S)
+        |- shiftsLeft(h, a, T, x, y);
+      -- A comparison with zero or one can use a bound. Both operands
+      -- must compute to numerals. In particular these clauses do not
+      -- decide an inequality with an uninterpreted argument.
+      BoundZero . |- smallBound((Zero));
+      BoundOne . |- smallBound((Odd (Zero)));
+      BoundPower . h:Head, b:Expr, N:Expr, m:Digits, B:Expr, X:Expr, Y:Expr, x:Expr, y:Expr,
+          v:Expr, w:Expr, j:Digits, k:Digits, n:Digits |
+        raises(h, b, B, x, y), agree(B, N),
+        value(x, X, v), agree(X, N), digits(h, v, j), previous(j, k),
+        value(y, Y, w), agree(Y, N), digits(h, w, n), smallBound(m)
+        |- lowerBound(h, b, N, m);
+      BoundShift . h:Head, b:Expr, N:Expr, m:Digits, B:Expr, X:Expr, Y:Expr, x:Expr, y:Expr,
+          v:Expr, w:Expr, j:Digits, n:Digits, k:Digits |
+        shiftsLeft(h, b, B, x, y), agree(B, N),
+        value(x, X, v), agree(X, N), digits(h, v, j), difference(j, m, k),
+        value(y, Y, w), agree(Y, N), digits(h, w, n)
+        |- lowerBound(h, b, N, m);
+      ValueLowerBound . e:Expr, T:Expr, h:Head, a:Expr, b:Expr, m:Digits, A:Expr, v:Expr,
+          N:Expr, Z:Expr, S:Expr, g:Head, D:Expr, F:Expr |
+        runs(e, T, (Operate h (AtMost D (Const g) F) a b)), numerals(h, N, Z, S),
+        value(a, A, v), agree(A, N), digits(h, v, m), lowerBound(h, b, N, m), agree(D, T)
+        |- value(e, T, (Const g));
       ValueRemainder . e:Expr, T:Expr, h:Head, a:Expr, b:Expr, x:Expr, y:Expr, A:Expr, B:Expr, X:Expr, Y:Expr,
           u:Expr, v:Expr, w:Expr, j:Digits, m:Digits, n:Digits, r:Digits, N:Expr, Z:Expr, S:Expr |
         runs(e, T, (Operate h (Mod) a b)), raises(h, a, A, x, y), numerals(h, N, Z, S), agree(A, N),
@@ -1946,10 +1997,35 @@ Module LeanComputation {
       ByParts . e:Expr, f:Expr, W:Expr, v:Expr, w:Expr, S:Expr, R:Expr, Q:Expr |
         stuck(W), near(e, v, S), near(f, w, R), meets(v, w, Q), agree(S, W), agree(R, W), agree(Q, W)
         |- met(e, f, W);
+      -- Try the head first on a self-contained call. With a local
+      -- definition the evaluator can share its value. Head reduction
+      -- does not carry the environment for looking up that value.
+      -- These shapes select only an order.
+      DirectConstant . h:Head |- directInput((Const h));
+      DirectLiteral . l:Literal |- directInput("lean:lit"(l));
+      DirectSort . u:Level |- directInput("lean:sort"(u));
+      DirectBound . x:Expr | local(x) |- directInput(x);
+      DirectApplication . f:Expr, a:Expr |
+        directInput(f), directInput(a) |- directInput("lean:app"(f, a));
+      DirectLambda . A:Expr, b:Expr -> Expr |
+        directInput(A), fresh x:Expr with local(x) in { directInput(?b[x]) }
+        |- directInput("lean:lam"(A, ^x.?b[x]));
+      PropositionCall . h:Head, p:Expr, a:Expr, D:Expr -> Expr, B:Expr -> Expr -> Expr |
+        type((Const h), "lean:pi"("lean:sort"("lean:zero"), ^x."lean:pi"(?D[x], ^z.?B[x,z]))),
+        directInput(p), directInput(a)
+        |- propositionCall("lean:app"("lean:app"((Const h), p), a));
+      WayOfProposition . e:Expr, f:Expr, W:Expr |
+        propositionCall(e), reduceDecision(e, f, W) |- way(e, f, W, (Asked), (Met));
+      WayOfPropositionRight . e:Expr, f:Expr, W:Expr |
+        propositionCall(f), reduceDecision(f, e, W) |- way(e, f, W, (Asked), (Met));
       WaySettled . e:Expr, f:Expr, W:Expr, o:Origin, E:Expr, F:Expr, v:Expr, w:Expr |
         eligible(e, f, o), data(W), settled(e, f, o), known(e, o, E, v), decisive(v), agree(E, W),
         known(f, o, F, w), decisive(w), agree(F, W)
         |- way(e, f, W, o, (Computed v w));
+      WayToConstructor . e:Expr, f:Expr, W:Expr |
+        reduceDecision(e, f, W) |- way(e, f, W, (Asked), (Met));
+      WayFromConstructor . e:Expr, f:Expr, W:Expr |
+        reduceDecision(f, e, W) |- way(e, f, W, (Asked), (Met));
       WayMet . e:Expr, f:Expr, W:Expr, o:Origin |
         eligible(e, f, o), data(W), met(e, f, W) |- way(e, f, W, o, (Met));
       WayComputed . e:Expr, f:Expr, W:Expr, o:Origin, E:Expr, F:Expr, v:Expr, w:Expr |
@@ -2220,7 +2296,9 @@ Module LeanComputation {
       incompatible(Scheme);
       clashes(Expr, Expr);
       comparedAt(Expr, Expr, Expr);
+      waitingAgainst(Expr, Expr, Expr);
       bareData(Expr);
+      familyCases(Expr) -> (Constructors);
       unexpanded(Constructors);
       contrast(Expr, Expr);
       unlike(Place, Place);
@@ -2275,6 +2353,27 @@ Module LeanComputation {
       -- have different heads. This test never distinguishes two proofs.
       -- For closed data both computed values give typed observations.
       -- A disagreement may occur before the last field of a constructor.
+      -- Examine one selected data field. The reduction must expose
+      -- an actual difference, never merely get stuck.
+      AtReducedField . A:Expr, c:Name, k:Place, n:Place, x:Expr, y:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, bareData(A), closed(x), closed(y),
+        type((Field c k n x), B), agree(B, A), type((Field c k n y), C), agree(C, A),
+        differentValues((Field c k n x), (Field c k n y))
+        |- comparedAt(A, (Field c k n x), (Field c k n y));
+      -- When one side already is a constructor, look for a neutral
+      -- head before compiling the other side as a closed program.
+      AtBlockedLeft . A:Expr, x:Expr, y:Expr, v:Expr, B:Expr, C:Expr, h:Head |
+        [Expr] x /= y, maker(y, h), bareData(A),
+        type(y, C), agree(C, A), head(x, v, B), agree(B, A), arrested(v)
+        |- comparedAt(A, x, y);
+      AtBlockedRight . A:Expr, x:Expr, y:Expr, w:Expr, B:Expr, C:Expr, h:Head |
+        [Expr] x /= y, maker(x, h), bareData(A),
+        type(x, B), agree(B, A), head(y, w, C), agree(C, A), arrested(w)
+        |- comparedAt(A, x, y);
+      -- A closed term can still wait on an opaque proof. Look for an
+      -- obstruction at the supplied terms before trying to run a program.
+      WaitingLeft . A:Expr, x:Expr, y:Expr | waitingAgainst(A, x, y) |- comparedAt(A, x, y);
+      WaitingRight . A:Expr, x:Expr, y:Expr | waitingAgainst(A, y, x) |- comparedAt(A, x, y);
       AtComputed . A:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
         [Expr] x /= y, bareData(A), closed(x), closed(y),
         evaluated(x, B, v), agree(B, A), evaluated(y, C, w), agree(C, A), contrast(v, w)
@@ -2283,11 +2382,20 @@ Module LeanComputation {
         [Expr] x /= y, bareData(A),
         head(x, v, B), agree(B, A), head(y, w, C), agree(C, A), contrast(v, w)
         |- comparedAt(A, x, y);
-      AtDataFamily . W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, I:Block, G:Constructors, J:Constructors |
-        sorted(W, u), within("lean:succ"("lean:zero"), u), instance(W, g, k, ^d.?q[d], I),
-        inside(g, (First), ^d.?q[d], I, G), after(k, G, J), unexpanded(J)
+      -- instance consumes parameters. The remaining arguments are
+      -- indices. They affect the type, but do not change the list
+      -- of constructors or the permission for structure eta.
+      FamilyCases . W:Expr, g:Head, k:Place, q:Head -> Expr, I:Block, G:Constructors, J:Constructors |
+        instance(W, g, k, ^d.?q[d], I), inside(g, (First), ^d.?q[d], I, G), after(k, G, J)
+        |- familyCases(W, J);
+      FamilyAtIndex . W:Expr, i:Expr, J:Constructors |
+        familyCases(W, J) |- familyCases("lean:app"(W, i), J);
+      AtDataFamily . W:Expr, u:Level, J:Constructors |
+        sorted(W, u), within("lean:succ"("lean:zero"), u), familyCases(W, J), unexpanded(J)
         |- bareData(W);
-      TwoOrMore . C:Expr, D:Expr, J:Constructors |- unexpanded((Constructor C (Constructor D J)));
+      -- A block with projections is explicitly tagged Structure. This
+      -- includes single-constructor families that do not grant eta.
+      NoProjections . C:Expr, J:Constructors |- unexpanded((Constructor C J));
       OneWithoutEta . J:Constructors |- unexpanded((Structure (WithoutEta) J));
       FirstAndLater . j:Place |- unlike((First), (Next j));
       LaterAndFirst . i:Place |- unlike((Next i), (First));
@@ -2419,8 +2527,8 @@ Module LeanComputation {
 
   -- What the results mean.  A premise of the files before that asks for one of these judgments
   -- is answered by the first computation below whose results are not known yet.
-  Theory Kernel() {
-    Observations()
+  Theory Interpretation(checking: Observations) {
+    checking
     Inferences {
       eq ::= _ ≡ _ : _;
       lookup ::= _ ∈ _;
@@ -2460,6 +2568,8 @@ Module LeanComputation {
       MeansDisplayed . C:Expr, D:Expr, u:Level | displayed(C, D, u) |- C ≡ D : "lean:sort"(u);
     }
   }
+  Theory Kernel() { Interpretation(Observations()) }
+
   -- How the kernel is asked.  The arguments with a name are given and the others are found.  What is
   -- computed is asked only through the judgments above.  A question ends with its first answer, where
   -- the inferences are tried as they are written.  Only a helper and a test are looked for among all
@@ -2491,7 +2601,7 @@ Module LeanComputation {
     helper: all;
     comparison: all;
     equality: all;
-    WayMet: 2000; MeetsParts: 2000; MeetsFirst: 2000; MeetsSecond: 2000; MeetsBoth: 2000; MeetsFirstLate: 2000;
+    ComputedTypes: 2000; WayMet: 2000; MeetsParts: 2000; MeetsFirst: 2000; MeetsSecond: 2000; MeetsBoth: 2000; MeetsFirstLate: 2000;
     *: first;
   }
   theory Kernel()

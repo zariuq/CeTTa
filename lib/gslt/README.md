@@ -80,6 +80,44 @@ The answer includes `("Other")`. When transporting such a receipt, use
 the receipt against its own declarations. A successful test on a fresh
 name alone cannot justify applying a rule to every name.
 
+For a diagram, `gslt:derive-transform-image` records a proof tree.
+`gslt:derive-inference-image` returns the numbered premises of the
+same judgment. Both can be sent with `gslt:transport-transform-image`.
+The receiver checks the claim at its own stage and validates the whole
+provider table, including columns the interpretation drops.
+
+## Checking a file
+
+`make proof-checkers` builds two interfaces for the computed judgments
+of Lean, Dedukti and Megalodon. The files are in `runtime/checkers`.
+
+| Program | What runs |
+| --- | --- |
+| `NAME.tcalc` with `NAME.tcalc.signature` | Higher-order Transform clauses handle the request and its continuation. The table describes term constructors and judgment ports. |
+| `NAME.inferences.tcalc` | The judgment service searches the declarations and can use arithmetic operations specified in the theory's strategy. |
+
+For example, to check a Dedukti file and then exercise the typed images
+and their session controls, run
+
+```sh
+./cetta --no-results --lang petta tools/check_dedukti.metta \
+  runtime/checkers/dedukti.inferences.tcalc tests/dedukti/computed_kernel/first.dk
+make test-proof-checkers
+```
+
+The file name selects the interface. A missing signature is an error.
+`--reader transform` selects the grammar used to read the input text.
+It leaves the choice of proof program unchanged.
+
+With `--inferences STRATEGY` the compiler emits `(first supplied)` for a
+first-answer query. Its first pass uses inputs already available from
+the question and earlier premises. If a branch needs an unknown input,
+it remains open. A retry with `(budget N (again M))` can search for
+the missing values within the remaining budget. An unfinished branch
+cannot justify a proof of absence. Plain `(first)` keeps its usual order.
+
+## Reading the result
+
 An unrecognized request remains unevaluated. A malformed declaration
 can return `(gslt:invalid REASON DETAIL)`. A bounded search can run out
 of work before reaching an answer. Keep these cases separate when

@@ -58,15 +58,15 @@
 ; row is (RULE LINE OTHER INFERENCES), with the line of the theorem, the term of this proposition, and
 ; the inferences that the definition has for the rule.
 (= (conversions) (
-   ("a function at an argument" 45 15 ("NearRedex"))
-   ("a definition and its value" 74 39 ("Stepped" "FunctionConstant"))
-   ("a local definition" 95 56 ("NearLet"))
+   ("a function at an argument" 45 15 ("NearRedex" "ExposeBeta"))
+   ("a definition and its value" 74 39 ("Stepped" "FunctionConstant" "ExposeDefinition"))
+   ("a local definition" 95 56 ("NearLet" "ExposeLet"))
    ("a function and the function that applies it" 122 77 ("AtProduct"))
-   ("a recursor at a constructor" 174 115 ("ShownByHead" "SeenByHead"))
+   ("a recursor at a constructor" 174 115 ("ShownByHead" "SeenByHead" "ReduceRecursion"))
    ("a projection of a constructor" 254 174 ("ArgumentLast"))
    ("a value of a structure and its parts" 298 210 ("AtConstructor"))
    ("two values of a type with one value" 342 243 ("AtUnits"))
-   ("two proofs of a proposition" 369 265 ("AtProposition"))
+   ("two proofs of a proposition" 369 265 ("AtProposition" "CommonTypedPrefix" "MatchedProof"))
    ("the recursor of equality at x = x" 487 346 ("ShownByK"))
    ("a function on a quotient at a class" 599 449 ("NearLift"))
    ("max u v and max v u" 625 478 ("WithinFirst"))))
@@ -75,11 +75,12 @@
    (let* (($table (conversions)) (($rule $line $other $inferences) (superpose $table))
           (($verdict $should) ($how $lines $line $other $inferences)))
      (if (== $verdict $should) right ($rule $verdict))))
-; With the other proposition in its place there is no proof. For one of them the second search is too long.
+; The changed recursor result has a different constructor. Its witness
+; has an incompatible type, which the checker can now demonstrate.
 (= (with-another-statement $lines $line $other $_inferences)
    (let $verdict (with $lines (($line "thm" "type" $other))) ($verdict (Invalid $line kernel))))
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines with-another-statement))))
-       (12 (("a recursor at a constructor" (Undecided 174)))))
+       (12 (("a recursor at a constructor" (Invalid 174 mismatch)))))
 ; An opaque constant is not its value.
 (= (opaque-itself)
    "{\"opaque\":{\"all\":[15],\"isUnsafe\":false,\"levelParams\":[],\"name\":15,\"type\":28,\"value\":30}}")
@@ -100,13 +101,37 @@
        (12 (("a recursor at a constructor" (Undecided 174)))))
 !(test (let $lines (lines "files/conversion") (tally (collapse (each-rule $lines without-the-theorem))))
        (12 (("a function at an argument" (Invalid 121 kernel)))))
+; The comparison through fields may itself expose a redex or a definition.
+; Removing just the ordinary route leaves the first two conversions intact.
+; The later eta proof still needs the ordinary reduction under a binder.
+(= (conversions-without $rules)
+   (let* (($lines (lines "files/conversion")) ($less (without-inferences (definition) $rules)))
+     (said-by Session $less $lines)))
+!(test (conversions-without ("NearRedex")) (Invalid 122 kernel))
+!(test (conversions-without ("Stepped" "FunctionConstant")) (Stated 36))
+!(test (conversions-without ("ExposeBeta" "ExposeDefinition")) (Stated 36))
+; The closed computation supplies a third derivation. It needs the
+; authorized equation just as the other two routes do.
+(= (closed-recursor $also)
+   (let* (($lines (lines "files/conversion"))
+          ($rules (union-atom ("ShownByHead" "SeenByHead") $also))
+          ($less (without-inferences (definition) $rules)))
+     (said-by Session $less $lines)))
+!(test (closed-recursor ()) (Stated 36))
+!(test (closed-recursor ("EquationStart")) (Undecided 174))
+; The changed recursor theorem needs the observation of a rigid index.
+; Removing it must leave the question open even with the same reader.
+!(test (let* (($lines (lines "files/conversion")) ($new (changed $lines ((174 "thm" "type" 115))))
+              ($less (without-inferences (definition) ("WitnessIndices"))))
+         (said-by Session $less $new))
+       (Undecided 174))
 ; If the inference for theorems does not ask whether the proof proves the statement, then a theorem
 ; with another statement is admitted.
-(= (without-the-proof $definition)
+(= (without-the-proof (inferences $definition))
    (let* (($end "--- (admitted $p (\"Says\" $T (\"Proved\" $v)))")
           ($premise (str:concat "(equal $v $v $T) " $end))
           ((cons $before (cons $after ())) (str:split $premise $definition)))
-     (str:join $end ($before $after))))
+     (inferences (str:join $end ($before $after)))))
 !(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "type" 1)))) (Invalid 14 kernel))
 !(test (let* (($lines (lines "files/theorems")) ($new (changed $lines ((14 "thm" "type" 1))))
               ($definition (definition)) ($weaker (without-the-proof $definition)))
@@ -269,17 +294,17 @@
 ; character of the text is another one, or the two bytes change places.
 !(test (let $lines (lines "files/numbers") (said $lines)) (Stated 5))
 !(test (let $lines (lines "files/numbers") (with $lines ((104 "app" "arg" 83) (105 "app" "arg" 82))))
-       (Undecided 110))
+       (Invalid 110 mismatch))
 !(test (let $lines (lines "../statements/files/literals") (said $lines)) (Stated 13))
 (= (with-the-text $text)
    (let $lines (lines "../statements/files/literals") (with $lines ((213 "strVal" $text)))))
-!(test (with-the-text "bé€😀") (Undecided 270))
-!(test (with-the-text "aè€😀") (Undecided 270))
-!(test (with-the-text "aé₭😀") (Undecided 270))
-!(test (with-the-text "aé€😁") (Undecided 270))
+!(test (with-the-text "bé€😀") (Invalid 270 mismatch))
+!(test (with-the-text "aè€😀") (Invalid 270 mismatch))
+!(test (with-the-text "aé₭😀") (Invalid 270 mismatch))
+!(test (with-the-text "aé€😁") (Invalid 270 mismatch))
 !(test (let $lines (lines "files/bytes") (said $lines)) (Stated 13))
 !(test (let $lines (lines "files/bytes") (with $lines ((217 "natVal" "255") (220 "natVal" "0"))))
-       (Undecided 234))
+       (Invalid 234 mismatch))
 
 ; ---- A variable without its binder, and a level parameter that the declaration does not name. Such a
 ; statement is no question for the calculus, and so the file is wrong; no limit was met.
@@ -626,8 +651,8 @@
 !(test (let $lines (lines "files/universes") (rounds-are-cheap $lines 1325 "1008" 66)) true)
 
 ; ---- Programs that carry a value along an equation, as an equality test does that Lean derives. The file casts
-; is like the file programs. In the last of the other propositions the equation is assumed and is not true: it is
-; left undecided, because it speaks of every proof of this equation.
+; is like the file programs. In the last case an assumed equation still leaves the submitted
+; witness at a different type.
 (= (casts) (
    ("a test for a constructor with a field" 2255 1739)
    ("a test for two that differ" 2272 1753)
@@ -639,7 +664,7 @@
    ("a value along an equation that is assumed" 6011 4854)))
 !(test (let $lines (lines "files/casts") (said $lines)) (Stated 174))
 !(test (let* (($lines (lines "files/casts")) ($table (casts))) (tally (collapse (each-program $lines $table))))
-       (8 (("a value along an equation that is assumed" (Undecided 6011)))))
+       (8 (("a value along an equation that is assumed" (Invalid 6011 mismatch)))))
 ; The last theorem has a loop that compares two numbers in each round. In the place of its statement comes one
 ; about a loop that compares two constructors with a field. With 400 rounds the least power of two that is enough
 ; is at most sixteen times as large.
@@ -733,7 +758,9 @@
       ((line $_label none) none)
       ($other $other))))
 (= (trial-publication $budget $again $proof)
-   (let* (($program (definition)) ($lines (trial-statements $proof))
+   (trial-with (definition) $budget $again $proof))
+(= (trial-with $program $budget $again $proof)
+   (let* (($lines (trial-statements $proof))
           ($usual (get-state &checker:budget)) ($retry (get-state &checker:second-budget))
           ($_budget (change-state! &checker:budget $budget))
           ($_again (change-state! &checker:second-budget $again))
@@ -745,13 +772,23 @@
 !(test (trial-publication 400000 0 2) (Trial (Stated 3) 4 issued issued))
 !(test (trial-publication 400000 1 2) (Trial (Stated 3) 6 issued issued))
 ; The submitted value is alternatively a type or an unbound variable.
-!(test (trial-publication 400000 1 1) (Trial (Undecided 16) 8 issued none))
+!(test (trial-publication 400000 1 1) (Trial (Invalid 16 mismatch) 8 issued none))
 !(test (trial-publication 400000 1 4) (Trial (Invalid 16 open) 6 issued none))
 ; A shorter abstraction leaves a further conversion question. Running
 ; out of work must leave the preceding line intact and the next absent.
-!(test (trial-publication 32000 1 2) (Trial (Stated 3) 6 issued issued))
-!(test (trial-publication 32000 1 6) (Trial (Limit 16 budget) 6 issued none))
-!(test (trial-publication 2500 1 2) (Trial (Limit 15 budget) 5 none none))
+; The two schedulers charge different operations. Both must stop before
+; the first publication, between publications, and after both.
+(= (publication-limits $program $low $middle)
+   ((trial-with $program $low 1 2) (trial-with $program $middle 1 6) (trial-with $program $middle 1 2)))
+(= (publication-results)
+   ((Trial (Limit 15 budget) 5 none none)
+    (Trial (Limit 16 budget) 6 issued none)
+    (Trial (Stated 3) 6 issued issued)))
+!(test (publication-limits (definition) 100 150) (publication-results))
+!(test (let* (($path (str:concat (get-state &checker:beside) ".tcalc"))
+              ((typed $body $ports) (checker:definition $path)))
+         (publication-limits (typed $body $ports) 2500 32000))
+       (publication-results))
 
 ; A relation over a one-field record. Projection exposes the mismatch
 ; without constructing a proof of an elimination into every proposition.
@@ -771,9 +808,9 @@
 !(test (let $lines (lines "files/disproofs")
          (with $lines ((2956 "const" "name" 455) (2958 "thm" "type" 2331))))
        (Invalid 2958 false))
-; A statement is not false because its proof is wrong: a theorem with the proof of another one is undecided.
-!(test (let $lines (lines "files/disproofs") (with $lines ((228 "thm" "value" 149)))) (Undecided 228))
-!(test (let $lines (lines "files/disproofs") (with $lines ((3326 "thm" "value" 149)))) (Undecided 3326))
+; Substituting a proof of another theorem exposes a type mismatch.
+!(test (let $lines (lines "files/disproofs") (with $lines ((228 "thm" "value" 149)))) (Invalid 228 mismatch))
+!(test (let $lines (lines "files/disproofs") (with $lines ((3326 "thm" "value" 149)))) (Invalid 3326 mismatch))
 ; A new axiom can make the statement provable. It cannot change the
 ; constructor arguments in this particular proof of reflexivity.
 (= (as-axiom $name $type)
@@ -785,11 +822,11 @@
 ; A proposal which assigns the same motive to both values fails ordinary
 ; admission. The independently observed type mismatch still rules out the
 ; supplied witness. With both sources of evidence removed, the question stays open.
-(= (with-the-same-at-both $definition)
+(= (with-the-same-at-both (inferences $definition))
    (let* (($from "(told $c (\"Apart\" $a $b $P $n) $P))")
           ($to "(told $c (\"Apart\" $a $b $P $n) (\"lean:pi\" $P (p. $P))))")
           ((cons $before (cons $after ())) (str:split $from $definition)))
-     (str:join $to ($before $after))))
+     (inferences (str:join $to ($before $after)))))
 (= (by-the-definition $definition)
    (let* (($lines (lines "files/disproofs")) ($new (changed $lines ((379 "thm" "type" 269)))))
      (said-by Session $definition $new)))
@@ -811,7 +848,14 @@
    (let $lines (lines "files/fibers") (changed $lines ((203 "thm" "value" 53)))))
 !(test (let $lines (lines "files/fibers") (said $lines)) (Stated 15))
 !(test (let $new (other-fiber) (verdicts $new)) (limit (Invalid 203 mismatch)))
+; Either specialization or the inferred type can witness the mismatch.
 !(test (let* (($text (definition)) ($less (without-inferences $text ("AtInstance"))) ($new (other-fiber)))
+         (said-by Session $less $new))
+       (Invalid 203 mismatch))
+!(test (let* (($text (definition)) ($less (without-inferences $text ("WitnessIndices"))) ($new (other-fiber)))
+         (said-by Session $less $new))
+       (Invalid 203 mismatch))
+!(test (let* (($text (definition)) ($less (without-inferences $text ("AtInstance" "WitnessIndices"))) ($new (other-fiber)))
          (said-by Session $less $new))
        (Undecided 203))
 !(test (let* (($text (definition)) ($less (without-inferences $text ("OtherTags"))) ($new (other-fiber)))
@@ -819,9 +863,9 @@
        (Undecided 203))
 
 ; ---- A program that takes a text apart. The theorem of the file text says that there are ten bytes in the
-; text of the file literals. The other statement says nine, and the second search is too long for it.
+; text of the file literals. The other statement says nine.
 !(test (let $lines (lines "files/text") (said $lines)) (Stated 16))
-!(test (let $lines (lines "files/text") (with $lines ((273 "thm" "type" 219)))) (Undecided 273))
+!(test (let $lines (lines "files/text") (with $lines ((273 "thm" "type" 219)))) (Invalid 273 mismatch))
 
 ; ---- What is not proved has its name in the answer: the axioms, whose statements have to be types; and
 ; what the file marks as unsafe or partial, which nobody asks for, so that it may be wrong, and a

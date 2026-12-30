@@ -8,9 +8,9 @@
 ;
 ; A session. Each operation gives true, or what is written behind it:
 ;   (checker:begin)                         a check begins: nothing is asked yet
-;   (checker:open DEFINITION ADDITIONS)     a typed Transform session or (NoProgram WHY).
-;                                           (checker:definition PROGRAM) reads PROGRAM and its
-;                                           adjacent .signature of term constructors and ports.
+;   (checker:open DEFINITION ADDITIONS)     a session or (NoProgram WHY).
+;                                           (checker:definition PROGRAM) reads a .tcalc program with
+;                                           its .signature, or a self-contained .inferences.tcalc file.
 ;   (checker:own-text PATH)                 the text of a file that the checker itself needs. PATH begins
 ;                                           with /, or it is a place in the folder that has the lib and the
 ;                                           langdef of this cetta. (NoFile FILE WHY) if it cannot be read
@@ -115,14 +115,19 @@
 ; ---- The session.
 (= (checker:begin)
    (let* (($_asked (change-state! &checker:asked 0)) ($_wrong (change-state! &checker:wrong none))) true))
+; The file name selects the protocol. A missing signature never switches
+; a Transform client to the declaration reader.
 (= (checker:definition $program)
-   (let* (($n (- (str:byte-length $program) 6))
+   (let* (($indexed (str:ends-with $program ".inferences.tcalc"))
+          ($suffix (if $indexed ".inferences.tcalc" ".tcalc"))
+          ($n (- (str:byte-length $program) (str:byte-length $suffix)))
           ($_name (change-state! &checker:beside (if (str:ends-with $program ".tcalc") (str:byte-slice $program 0 $n) $program))))
      (case (fs:read-text $program)
        (((Error $_call $why) (NoProgram $why))
-        ($text (case (fs:read-text (str:concat $program ".signature"))
-                 (((Error $_path $problem) (NoProgram $problem))
-                  ($table (typed $text $table)))))))))
+        ($text (if $indexed (inferences $text)
+                   (case (fs:read-text (str:concat $program ".signature"))
+                     (((Error $_path $problem) (NoProgram $problem))
+                      ($table (typed $text $table))))))))))
 (= (checker:own-path $path) (if (str:starts-with $path "/") $path (str:join "/" ((system:runtime-root) $path))))
 (= (checker:own-text $path)
    (let $file (checker:own-path $path)
@@ -140,19 +145,23 @@
           ($program (str:join "\n" (cons $body (append $code ($budget)))))
           ($signature (str:join "\n" (cons $table $data))))
      (typed $program $signature)))
+(= (checker:configured (inferences $body) $additions $budget)
+   (str:join "\n" (cons $body (append $additions ($budget)))))
 (= (checker:open $definition $additions)
    (case $definition
      (((NoProgram $_why) $definition)
-      ((typed $_code $_data)
-       (let* (($_entries (checker:empty &checker:entries (Entry $_n $_form))) ($most (get-state &checker:budget))
-              ($more (get-state &checker:second-budget)) ($budget (repr (budget $most (again $more))))
-              ($program (checker:configured $definition $additions $budget)))
-         (case (tcalc:open $program "")
-           (((Error $_call $why) (NoProgram $why))
-            ($session (if (== (get-metatype $session) Grounded)
-                          (let $_open (change-state! &checker:session $session) true)
-                          (NoProgram (NotTaken $session))))))))
-      ($other (NoProgram "the logic needs a typed signature")))))
+      ((typed $_code $_data) (checker:start $definition $additions))
+      ((inferences $_body) (checker:start $definition $additions))
+      ($other (NoProgram "expected a typed program or inference declarations")))))
+(= (checker:start $definition $additions)
+   (let* (($_entries (checker:empty &checker:entries (Entry $_n $_form))) ($most (get-state &checker:budget))
+          ($more (get-state &checker:second-budget)) ($budget (repr (budget $most (again $more))))
+          ($program (checker:configured $definition $additions $budget)))
+     (case (tcalc:open $program "")
+       (((Error $_call $why) (NoProgram $why))
+        ($session (if (== (get-metatype $session) Grounded)
+                      (let $_open (change-state! &checker:session $session) true)
+                      (NoProgram (NotTaken $session))))))))
 (= (checker:empty $space $pattern) (let $_removed (collapse (remove-atom $space $pattern)) true))
 (= (checker:enter $table $first $entries)
    (let $s (get-state &checker:session) (checker:told terms (tcalc:terms $s $table $first $entries))))
@@ -206,7 +215,8 @@
             ($other (NotTaken $other))))) wrong))
 (= (checker:ended $what $end)
    (case $end
-     ((empty (NotAdmitted $what)) (invalid (NotAdmitted $what)) (incomplete (Limited budget))
+     ((empty (NotAdmitted $what)) (invalid (NotAdmitted $what)) (refused (NotAdmitted $what))
+      (incomplete (Limited budget))
       (undecided (NoProof $what undecided)) (needs-obligations (NoProof $what needs-obligations))
       ($_ (NotTaken $end)))))
 (= (checker:keep $entries $n)
