@@ -5162,10 +5162,19 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
     }
 }
 
+static bool he_canonical_call_compilable(Atom *atom);
+
 static void he_canonical_call_run(HeCanonicalFrame *frame, OutcomeSet *sink) {
-    if ((frame->place_scope && atom_has_vars(frame->atom)) ||
+    /* A direct operand can name a value held by the lexical scope. Offer
+     * only a closed call. Keep the original syntax for the ordinary path. */
+    Atom *call = frame->atom;
+    if (frame->place_scope && atom_has_vars(call) &&
+        he_shared_execution_enabled() && he_canonical_call_compilable(call))
+        call = he_canonical_place_resolve_direct_vars(
+            g_he_canonical_driver, frame->place_scope, frame->arena, call);
+    if ((frame->place_scope && atom_has_vars(call)) ||
         !he_shared_execution_try(frame->space, frame->arena,
-            frame->atom, frame->type, frame->fuel, &frame->env,
+            call, frame->type, frame->fuel, &frame->env,
             frame->preserve_bindings, sink))
         metta_call_impl(frame->space, frame->arena, frame->atom,
             frame->type, frame->fuel, frame->preserve_bindings,
