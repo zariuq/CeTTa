@@ -331,7 +331,8 @@ def check_growth(binary, work, compiler, src):
     early, later = run(binary, script).splitlines()[1:]
     assert early == "(not-yet 1)", early
     assert later.startswith("(found (probe-at 1 ") and all(
-        f'"{name}"' in later for name in ("ToP", "ToQ", "Seed")), later
+        f'"{name}"' in later for name in ("reading.equality.forward.0.ToP",
+                                         "reading.equality.forward.0.ToQ", "Seed", "Finish")), later
     damaged = later.replace('"Seed"', '"Finish"')
     script.write_text(setup + f'''
 !(gslt:check-transform-stages visit (before) (after) {later} LNil 10000)
