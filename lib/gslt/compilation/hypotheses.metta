@@ -146,9 +146,25 @@
 (= (hyp:op $op $sort $vars)
    (gslt:new-item assumptions term $op (gslt:proof-operation $op $sort $vars)))
 
+; A local fact may itself be a request to infer an operand, such as a
+; function applied to a newly bound variable. Return it before unifying
+; in that case. Closed facts can be matched directly at the lookup site.
+(= (hyp:open-facts LNil) False)
+(= (hyp:open-facts (LCons $first $rest))
+   (if (case $first
+         (((opening $_ $_1 $ps) (hyp:open-facts $ps))
+          ((assuming (judgment $_2 $args) $ps)
+           (or (!= (gslt:names-list $args) LNil) (hyp:open-facts $ps)))
+          ($_3 False)))
+       True (hyp:open-facts $rest)))
+(= (hyp:lookup-inputs LNil) 2)
+(= (hyp:lookup-inputs (LCons (dinference $_ $_1 $ps $_2) $rest))
+   (if (hyp:open-facts $ps) 1 (hyp:lookup-inputs $rest)))
+
 ; Lookup only inspects the local facts. Asking the original judgment
 ; recursively at a shorter context would duplicate ordinary derivations.
-(= (hyp:header $p $tail)
+; Descending only makes sense when there is another fact below it.
+(= (hyp:header $p $inputs $tail)
    (let* (($ctx (str:concat $p "Context")) ($fact (str:concat $p "Fact"))
           ($empty (str:concat $p "Empty")) ($push (str:concat $p "Push"))
           ($get (str:concat $p "lookup"))
@@ -156,15 +172,17 @@
           ($fields (LCons ("h" $f) (LCons ("g" $g) LNil)))
           ($stack (apply $push (LCons (fvar "h") (LCons (fvar "g") LNil))))
           ($here (judgment $get (LCons $stack (LCons (fvar "h") LNil))))
-          ($there (judgment $get (LCons $stack (LCons (fvar "v") LNil))))
-          ($seek (judgment $get (LCons (fvar "g") (LCons (fvar "v") LNil)))))
+          ($inner (apply $push (LCons (fvar "q") (LCons (fvar "g") LNil))))
+          ($both (apply $push (LCons (fvar "h") (LCons $inner LNil))))
+          ($there (judgment $get (LCons $both (LCons (fvar "v") LNil))))
+          ($seek (judgment $get (LCons $inner (LCons (fvar "v") LNil)))))
      (gslt:append
        (gslt:tuple-list
          ((hyp:sort $ctx) (hyp:sort $fact)
           (hyp:op $empty $ctx LNil) (hyp:op $push $ctx $fields)
-          (hyp:relation $get (LCons $g (LCons $f LNil)) 1)
+          (hyp:relation $get (LCons $g (LCons $f LNil)) $inputs)
           (hyp:rule (str:concat $p "Here") $fields LNil $here)
-          (hyp:rule (str:concat $p "There") (LCons ("v" $f) $fields) (LCons $seek LNil) $there)))
+          (hyp:rule (str:concat $p "There") (LCons ("v" $f) (LCons ("q" $f) $fields)) (LCons $seek LNil) $there)))
        $tail)))
 
 (= (hyp:assumption $p $vs $claim $tail)
@@ -267,7 +285,7 @@
           ($edges (gslt:asked-edges $declared (gslt:computed-edges $ports)))
           ($live (hyp:interface (not (== (gslt:items-of-kind registry $items) LNil)) $ports $used $calls $edges))
           ($decls (hyp:declarations $p $used $live $items))
-          ($out (if (== $live LNil) $decls (hyp:header $p $decls)))
+          ($out (if (== $live LNil) $decls (hyp:header $p (hyp:lookup-inputs $calls) $decls)))
           ($support (case (literal:raw $types)
                      (((Supported $_ $sorts $roots) (Supply $sorts $roots)) ($plain LNil)))))
      (case (gslt:bad-in $out)
