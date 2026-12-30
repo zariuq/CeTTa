@@ -3705,7 +3705,7 @@
 (= (gslt:binder-domain (tpi $name $domain $codomain)) $domain)
 (= (gslt:congruence-body $parameter $argument) (case $parameter (((psimple $name $type) "") ($binder (gslt:format " (body {})" (gslt:transform-type (gslt:binder-domain $argument)))))))
 (= (gslt:inference-text LNil) "")
-(= (gslt:inference-text (LCons $form $rest)) (gslt:format "{}\n{}" (gslt:transform-text $form) (gslt:inference-text $rest)))
+(= (gslt:inference-text (LCons $form $rest)) (str:concat (str:join "\n" (gslt:render-children (LCons $form $rest))) "\n"))
 (= (gslt:fold-value $scoped $head) (if $scoped (gslt:format "(e. ({}))" $head) (gslt:format "({})" $head)))
 (= (gslt:proper-cut $scoped $type $part $tail $law) (case $law (((algebra True $unit) (gslt:format " (check (/= {} {}){})" $tail (gslt:fold-value $scoped $type) (case $unit (((some $zero) (gslt:format " (/= {} {})" $part (gslt:fold-value $scoped (repr $zero)))) (none ""))))) ($_ ""))))
 (= (gslt:fold-rules $fixed $collection $scoped LNil) LNil)
