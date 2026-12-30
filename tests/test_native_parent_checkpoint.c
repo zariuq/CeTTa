@@ -608,8 +608,7 @@ static void checkpoint_service_structure_cases(CettaLibraryContext *lib,Atom *ho
   wrong=wrong->control_next;
  CheckpointServiceSnapshot before=checkpoint_service_snapshot(source);
  PrimeNativeControl foreign_control={0};
- EvalExecutionContext *foreign=malloc(sizeof(*foreign));assert(foreign);
- eval_execution_context_init(foreign,(Space *)space,true);
+ EvalExecutionContext *foreign=eval_execution_context_new((Space *)space,true);assert(foreign);
  size_t tested=0u;
  for(unsigned damage=0u;damage<12u;damage++) {
   if((damage==0u&&!wrong)||(damage==3u&&!child))continue;
@@ -664,8 +663,7 @@ static void checkpoint_service_structure_cases(CettaLibraryContext *lib,Atom *ho
 
 static void checkpoint_execution_shell_cases(void) {
  const unsigned client=21u,cut=0u;Space space;space_init(&space);
- EvalExecutionContext *source=malloc(sizeof(*source));assert(source);
- eval_execution_context_init(source,&space,true);
+ EvalExecutionContext *source=eval_execution_context_new(&space,true);assert(source);
  eval_execution_invalidate_borrows(source);eval_execution_invalidate_borrows(source);
  EvalExecutionContext *image=prime_need_episode_copy_execution_shell(source);
  CHECK(image&&image!=source&&image->lease!=source->lease&&image->lease->context==image&&

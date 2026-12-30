@@ -87,7 +87,7 @@ def main():
     location = json.dumps(str(module))
     driver = work / "map.metta"
     driver.write_text(f'''{opening}
-(= (mapping) (gslt:check-transform-path-map ({location} "Source") ({location} "Target") LNil
+(= (mapping) (gslt:check-inference-path-map ({location} "Source") ({location} "Target") LNil
      (interpret (sorts) (operators) (judgments)) "budget=6000"))
 (= (image) (gslt:transport-theory-path (mapping) {deep} ""))
 (= (typed-source)
@@ -104,12 +104,12 @@ def main():
 (= (typed-image) (gslt:transport-theory-proof (mapping) (typed-source) ""))
 !(image)
 !(let (Transported $proof) (image)
-   (gslt:transport-transform-proof (gslt:compile-transform-route {location} "Target" "Later" LNil) $proof ""))
+   (gslt:transport-transform-proof (gslt:compile-inference-route {location} "Target" "Later" LNil) $proof ""))
 !(gslt:transport-theory-path (mapping) {mixed} "budget=6000")
 !(typed-source)
 !(typed-image)
 !(let (Transported $proof) (typed-image)
-   (gslt:transport-transform-proof (gslt:compile-transform-route {location} "Target" "Later" LNil) $proof ""))
+   (gslt:transport-transform-proof (gslt:compile-inference-route {location} "Target" "Later" LNil) $proof ""))
 ''')
     mapped, carried, grades, typed, mapped_type, carried_type = run(binary, driver).splitlines()[1:]
     for name, result, program in (("mapped", mapped, target), ("carried", carried, extended), ("grades", grades, target)):

@@ -50,7 +50,7 @@
                            $prefix $index $mode $outer (LCons ($i $name) $rest))
    (let* (($action (Projection $from $to $rules $laws $proofs))
           ($entry (event:class $from $name)))
-     (case (event:lookup $from $rules $laws $entry)
+     (case (event:lookup $from $to $rules $laws $entry)
        ; A closed image needs no premise from the already replayed source.
        (((some (RuleImage $_ $_1 $claim))
          (event:here $action $outer $entry LNil))

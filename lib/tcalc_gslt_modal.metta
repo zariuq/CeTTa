@@ -3,6 +3,8 @@
 ; gslt:check-transform-modal FRAMES ENDPOINT FORMULA RECEIPT LIBRARY WORK
 ;
 ; ENDPOINT is (at STAGE SORT TERM), FRAMES is declared or compatible.
+; Use (receipts declared) or (receipts compatible) throughout observation,
+; replay and transport when the client needs indexed premise citations.
 ; WORK has the stage-search format, with one allowance per native call.
 ; FORMULA is top, bot, (is (point SORT TERM)), (not F), (and F G),
 ; (or F G), (dia F) or (box F). A decisive receipt is (modal SIGN

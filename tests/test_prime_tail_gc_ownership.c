@@ -378,9 +378,8 @@ static void call_source_entrance_owner_case(void) {
     atomic_init(&episode->references, 1u);
     arena_init_detached(&episode->arena);
     episode->ready = true; episode->space = &space; episode->library = g_library_context;
-    episode->execution = calloc(1u, sizeof(*episode->execution));
+    episode->execution = eval_execution_context_new(&space, true);
     assert(episode->execution);
-    eval_execution_context_init(episode->execution, &space, true);
     BirthEpisodeSeal seal = {.hold = &birth_episode_seal_hold, .episode = episode};
     Atom *opaque = atom_seal(&input, &seal);
     Atom *variable = atom_var_with_id(&input, "off-query-owner", fresh_var_id());
@@ -434,8 +433,7 @@ static void resident_cohort_gc_case(void) {
     atomic_init(&episode->references,1u);arena_init_detached(&episode->arena);
     episode->ready=true;episode->space=&space;episode->library=g_library_context;episode->registry=&registry;
     episode->request_expression=atom_int(&input,0);
-    episode->execution=calloc(1u,sizeof(*episode->execution));assert(episode->execution);
-    eval_execution_context_init(episode->execution,&space,true);
+    episode->execution=eval_execution_context_new(&space,true);assert(episode->execution);
     OutcomeSet results;outcome_set_init(&results);
     PrimeEvalStackDriver driver={.arena=&arena,.gc_anchor=arena_mark(&arena),
         .root_target=&results,.root_call_running=true,.collection_admitted=true};
