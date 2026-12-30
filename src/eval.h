@@ -16,6 +16,8 @@ typedef struct CettaLibraryContext CettaLibraryContext;
 /* Cooperatively poll the active execution's interruption at a blocking
  * native boundary. A true result must release owned host work and unwind. */
 bool eval_native_interrupted(void);
+/* Some cancellation sources have no descriptor that a native wait can watch. */
+bool eval_native_needs_poll(void);
 /* No part of the value is a call where it is asked: evaluating it in `space`,
  * or any part of it, runs nothing. Variables are not looked into. */
 bool eval_value_is_inert(Space *space, const Atom *value);

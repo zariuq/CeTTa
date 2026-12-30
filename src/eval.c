@@ -4760,6 +4760,11 @@ static SpacePreparedRegisterStep eval_prepared_register_run(
     return step;
 }
 
+bool eval_native_needs_poll(void) {
+    return g_eval_cancel_requested || g_eval_cancellation_pair ||
+           (cetta_host_poll && (!cetta_host_has_poll || cetta_host_has_poll()));
+}
+
 bool eval_native_interrupted(void) {
     if (eval_unwinding()) return true;
     if (!eval_cancel_check()) return false;
