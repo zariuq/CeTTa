@@ -315,6 +315,7 @@
        (if (gslt:alpha-eq $t1 $t2) (Ok True)
            (case (gslt:run-stage-goal (bs:base-program $theory) (prove $s1 $t1 = $t2) $profile)
              ((($_ (proof proved (work $_2))) (Ok True))
+              (((proof refused (work $_3))) (Ok False))
               (((proof absent (work $_3))) (Ok False))
               ($_4 (TransportPending comparison (point $s1 $t1))))))))
 

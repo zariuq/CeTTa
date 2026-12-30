@@ -3,6 +3,7 @@
      (((stage $file $name) (Ok $file $name relations))
       ((stage $file $name $relations) (Ok $file $name $relations))
       ((stage-at $index $presentation) (gslt:stage-specification $presentation))
+      ((receipts $presentation) (gslt:stage-specification $presentation))
       ($other (gslt:invalid "expected a stage with a file and theory" $other)))))
 
 (= (gslt:compile-probe-stage $stage $library)
@@ -29,12 +30,20 @@
    (if (== (gslt:literal-carriers $items) LNil) tree indexed))
 (= (gslt:stage-reader tree $_) tree)
 (= (gslt:stage-reader indexed $_) indexed)
+; (receipts (stage ...)) asks for the declared inferences, as in
+; --inferences. Keep the choice in the name of the stage so that a
+; probe cannot silently join two different readings of the same page.
+(= (gslt:stage-projection $stage $reader)
+   (case $stage
+     (((receipts $_) indexed)
+      ((stage-at $_1 $inner) (gslt:stage-projection $inner $reader))
+      ($_2 $reader))))
 (= (gslt:stage-reading-in $reader $stage $library)
    (case (gslt:stage-specification $stage)
      (((Ok $file $name $relations)
        (case (gslt:map-reading $file $name $library)
          (((MapReading (MapTheory $lang $named) $scope)
-           (let $format (gslt:stage-reader $reader $named)
+           (let $format (gslt:stage-reader (gslt:stage-projection $stage $reader) $named)
              (case (gslt:stage-source $format $lang $named)
                (((Compiled $rules $frames $source)
                  (case (gslt:relation-environment (gslt:stage-program $format $source $lang $named) $relations)
@@ -673,6 +682,8 @@
        ((($witness (proof proved (work $w)))
          (gslt:check-probe-witness (StageGoal $program $goal)
            (gslt:share-computation (prove $sort $left ~>* $right $witness)) $profile))
+        ; The declaration reader reports a finished negative as refused.
+        (((proof refused (work $w))) (stage-path absent))
         (((proof absent (work $w))) (stage-path absent))
         (((proof unfinished (work $w))) (stage-path pending))
         (((proof undecided (work $w))) (stage-path pending))
