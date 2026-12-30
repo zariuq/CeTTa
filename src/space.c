@@ -25690,6 +25690,13 @@ Atom *registry_lookup(Registry *r, const char *name) {
     return registry_read_intercept_text(r, name, (uint32_t)length, actual);
 }
 
+bool registry_generated_space_name_taken(Registry *r, CettaGeneratedName name) {
+    char text[CETTA_GENERATED_NAME_SPELLING_MAX];
+    return cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name, text,
+                                      sizeof(text)) != 0u &&
+        registry_lookup(r, text) != NULL;
+}
+
 static bool registry_bind_name_id(Registry *r, NameId id, Atom *value) {
     if (!r || id == NAME_ID_NONE) return false;
     uint32_t existing = registry_index_find(r, SYMBOL_ID_NONE, id, 0);

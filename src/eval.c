@@ -31425,15 +31425,9 @@ static void space_algebra_add_meet(Space *ns, Space *sa, Space *sb) {
  * space: read only while some registry binding is spelled so. */
 static __attribute__((cold, noinline)) CettaGeneratedName
 petta_generated_space_name_not_in_use(CettaGeneratedName name) {
-    for (;;) {
-        char text[CETTA_GENERATED_NAME_SPELLING_MAX];
-        if (!cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name, text,
-                                        sizeof(text)))
-            return name;
-        if (!registry_lookup(g_registry, text))
-            return name;
+    while (registry_generated_space_name_taken(g_registry, name))
         name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
-    }
+    return name;
 }
 
 /* The name a PeTTa new-space gives, &space(N), drawn from the calling
