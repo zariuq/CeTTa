@@ -4,27 +4,31 @@
     csv//1, csv//2, csv_options/2, csv_read_file/2, csv_read_file/3, csv_read_file_row/3,
     csv_read_row/3, csv_read_stream/3, csv_write_file/2, csv_write_file/3, csv_write_stream/3]).
 :- autoload(library(error), [must_be/2, domain_error/2, instantiation_error/1]).
-:- autoload(library(option), [option/2]).
-:- autoload(library(lists), [reverse/2]).
+:- autoload(library(option), [option/2, option/3]).
+:- autoload(library(lists), [append/3, last/2, reverse/2]).
 
 /* csv(?Rows, +Options)//: ground rows are written, others are read, to the end of the text. */
 csv(Rows) --> csv(Rows, []).
 csv(Rows, Options) -->
     { csv_options(How, Options) }, ( { ground(Rows) } -> written(Rows, How) ; read(Rows, How) ).
 
-read(Rows, How, Codes, Rest) :- text(Codes, Text), rows(Text, How, Rows0), Rows = Rows0, Rest = [].
+/* An unbound end of the list is the end of the text if that stands where a line begins and the rows need no
+ * more. */
+read(Rows, How, Codes, Rest) :-
+    ( var(Rows) -> true ; Rows = [_|_] ),
+    text(Codes, Text, End), rows(Text, How, Rows0),
+    ( Rows = Rows0 -> End = [] ; var(End), append(Rows0, _, Rows) -> instantiation_error(End) ),
+    Rest = [].
 
 /* A list that is read from a file as it is needed has to be read to its end. */
-text(Codes, Text) :-
-    (   is_list(Codes) -> string_codes(Text, Codes)
-    ;   '$skip_list'(_, Codes, End), attvar(End), get_attr(End, pure_input, _)
-    ->  pure_input:text_to_end(Codes, Text)
-    ;   to_end(Codes), string_codes(Text, Codes)
-    ).
-to_end(Codes) :-
-    (   var(Codes), \+ attvar(Codes) -> instantiation_error(Codes)
-    ;   Codes = [_|Codes1] -> to_end(Codes1)
-    ;   Codes = []
+text(Codes, Text, []) :- is_list(Codes), !, string_codes(Text, Codes).
+text(Codes, Text, End) :-
+    '$skip_list'(Length, Codes, End0),
+    (   attvar(End0), get_attr(End0, pure_input, _) -> End = [], pure_input:text_to_end(Codes, Text)
+    ;   var(End0), End = End0, length(Known, Length), append(Known, End, Codes),
+        (   ( Known == [] ; last(Known, Code), memberchk(Code, `\n\r`) ) -> string_codes(Text, Known)
+        ;   instantiation_error(End)
+        )
     ).
 
 written(Rows, How, Codes, Rest) :-
@@ -41,37 +45,42 @@ texts([Row|Rows], How, [Line, "\r\n"|Texts]) :- line(Row, How, Line), texts(Rows
  * a field becomes what name/2 makes of it, and Special has all characters because of which a field is
  * written in quotes. */
 csv_options(How, Options) :-
-    (   Options == [] -> How = csv(",", "", by_name, row, _, true, true, _, ",\"\r\n")
-    ;   nonvar(Options), functor(Options, csv, 9) -> How = Options
-    ;   must_be(list, Options),
-        ( option(separator(Code), Options) -> must_be(integer, Code) ; Code = 0', ),
-        ( Code >= 0 -> string_codes(Separator, [Code]) ; Separator = "" ),
-        string_concat(Separator, "\"\r\n", Special),
-        last_given(Options, strip, boolean, false, Strip),
-        ( Strip == true -> Blanks = " \t" ; Blanks = "" ),
-        last_given(Options, ignore_quotes, boolean, false, Ignore),
-        ( ( Ignore == true ; Code == 0'" ) -> Quotes = false ; Quotes = true ),
-        last_given(Options, convert, boolean, true, Convert),
-        last_given(Options, case, oneof([down, preserve, up]), preserve, Case),
-        ( Convert == true, Case == preserve -> Values = by_name ; Values = values(Convert, Case) ),
-        last_given(Options, functor, atom, row, Functor),
-        last_given(Options, arity, integer, _, Arity),
-        last_given(Options, match_arity, boolean, true, Match),
-        last_given(Options, skip_header, atom, _, Start),
-        How = csv(Separator, Blanks, Values, Functor, Arity, Match, Quotes, Start, Special)
-    ).
+    given(Options, [], Given),
+    chosen(Given, separator, 0',, Code),
+    ( Code >= 0 -> string_codes(Separator, [Code]) ; Separator = "" ),
+    string_concat(Separator, "\"\r\n", Special),
+    chosen(Given, strip, false, Strip),
+    ( Strip == true -> Blanks = " \t" ; Blanks = "" ),
+    chosen(Given, ignore_quotes, false, Ignore),
+    ( ( Ignore == true ; Code == 0'" ) -> Quotes = false ; Quotes = true ),
+    chosen(Given, convert, true, Convert), chosen(Given, case, preserve, Case),
+    ( Convert == true, Case == preserve -> Values = by_name ; Values = values(Convert, Case) ),
+    chosen(Given, functor, row, Functor), chosen(Given, arity, _, Arity),
+    chosen(Given, match_arity, true, Match), chosen(Given, skip_header, _, Start),
+    How = csv(Separator, Blanks, Values, Functor, Arity, Match, Quotes, Start, Special).
 
-last_given(Options, Name, Type, Default, Value) :-
-    functor(Option, Name, 1), last_of(Options, Option, none, Found),
-    ( Found = is(Value0) -> must_be(Type, Value0), Value = Value0 ; Value = Default ).
-last_of([], _, Found, Found).
-last_of([Option|Options], Like, Found0, Found) :-
-    ( \+ Option \= Like -> arg(1, Option, Value), Found1 = is(Value) ; Found1 = Found0 ),
-    last_of(Options, Like, Found1, Found).
+/* given(+Options, +Given0, -Given): the names and values of the options, the last one first. */
+given([], Given, Given).
+given([Option|Options], Given0, Given) :-
+    (   var(Option) -> instantiation_error(Option)
+    ;   functor(Option, Name, 1), option_type(Name, Type)
+    ->  arg(1, Option, Value), must_be(Type, Value), given(Options, [Name-Value|Given0], Given)
+    ;   given(Options, Given0, Given)
+    ).
+option_type(separator, integer).
+option_type(strip, boolean).
+option_type(ignore_quotes, boolean).
+option_type(convert, boolean).
+option_type(case, oneof([down, preserve, up])).
+option_type(functor, atom).
+option_type(arity, integer).
+option_type(match_arity, boolean).
+option_type(skip_header, atom).
+chosen(Given, Name, Default, Value) :- ( memberchk(Name-Value0, Given) -> Value = Value0 ; Value = Default ).
 
 /* Files whose name ends in .tsv have tabs between the fields. */
 file_options(File, Options, How) :-
-    (   is_list(Options), \+ option(separator(_), Options), file_name_extension(_, Extension, File),
+    (   \+ option(separator(_), Options), file_name_extension(_, Extension, File),
         downcase_atom(Extension, tsv)
     ->  csv_options(How, [separator(0'\t)|Options])
     ;   csv_options(How, Options)
@@ -86,23 +95,23 @@ csv_read_file(File, Rows, Options) :-
     rows(Text, How, Rows0), Rows = Rows0.
 
 csv_read_stream(Stream, Rows, Options) :-
-    csv_options(How, Options), read_string(Stream, _, Text), rows(Text, How, Rows0), Rows = Rows0.
+    csv_options(How, Options), ( var(Stream) -> instantiation_error(Stream) ; stream_property(Stream, mode(_)) ),
+    read_string(Stream, _, Text), rows(Text, How, Rows0), Rows = Rows0.
 
 /* csv_read_file_row(+File, -Row, +Options): the records one after the other. The option line(Line)
  * counts them. */
 csv_read_file_row(File, Row, Options) :-
-    file_options(File, Options, How),
-    ( option(line(Line), Options) -> ( var(Line) -> true ; must_be(integer, Line) ) ; true ),
+    file_options(File, Options, How), option(line(Line), Options, _),
     setup_call_cleanup(open(File, read, In, Options), file_row(In, How, Line, Row), close(In)).
 file_row(In, How, Line, Row) :-
+    ( var(Line) -> true ; must_be(integer, Line) ),
     between(1, infinite, N),
     ( csv_read_row(In, Row0, How), Row0 \== end_of_file -> true ; !, fail ),
     ( Line == N -> ! ; true ), Row = Row0, Line = N.
 
 /* csv_read_row(+Stream, -Row, +How): the first record says how many fields the next ones have that are
  * read with the same options. In a field each end of a line is a newline. */
-csv_read_row(Stream, Row, Options) :-
-    csv_options(How, Options), read_row(Stream, How, newline, Row0), Row = Row0.
+csv_read_row(Stream, Row, How) :- read_row(Stream, How, newline, Row0), Row = Row0.
 
 /* read_row(+In, +How, +Ends, -Row): Ends is newline, or same if the ends of the lines in a field are to
  * stay as they are. It fails where quotes are not closed, or where something else than a separator or

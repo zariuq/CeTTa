@@ -50,6 +50,22 @@ static bool class_covered(Graph *g, Node *value) {
     return set && set->members.complete;
 }
 
+/* A table names written terms. States are related if one spelling of
+ * each of them is in a line. The complement is taken of this answer. */
+static Truth related(Graph *g, External *base, Node **args, size_t at, const char *values) {
+    if (at==base->arity) {
+        if (!g->remaining) return OPEN;
+        --g->remaining;
+        for (Tuple *row=base->first;row;row=row->next) if (same(row->values,values)) return YES;
+        return base->closed?NO:OPEN;
+    }
+    Truth found=related(g,base,args,at+1,ce_format(&g->arena,"%s %s",values,args[at]->text));
+    Conversion *set=found==YES?NULL:conversions(g,args[at]);
+    for (Edge *e=set?set->members.edges:NULL;e && found!=YES;e=e->next) if (e->target!=args[at])
+        found=either(found,related(g,base,args,at+1,ce_format(&g->arena,"%s %s",values,e->target->text)));
+    return found==NO && !class_covered(g,args[at])?OPEN:found;
+}
+
 static Truth term_equality(Graph *g, Node *left, Node *right) {
     if (!left || !right) return suspended(g,LIMIT_DOMAIN);
     if (left==right) return YES;

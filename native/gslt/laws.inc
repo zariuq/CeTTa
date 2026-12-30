@@ -68,6 +68,19 @@ static bool call_pattern(GsltReader *o, CeTree *p) {
     return tag(o,p,"PCall") || tag(o,p,"PApp") || tag(o,p,"PAppQuoted") || tag(o,p,"PConst");
 }
 
+/* The constant that a pattern names. "C", C and "C"() are one pattern
+ * unless the clause binds a variable of this name. */
+static const Constructor *constant_pattern(GsltReader *o, Theory *t, CeTree *p, CeTree *bindings) {
+    bool call=call_pattern(o,p);
+    if (!call && !tag(o,p,"PConst") && !tag(o,p,"PVar")) return NULL;
+    if (call && p->len>1 && child(p,1)->len) return NULL;
+    const char *name=name_of(o,child(p,0));
+    for (size_t i=0;name && !call && !tag(o,p,"PConst") && bindings && i<bindings->len;++i)
+        if (same(name,name_of(o,child(child(bindings,i),0)))) return NULL;
+    const Constructor *c=name?constructor(t,name):NULL;
+    return c && !c->arity && !c->element?c:NULL;
+}
+
 static bool match_pattern(LawMatch *m, CeTree *a, CeTree *b) {
     GsltReader *o=m->o;
     CeTree *xs=NULL, *ys=NULL;
@@ -299,7 +312,7 @@ static bool structural_coverage(GsltReader *o, Theory *t, CeTree *body) {
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *c=&t->terms[i];
         c->guarded=same(c->sort,t->bag->sort) && !c->element && !c->boundary &&
-            c!=t->restriction && c!=t->replicate && c!=t->action && !same(c->name,t->bag->unit);
+            c!=t->restriction && c!=t->replicate && c!=t->action && !same(c->representative,t->bag->unit);
         for (size_t j=0;j<c->arity;++j) if (c->reactive[j]) {
             c->guarded=false;
             if (c==t->replicate || c==t->action || c==t->choice) t->structural_steps=false;
@@ -313,7 +326,8 @@ static bool structural_coverage(GsltReader *o, Theory *t, CeTree *body) {
         if (r->equation) {
             /* A typed constant alias is already accounted for by its
              * representative. A disjoint sort can have aliases too. */
-            if (r->projected && tag(o,r->source,"PConst") && same(r->from,r->to)) continue;
+            if (r->projected && constant_pattern(o,t,r->source,NULL) && same(r->from,r->to) &&
+                constant_pattern(o,t,child(r->declaration,r->declaration->len-1),NULL)) continue;
             if (!r->law) return ce_error(o->error,r->declaration->offset,
                 "a structural presentation requires an independent reading for equation %s",r->name);
             continue;

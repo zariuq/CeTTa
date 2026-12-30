@@ -66,6 +66,10 @@ typedef struct {
 /* Hooks run on the calling thread. A successful update retains context;
  * replacement during callback reentry reports BUSY. NULL restores stdio. */
 cetta_status_t cetta_embed_engine_set_host_hooks(cetta_engine_t *, const cetta_host_hooks_t *);
+/* A program can ask for changes to what the whole process shares: its directory and
+ * environment, the descriptors 0 to 2, and what signals do. An engine refuses these
+ * unless its host allows them here. */
+cetta_status_t cetta_embed_engine_allow_process_changes(cetta_engine_t *, int allow);
 
 typedef enum { CETTA_BYTE_ORDER_NATIVE, CETTA_BYTE_ORDER_LITTLE, CETTA_BYTE_ORDER_BIG } cetta_byte_order_t;
 typedef struct {

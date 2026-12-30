@@ -266,8 +266,14 @@ One JSON record is returned per requested depth. The default is four
 rounds. Depths are nondecreasing. Step results are retained between
 depths, while formulas are evaluated again. work=N gives each formula
 evaluation an allowance for visits and partitions. It separately bounds
-the permutation search for the query and each Transform listing. These
+the permutation search for the query and each Transform listing. A
+listing that is longer than 64 bytes for each unit of work ends with the
+status (derivations unfinished (size)), and its first witnesses are kept.
+These
 are different units from the premise fuel and certificate hints in Lean.
+A module can contain Strategy blocks. A strategy selects among the steps
+and derivations of a theory, so the questions here are about the theory
+without it.
 --batch FILE.module reads one question per line on standard input, with
 three fields separated by vertical bars (formula, subject, depth).
 
@@ -672,6 +678,27 @@ search suspended. The evidence reports the instantiated positive
 judgment in either case. The tests in tests/oslf/predicates.py include
 examples over bags, vectors and typed function arguments.
 
+A premise J(t) or not J(t) is about the term t as it is written, in an
+inference and in the condition of a step. An inference or a condition
+that wants an equality asks for it with [Sort] a == b, and [Sort] a /= b
+tests that the written terms are apart. A question is about a state.
+(judges (J ?)) holds if J holds at one of the spellings that the
+equations of the theory connect with the subject, so no formula tells
+equal states apart.
+
+A judgment can therefore hold at one spelling and fail at another. Take
+the law A = C, the fact good(C) and the inference bad(x) from not good(x).
+Then bad(A) holds, and both questions succeed at A and at C.
+
+    (judges (good ?))
+    (judges (bad ?))
+
+An inference with the premises [Sort] x == y and J(y) closes a judgment
+under the equations. In a theory with judgments all equations are
+conversions that a proof names. In other theories laws between constants,
+contractions such as F(x) = x and the structural laws of processes are
+part of the terms.
+
 An absence premise checks a declared judgment at its inputs. An
 unfinished test cannot establish absence. Conversion in a Formation
 block uses a judgment with an explicit index. In the following example
@@ -825,6 +852,10 @@ subject can use membership directly, even on an infinite sort.
 
     (inRelation Permit)
     (notInRelation Permit)
+
+The facts of a table are written terms as well. A question reads the
+subject and each argument of (rel R t ...) at all spellings, and the
+complement is taken of that answer.
 
 Cesta protocols
 ---------------

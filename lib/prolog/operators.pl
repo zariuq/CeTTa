@@ -20,13 +20,12 @@ pop_operators :-
 /* The same with what was BEFORE in the hands of the caller. */
 push_operators(Module:Operators, Before) :-
     before(Operators, Module, Before), declare(Operators, Module).
-pop_operators(Module:Before) :-
-    ( Before = op(_, _, _) -> declare([Before], Module) ; declare(Before, Module) ).
+pop_operators(Module:Before) :- declare(Before, Module).
 
 before([], _, []).
 before([op(_, Type, Name0)|Operators], Module, [op(Priority1, Type1, Name)|Before]) :-
     qualified(Name0, Module, Name),
-    (   nonvar(Type), current_op(Priority0, Type0, Name), same_place(Type0, Type)
+    (   current_op(Priority0, Type0, Name), nonvar(Type), same_place(Type0, Type)
     ->  Priority1 = Priority0, Type1 = Type0
     ;   Priority1 = 0, Type1 = Type
     ),
@@ -42,9 +41,10 @@ place(xfx, between).
 place(xfy, between).
 place(yfx, between).
 
+/* An operator, or a list of operators and of such lists. */
 declare([], _).
-declare([op(Priority, Type, Name0)|Operators], Module) :-
-    qualified(Name0, Module, Name), op(Priority, Type, Name), declare(Operators, Module).
+declare([Operator|Operators], Module) :- declare(Operator, Module), declare(Operators, Module).
+declare(op(Priority, Type, Name0), Module) :- qualified(Name0, Module, Name), op(Priority, Type, Name).
 
 qualified(Name, Module, Module:Name) :- var(Name), !.
 qualified(Module:Name0, _, Name) :- !, qualified(Name0, Module, Name).

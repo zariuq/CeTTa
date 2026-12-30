@@ -154,7 +154,17 @@
       (("i" $parts) (str:join "" ("(bound " $parts ")")))
       ($_ (hol-record:none-of NoTerm (str:join "," $item))))))
 
-(= (hol-record:line $line)
+(= (hol-record:line $line) (hol-record:line-at $line 1))
+; Line records contain names as well as numbers. Check the original bytes
+; before splitting them, including bytes in names that the proof ignores.
+(= (hol-record:line-at $line $n)
+   (let* (($start (str:utf8-new strict)) ($decoded (str:utf8-feed $start $line True)))
+     (case $decoded
+       (((Utf8DecodedV1 $_text $_end) (hol-record:fields $line))
+        ((StrRefusedV1 $_call (StrMalformedUtf8V1 $byte)) (checker:no-text $line $n $byte))
+        ($_ (NotRead $decoded))))))
+
+(= (hol-record:fields $line)
    (case (str:split "|" $line)
      ((("p" $id $types $variables $hypotheses $says $scopes $steps $last)
        (if (hol-record:has-only "0123456789 |,;pxhIJUPRZMQEVBFN" $line)
@@ -200,12 +210,15 @@
       ((cons "y" (cons $arity $name))
        (let* (($n (hol-record:number $arity)) ($head (hol-record:type-head (hol-record:name $name))))
          (NewType $n $head)))
-      (("w" $id $theorem $type $abs $rep)
-       (let* (($k (hol-record:number $id)) ($th (hol-record:number $theorem))
-              ($new (hol-record:type-head (hol-record:name ($type))))
-              ($to (hol-record:constant-head (hol-record:name ($abs))))
-              ($from (hol-record:constant-head (hol-record:name ($rep)))))
-         (TypeDefinition $k $th $new $to $from)))
+      ((cons "w" (cons $id (cons $theorem $pieces)))
+       (case (hol-record:names $pieces () ())
+         ((($type $abs $rep)
+           (let* (($k (hol-record:number $id)) ($th (hol-record:number $theorem))
+                  ($new (hol-record:type-head (hol-record:name $type)))
+                  ($to (hol-record:constant-head (hol-record:name $abs)))
+                  ($from (hol-record:constant-head (hol-record:name $rep))))
+             (TypeDefinition $k $th $new $to $from)))
+          ($_ (hol-record:none-of NoLine $line)))))
       (("x" $id $types $formula)
        (let* (($k (hol-record:number $id)) ($ts (hol-record:numbers $types)) ($f (hol-record:number $formula)))
          (Axiom $k $ts $f)))
@@ -239,6 +252,17 @@
        (hol-record:none-of NoNumber $text)))
 (= (hol-record:numbers $list)
    (if (== $list "") () (map-atom (str:split " " $list) $n (hol-record:number $n))))
+; A type definition has three quoted fields. A bar ends a field only
+; after its closing quote. Each pair of backslashes escapes itself.
+(= (hol-record:names $pieces $open $done)
+   (case $pieces
+     ((() (if (== $open ()) (reverse $done) ()))
+      ((cons $piece $more)
+       (let* (($next (cons $piece $open)) ($tail (str:join "" (str:split "\\\\" $piece)))
+              ($ends (and (str:ends-with $tail "\"") (not (str:ends-with $tail "\\\"")))))
+         (if (and $ends (not (and (== $open ()) (== $piece "\""))))
+             (let $name (reverse $next) (hol-record:names $more () (cons $name $done)))
+             (hol-record:names $more $next $done)))))))
 ; A name is a string, and a | in it has cut it. In a string a backslash stands before n, t, r, f, a quotation mark or
 ; another one, and there is no other quotation mark.
 (= (hol-record:name $pieces)

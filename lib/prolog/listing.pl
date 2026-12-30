@@ -403,8 +403,8 @@ bind_names([Name=Value|Names], [Name|Used]) :-
  * as write/1 has it, whatever the defaults here. Measure is count if the text of
  * a term is as long as the term has parts. */
 layout(Options, layout(0, user, Write, Size, count)) :- Options == [], !, defaults(Write, Size).
-layout(Options, layout(Indent, Module, Write, Size, Measure)) :-
-    must_be(list, Options),
+layout(Options0, layout(Indent, Module, Write, Size, Measure)) :-
+    '$options'(Options0, Options),
     ( member(Option, Options), var(Option) -> instantiation_error(Option) ; true ),
     option(indent(Indent), Options, 0),
     option(module(Module), Options, user), must_be(atom, Module),

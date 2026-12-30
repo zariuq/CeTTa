@@ -109,6 +109,25 @@ typedef struct PlTransfer {
     uint64_t since, series;
 } Transfer;
 
+/* A read of a table that still grows, with what is to be done for each of its answers. The
+ * goals before it have run and do not run again: each such reader gets each answer once. */
+typedef struct {
+    struct PlSupportNode *node; /* or NULL if a group ends here that begins at START */
+    bool given, negative;       /* with an instance among the parts of the state */
+    uint32_t start;
+} Met;
+typedef struct PlReading {
+    Table *source, *target;
+    /* $delivery(Answer, Call, Rest, ...) with an instance of each condition that was met, whose
+     * variables are its own. If something waits for them, it is a pair with that. */
+    Atom *state;
+    Met *met;
+    uint32_t seen, conditions;
+    bool waiting, waits;
+    bool direct; /* what it would give is there already, see direct_feedback */
+    struct PlReading *also, *later; /* of the same source, and in the queue of the target */
+} Reading;
+
 typedef struct PlObserver {
     struct PlObserver *next;
     Table *target;
@@ -140,6 +159,11 @@ struct PlTable {
     FoldReads *fold;
     Transfer *transfers;
     bool restart_body, separate_answer;
+    /* The readers of this table, and those of its own reads that have something new. If one of
+     * its reads cannot be continued apart, all of its clauses run again in the next round. */
+    Reading *readings, *arrivals, *last_arrival;
+    bool started, runs_again;
+    bool whole; /* a reader gets all candidates each time */
     Table *pending, *previous;
     Table *before_edit;
     uint32_t savepoint;
@@ -184,6 +208,21 @@ typedef struct PlProducer {
     bool conditional, forwarded, negative;
 } Producer;
 
+/* What the present producer does has at least so many choices. */
+size_t pl_producer_depth(const Pl *p) {
+    return p->run.producer->depth;
+}
+
+/* The bytes of the tables that all threads share, or of the thread's own ones. */
+size_t pl_table_space(const Pl *p, bool shared) {
+    size_t bytes = 0;
+    for (uint32_t i = 0; p->tables && i < p->tables->calls.count; ++i) {
+        const Table *e = p->tables->calls.items[i].table;
+        if (e->shared ? shared : !shared && e->scope == p->owned.scope)
+            bytes += e->bytes;
+    }
+    return bytes;
+}
 static bool accessible(const Pl *p, const Table *e) {
     if (e->orphan)
         return false;
@@ -271,6 +310,12 @@ static bool require(Pl *p, Node *node, Atom *instance, bool negative) {
     PUSH(p->run.conditions, p->run.conditioned, p->run.condition_room, condition);
     cetta_answer_storage_retain(node->owner->storage);
     return true;
+}
+
+/* The conditions from START on are a group of their own. */
+static void end_group(Pl *p, size_t start) {
+    PUSH(p->run.conditions, p->run.conditioned, p->run.condition_room,
+         ((PlCondition){.start = start}));
 }
 
 void pl_drop_conditions(Pl *p, size_t keep) {
@@ -1017,6 +1062,53 @@ static void record_read(Tables *s, Table *e, const void *key, CettaProducerObser
 }
 static Watch *subscribe(Pl *, Tables *, Pred *, Atom *, uint64_t, uint64_t, bool);
 
+/* Whether goals wait for a variable of TERM. What waits elsewhere is no matter here. */
+static bool waits_within(Pl *p, Atom *term) {
+    return p->run.delays.service && pl_with_waiting(p, term, NULL);
+}
+static int by_number(const void *left, const void *right) {
+    uint64_t a = (*(Atom *const *)left)->var_id.base, b = (*(Atom *const *)right)->var_id.base;
+    return (a > b) - (a < b);
+}
+/* The STATE of a branch that goes on elsewhere, with variables before it from the oldest on. Of two
+ * that something waits for, the younger will refer to the older. And where arguments can be
+ * assigned, no variable is one of them, so that an assignment does not change it. */
+static Atom *branch_apart(Pl *p, const PlRest *rest, Atom *state, Atom *waits) {
+    if (pl_assigns(p)) {
+        PlFrame *f = pl_variable_frame(p->run.scan, pl_ordered_image(p, state));
+        if (f->count)
+            qsort(f->slots, f->count, sizeof(*f->slots), by_number);
+        return pl_term(p, "$branch", pl_atom_list(p, f->slots, f->count, NULL), state);
+    }
+    if (!waits && !rest->waits)
+        return state;
+    CettaVarMap on = {0};
+    PlVarScope scope;
+    pl_guard_vars(&scope, &on);
+    if (waits)
+        pl_waited_variables(p, waits, true, &on);
+    if (rest->waits)
+        pl_waited_variables(p, rest->waits, true, &on);
+    Atom **ages = pl_raw(&p->scratch, on.len * sizeof(*ages));
+    for (uint32_t i = 0; i < on.len; ++i)
+        ages[i] = on.items[i].mapped_var;
+    Atom *list = pl_atom_list(p, ages, on.len, NULL);
+    pl_close_vars(&scope);
+    return pl_term(p, "$branch", list, state);
+}
+static Atom *branch_again(Pl *p, Atom *stored) {
+    Atom *state = pl_open_term(p->run.scan, pl_own_image(p, stored));
+    return pl_has(state, "$branch", 2) ? pl_open_term(p->run.scan, pl_part(p, state, 1)) : state;
+}
+/* What the REST of a clause does for each further answer of CALL, and what waits for its
+ * variables. */
+static Atom *delivery(Pl *p, const PlRest *rest, Atom *call) {
+    Atom *parts[] = {rest->output, call, rest->goal, NULL};
+    Atom *state = pl_term_of(p, "$delivery", parts, 3);
+    if ((parts[3] = pl_waits_of_branch(p, state)))
+        state = pl_term_of(p, "$delivery", parts, 4);
+    return branch_apart(p, rest, pl_replace_parts(p, rest, state), parts[3]);
+}
 static void subscribe_tail(Pl *p, Table *e, Watch *source, Table *child, Atom *state) {
     Arena *pool = &e->storage->arena;
     Atom *saved = atom_deep_copy(pool, pl_ordered_image(p, state));
@@ -1044,15 +1136,18 @@ void pl_table_reads(Pl *p, Pred *pred, Atom *goal, Goal *after) {
         .revision = &watch->revision, .observed = watch->revision});
     if (!(e->predicate->kept & PL_MONOTONIC) || e->restart_body)
         return;
-    Atom *output, *tail;
-    if (!(pred->source_modes & PL_MONOTONIC) || pred->rules || pred->wrapping ||
-        (pred->marks & PL_DET) || e->inputs || e->fold || pl_waits(p) ||
-        p->run.conditioned != p->run.producer->condition_base ||
-        forwarding(e->transfers) || !(tail = pl_table_continuation(p, after, &output))) {
+    PlRest rest;
+    Atom *state = NULL;
+    if ((pred->source_modes & PL_MONOTONIC) && !pred->rules && !pred->wrapping &&
+        !(pred->marks & PL_DET) && !e->inputs && !e->fold &&
+        p->run.conditioned == p->run.producer->condition_base &&
+        !forwarding(e->transfers) && pl_table_continuation(p, goal, after, &rest))
+        state = delivery(p, &rest, goal);
+    if (!state) {
         e->restart_body = true;
         return;
     }
-    subscribe_tail(p, e, watch, NULL, pl_term(p, "$delivery", output, goal, tail));
+    subscribe_tail(p, e, watch, NULL, state);
 }
 static void reads_table(Pl *p, Table *e) {
     Producer *reader = p->run.producer;
@@ -1070,11 +1165,11 @@ static void subscribe_result(Pl *p, Producer *reader, Table *e, Goal *g) {
     Table *target = reader->current;
     if (!(target->predicate->kept & PL_MONOTONIC) || target->restart_body)
         return;
-    Atom *tail, *output;
+    PlRest rest;
     if (!(e->predicate->kept & PL_MONOTONIC) || e->rank != UINT32_MAX || g->negative ||
         target->inputs || e->inputs || !e->reads ||
-        pl_waits(p) || p->run.conditioned != reader->condition_base ||
-        !(tail = pl_table_continuation(p, g->next, &output))) {
+        p->run.conditioned != reader->condition_base ||
+        !pl_table_continuation(p, g->table.call, g->next, &rest)) {
         target->restart_body = true;
         return;
     }
@@ -1083,19 +1178,20 @@ static void subscribe_result(Pl *p, Producer *reader, Table *e, Goal *g) {
      * rebuilds the result from all of its stored calls, with no old seed. */
     if (e->join) {
         if (g->next->op != TABLE_SAVE || target->separate_answer ||
+            waits_within(p, pl_term(p, "-", rest.output, g->table.call)) ||
             (target->transfers && !forwarding(target->transfers))) {
             target->restart_body = true;
             return;
         }
         Atom *input = pl_term(p, ":", pl_module_atom(p, e->predicate->module), g->table.call);
-        subscribe_tail(p, target, NULL, NULL, pl_term(p, "-", output, input));
+        subscribe_tail(p, target, NULL, NULL, pl_term(p, "-", rest.output, input));
         return;
     }
     if (forwarding(target->transfers)) {
         target->restart_body = true;
         return;
     }
-    subscribe_tail(p, target, NULL, e, pl_term(p, "$delivery", output, g->table.call, tail));
+    subscribe_tail(p, target, NULL, e, delivery(p, &rest, g->table.call));
 }
 
 void pl_table_forget(Pl *p, Pred *pred) {
@@ -1120,6 +1216,10 @@ typedef struct PlTableJoin {
     unsigned column; /* one-based tuple coordinate */
     enum { MINIMUM, MAXIMUM, FIRST_VALUE, USER_JOIN } kind;
     Name module, predicate;
+    /* Several outputs, or one whose mode is none of the above, count as one value, which
+     * is s(Output...). '$join_outputs'/4 joins two of them by the list of their MODES. */
+    Atom *modes;
+    unsigned count, *columns;
 } Join;
 
 /* A reported wrapper can outlive the clause that was current when
@@ -1161,6 +1261,15 @@ static Pred *table_owner(Pl *p, Atom *qualified, Atom **head) {
     Pred *pred = pl_lookup_procedure(p, module, name, arity);
     return pred && pred->tabled ? pred : NULL;
 }
+/* The number of the output, or the list of their numbers if there are several. */
+static Atom *output_columns(Pl *p, const Join *join) {
+    if (!join || join->count < 2)
+        return pl_integer_atom(p, join ? join->column : 0);
+    Atom **columns = pl_raw(p->heap, join->count * sizeof(*columns));
+    for (unsigned i = 0; i < join->count; ++i)
+        columns[i] = pl_integer_atom(p, join->columns[i]);
+    return pl_atom_list(p, columns, join->count, NULL);
+}
 bool pl_table_descriptor(Pl *p, const PlCall *call) {
     Atom *head;
     Pred *pred = table_owner(p, call->args[0], &head);
@@ -1175,10 +1284,38 @@ bool pl_table_descriptor(Pl *p, const PlCall *call) {
         snprintf(closure->name, length, "%s/%u", pred->name, pred->arity);
         pred->table_closure = token;
     }
-    Atom *kind = pred->join ? pl_term(p, "mode", pl_integer_atom(p, pred->join->column))
+    Atom *kind = pred->join ? pl_term(p, "mode", output_columns(p, pred->join))
                  : pl_symbol_atom(p, (pred->kept & PL_SUBSUMPTIVE) ? "subsumptive"
                                     : pred->limits && pred->limits->subgoal ? "abstract" : "variant");
     return meet(p, call->args[1], pred->table_closure) && meet(p, call->args[2], kind);
+}
+
+/* '$table_calls'(+Head, -Goals): what the tables of a predicate call by themselves. */
+bool pl_table_calls(Pl *p, const PlCall *call) {
+    Atom *head;
+    const Pred *pred = table_owner(p, call->args[0], &head);
+    if (p->error)
+        return false;
+    const Join *join = pred ? pred->join : NULL;
+    Atom **goals = pl_raw(p->heap, ((join ? join->count : 0) + 1) * sizeof(*goals));
+    size_t n = 0;
+    for (unsigned i = 0; join && join->kind == USER_JOIN && i < join->count; ++i) {
+        Atom *x[3], *mode = join->modes ? pl_part(p, join->modes, i) : NULL;
+        Name module = join->module, name = join->predicate;
+        bool order = mode && pl_has(mode, "po", 1);
+        if (mode && !order && !pl_has(mode, "lattice", 1))
+            continue;
+        for (unsigned k = 0; k < 3; ++k)
+            x[k] = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
+        if (mode) {
+            Atom *called = pl_part(p, mode, 0);
+            module = atom_name_cstr(pl_part(p, called, 0));
+            name = atom_name_cstr(pl_part(p, called, 1));
+        }
+        Atom *goal = order ? pl_term(p, name, x[0], x[1]) : pl_term(p, name, x[0], x[1], x[2]);
+        goals[n++] = pl_term(p, ":", mode ? pl_symbol_atom(p, module) : pl_module_atom(p, module), goal);
+    }
+    return meet(p, call->args[1], pl_atom_list(p, goals, n, NULL));
 }
 
 bool pl_table_entry(Pl *p, const PlCall *call) {
@@ -1202,41 +1339,76 @@ bool pl_table_entry(Pl *p, const PlCall *call) {
     return true;
 }
 
-/* Index positions form the answer key. A single output can carry any
+/* The predicate of ARITY arguments that a mode names, as M:Name. */
+static Atom *mode_predicate(Pl *p, Atom *mode, Name module, unsigned arity) {
+    Atom *fn = pl_unqualified(p, pl_part(p, mode, 0), "atom", &module);
+    if (!fn)
+        return NULL;
+    unsigned given = arity;
+    Name name = NULL;
+    if (pl_has(fn, "/", 2)) {
+        Atom *n = pl_part(p, fn, 1);
+        given = pl_is_int64(n) && n->ground.ival >= 0 && n->ground.ival <= PL_MAX_ARITY
+                    ? (unsigned)n->ground.ival : 0;
+        fn = pl_part(p, fn, 0);
+        name = pl_called(p, fn, &(unsigned){0});
+    } else if ((arity == 3 || fn->kind == ATOM_SYMBOL) && fn->kind != ATOM_VAR &&
+               (name = pl_called(p, fn, &given)) && !given)
+        given = arity;
+    if (fn->kind == ATOM_VAR)
+        return pl_instantiation(p) ? fn : NULL;
+    if (!name)
+        return pl_atom_type(p, "atom", fn) ? fn : NULL;
+    if (given != arity)
+        return pl_atom_domain(p, arity == 3 ? "lattice_arity" : "po_arity", pl_integer_atom(p, given)) ? fn : NULL;
+    return pl_term(p, ":", pl_module_atom(p, module), pl_symbol_atom(p, name));
+}
+/* Index positions form the answer key. The other ones are outputs. One of them can carry any
  * product lattice by supplying an ordinary ternary join predicate. */
-static bool output_mode(Pl *p, Atom *spec, Name module, Join *join) {
+static bool output_modes(Pl *p, Atom *spec, Name module, Join *join) {
+    unsigned room = spec->expr.len;
+    Atom **modes = pl_raw(p->heap, room * sizeof(*modes));
+    unsigned *columns = pl_raw(p->heap, room * sizeof(*columns));
     for (unsigned i = 0; i + 1 < spec->expr.len; ++i) {
         Atom *t = pl_part(p, spec, i);
         if (t->kind == ATOM_VAR || pl_has(t, "index", 0) || pl_has(t, "+", 0))
             continue;
-        if (join->column)
-            return pl_atom_domain(p, "table_mode", spec);
-        join->column = i + 1;
-        if (pl_has(t, "min", 0))
-            join->kind = MINIMUM;
-        else if (pl_has(t, "max", 0))
-            join->kind = MAXIMUM;
-        else if (pl_has(t, "first", 0) || pl_has(t, "-", 0))
-            join->kind = FIRST_VALUE;
-        else if (pl_has(t, "lattice", 1)) {
-            join->kind = USER_JOIN;
-            join->module = module;
-            Atom *fn = pl_unqualified(p, pl_part(p, t, 0), "atom", &join->module);
-            if (!fn)
+        bool order = pl_has(t, "po", 1);
+        if (order || pl_has(t, "lattice", 1)) {
+            Atom *called = mode_predicate(p, t, module, order ? 2 : 3);
+            if (!called)
                 return false;
-            unsigned arity = 0;
-            bool named = pl_has(fn, "/", 2);
-            if (named) {
-                Atom *n = pl_part(p, fn, 1);
-                if (!pl_is_int64(n) || n->ground.ival != 3)
-                    return pl_atom_domain(p, "table_mode", t);
-                fn = pl_part(p, fn, 0);
-            }
-            join->predicate = pl_called(p, fn, &arity);
-            if (!join->predicate || (arity && arity != 3))
-                return pl_atom_domain(p, "table_mode", t);
-        } else
-            return pl_atom_domain(p, "table_mode", t);
+            t = pl_term(p, order ? "po" : "lattice", called);
+        } else if (pl_has(t, "-", 0))
+            t = pl_symbol_atom(p, "first");
+        else if (!pl_has(t, "first", 0) && !pl_has(t, "last", 0) && !pl_has(t, "min", 0) &&
+                 !pl_has(t, "max", 0) && !pl_has(t, "sum", 0))
+            return pl_atom_domain(p, "tabled_mode", t);
+        columns[join->count] = i + 1;
+        modes[join->count++] = t;
+    }
+    if (!join->count)
+        return true;
+    Atom *only = join->count == 1 ? modes[0] : NULL;
+    join->column = columns[0];
+    if (only && pl_has(only, "min", 0))
+        join->kind = MINIMUM;
+    else if (only && pl_has(only, "max", 0))
+        join->kind = MAXIMUM;
+    else if (only && pl_has(only, "first", 0))
+        join->kind = FIRST_VALUE;
+    else {
+        join->kind = USER_JOIN;
+        if (only && pl_has(only, "lattice", 1)) {
+            Atom *called = pl_part(p, only, 0), *home = pl_part(p, called, 0);
+            join->module = atom_is_symbol(home, "user") ? NULL : atom_name_cstr(home);
+            join->predicate = atom_name_cstr(pl_part(p, called, 1));
+        } else {
+            join->columns = pl_raw(&p->db, join->count * sizeof(*columns));
+            memcpy(join->columns, columns, join->count * sizeof(*columns));
+            if (!(join->modes = atom_deep_copy(&p->db, pl_atom_list(p, modes, join->count, NULL))))
+                pl_exhausted();
+        }
     }
     return true;
 }
@@ -1246,12 +1418,15 @@ static bool declare(Pl *p, const PlDeclared *open, bool enabled) {
     unsigned arity = 0;
     Atom *spec = open->part;
     Name module = open->module;
-    Name name = enabled ? pl_called(p, spec, &arity) : NULL;
+    Name name = pl_called(p, spec, &arity);
     if (name && arity && !pl_has(spec, "/", 2) && !pl_has(spec, "//", 2)) {
-        if (!output_mode(p, spec, module, &join))
+        if (enabled && !output_modes(p, spec, module, &join))
             return false;
         spec = pl_indicator_atom(p, name, arity);
-    }
+    } else if (spec->kind == ATOM_SYMBOL)
+        spec = pl_indicator_atom(p, name, 0);
+    else if (spec->kind != ATOM_VAR && !name)
+        return pl_atom_type(p, "table_declaration", spec);
     Pred *pred = pl_effective_pred(pl_indicated(p, module, spec, enabled));
     if (!pred)
         return !p->error && !enabled;
@@ -1293,12 +1468,16 @@ static bool declare(Pl *p, const PlDeclared *open, bool enabled) {
 }
 bool pl_table_declare(Pl *p, Atom *spec, Name module, bool enabled) {
     PlDeclared *open = pl_declared(p, spec, module);
+    if (open && enabled)
+        open->kept = p->table_defaults & ~PL_LAZY;
     while (pl_next_declared(p, &open)) {
         if (pl_has(open->part, "as", 2)) {
             if (!pl_declared_options(p, open, true))
                 return false;
             continue;
         }
+        if (open->kept & PL_CURRENT)
+            open->kept |= p->table_defaults & PL_LAZY;
         if (!declare(p, open, enabled))
             return false;
         open = open->next;
@@ -1317,7 +1496,8 @@ static bool selected_predicate(Pl *p, const Pred *pred, const Atom *name, const 
            (!pl_is_int64(arity) || arity->ground.ival == pred->arity);
 }
 /* '$tables'(?Name, ?Arity, -Tables) has Place-(Module:Goal) for each complete table of such a
- * predicate. '$abolish_table'(+Place) takes one away; who reads its answers goes on. */
+ * predicate, '$growing_tables'/3 those that this thread is computing. '$abolish_table'(+Place)
+ * takes one away; who reads its answers goes on. */
 bool pl_table_list(Pl *p, const PlCall *call) {
     const Tables *s = p->tables;
     const Atom *name = pl_value(p, call->args[0]), *arity = pl_value(p, call->args[1]);
@@ -1328,8 +1508,9 @@ bool pl_table_list(Pl *p, const PlCall *call) {
     for (uint32_t i = 0; kind != 3 && i < end; ++i) {
         Table *e = s->calls.items[i].table;
         const Pred *pred = e->predicate;
-        if (e->abandoned || e->writer || !accessible(p, e) || !selected_predicate(p, pred, name, arity) ||
-            (kind && !is_current(e)))
+        bool growing = e->writer && e->scope == p->owned.scope;
+        if (e->abandoned || (kind == 4 ? !growing : e->writer != NULL) || !accessible(p, e) ||
+            !selected_predicate(p, pred, name, arity) || (kind && kind != 4 && !is_current(e)))
             continue;
         if (kind == 1 && validated(p, e))
             continue;
@@ -1390,7 +1571,7 @@ bool pl_table_details(Pl *p, const PlCall *call) {
            meet(p, call->args[2], goal) &&
            meet(p, call->args[3], pl_symbol_atom(p, stale ? "invalid" : "complete")) &&
            meet(p, call->args[4], pl_integer_atom(p, e->answers.count)) &&
-           meet(p, call->args[5], pl_integer_atom(p, e->join ? e->join->column : 0));
+           meet(p, call->args[5], output_columns(p, e->join));
 }
 
 /* A repeated explicit invalidation cannot change an already stale
@@ -1482,16 +1663,203 @@ bool pl_table_inputs(Pl *p, const PlCall *call) {
     Table *e = complete_table(p, call->args[0]);
     if (!e || !is_current(e))
         return false;
-    Atom *mode = pl_value(p, call->args[1]);
-    if (atom_is_symbol(mode, "delivery")) {
-        bool restart;
-        table_inputs(p, e, NULL, &restart);
-        if (restart)
-            return false;
-        bool watched = !e->join && e->predicate->watched;
-        return meet(p, call->args[2], pl_symbol_atom(p, watched ? "watched" : "ordinary"));
+    return meet(p, call->args[2], table_inputs(p, e, pl_value(p, call->args[1]), NULL));
+}
+
+/* What a call has from all that it reads, directly or not. */
+enum { OUT_OF_DATE = 1, READS_SOURCE = 2, LOST_INPUT = 4, ON_DEMAND = 8 };
+#define NO_CALL UINT32_MAX
+typedef struct {
+    CettaProducerFootprint *reads;
+    const CettaProducerObservation *rest; /* the reads that the walk has yet to follow */
+    uint32_t above, low, part;            /* who led here, and the component when it is known */
+    uint32_t reader;                      /* one plus its number, if this call is told */
+    unsigned found;
+} ReadCall;
+typedef struct {
+    ReadCall *items;
+    uint32_t *open;
+    size_t count, room, depth, height;
+    uint32_t parts;
+    PlMap places;
+} ReadWalk;
+/* Every call and every read is met once, also over a cycle. A component is complete after all
+ * that it reads, so that the numbers of the components go from the sources to the readers. */
+static uint32_t walk_reads(Pl *p, ReadWalk *w, CettaProducerFootprint *root, const Pred *source) {
+    CettaProducerFootprint *next = root;
+    uint32_t above = NO_CALL, at = 0;
+    for (;;) {
+        if (next) {
+            void **place = pl_entry(p, &w->places, next, NULL);
+            uint32_t known = (uint32_t)(uintptr_t)*place;
+            if (known && above == NO_CALL)
+                return known - 1;
+            if (!known) {
+                if (w->count == NO_CALL - 1)
+                    pl_exhausted();
+                at = (uint32_t)w->count;
+                *place = (void *)(uintptr_t)(at + 1);
+                PUSH_TEMP(w->items, w->count, w->room, ((ReadCall){
+                    .reads = next, .rest = next->first, .above = above, .low = at, .part = NO_CALL,
+                    .found = ((const CallReads *)next)->predicate->kept & PL_LAZY ? ON_DEMAND : 0}));
+                PUSH_TEMP(w->open, w->depth, w->height, at);
+            } else if (w->items[known - 1].part != NO_CALL)
+                w->items[at].found |= w->items[known - 1].found;
+            else if (known - 1 < w->items[at].low)
+                w->items[at].low = known - 1;
+            next = NULL;
+        }
+        ReadCall *c = &w->items[at];
+        const CettaProducerObservation *r = c->rest;
+        if (r) {
+            c->rest = r->next;
+            if (!r->revision) {
+                next = r->producer;
+                above = at;
+                continue;
+            }
+            if (r->observed != *r->revision)
+                c->found |= OUT_OF_DATE;
+            if (r->revision == &p->generation) {
+                if (r->observed != p->generation)
+                    c->found |= LOST_INPUT;
+                continue;
+            }
+            const Watch *input = (const Watch *)r->revision;
+            if (r->observed < input->forced || r->observed > input->revision)
+                c->found |= LOST_INPUT;
+            if (input->predicate == source)
+                c->found |= READS_SOURCE;
+            if (input->predicate->kept & PL_LAZY)
+                c->found |= ON_DEMAND;
+            continue;
+        }
+        if (c->low == at) {
+            size_t first = w->depth;
+            unsigned found = 0;
+            do
+                found |= w->items[w->open[--first]].found;
+            while (w->open[first] != at);
+            while (w->depth > first) {
+                ReadCall *member = &w->items[w->open[--w->depth]];
+                member->found = found;
+                member->part = w->parts;
+            }
+            ++w->parts;
+        }
+        if (c->above == NO_CALL)
+            return at;
+        ReadCall *up = &w->items[c->above];
+        if (c->part != NO_CALL)
+            up->found |= c->found;
+        else if (c->low < up->low)
+            up->low = c->low;
+        at = c->above;
     }
-    return meet(p, call->args[2], table_inputs(p, e, mode, NULL));
+}
+typedef struct {
+    Table *table;
+    uint32_t call, later; /* the first of those that read it and are told after it */
+    bool follows, told;
+} TableReader;
+typedef struct {
+    uint32_t reader, next;
+} LaterReader;
+typedef struct {
+    uint64_t id;
+    uint32_t reader;
+} ReaderOrder;
+static int newest_first(const void *x, const void *y) {
+    const ReaderOrder *a = x, *b = y;
+    return a->id < b->id ? 1 : a->id > b->id ? -1 : 0;
+}
+/* '$table_readers'(+Clause, -Readers): the tables that follow a relation by its additions and
+ * miss Clause now, as reader(Place, Goal, Mode) in the order in which they are told. A chain is
+ * told from its source to its end, and a fork one arm after the other, the older first. A table
+ * that lost an input is built again when somebody asks, and so is a lazy one. */
+bool pl_table_readers(Pl *p, const PlCall *call) {
+    const Tables *s = p->tables;
+    const Clause *added = pl_referenced(p, pl_value(p, call->args[0]));
+    const Pred *source = added ? added->owner : NULL;
+    ReadWalk w = {0};
+    TableReader *readers = NULL;
+    size_t count = 0, room = 0;
+    for (uint32_t i = 0; source && s && i < s->calls.count; ++i) {
+        Table *e = s->calls.items[i].table;
+        if (e->abandoned || e->writer || !e->reads || !accessible(p, e) || !is_current(e) ||
+            !e->predicate->tabled || !(e->predicate->kept & PL_MONOTONIC))
+            continue;
+        uint32_t at = walk_reads(p, &w, e->reads, source);
+        unsigned found = w.items[at].found;
+        if (!(found & OUT_OF_DATE)) {
+            e->stale = false;
+            continue;
+        }
+        if (!e->stale)
+            ++e->counts.invalidated;
+        e->stale = true;
+        bool watched = !e->join && e->predicate->watched;
+        if (!(found & READS_SOURCE) || found & LOST_INPUT || (found & ON_DEMAND && !watched))
+            continue;
+        w.items[at].reader = (uint32_t)count + 1;
+        PUSH_TEMP(readers, count, room, ((TableReader){.table = e, .call = at, .later = NO_CALL}));
+    }
+    ReaderOrder *order = pl_raw(&p->scratch, (count + 1) * sizeof(*order));
+    for (size_t i = 0; i < count; ++i)
+        order[i] = (ReaderOrder){readers[i].table->id, (uint32_t)i};
+    qsort(order, count, sizeof(*order), newest_first);
+    LaterReader *later = NULL;
+    size_t links = 0, link_room = 0;
+    for (size_t k = 0; k < count; ++k) {
+        uint32_t i = order[k].reader;
+        TableReader *e = &readers[i];
+        for (const CettaProducerObservation *r = e->table->reads->first; r; r = r->next) {
+            const ReadCall *read = r->revision ? NULL
+                : &w.items[(uint32_t)(uintptr_t)pl_lookup(&w.places, r->producer) - 1];
+            if (!read || !read->reader)
+                continue;
+            uint32_t j = read->reader - 1, part = w.items[e->call].part;
+            if (read->part > part || (read->part == part && j >= i))
+                continue;
+            PUSH_TEMP(later, links, link_room, ((LaterReader){i, readers[j].later}));
+            readers[j].later = (uint32_t)links - 1;
+            e->follows = true;
+        }
+    }
+    Atom **items = pl_raw(&p->scratch, (count + 1) * sizeof(*items));
+    uint32_t *stack = NULL;
+    size_t n = 0, depth = 0, height = 0;
+    for (size_t k = count; k-- > 0;) {
+        uint32_t i = order[k].reader;
+        if (readers[i].follows)
+            continue;
+        for (;;) {
+            TableReader *e = &readers[i];
+            if (!e->told) {
+                e->told = true;
+                Table *table = e->table;
+                Name home = pl_is_system(p, table->predicate->module) ? p->system : table->predicate->module;
+                items[n++] = pl_term(p, "reader", pl_integer_atom(p, table->id),
+                    pl_term(p, ":", pl_module_atom(p, home), recalled(p, &s->calls.items[table->slot])),
+                    pl_symbol_atom(p, !table->join && table->predicate->watched ? "watched" : "ordinary"));
+                PUSH_TEMP(stack, depth, height, e->later);
+            }
+            while (depth && stack[depth - 1] == NO_CALL)
+                --depth;
+            if (!depth)
+                break;
+            const LaterReader *link = &later[stack[depth - 1]];
+            stack[depth - 1] = link->next;
+            i = link->reader;
+        }
+    }
+    Atom *list = pl_atom_list(p, items, n, NULL);
+    pl_drop(stack);
+    pl_drop(later);
+    pl_drop(readers);
+    pl_drop(w.open);
+    pl_drop(w.items);
+    return meet(p, call->args[1], list);
 }
 bool pl_table_abolish(Pl *p, const PlCall *call) {
     Table *e = complete_table(p, call->args[0]);
@@ -2095,30 +2463,42 @@ Atom *pl_answer_support(Pl *p, bool printing) {
 }
 
 /* call_delays/2 brackets an ordinary meta-call. Reading a suffix neither
- * consumes its premises nor discards those of an enclosing caller. */
+ * consumes its premises nor discards those of an enclosing caller. A position
+ * counts from the beginning of the producer, whose branch can go on elsewhere. */
 bool pl_read_conditions(Pl *p, const PlCall *call) {
+    size_t outer = p->run.producer ? p->run.producer->condition_base : 0;
     if (!call->signature->variant)
-        return meet(p, call->args[0], pl_integer_atom(p, p->run.conditioned));
+        return meet(p, call->args[0], pl_integer_atom(p, p->run.conditioned - outer));
     Atom *start = pl_value(p, call->args[0]);
     Atom *module = pl_value(p, call->args[1]);
     if (!pl_is_int64(start) || start->ground.ival < 0 ||
-        (uint64_t)start->ground.ival > p->run.conditioned || module->kind != ATOM_SYMBOL)
+        (uint64_t)start->ground.ival > p->run.conditioned - outer || module->kind != ATOM_SYMBOL)
         return false;
-    size_t base = start->ground.ival;
+    size_t base = outer + start->ground.ival;
     Atom *body = condition_body(p, base, pl_module_name(p, module), false);
-    size_t outer = p->run.producer ? p->run.producer->condition_base : 0;
     if (body && base > outer)
-        PUSH(p->run.conditions, p->run.conditioned, p->run.condition_room,
-             ((PlCondition){.start = base}));
+        end_group(p, base);
     return meet(p, call->args[2], body ? body : pl_symbol_atom(p, "true"));
 }
 
-static Atom *replace_output(Pl *p, Atom *head, unsigned column, Atom *value) {
+/* The value of HEAD that the others of its key are joined with, and HEAD with another. */
+static Atom *output_of(Pl *p, const Join *join, Atom *head) {
+    if (!join->modes)
+        return head->expr.elems[join->column];
+    Atom **parts = pl_raw(&p->scratch, join->count * sizeof(*parts));
+    for (unsigned i = 0; i < join->count; ++i)
+        parts[i] = head->expr.elems[join->columns[i]];
+    return pl_term_of(p, "s", parts, join->count);
+}
+static Atom *replace_output(Pl *p, Atom *head, const Join *join, Atom *value) {
     Arena *pool = &p->run.scan->terms;
     Atom *row = atom_expr_builder_begin(pool, head->expr.len);
     if (!row) pl_exhausted();
     memcpy(row->expr.elems, head->expr.elems, head->expr.len * sizeof(Atom *));
-    row->expr.elems[column] = value;
+    if (!join->modes)
+        row->expr.elems[join->column] = value;
+    for (unsigned i = 0; join->modes && i < join->count; ++i)
+        row->expr.elems[join->columns[i]] = pl_part(p, value, i);
     if (!(row = atom_expr_builder_finish(pool, row)))
         pl_exhausted();
     return row;
@@ -2191,9 +2571,9 @@ static Atom *read_proof(Pl *p, const Node *node, Atom *head, Name context) {
     /* A viable candidate is selected precisely when no earlier candidate
      * is selected. Expand this shared prefix only for a requested proof. */
     for (Node *other = node->earlier; other; other = other->earlier) {
-        unsigned j = node->owner->join->column;
-        Atom *value = pl_own_image(p, other->goal->expr.elems[j]);
-        Atom *better = replace_output(p, pl_value(p, head), j, value);
+        const Join *join = node->owner->join;
+        Atom *value = pl_own_image(p, output_of(p, join, other->goal));
+        Atom *better = replace_output(p, pl_value(p, head), join, value);
         Atom *guard = condition_term(p, other, better, true, context, false);
         result = atom_is_symbol(result, "true") ? guard : pl_term(p, ",", guard, result);
     }
@@ -2398,14 +2778,18 @@ static uint32_t variant_hash(void *ctx, Atom *key) {
 
 /* Project the input coordinates together so variable sharing across
  * positions remains part of the key. */
-static Atom *inputs(Arena *pool, Atom *tuple, unsigned column) {
-    size_t n = tuple->expr.len - 1;
+static Atom *inputs(Arena *pool, Atom *tuple, const Join *join) {
+    size_t n = tuple->expr.len - join->count;
     if (n == 1) return tuple->expr.elems[0];
     Atom *key = atom_expr_builder_begin(pool, n);
     if (!key) pl_exhausted();
-    memcpy(key->expr.elems, tuple->expr.elems, column * sizeof(Atom *));
-    memcpy(key->expr.elems + column, tuple->expr.elems + column + 1,
-           (n - column) * sizeof(Atom *));
+    size_t from = 0, to = 0;
+    for (unsigned i = 0; i <= join->count; ++i) {
+        size_t end = i == join->count ? tuple->expr.len : join->modes ? join->columns[i] : join->column;
+        memcpy(key->expr.elems + to, tuple->expr.elems + from, (end - from) * sizeof(Atom *));
+        to += end - from;
+        from = end + 1;
+    }
     Atom *result = atom_expr_builder_finish(pool, key);
     if (!result) pl_exhausted();
     return result;
@@ -2414,8 +2798,8 @@ static Atom *inputs(Arena *pool, Atom *tuple, unsigned column) {
 /* A mode-directed table groups answers by the non-output arguments.
  * Conditions reachable through those arguments belong to the key.
  * A condition only on the output belongs to the selected value. */
-static Atom *input_key(Pl *p, Table *e, Atom *image, Atom *projection, unsigned column) {
-    Atom *key = inputs(p->heap, image, column);
+static Atom *input_key(Pl *p, Table *e, Atom *image, Atom *projection) {
+    Atom *key = inputs(p->heap, image, e->join);
     if (e->inputs)
         key = pl_term(p, "-", key, pl_value(p, projection)->expr.elems[2]);
     if (p->run.delays.service && atom_has_vars(key)) {
@@ -2438,25 +2822,28 @@ static Atom *input_key(Pl *p, Table *e, Atom *image, Atom *projection, unsigned 
 /* A mode-directed table maps a key to a value. The key and value
  * have independent renamings. Within a value, repeated variables and
  * the goals delayed on them share a single renaming as usual. */
-static Atom *with_output(Pl *p, Table *e, Atom *projection, unsigned column, Atom *value) {
+static Atom *with_output(Pl *p, Table *e, Atom *projection, Atom *value) {
     Atom *head = pl_value(p, visible_call(e, projection));
-    Atom *row = replace_output(p, head, column, value);
+    Atom *row = replace_output(p, head, e->join, value);
     return e->inputs ? pl_term(p, "-", row, projection->expr.elems[2]) : row;
 }
 
 static bool start_join(Pl *p, Table *e, Goal *g, Join *join, Tuple *prior, Atom *projection) {
-    unsigned j = join->column;
     Atom *previous = pl_value(p, recalled(p, prior));
-    Atom *left = pl_value(p, visible_call(e, previous));
-    Atom *right = pl_value(p, visible_call(e, projection));
-    Atom *result = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
-    Atom *call = pl_term(p, join->predicate, left->expr.elems[j], right->expr.elems[j], result);
+    Atom *left = output_of(p, join, pl_value(p, visible_call(e, previous)));
+    Atom *right = output_of(p, join, pl_value(p, visible_call(e, projection)));
+    Atom **results = pl_raw(&p->scratch, join->count * sizeof(*results));
+    for (unsigned i = 0; i < join->count; ++i)
+        results[i] = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
+    Atom *result = join->modes ? pl_term_of(p, "s", results, join->count) : *results;
+    Atom *call = join->modes ? pl_term(p, "$join_outputs", join->modes, left, right, result)
+                             : pl_term(p, join->predicate, left, right, result);
     if (join->module)
         call = pl_term(p, ":", pl_symbol_atom(p, join->module), call);
     size_t cut = p->run.depth;
     Goal *save = pl_goal(p, TABLE_JOIN, NULL, g->handler, cut);
     Goal *commit = pl_goal(p, COMMIT, save, g->handler, cut);
-    save->capture = with_output(p, e, projection, j, result);
+    save->capture = with_output(p, e, projection, result);
     p->run.todo = pl_syntax_goal(p, call, commit, cut);
     return true;
 }
@@ -2530,10 +2917,10 @@ static bool new_contribution(Pl *p, Table *e) {
     return true;
 }
 
-static bool feedback_domain(Pl *p, Feedback domain, const Atom *image, unsigned column) {
+static bool feedback_domain(Pl *p, Feedback domain, Atom *image, const Join *join) {
     if (image->kind != ATOM_EXPR || atom_has_vars(image))
         return false;
-    Atom *x = image->expr.elems[column];
+    Atom *x = output_of(p, join, image);
     if (domain == LIST_FEEDBACK) {
         PlListWalk walk = pl_walk_list(x);
         return pl_list_end(p, &walk) == PL_LIST_END;
@@ -2549,10 +2936,6 @@ static bool restraint_premise(const Pl *p, const Pred *pred) {
                               !strcmp(pred->name, "answer_count_restraint") ||
                               !strcmp(pred->name, "undefined"))) ||
             (pred->arity == 1 && !strcmp(pred->name, "tabled_call")));
-}
-
-static Atom *table_context(Pl *p, const Table *e) {
-    return pl_term(p, "$table", pl_integer_atom(p, (int64_t)e->id));
 }
 
 static Atom *table_tripwire(Pl *p, Name wire, Atom *context, Name action) {
@@ -2582,7 +2965,7 @@ static bool count_tripwire(Pl *p, Table *e, Goal *g) {
         e->limited = e->remainder = true;
         p->run.todo = pl_goal(p, REJECT, NULL, g->handler, p->run.producer->depth);
     } else {
-        Atom *goal = table_tripwire(p, "max_answers_for_subgoal", table_context(p, e), action);
+        Atom *goal = table_tripwire(p, "max_answers_for_subgoal", pl_table_atom(p, e->id), action);
         Goal *again = pl_goal(p, TABLE_SAVE, NULL, g->handler, g->cut);
         again->asked = again->fixed = true;
         again->capture = g->capture;
@@ -2591,13 +2974,25 @@ static bool count_tripwire(Pl *p, Table *e, Goal *g) {
     return p->run.todo != NULL;
 }
 
+/* There are answers for the read R. Its reader gets them in its next round. */
+static void has_arrived(Reading *r) {
+    Table *target = r->target;
+    r->waiting = true;
+    r->later = NULL;
+    if (target->last_arrival)
+        target->last_arrival->later = r;
+    else
+        target->arrivals = r;
+    target->last_arrival = r;
+}
+
 static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
     Join *join = e->join;
     if (g->op == TABLE_SAVE && (e->predicate->kept & PL_MONOTONIC)) {
         if (!p->run.producer->forwarded)
             e->separate_answer = true;
         p->run.producer->forwarded = false;
-        if (e->fold || pl_waits(p) ||
+        if (e->fold || (e->join && waits_within(p, g->capture)) ||
             p->run.conditioned != p->run.producer->condition_base)
             e->restart_body = true;
     }
@@ -2619,12 +3014,12 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
         Arena *pool = &s->storage->arena;
         if (!e->latest)
             e->latest = pl_alloc(pool, sizeof(*e->latest));
-        unsigned j = join->column;
         Atom *capture = g->capture;
         Atom *head = pl_value(p, visible_call(e, capture));
-        Atom *value = pl_scan_resolve(p, head->expr.elems[j]);
+        Atom *value = output_of(p, join, head);
+        value = join->modes ? pl_value(p, value) : pl_scan_resolve(p, value);
         if (g->op == TABLE_SAVE && atom_has_vars(value))
-            capture = with_output(p, e, capture, j, pl_copy_waiting(p, value, false));
+            capture = with_output(p, e, capture, pl_copy_waiting(p, value, false));
         Atom *waits = p->run.delays.service ? pl_with_waiting(p, capture, NULL) : NULL;
         Atom *packet = pl_ordered_image(p, waits ? waits : capture);
         if (waits)
@@ -2633,11 +3028,13 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
         Atom *image = e->inputs ? visible_call(e, pl_open_term(p->run.scan, projection)) : projection;
         if (image->kind != ATOM_EXPR)
             return pl_error(p, "representation_error", "cyclic_term", NULL);
-        Atom *key = input_key(p, e, image, projection, j);
+        Atom *key = input_key(p, e, image, projection);
         uint32_t hash = variant_hash(p, key);
         CettaAnswerSlot *slot = cetta_answer_index_find(e->latest, key, hash, variant, p);
         bool conditional = p->run.conditioned > p->run.producer->condition_base;
         bool competing = false;
+        /* A selection with conditions is settled as a whole. Whoever reads it sees all of it. */
+        e->whole |= conditional;
         if (slot) {
             Tuple *prior = &e->answers.items[slot->position];
             /* The callback sees each input proof, even when both terms
@@ -2663,7 +3060,7 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
                 if (join->kind == FIRST_VALUE)
                     return false;
                 Atom *prev = stored_head(p, e, prior);
-                Atom *a = image->expr.elems[j], *b = prev->expr.elems[j];
+                Atom *a = output_of(p, join, image), *b = output_of(p, join, prev);
                 if (!conditional || (!atom_has_vars(a) && !atom_has_vars(b))) {
                     int cmp = pl_compare_images(p, a, b);
                     if (join->kind == MINIMUM ? cmp >= 0 : cmp <= 0)
@@ -2688,7 +3085,7 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
         } else if (slot) {
             e->answers.items[slot->position].next = at;
         } else {
-            Atom *held = waits || e->inputs ? atom_deep_copy(pool, key) : inputs(pool, owned, j);
+            Atom *held = waits || e->inputs ? atom_deep_copy(pool, key) : inputs(pool, owned, join);
             if (!held) pl_exhausted();
             slot = cetta_answer_index_append(pool, e->latest, held, hash, variant_hash, p);
             if (!slot) pl_exhausted();
@@ -2697,9 +3094,16 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
         justify(p, e, answer, visible_call(e, capture), head, true);
         /* A direct self-read needs no new round while every new value
          * remains in the domain of its idempotence law. Outside that
-         * domain resume ordinary selection, including its type errors. */
-        if (e->feedback && (waits || !feedback_domain(p, e->feedback, image, j))) {
+         * domain it gets them like any other, including the type errors. */
+        if (e->feedback && (waits || !feedback_domain(p, e->feedback, image, join))) {
             e->feedback = NO_FEEDBACK;
+            for (Reading *r = e->readings; r; r = r->also)
+                if (r->direct) {
+                    r->direct = r->waiting = false;
+                    e->growing_inputs = true;
+                    if (!cetta_producer_dependencies_link(&s->run->dependencies, e->rank, e->rank))
+                        pl_exhausted();
+                }
             schedule(s, e->rank);
         }
         fresh = true;
@@ -2707,6 +3111,9 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
     if (fresh && !cetta_producer_dependencies_readers(
                      &s->run->dependencies, e->rank, schedule, s))
         pl_exhausted();
+    for (Reading *r = fresh ? e->readings : NULL; r; r = r->also)
+        if (!r->waiting)
+            has_arrived(r);
     /* A closed question has only one possible substitution. A proof
      * with outstanding conditions cannot end this search, as a later
      * clause may discharge them. A nonground question keeps all rows. */
@@ -2720,15 +3127,43 @@ static bool insert_answer(Pl *p, Tables *s, Table *e, Goal *g) {
     return false;
 }
 
-static bool restrain_answer(Pl *p, Tables *s, Table *e, Goal *g, uint64_t bound) {
+/* Whether a variable of the question has a value in the answer with an argument of more than
+ * MOST compounds. The question itself may be large. */
+static bool oversized_answer(Pl *p, Atom *question, Atom *answer, uint64_t most) {
+    typedef struct {
+        Atom *asked, *found;
+    } Pair;
+    Pair *todo = NULL;
+    size_t n = 0, cap = 0;
+    bool more = false;
+    PUSH_TEMP(todo, n, cap, ((Pair){question, answer}));
+    while (n && !more) {
+        Pair at = todo[--n];
+        if (at.asked->kind == ATOM_VAR) {
+            more = pl_oversized(p, at.found, most);
+            continue;
+        }
+        if (!atom_has_vars(at.asked))
+            continue;
+        Atom *found = pl_value(p, at.found);
+        /* An open rational term is left to the comparison of the values. */
+        more = at.asked->kind != ATOM_EXPR || found->kind != ATOM_EXPR ||
+               found->expr.len != at.asked->expr.len;
+        for (uint32_t i = 1; !more && i < found->expr.len; ++i)
+            PUSH_TEMP(todo, n, cap, ((Pair){at.asked->expr.elems[i], found->expr.elems[i]}));
+    }
+    pl_drop(todo);
+    return more;
+}
+
+static bool restrain_answer(Pl *p, Table *e, Goal *g, Atom *question, uint64_t bound) {
     Name action = pl_flag_atom(p, "max_table_answer_size_action");
     Goal *save = pl_goal(p, TABLE_SAVE, NULL, g->handler, g->cut);
     save->fixed = true;
     save->capture = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
-    Atom *key = pl_own_image(p, s->calls.items[e->slot].tuple);
     Atom *test = pl_term(p, "$table_substitution", pl_integer_atom(p, (int64_t)(bound - 1)),
-                         pl_symbol_atom(p, action ? action : "error"), table_context(p, e),
-                         key, g->capture, save->capture);
+                         pl_symbol_atom(p, action ? action : "error"), pl_table_atom(p, e->id),
+                         question, g->capture, save->capture);
     test = pl_term(p, ":", pl_symbol_atom(p, "system"), test);
     p->run.todo = pl_call_atom(p, test, save, g->handler, p->run.depth);
     return p->run.todo != NULL;
@@ -2746,8 +3181,9 @@ static bool save_answer(Pl *p, Tables *s, Table *e, Goal *g) {
             uint64_t bound = e->predicate->limits ? e->predicate->limits->answer : 0;
             if (!bound)
                 bound = pl_table_limit(p, "max_table_answer_size");
-            if (bound)
-                return restrain_answer(p, s, e, g, bound);
+            Atom *question = bound ? pl_own_image(p, s->calls.items[e->slot].tuple) : NULL;
+            if (question && oversized_answer(p, question, g->capture, bound - 1))
+                return restrain_answer(p, e, g, question, bound);
         }
     }
     size_t before = e->storage->arena.live_bytes;
@@ -2870,6 +3306,8 @@ static bool selector(Pl *p, const Code *body, PureJoin *out) {
 }
 
 static bool pure_join(Pl *p, const Join *join, PureJoin *out) {
+    if (join->modes)
+        return false;
     Pred *pred = pl_lookup_procedure(p, join->module, join->predicate, 3);
     if (!pred || !pred->defined) {
         const PlSignature *op = pl_signature(p, join->predicate, 3);
@@ -3267,7 +3705,7 @@ static bool fold_group(Pl *p, Table *e, CettaAnswerSlot *slot, uint32_t *publish
             return refuse_selection(p, e);
         if (yes == CETTA_NEVER)
             continue;
-        Candidate current = {stored_head(p, e, row)->expr.elems[e->join->column], row};
+        Candidate current = {output_of(p, e->join, stored_head(p, e, row)), row};
         CettaCondition no = cetta_condition_not(yes);
         if (to->index.capacity)
             memset(to->index.slots, 0, to->index.capacity * sizeof(*to->index.slots));
@@ -3328,9 +3766,9 @@ static bool fold_group(Pl *p, Table *e, CettaAnswerSlot *slot, uint32_t *publish
         Atom *value = result.candidate.value;
         Arena *pool = &e->storage->arena;
         Atom *owned = base->tuple;
-        if (value != stored_head(p, e, base)->expr.elems[e->join->column]) {
+        if (value != output_of(p, e->join, stored_head(p, e, base))) {
             Atom *projection = pl_open_term(p->run.scan, tuple_value(base));
-            Atom *capture = with_output(p, e, projection, e->join->column, value);
+            Atom *capture = with_output(p, e, projection, value);
             if (base->waits)
                 capture = pl_term(p, "-", capture, base->tuple->expr.elems[2]);
             if (!(owned = atom_deep_copy(pool, capture)))
@@ -3367,7 +3805,7 @@ static bool select_group(Pl *p, Table *e, CettaAnswerSlot *slot) {
         if (row->condition && row->condition->truth == SUPPORT_FALSE) continue;
         if (row->condition && row->condition->truth == SUPPORT_TRUE)
             row->condition = NULL;
-        Atom *value = stored_head(p, e, row)->expr.elems[e->join->column];
+        Atom *value = output_of(p, e->join, stored_head(p, e, row));
         if (atom_has_vars(value)) return refuse_selection(p, e);
         values[n++] = (Candidate){value, row};
     }
@@ -3435,7 +3873,7 @@ static bool select_candidates(Pl *p, Table *e, bool recursive) {
         for (size_t n = 0, at = slot->position; !fold && n < slot->count; ++n, --at) {
             Tuple *row = &e->answers.items[at];
             fold = (n+1 < slot->count && row->next != at-1) ||
-                   atom_has_vars(stored_head(p, e, row)->expr.elems[e->join->column]);
+                   atom_has_vars(output_of(p, e->join, stored_head(p, e, row)));
         }
         if (fold && !published) {
             published = pl_raw(&p->scratch, length * sizeof(*published));
@@ -3564,11 +4002,17 @@ static void renew_reads(Tables *s, Table *e) {
         }
 }
 
+/* What linear_producer says of the clauses holds as long as they stay the same. Other
+ * predicates can change meanwhile, for instance by another thread. Nor does it matter whether
+ * goals wait for variables elsewhere: none of them is in the call, and equations make none. */
+static bool same_clauses(const Table *e) {
+    return e->predicate->revision <= e->interpretation;
+}
 /* Only within this reader is the continuation known to have no write.
  * The outer call still receives fresh assignable values. */
 static const CettaAnswerStorage *read_loan(const Pl *p, const Table *e) {
     return e->linear && p->run.producer && p->run.producer->current == e &&
-           p->generation == e->interpretation && !p->run.delays.service ? e->storage : NULL;
+           same_clauses(e) ? e->storage : NULL;
 }
 
 /* A consumer reads one prefix, even if its continuation extends the
@@ -3667,7 +4111,8 @@ static bool linear_producer(Pred *pred) {
 }
 
 static uint32_t unread(Pl *p, Table *e) {
-    if (!e->linear || e->interpretation != p->generation || p->run.delays.service) {
+    if (!e->linear || !same_clauses(e)) {
+        e->runs_again |= e->linear;
         e->linear = false;
         return 0;
     }
@@ -3720,13 +4165,23 @@ bool pl_table_cut(Pl *p, size_t depth) {
     return true;
 }
 
+/* A cut in the rest of a clause behind a read that goes on. */
+bool pl_cut_unfinished(Pl *p, const PlCall *call) {
+    (void)call;
+    const Producer *f = p->run.producer;
+    return pl_atom_permission(p, "cut", "incomplete_table",
+                              f ? pl_owner_atom(p, f->current->predicate) : pl_symbol_atom(p, "!"));
+}
+
 /* A suspended read resumes as syntax. Inspect that same continuation
  * on both entrances, including both sides of a conjunction. Only the
  * original protected operations can act on the alternatives. */
-static Atom *observer_tail(Pl *p, Goal *next, Atom **output) {
-    Atom *tail = pl_table_continuation(p, next, output);
-    if (!tail)
+static Atom *observer_tail(Pl *p, Goal *read, Atom **output) {
+    PlRest rest;
+    if (!pl_table_continuation(p, read->table.call, read->next, &rest))
         return NULL;
+    Atom *tail = rest.goal;
+    *output = rest.output;
     ArenaMark mark = arena_mark(&p->scratch);
     PlMap visited = {0};
     Atom **later = NULL;
@@ -3766,7 +4221,7 @@ static Atom *observer_tail(Pl *p, Goal *next, Atom **output) {
  * The variables in the call must be the variables of the projection.
  * A variant may instead transfer a value to a different key. */
 static bool direct_feedback(Pl *p, Table *e, Goal *g) {
-    if (!g->next || g->next->op != TABLE_SAVE || e->inputs || pl_waits(p) ||
+    if (!g->next || g->next->op != TABLE_SAVE || e->inputs || waits_within(p, g->table.call) ||
         !pl_identical(p, g->table.call, g->next->capture))
         return false;
     Feedback domain = CLOSED_FEEDBACK;
@@ -3793,10 +4248,115 @@ static bool direct_feedback(Pl *p, Table *e, Goal *g) {
         return true;
     for (uint32_t i = 0; i < e->answers.count; ++i) {
         Tuple *row = &e->answers.items[i];
-        if (row->waits || !feedback_domain(p, domain, stored_head(p, e, row), e->join->column))
+        if (row->waits || !feedback_domain(p, domain, stored_head(p, e, row), e->join))
             return false;
     }
     e->feedback = domain;
+    return true;
+}
+
+/* The rest of the clause goes on by itself with each further answer. A better value is one, too.
+ * The goals before the read have run once and for all, so the state that they have left belongs
+ * to it: what waits for its variables, and the conditions that were met. The present branch goes
+ * on with the answers known so far. But if a catcher or a limit is around the read, those come
+ * later, too, and the result is false: the end of the scope for one answer does not concern the
+ * others, whatever the order in which they are found. */
+static bool note_reading(Pl *p, Producer *reader, Table *e, Goal *g, bool direct) {
+    Table *target = reader->current;
+    if (target->runs_again || (target == e && target->linear))
+        return true;
+    PlRest rest;
+    if ((e->join && e->runs_again) || !pl_table_continuation(p, g->table.call, g->next, &rest)) {
+        target->runs_again = true;
+        return true;
+    }
+    const PlCondition *met = p->run.conditions + reader->condition_base;
+    size_t n = p->run.conditioned - reader->condition_base;
+    if (n > UINT32_MAX - 4)
+        pl_exhausted();
+    Atom **parts = pl_raw(&p->scratch, (n + 3) * sizeof(*parts));
+    parts[0] = rest.output;
+    parts[1] = g->table.call;
+    parts[2] = rest.goal;
+    for (size_t i = 0; i < n; ++i)
+        parts[i + 3] = met[i].instance ? met[i].instance : pl_symbol_atom(p, "true");
+    Atom *state = pl_term_of(p, "$delivery", parts, (unsigned)(n + 3));
+    Atom *waits = pl_waits_of_branch(p, state);
+    state = pl_replace_parts(p, &rest, waits ? pl_term(p, "-", state, waits) : state);
+    state = branch_apart(p, &rest, state, waits);
+    Arena *pool = &target->storage->arena;
+    Reading *r = pl_alloc(pool, sizeof(*r));
+    *r = (Reading){.source = e, .target = target, .seen = e->answers.count, .also = e->readings,
+                   .state = atom_deep_copy(pool, pl_ordered_image(p, state)),
+                   .waits = waits != NULL, .conditions = (uint32_t)n,
+                   .direct = direct, .waiting = direct,
+                   .met = n ? pl_raw(pool, n * sizeof(*r->met)) : NULL};
+    if (!r->state)
+        pl_exhausted();
+    for (size_t i = 0; i < n; ++i)
+        r->met[i] = (Met){met[i].node, met[i].instance != NULL, met[i].negative,
+                          met[i].node ? 0 : (uint32_t)(met[i].start - reader->condition_base)};
+    e->readings = r;
+    if (!rest.scoped)
+        return true;
+    r->seen = 0;
+    if (e->answers.count) {
+        has_arrived(r);
+        schedule(p->tables, target->rank);
+    }
+    return false;
+}
+/* Its own branch opens what the read has kept. */
+static bool resume_reading(Pl *p, Goal *g) {
+    const Reading *r = g->table.reading;
+    Atom *state = branch_again(p, r->state), *waits;
+    if (r->waits) {
+        state = pl_without_waiting(p, state, &waits);
+        pl_wait_again(p, waits, false);
+        state = pl_open_term(p->run.scan, state);
+    }
+    for (uint32_t i = 0; i < r->conditions; ++i)
+        if (r->met[i].node)
+            (void)require(p, r->met[i].node, r->met[i].given ? pl_part(p, state, i + 3) : NULL,
+                          r->met[i].negative);
+        else
+            end_group(p, p->run.producer->condition_base + r->met[i].start);
+    Goal *own = pl_goal(p, TABLE_SAVE, NULL, g->handler, g->cut);
+    own->capture = pl_part(p, state, 0);
+    Goal *read = pl_goal(p, TABLE_NEXT, pl_syntax_goal(p, pl_part(p, state, 2), own, g->cut),
+                         g->handler, g->cut);
+    read->table.call = pl_part(p, state, 1);
+    read->table.source = r->source;
+    read->table.position = g->table.position;
+    read->table.end = g->table.end;
+    pl_retain_table(r->source, &p->run.scan->terms);
+    p->run.todo = read;
+    return true;
+}
+/* What has come for the reads of E since they last had something. */
+static bool deliver(Pl *p, Table *e, Goal *save) {
+    Goal **arms = NULL;
+    size_t n = 0, room = 0;
+    Reading *r = e->arrivals;
+    e->arrivals = e->last_arrival = NULL;
+    for (; r; r = r->later) {
+        uint32_t end = r->source->answers.count, from = r->source->whole && r->seen < end ? 0 : r->seen;
+        r->waiting = false;
+        r->seen = end;
+        if (from == end)
+            continue;
+        Goal *arm = pl_goal(p, TABLE_RESUME, NULL, save->handler, save->cut);
+        arm->table.source = r->source;
+        arm->table.reading = r;
+        arm->table.position = from;
+        arm->table.end = end;
+        pl_retain_table(r->source, &p->run.scan->terms);
+        PUSH_TEMP(arms, n, room, arm);
+    }
+    p->run.todo = n ? arms[0] : pl_goal(p, FAIL, save, save->handler, p->run.depth);
+    while (n > 1)
+        pl_choice(p, arms[--n]);
+    pl_drop(arms);
     return true;
 }
 
@@ -3818,8 +4378,10 @@ static bool consume(Pl *p, Goal *g, Table *e) {
     }
     if (g->negative)
         return negative_call(p, e);
-    if (reader && reader->current == e && e->join && direct_feedback(p, e, g))
+    if (reader && reader->current == e && e->join && direct_feedback(p, e, g)) {
+        note_reading(p, reader, e, g, true);
         return false;
+    }
     if (reader && e->rank != UINT32_MAX)
         reader->current->growing_inputs = true;
     if (reader && e->join && e->rank != UINT32_MAX) {
@@ -3828,11 +4390,13 @@ static bool consume(Pl *p, Goal *g, Table *e) {
          * of its round, including when that round added no new rows. */
         if (!e->round_closed && reader->negative && !e->growing_inputs) {
             Atom *output, *tail;
-            if (reader->current->fold || reader->current->inputs || pl_waits(p) ||
+            if (reader->current->fold || reader->current->inputs ||
                 p->run.conditioned != reader->condition_base ||
-                !(tail = observer_tail(p, g->next, &output)))
+                !(tail = observer_tail(p, g, &output)))
                 return refuse_selection(p, e);
             Atom *state = pl_term(p, "$delivery", output, g->table.call, tail);
+            if (waits_within(p, state))
+                return refuse_selection(p, e);
             Arena *pool = &e->storage->arena;
             Observer *observer = pl_alloc(pool, sizeof(*observer));
             observer->target = reader->current;
@@ -3849,9 +4413,10 @@ static bool consume(Pl *p, Goal *g, Table *e) {
         /* If all its open inputs are negative, the set of contributions
          * is now fixed. Keep their tests as equations in this component.
          * A positive recursive read can still grow the set itself. */
-        Atom *output;
+        Atom *output, *tail;
         if ((e->contested || e->guarded_values) &&
-            (pl_waits(p) || !observer_tail(p, g->next, &output)))
+            (!(tail = observer_tail(p, g, &output)) ||
+             waits_within(p, pl_term(p, "$delivery", output, g->table.call, tail))))
             return refuse_selection(p, e);
         if (e->contested) {
             if (!e->round_closed || e->growing_inputs || e->read_values)
@@ -3867,6 +4432,8 @@ static bool consume(Pl *p, Goal *g, Table *e) {
     if (reader && e->rank != UINT32_MAX &&
         !cetta_producer_dependencies_link(&s->run->dependencies, reader->current->rank, e->rank))
         pl_exhausted();
+    if (reader && e->rank != UINT32_MAX && !note_reading(p, reader, e, g, false))
+        return false;
     uint32_t start = reader && reader->current == e ? unread(p, e) : 0;
     return replay(p, g, e, start, e->answers.count);
 }
@@ -3884,14 +4451,19 @@ static Table *continued_table(Pl *p, const Transfer *t) {
            child->answers.count >= t->since && validated(p, child) ? child : NULL;
 }
 
-static Atom *arrival(Pl *p, const Transfer *t, Goal *save, Atom *fact, Atom *body, Atom *choices) {
-    Atom *state = pl_open_term(p->run.scan, pl_own_image(p, t->pair));
+static Atom *arrival(Pl *p, const Transfer *t, Goal *save, Atom *fact, Atom *fact_waits,
+                     Atom *body, Atom *choices) {
+    Atom *state = branch_again(p, t->pair);
     Atom *match = pl_term(p, "=", pl_part(p, state, 1), fact);
     Atom *head = pl_term(p, "=", save->capture, pl_part(p, state, 0));
     Atom *tail = pl_part(p, state, 2);
     if (body)
         tail = pl_term(p, ",", body, tail);
     Atom *arm = pl_term(p, ",", match, pl_term(p, ",", head, tail));
+    Atom *waits[] = {fact_waits, state->expr.len == 5 ? pl_part(p, state, 3) : NULL};
+    for (size_t i = 0; i < 2; ++i)
+        if (waits[i])
+            arm = pl_term(p, ",", pl_term(p, "$wait_again", waits[i]), arm);
     return choices ? pl_term(p, ";", arm, choices) : arm;
 }
 
@@ -3902,14 +4474,14 @@ static Atom *arrival(Pl *p, const Transfer *t, Goal *save, Atom *fact, Atom *bod
 static bool resume_transfers(Pl *p, Table *e, Goal *save) {
     Table *old = e->previous;
     if (!old || !old->transfers || old->restart_body || e->fold || e->inputs ||
-        e->answers.count || e->transfers || pl_waits(p))
+        e->answers.count || e->transfers || waits_within(p, save->capture))
         return false;
     bool restart;
     table_inputs(p, old, NULL, &restart);
     if (restart)
         return false;
     for (uint32_t i = 0; i < old->answers.count; ++i)
-        if (old->answers.items[i].condition || old->answers.items[i].waits)
+        if (old->answers.items[i].condition || (old->answers.items[i].waits && e->join))
             return false;
 
     Scan *scan = p->run.scan;
@@ -3936,7 +4508,7 @@ static bool resume_transfers(Pl *p, Table *e, Goal *save) {
                 if (!c || c->neck != PL_UNIFIES || !pl_accessible(c, p->owned.scope))
                     return false;
                 Atom *body, *fact = pl_added_instance(p, c, &body);
-                choices = arrival(p, t, save, fact, body, choices);
+                choices = arrival(p, t, save, fact, NULL, body, choices);
             }
             next.since = w->revision;
         } else {
@@ -3945,9 +4517,14 @@ static bool resume_transfers(Pl *p, Table *e, Goal *save) {
                 return false;
             for (uint32_t i = child->answers.count; i > t->since; --i) {
                 Tuple *row = &child->answers.items[i-1];
-                if (row->condition || row->waits)
+                if (row->condition)
                     return false;
-                choices = arrival(p, t, save, recalled(p, row), NULL, choices);
+                Atom *fact, *waits = NULL;
+                if (row->waits)
+                    fact = pl_without_waiting(p, pl_fresh_pair(p, row->tuple), &waits);
+                else
+                    fact = pl_own_image(p, row->tuple);
+                choices = arrival(p, t, save, fact, waits, NULL, choices);
             }
             next.since = child->answers.count;
             next.child = (CallReads *)child->reads;
@@ -3968,7 +4545,15 @@ static bool resume_transfers(Pl *p, Table *e, Goal *save) {
                 .producer = &t->child->reads});
     }
     for (uint32_t i = 0; i < old->answers.count; ++i) {
-        Goal seed = {.op = TABLE_SAVE, .capture = recalled(p, &old->answers.items[i])};
+        const Tuple *row = &old->answers.items[i];
+        bool fresh;
+        if (row->waits) {
+            if (!insert(p, p->tables, &e->answers, NULL, pl_fresh_pair(p, row->tuple), true, false,
+                        &fresh))
+                pl_exhausted();
+            continue;
+        }
+        Goal seed = {.op = TABLE_SAVE, .capture = pl_own_image(p, row->tuple)};
         save_answer(p, p->tables, e, &seed);
     }
     if (!e->join)
@@ -3990,7 +4575,10 @@ static bool generate(Pl *p, Goal *done, Table *e) {
             pl_exhausted();
         ++e->fold->round;
     }
-    cetta_producer_dependencies_clear_reads(&s->run->dependencies, e->rank);
+    bool goes_on = e->started && !e->runs_again && !e->linear;
+    e->started = true;
+    if (!goes_on)
+        cetta_producer_dependencies_clear_reads(&s->run->dependencies, e->rank);
     e->round_closed = false;
     p->run.producer->current = e;
     p->run.producer->condition_base = p->run.conditioned;
@@ -4014,6 +4602,8 @@ static bool generate(Pl *p, Goal *done, Table *e) {
         pl_table_reads(p, e->predicate, call, NULL);
     Goal *save = pl_goal(p, TABLE_SAVE, NULL, done->handler, p->run.depth);
     save->capture = e->inputs ? projection : call;
+    if (goes_on)
+        return deliver(p, e, save);
     if (supplied)
         p->run.todo = pl_call_atom(p, pl_part(p, supplied, 1), save, done->handler, p->run.depth);
     else if (!resume_transfers(p, e, save))
@@ -4027,7 +4617,7 @@ static bool generate(Pl *p, Goal *done, Table *e) {
  * that a child's new input did not change its output. Direct changes
  * and cycles go through the ordinary component computation. */
 static bool refresh_below(Pl *p, Goal *g, Table *e) {
-    if (p->run.producer || g->table.checked_below || e->inputs || pl_waits(p))
+    if (p->run.producer || g->table.checked_below || e->inputs || waits_within(p, g->table.call))
         return false;
     for (const CettaProducerObservation *r = e->reads->first; r; r = r->next)
         if (r->revision && *r->revision != r->observed)
@@ -4115,7 +4705,7 @@ static bool component_limit(Pl *p, Tables *s, Goal *g, Table *e) {
     if (root->reported_scc == bound)
         return false;
     root->reported_scc = bound;
-    Atom *test = table_tripwire(p, "max_scc_subgoals", table_context(p, root),
+    Atom *test = table_tripwire(p, "max_scc_subgoals", pl_table_atom(p, root->id),
                                 pl_flag_atom(p, "max_scc_subgoals_action"));
     Goal *read = pl_raw(p->heap, sizeof(*read));
     *read = *g;
@@ -4193,8 +4783,9 @@ bool pl_table_call(Pl *p, Goal *g, Pred *pred) {
         return consume(p, g, g->table.source);
     if (g->fixed)
         g->table.call = pl_value(p, g->table.call);
-    if (pred->join) {
-        Atom *value = (Atom *)pl_scan_resolve(p, g->table.call->expr.elems[pred->join->column]);
+    for (unsigned i = 0; pred->join && i < pred->join->count; ++i) {
+        unsigned column = pred->join->modes ? pred->join->columns[i] : pred->join->column;
+        Atom *value = (Atom *)pl_scan_resolve(p, g->table.call->expr.elems[column]);
         if (value->kind != ATOM_VAR)
             return pl_uninstantiation(p, pl_observe_term(p, NULL, pl_ordered_image(p, value)));
     }
@@ -4203,7 +4794,7 @@ bool pl_table_call(Pl *p, Goal *g, Pred *pred) {
         uint64_t bound = pred->limits ? pred->limits->subgoal : 0;
         if (!bound)
             bound = pl_table_limit(p, "max_table_subgoal_size");
-        if (bound)
+        if (bound && pl_oversized(p, g->table.call, bound - 1))
             return restrain_call(p, g, pred, bound);
     }
     Tables *s = tables(p);
@@ -4318,6 +4909,8 @@ static bool resume_observer(Pl *p, Goal *done, Producer *f, Table *e) {
 bool pl_table_step(Pl *p, Goal *g) {
     if (g->op == TABLE_NEXT)
         return replay(p, g, g->table.source, g->table.position, g->table.end);
+    if (g->op == TABLE_RESUME)
+        return resume_reading(p, g);
     Tables *s = p->tables;
     Producer *f = p->run.producer;
     if (g->op == TABLE_SAVE || g->op == TABLE_JOIN)

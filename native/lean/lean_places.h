@@ -77,18 +77,21 @@ static CettaMamPlaceOperand head_operand(LeanKernel *k, LeanHeadPlan *plan, Lean
  * The actual arguments remain unknown until the plan is used. The
  * instance is also available on a plan miss. A returned plan is
  * borrowed until this graph requests another. */
-static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm source, LeanTerm params,
-                                     LeanTerm levels, LeanTerm *instance) {
+static const LeanHeadPlan *head_plan_ex(LeanKernel *k, LeanTerm key_source, LeanTerm source,
+                                        unsigned fixed_take, LeanTerm params, LeanTerm levels,
+                                        LeanTerm *instance) {
     LeanGraph *g = &k->graph;
     LeanPositiveHistory *h = g->history;
     LeanHeadPlan *p = NULL;
-    CettaMamPlace key = {source, lean_key(params, levels)};
+    uint8_t body_only = fixed_take ? 1u : 0u;
+    CettaMamPlace key = {key_source, lean_key(params, levels)};
     if (h && h->active && !g->replay && !k->trace && !k->checking_equations &&
         h->owner == k && h->terms == k->terms && h->collection == k->terms->collections &&
         h->version == k->version && h->policy == k->policy && h->parameters == k->parameters &&
         !k->terms->measure && !k->terms->failed) {
         p = h->plans + (cetta_mam_place_hash(key) & (LEAN_HEAD_PLANS - 1));
-        if (p->body && p->stamp == g->stamp && cetta_mam_place_same(p->key, key)) {
+        if (p->body && p->stamp == g->stamp && p->body_only == body_only &&
+            cetta_mam_place_same(p->key, key)) {
             *instance = p->body;
             return p;
         }
@@ -96,15 +99,22 @@ static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm source, LeanTerm pa
     LeanTerm body = *instance = lean_instantiate(k, source, params, levels);
     if (!p || !body || k->status) return NULL;
     LeanTerm x;
-    unsigned take = lean_lambda_prefix(k, body, LEAN_DELAYED_LIMIT + 1, &x);
+    unsigned take;
+    if (body_only) {
+        x = body;
+        take = fixed_take;
+    } else {
+        take = lean_lambda_prefix(k, body, LEAN_DELAYED_LIMIT + 1, &x);
+    }
     if (take > LEAN_DELAYED_LIMIT) return NULL;
     p->body = 0;
     p->tail = x;
     p->stamp = g->stamp;
-    p->take = take;
+    p->take = (uint8_t)take;
     p->count = 0;
     p->projection = 0;
     p->captures = 0;
+    p->body_only = body_only;
     while (tag(k, x) == L_APP) {
         if (p->count == CETTA_MAM_FORWARD_ARGS || width(k, x) != 3) return NULL;
         p->operands[++p->count] = head_operand(k, p, second(k, x));
@@ -119,6 +129,11 @@ static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm source, LeanTerm pa
     p->key = key;
     p->body = body;
     return p;
+}
+
+static inline const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm source, LeanTerm params,
+                                            LeanTerm levels, LeanTerm *instance) {
+    return head_plan_ex(k, source, source, 0u, params, levels, instance);
 }
 
 /* Run the outer prefix, retaining bindings only if an operand still

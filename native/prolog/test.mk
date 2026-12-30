@@ -74,19 +74,19 @@ test-prolog-terms: $(BIN)
 
 # What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
 # whose messages are not shown.
-PROLOG_LAWS := determinism tail_determinism choice_entry modes goals modules records terms loading brace_operators \
+PROLOG_LAWS := load_messages sandboxed_loads sandbox_ways_out table_modes determinism tail_determinism choice_entry modes goals modules records terms loading brace_operators \
 	grammars grammar_scans grammar_words expanded_choices sicstus_lists \
 	grammar_groups messages dicts \
 	tries table_views numbers dates text files pipes libraries programs occurs_check listing questions breakpoints \
 	trace_settings trace_ports trace_frames collector_turns saved_views \
 	rule_choice signals posted_signals operators program_operators inherited promised unknown_names \
 	clauses clause_slots inspection abolished assoc attribute_goals basics calls caught closed_calls guarded_prefixes colours command_line \
-	builtin_links class_answers counters debug_topics directed_graphs flags folds found_predicates functions \
+	blobs builtin_links class_answers counters debug_topics directed_graphs flags flag_effects folds found_predicates functions \
 	demand_columns ground_paths guarded_results private_equations private_lengths private_prefixes retained_lists \
 	generated_atoms goals_in_formats graphs history in_use interrupts iris lambdas \
 	lazy_iterators library_helpers library_index library_places library_support licenses \
 	listeners transaction_events replacing_source marks matching_rules module_programs names old_names ordered_sets packs \
-	phrases predicate_options prompt prompt_text quotation_text quotation_json quotation_strings \
+	phrases predicate_options profiles prompt prompt_text quotation_text quotation_json quotation_strings \
 	random_choices random_clauses \
 	random_functions reading resources sandboxed_goals source_terms sources streams styles syntax \
 	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing pretty_terms \
@@ -101,7 +101,10 @@ PROLOG_LAWS := determinism tail_determinism choice_entry modes goals modules rec
 	well_founded guarded_totals quantified_joins selected_rows table_feedback subsumptive_calls shared_tables directives \
 	continuations continuations_changing random_effects \
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
-	reading_words program_checks changed_files cross_references source_colours source_sites live_frames choice_frames
+	reading_words program_checks changed_files cross_references source_colours source_sites live_frames choice_frames \
+	exception_hook trace_points table_readers table_scopes table_captures table_captures_changing small_libraries \
+	integer_operations reified_relations global_constraints labelings waiting_constraints constraint_events \
+	compiled_constraints linear_programs boolean_constraints
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python
 endif
@@ -134,7 +137,11 @@ test-prolog-collection: $(BIN)
 test-prolog: test-prolog-processes
 test-prolog-processes: $(BIN)
 	@python3 tests/prolog/processes.py ./$(BIN)
+	@python3 tests/prolog/quick_files.py ./$(BIN)
 	@python3 tests/prolog/terminal.py ./$(BIN)
+
+# What belongs to the whole process is changed in an embedded engine only if its host allows it.
+test-prolog: test-embedding-process
 
 # What later queries of a session see of the terms of earlier ones.
 .PHONY: test-prolog-queries
@@ -197,9 +204,24 @@ test-prolog-suites: $(BIN)
 		{ echo 'set PROLOG_SWI_TESTS to the tests directory of swipl-devel'; exit 1; }
 	@python3 tests/prolog/suites.py ./$(BIN) "$(PROLOG_SWI_TESTS)" \
 		$(if $(PROLOG_SWI_FIXED_TESTS),--fixed-tests "$(PROLOG_SWI_FIXED_TESTS)")
+	@python3 tests/prolog/driver.py ./$(BIN) "$(PROLOG_SWI_TESTS)"
+# What the installed SWI-Prolog has: its names, and each predicate with one table of arguments
+.PHONY: test-prolog-names
+test-prolog-names: $(BIN)
+	@python3 tests/prolog/coverage.py ./$(BIN)
+	@python3 tests/prolog/argument_table.py ./$(BIN)
 test-prolog-random: $(BIN)
 	@python3 tests/prolog/random_assignment.py ./$(BIN) --hidden
 	@python3 tests/prolog/random_occurs.py ./$(BIN)
+	@python3 tests/prolog/random_well_founded.py ./$(BIN)
+	@python3 tests/prolog/random_best_paths.py ./$(BIN)
+	@for seed in 1 2 3 4; do \
+		$(call cetta_exec,./$(BIN)) --lang prolog --profile swi --query "( run($$seed, 500), halt ; halt(1) )." \
+			tests/prolog/random_captured_reads.pl || exit 1; \
+	done
+	@python3 tests/prolog/random_constraints.py ./$(BIN)
+	@python3 tests/prolog/random_linear_programs.py ./$(BIN)
+	@python3 tests/prolog/random_boolean_formulas.py ./$(BIN)
 
 .PHONY: test-prolog-memory
 test-prolog: test-prolog-memory

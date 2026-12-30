@@ -8,7 +8,6 @@
 /* include_macros(+Module, +Macro, -Term): what a macro of the module stands for. The macros are the
  * rules of its predicate '$macro'/2, and none is tried that would bind a variable of Macro. */
 include_macros(Module, Macro, Term) :-
-    current_predicate(Module:'$macro'/2),
     catch(Module:'$macro'(Macro, Term0), Error, no_rule(Error, Macro)), !, Term = Term0.
 no_rule(error(existence_error(matching_rule, Goal), _), Macro) :-
     strip_module(Goal, _, '$macro'(Macro1, _)), Macro1 =@= Macro, !, fail.

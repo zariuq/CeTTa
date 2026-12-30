@@ -24,10 +24,12 @@ exception_term(timeout, time_limit_exceeded(_)).
 :- multifile local_type/4.
 :- dynamic local_type/4.
 
-/* catch(:Goal, :Type, ?Ball, :Recovery): what is not of this Type or does not unify goes on. */
+/* catch(:Goal, :Type, ?Ball, :Recovery): what is not of this Type or does not unify goes on. A Ball
+ * that is known and not of this Type makes the call fail before Goal runs. */
 catch(Goal, Type, Ball, Recovery) :-
+    ( var(Ball) -> true ; is_exception(Type, Ball) ),
     catch(Goal, Caught,
-          ( is_exception(Type, Caught), Ball = Caught -> true ; throw(Caught) )),
+          ( Ball = Caught, is_exception(Type, Ball) -> true ; throw(Caught) )),
     ( var(Caught) -> true ; !, call(Recovery) ).
 
 /* exception(:Type, ?Ball): a Ball that is not known yet is looked at when it gets a value. */

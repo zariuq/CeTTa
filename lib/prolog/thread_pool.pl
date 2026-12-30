@@ -11,32 +11,34 @@
 :- multifile create_pool/1.
 :- dynamic pool/4, running/2, request/3.
 
-thread_pool_create(Name, Size, Options) :-
-    must_be(atomic, Name), must_be(nonneg, Size), must_be(list, Options),
-    option(backlog(Max), Options, infinite),
-    ( Max == infinite -> true ; must_be(nonneg, Max) ),
+thread_pool_create(Name, Size, Options0) :-
+    must_be(list, Options0), must_be(ground, Name), must_be(nonneg, Size),
+    copy_term(Options0, Options),
+    option(backlog(Backlog), Options, infinite),
+    ( \+ Backlog \= infinite -> Max = infinite ; Max is Backlog ),
     with_mutex('$thread_pool',
         ( pool(Name, _, _, _) -> permission_error(create, thread_pool, Name)
         ; assertz(pool(Name, Size, Options, Max))
         )).
 
 thread_pool_destroy(Name) :-
-    must_be(atomic, Name),
     with_mutex('$thread_pool', sig_atomic(destroy(Name))).
 
 destroy(Name) :-
-    ( clause(pool(Name, _, _, _), true, Id) ->
+    ( ground(Name), clause(pool(Name, _, _, _), true, Id) ->
         erase(Id), retractall(running(Id, _)),
         forall(retract(request(Id, Ticket, State)),
                ( State == waiting -> thread_send_message(Ticket, closed) ; true ))
     ; existence_error(thread_pool, Name)
     ).
 
-current_thread_pool(Name) :- pool(Name, _, _, _).
+/* The pools come in the standard order of their names. */
+current_thread_pool(Name) :- ground(Name), !, pool(Name, _, _, _).
+current_thread_pool(Name) :- findall(P, pool(P, _, _, _), Ps), msort(Ps, Names), member(Name, Names).
 
 thread_pool_property(Name, Prop) :-
-    with_mutex('$thread_pool', findall(P-S, snapshot(P, S), States)),
-    ( var(Name) -> member(Name-Properties, States) ; memberchk(Name-Properties, States) ),
+    with_mutex('$thread_pool', findall(Name-S, snapshot(Name, S), States0)),
+    keysort(States0, States), member(Name-Properties, States),
     ( var(Prop) -> member(Prop, Properties) ; memberchk(Prop, Properties) ).
 
 snapshot(Name, [options(Options),backlog(Waiting),free(Free),size(Size),
@@ -48,12 +50,11 @@ snapshot(Name, [options(Options),backlog(Waiting),free(Free),size(Size),
 
 queued(Id, State, N) :- findall(1, request(Id, _, State), L), length(L, N).
 
-thread_create_in_pool(Name, Goal, Thread, Module:Options) :-
-    must_be(atomic, Name),
-    ( current_thread_pool(Name) -> true ; once(create_pool(Name)) -> true
+thread_create_in_pool(Name, Goal, Thread, Options) :-
+    meta_options(is_meta, Options, Qualified), must_be(nonvar, Name),
+    ( ground(Name), current_thread_pool(Name) -> true ; once(create_pool(Name)) -> true
     ; existence_error(thread_pool, Name)
     ),
-    meta_options(goal_option, Module:Options, Qualified),
     setup_call_cleanup(message_queue_create(Ticket),
         ( with_mutex('$thread_pool', reserve(Name, Ticket, Qualified, Id, State, Settings)),
           await(State, Ticket, Name),
@@ -61,19 +62,19 @@ thread_create_in_pool(Name, Goal, Thread, Module:Options) :-
         ),
         call_cleanup(with_mutex('$thread_pool', cancel(Ticket)), message_queue_destroy(Ticket))).
 
-goal_option(at_exit).
+is_meta(at_exit).
 
 reserve(Name, Ticket, Options, Id, State, Settings) :-
     ( clause(pool(Name, Size, Defaults, Max), true, Id) -> true
     ; existence_error(thread_pool, Name)
     ),
     merge_options(Options, Defaults, All),
-    select_option(wait(Wait), All, Rest, true), must_be(boolean, Wait),
+    select_option(wait(Wait), All, Rest, true),
     select_option(backlog(_), Rest, Settings, infinite),
     findall(1, running(Id, _), Members), length(Members, Active),
     queued(Id, reserved, Held),
     ( Active+Held < Size -> State = reserved
-    ; Wait == true, ( Max == infinite -> true ; queued(Id, waiting, N), N < Max ) ->
+    ; \+ Wait \= true, ( Max == infinite -> true ; queued(Id, waiting, N), N < Max ) ->
         State = waiting
     ; resource_error(threads_in_pool(Name))
     ),

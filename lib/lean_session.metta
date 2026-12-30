@@ -25,6 +25,7 @@
 ;   (lean-session:use-policy NAME)   "open" allows extra assumptions, "standard" allows just the three
 ;                                  from the library, "sealed" allows none. A new process starts open.
 ; In (Undecided N LINE WHY) nothing is said about the file, because of one of these:
+;   (MissingEquation NAME)       the comparison may depend on external computation at NAME
 ;   (NoProof SENTENCE END)       the search ended without a proof, and it does not show that there is
 ;                                none: it takes the first answer to some of its questions. END is
 ;                                what the machine says, undecided or needs-obligations; or it is
@@ -116,15 +117,58 @@
       ($_ $verdict))))
 (= (lean-session:stop $reason)
    (let $_stopped (change-state! &lean-session:stopped $reason) (statement:refuse $reason)))
+; Publishing a declaration still requires the ordinary judgment. A
+; refusal in a theory without a literal equation need not be a refusal
+; in the stock kernel. Restrict only the affected questions.
+(= (lean-session:missing $sentence)
+   (case $sentence
+     (((publish $_c $m) (statement:missing $m))
+      ((assumes $_c $m $_ps $_t) (statement:missing $m))
+      ((also $m) (statement:missing $m))
+      ((header $_depth $m) (statement:missing $m))
+      ((signature $m) (statement:missing $m))
+      ($_ none))))
+(= (lean-session:unavailable $op $sentence)
+   (let $name (statement:spelled $op)
+     (case (collapse (lean-session:external-reason $op $sentence))
+       (((cons $reason ()) (statement:refuse ($reason $name)))
+        ($_ (lean-session:stop (MissingEquation $name)))))))
+; A name can select a second test on a refused equation. It cannot
+; authorize evaluation. The definition checks the declaration, both
+; operands and the claimed result before giving a reason.
+(= (lean-session:external-reason $c (publish $_name $m))
+   (let* ((($p $x) (statement:parts $c)) ((0 "Nat") (statement:parts $p))
+          (true (statement:among $x ("add" "sub" "mul" "pow" "shiftLeft")))
+          ($o (statement:as-entry (statement:operation $x)))
+          ($large (if (statement:among $x ("pow" "shiftLeft"))
+                      (let $max (statement:digits 4294967295)
+                        (lean-session:external-test (externalCount (of in $c) $o (of made $max) $m)))
+                      false)))
+     (if $large CountOutOfRange
+         (if (lean-session:external-test (externalMismatch (of in $c) $o $m))
+             LiteralMismatch (empty)))))
+(= (lean-session:external-test $question)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+          ($cap (get-state &checker:budget)))
+     (case (tcalc:command $s (ask said $question (budget $cap)))
+       ((((cons asked (cons answered $_rest))) true) ($_ false)))))
 ; What was told or asked is done, or it ended for a reason of checker_session. The reader writes no
 ; term that is not formed, but a file can have one with a variable that nothing binds.
 (= (lean-session:ends $sentence $end)
    (case $end
      ((true true)
-      ((NotAdmitted $_what) (statement:refuse (NotAdmitted $sentence)))
+      ((NotAdmitted $_what)
+       (case (lean-session:missing $sentence)
+         ((none (statement:refuse (NotAdmitted $sentence)))
+          ($op (lean-session:unavailable $op $sentence)))))
+      ((Limited budget)
+       (let* (($cap (get-state &checker:second-budget))
+              ($limit (Limit $sentence budget)))
+         (if (and (> $cap 0) (< $cap (get-state &checker:budget)))
+             (lean-session:explain $sentence $limit)
+             (lean-session:stop $limit))))
       ((Limited $name) (lean-session:stop (Limit $sentence $name)))
-      ((NoProof $_what $how)
-       (let $order (lean-session:order $sentence) (lean-session:diagnose $order $sentence $how)))
+      ((NoProof $_what $how) (lean-session:explain $sentence (NoProof $sentence $how)))
       (($_kind $why)
        (if (lean-session:not-closed $why) (statement:refuse (NotClosed $sentence))
            (lean-session:stop (NoAnswer $sentence $why)))))))
@@ -132,46 +176,57 @@
    (let* (($line (get-state &statement:line))
           ($_scheduled (change-state! &lean-session:remaining (For $line $m $order))))
      true))
-(= (lean-session:order $sentence)
+; The budget applies separately to each question. An unfinished
+; admission and an unfinished diagnostic together give no verdict.
+(= (lean-session:explain $sentence $unresolved)
+   (case (lean-session:missing $sentence)
+     ((none (case (lean-session:diagnose $sentence (get-state &checker:budget))
+              ((none (lean-session:stop $unresolved))
+               ($why (statement:refuse ($why $sentence))))))
+      ($op (case $unresolved
+             (((Limit $_what $_name) (lean-session:stop $unresolved))
+              ($_ (lean-session:unavailable $op $sentence))))))))
+(= (lean-session:diagnose $sentence $cap)
    (case $sentence
      (((publish $_c $m)
-       (let $line (get-state &statement:line)
-         (case (get-state &lean-session:remaining)
-           (((For $line $m $order) $order)
-            ($_ (if (lean-session:query-answered compareFirst $m)
-                    (checkWitness disprove) (disprove checkWitness)))))))
-      ((also $_m) (disprove))
-      ($_ ()))))
-; Each attempt needs independent evidence. Exhaustion of either one
-; leaves the other available, without repeating a failed comparison.
-(= (lean-session:diagnose () $sentence $how) (lean-session:stop (NoProof $sentence $how)))
-(= (lean-session:diagnose (cons checkWitness $rest) $sentence $how)
-   (if (lean-session:query-submission incompatible $sentence)
-       (statement:refuse (TypeMismatch $sentence))
-       (lean-session:diagnose $rest $sentence $how)))
-(= (lean-session:diagnose (cons disprove $rest) $sentence $how)
-   (if (lean-session:disproved $sentence)
-       (statement:refuse (Disproved $sentence))
-       (lean-session:diagnose $rest $sentence $how)))
-; A theorem can be true even when its submitted proof has an incompatible
-; type. Only a positive answer to the separate question warrants this reason.
-(= (lean-session:query-submission $which $sentence)
-   (case $sentence
-     (((publish $_c $m) (lean-session:query-answered $which $m)) ($_ false))))
+       (let $order (lean-session:order $m) (lean-session:reasons $order $m $cap)))
+      ((also $m) (lean-session:reasons (disprove) $m $cap))
+      ($_ none))))
+(= (lean-session:order $m)
+   (let $line (get-state &statement:line)
+     (case (get-state &lean-session:remaining)
+       (((For $line $m $order) $order)
+        ($_ (if (lean-session:query-answered compareFirst $m)
+                (checkWitness checkProducts disprove) (disprove checkWitness checkProducts)))))))
+; Only a positive answer to a separate question warrants a refusal.
+; In particular, a theorem can be true even when its witness has the wrong type.
+(= (lean-session:reasons () $_m $_cap) none)
+(= (lean-session:reasons (cons checkWitness $rest) $m $cap)
+   (if (== (lean-session:mismatch $m $cap) answered)
+       TypeMismatch (lean-session:reasons $rest $m $cap)))
+; The first ordered search can exhaust its turn before it reaches
+; the data that separate the two terms. Give it a later turn too.
+(= (lean-session:reasons (cons checkSeparation $rest) $m $cap)
+   (if (lean-session:compare-in-order separates $m $cap)
+       TypeMismatch (lean-session:reasons $rest $m $cap)))
+; Without an earlier request for separation, look only for a product
+; bound. A record has its own comparison and independent disproofs.
+(= (lean-session:reasons (cons checkProducts $rest) $m $cap)
+   (if (lean-session:compare-in-order productMismatch $m (min $cap (get-state &checker:second-budget)))
+       TypeMismatch (lean-session:reasons $rest $m $cap)))
+(= (lean-session:reasons (cons disprove $rest) $m $cap)
+   (if (lean-session:refuted $m $cap)
+       Disproved (lean-session:reasons $rest $m $cap)))
 (= (lean-session:query-answered $which $m)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
      (case (tcalc:ask $s said ($which $m))
        (((cons $_op (cons answered $_terms)) true) ($_ false)))))
-; Such a search says nothing about the declaration. But there may be a proof that every proposition
-; follows from its type. Then it has no proof, unless the axioms of the file contradict each other. So
-; this is asked only if all of them are axioms of the library.
-(= (lean-session:disproved $sentence)
-   (case $sentence
-     (((publish $_c $m) (lean-session:refuted $m)) ((also $m) (lean-session:refuted $m)) ($_ false))))
-(= (lean-session:refuted $m)
+; A disproof establishes that every proposition follows from the submitted
+; statement. With additional axioms this could expose a contradiction in
+; the assumptions, so only try it with the library axioms.
+(= (lean-session:refuted $m $cap)
    (if (lean-session:library-axioms (get-state &lean-session:axioms))
-       (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
-         (case (tcalc:ask $s said (refuted $m)) (((cons $_operation (cons answered $_terms)) true) ($_ false))))
+       (== (lean-session:probe refuted $m $cap) answered)
        false))
 (= (lean-session:library-axioms $names)
    (case $names
@@ -188,11 +243,11 @@
        (let $end (checker:enter $table $first $entries) (lean-session:ends (terms $table $first) $end)))
       ((compare-body $m)
        (if (lean-session:query-answered compareFirst $m)
-           (lean-session:later $m (checkWitness disprove))
-           (lean-session:later $m (disprove checkWitness))))
+           (lean-session:later $m (checkWitness checkProducts disprove))
+           (lean-session:later $m (disprove checkWitness checkProducts))))
       ((challenge $m)
-       (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence))
-           (lean-session:later $m (checkWitness))))
+       (if (lean-session:refuted $m (get-state &checker:budget)) (statement:refuse (Disproved $sentence))
+           (lean-session:later $m (checkWitness checkProducts))))
       ; What is asked and admitted is published, and nothing else.
       ((publish $c $m) (lean-session:publish $sentence ("Sealed") $c $m))
       ((header $depth $m)
@@ -243,27 +298,56 @@
           ($order (get-state &lean-session:remaining))
           ($command (publish $policy $c $m)))
      (case $order
-       (((For $line $m (checkWitness disprove))
+       (((For $line $m (checkWitness checkProducts disprove))
          (lean-session:try-publish $sentence $command $m))
         ($_ (lean-session:send $sentence $command))))))
 (= (lean-session:send $sentence $command)
-   (let* (($size (get-state &statement:new-terms)) ($retry (get-state &checker:second-budget))
+   (let* (($retry (get-state &checker:second-budget))
           ($full (get-state &checker:budget)))
-     (if (and (> $size 2000) (and (> $retry 0) (< $retry $full)))
-         (lean-session:ordered $sentence $command (min (* 512 (min $size $retry)) $full))
+     (if (and (> $retry 0) (< $retry $full))
+         (let* (($start (min (* 128 $retry) $full))
+                ($rounds (lean-session:turns $start $full))
+                ($first (lean-session:opening $sentence (* 8 $retry) $start $rounds)))
+           (lean-session:attempt $sentence $command $first))
          (lean-session:ordinary $sentence $command))))
-; A large proof can ask many comparisons that each exceed a local
-; allowance. Give its leading inferences a bounded uninterrupted turn
-; proportional to the new expressions. If that runs out, no declaration
-; has been installed. The fair schedule can still find a different proof.
-(= (lean-session:ordered $sentence $command $cap)
-   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-          ($answer (tcalc:command $s (ask-command said $command (budget $cap in-order)))))
-     (case $answer
-       ((((cons fired (cons incomplete $_tail))) (lean-session:ordinary $sentence $command))
-        (((cons fired (cons undecided $_rest))) (lean-session:ordinary $sentence $command))
-        (($one) (lean-session:asked $sentence $one))
-        ($error (lean-session:asked $sentence $error))))))
+; A statement marked for disproof may have a short counterexample
+; even when computing its terms is costly. Try a short fair admission
+; and its diagnostic before unfolding those terms in source order.
+(= (lean-session:opening $sentence $brief $start $rounds)
+   (let $line (get-state &statement:line)
+     (case ($sentence (get-state &lean-session:remaining))
+       ((((publish $_name $m) (For $line $m (disprove checkWitness checkProducts)))
+         (if (< $brief $start)
+             (cons (budget $brief) (cons (diagnose $brief) $rounds))
+             $rounds))
+        ($_ $rounds)))))
+; Try the source order first. A fair turn still gets the same
+; allowance before the next diagnostic. The last ordinary turn
+; retains the full requested budget.
+(= (lean-session:turns $cap $full)
+   (if (< $cap $full)
+       (let $next (min (* 8 $cap) $full)
+         (cons (budget $cap in-order)
+           (cons (budget $cap) (cons (diagnose (/ $cap 32)) (lean-session:turns $next $full)))))
+       ((budget $full in-order))))
+(= (lean-session:attempt $sentence $command ())
+   (lean-session:ordinary $sentence $command))
+(= (lean-session:attempt $sentence $command (cons $step $rest))
+   (case $step
+     (((diagnose $cap)
+       (case (lean-session:interim $sentence $cap)
+         ((none (lean-session:attempt $sentence $command $rest))
+          ($why (statement:refuse ($why $sentence))))))
+      ($profile
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+              ($answer (tcalc:command $s (ask-command said $command $profile))))
+         (case $answer
+           ((((cons fired (cons incomplete $_tail))) (lean-session:attempt $sentence $command $rest))
+            (((cons fired (cons undecided $_tail))) (lean-session:attempt $sentence $command $rest))
+            (($one) (lean-session:asked $sentence $one))
+            ($error (lean-session:asked $sentence $error)))))))))
+(= (lean-session:interim $sentence $cap)
+   (if (== (lean-session:missing $sentence) none) (lean-session:diagnose $sentence $cap) none))
 (= (lean-session:ordinary $sentence $command)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
           ($answer (tcalc:fire $s said $command)))
@@ -282,29 +366,45 @@
 ; A diagnostic can force both sides of an equation whose proof only
 ; unfolds a single step. Bound this early question too. An unfinished
 ; probe can run at full budget only if ordinary admission needs it.
-(= (lean-session:probe-witness $m $cap)
+(= (lean-session:probe $which $m $cap)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
-     (case (tcalc:command $s (ask said (incompatible $m) (budget $cap)))
+     (case (tcalc:command $s (ask said ($which $m) (budget $cap)))
        ((((cons asked (cons $end $_terms))) $end)
         ($other $other)))))
+; The statement can contain an impossible application even when its
+; proof is expensive to infer. Give the two searches separate turns.
+; A positive answer to either settles the question. If the first one
+; ran out of work, keep it eligible for the later, larger allowance.
+(= (lean-session:mismatch $m $cap)
+   (if (== (statement:missing $m) none) (lean-session:known-mismatch $m $cap) undecided))
+(= (lean-session:known-mismatch $m $cap)
+   (case (lean-session:probe misapplied $m $cap)
+     ((answered answered)
+      ($calls
+       (case (lean-session:probe incompatible $m $cap)
+         ((answered answered)
+          ($other (if (== $calls incomplete) incomplete $other))))))))
 (= (lean-session:after-cut $sentence $command $m $cap)
-   (case (lean-session:probe-witness $m $cap)
+   (case (lean-session:mismatch $m $cap)
      ((answered (statement:refuse (TypeMismatch $sentence)))
       (incomplete
-       (if (lean-session:separates $m)
+       (if (lean-session:compare-in-order separates $m (lean-session:comparison-turn $m $cap))
            (statement:refuse (TypeMismatch $sentence))
-           (let $_scheduled (lean-session:later $m (checkWitness disprove))
+           (let $_scheduled (lean-session:later $m (checkSeparation checkWitness disprove))
              (lean-session:send $sentence $command))))
-      ($_ (let $_scheduled (lean-session:later $m (disprove))
+      ($_ (let $_scheduled (lean-session:later $m (disprove checkProducts))
             (lean-session:send $sentence $command))))))
-; A head computation can include a long chain of recursor steps. Finish
-; the first alternative before opening unrelated expansions. Only a
-; positive mismatch can settle this question. The budget still applies.
-(= (lean-session:separates $m)
-   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-          ($full (get-state &checker:budget)))
-     (case (tcalc:command $s (ask said (separates $m) (budget $full in-order)))
-       ((((cons asked (cons answered $_terms))) true) ($_ false)))))
+(= (lean-session:comparison-turn $m $cap)
+   (if (lean-session:query-answered alongInput $m)
+       (min (get-state &checker:budget) (* 1024 $cap)) $cap))
+; Follow the first alternative before opening unrelated expansions.
+; Only a positive mismatch can settle this question.
+(= (lean-session:compare-in-order $which $m $cap)
+   (if (> $cap 0)
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
+         (case (tcalc:command $s (ask said ($which $m) (budget $cap in-order)))
+           ((((cons asked (cons answered $_terms))) true) ($_ false))))
+       false))
 ; Ask the definition without extending the theory. Even an excluded axiom has to be a type
 ; before the result may be a policy decline.
 (= (lean-session:require $sentence $policy $m)

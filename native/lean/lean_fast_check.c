@@ -3051,15 +3051,18 @@ static bool is_similar(const FastKernel *k, const FastDecl *f, FExpr a, const Fa
 
 static bool neutral_chain(FastKernel *k, FExpr a, FExpr b) {
     FExpr fn = fk_node(k, a)->a;
-    bool moved = false;
-    while (!fk_expr_eq(k, a, b) && fk_node(k, a)->tag == FE_APP && fk_node(k, b)->tag == FE_APP &&
-           fk_expr_eq(k, fk_node(k, a)->a, fn) && fk_expr_eq(k, fk_node(k, b)->a, fn)) {
-        FExpr la = fk_whnf(k, fk_node(k, a)->b, NULL);
-        FExpr rb = fk_whnf(k, fk_node(k, b)->b, NULL);
-        if (!la || !rb) return false;
-        a = la; b = rb; moved = true;
+    while (!fk_expr_eq(k, a, b)) {
+        FExpr x = fk_node(k, a)->b, y = fk_node(k, b)->b;
+        FExpr u = fk_whnf(k, x, NULL), v = fk_whnf(k, y, NULL);
+        if (!u || !v) return false;
+        if (!fk_expr_eq(k, u, v) &&
+            (fk_node(k, u)->tag != FE_APP || fk_node(k, v)->tag != FE_APP ||
+             !fk_expr_eq(k, fk_node(k, u)->a, fn) || !fk_expr_eq(k, fk_node(k, v)->a, fn)))
+            return fk_def_eq(k, x, y, NULL);
+        a = u;
+        b = v;
     }
-    return moved && fk_def_eq(k, a, b, NULL);
+    return true;
 }
 
 /* Round-robin argument congruence with growing attempt budget + prop_args ordering! */

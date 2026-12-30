@@ -1,0 +1,7 @@
+; BETA on a fresh variable followed by ABS proves equality with the identity.
+(read-judgment (derivation
+  (inference (sequent 1 (arguments ("ind") ("Comb" ("ind") ("ind") ("Abs" ("ind") ("ind") (y. y)) @0) @0)
+                        (context (binding @0 "ind"))) 7)
+  (inference (sequent 1 (arguments ("Fun" ("ind") ("ind"))
+    ("Abs" ("ind") ("ind") (x. ("Comb" ("ind") ("ind") ("Abs" ("ind") ("ind") (y. y)) x)))
+    ("Abs" ("ind") ("ind") (x. x))) (context)) 6 (fresh 0 1) (parents 1))))

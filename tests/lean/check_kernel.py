@@ -13,12 +13,14 @@ import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
+import head_forms
 import inductive_blocks as blocks
 import inductive_telescope_controls as telescopes
 import literal_operations as literals
 import nested_inductives as nested
 import perf_ladder as workloads
 import quotient_controls as quotients
+import random_terms
 
 
 def encode(rows):
@@ -500,6 +502,89 @@ def computed_units():
             yield label + ' without eta', declared_records(doc, no_eta='Point'), False
             if carrier == 'wrapped':
                 yield label + ' without outer eta', declared_records(doc, no_eta='Container'), False
+
+
+def product_endpoint_controls():
+    """Issue a false witness for a true equation, then change the statement alone.
+
+    A natural product can be zero or equal its first factor. A declaration
+    named Nat.mul may also have an entirely different definition. Each case
+    is asked directly so that ordinary admission cannot hide a false alarm.
+    """
+    b = blocks
+
+    def iterate(initial, step, n):
+        return b.call(b.const('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _: b.NAT),
+                      initial, b.fun(b.NAT, b.NAT, body=step), n)
+
+    def multiply(x, y):
+        return iterate(b.const('Nat.zero'), lambda _, p: b.call(b.const('Nat.add'), p, x), y)
+
+    def arithmetic(changed_mul=False):
+        d = b.Library().need('Nat', 'Eq')
+        binary = b.arrow(b.NAT, b.NAT, b.NAT)
+        d.define('Nat.add', binary, b.fun(b.NAT, b.NAT, body=lambda x, y: iterate(
+            x, lambda _, z: b.call(b.const('Nat.succ'), z), y)))
+        d.define('Nat.mul', binary, b.fun(b.NAT, b.NAT, body=(lambda _, y: y) if changed_mul else multiply))
+        return d
+
+    for name, initial, a, n, result, changed_mul, valid in (
+            ('base', 1, 0, 1, 1, False, True),
+            ('zero-product', 0, 2, 7, 0, False, True),
+            ('positive-factor', 1, 3, 7, 6, False, False),
+            ('theorem', 1, 6, 6, 720, False, True),
+            ('equal-bound', 1, 2, 2, 2, False, True),
+            ('other-product', 1, 1, 7, 1, True, True),
+            ('large-factor', 1, 6, 2**64 + 6, 720, False, False),
+            ('large-statement', 1, 2**64 + 6, 6, 720, False, False),
+    ):
+        d = arithmetic(changed_mul)
+
+        def f(k):
+            return iterate(b.numeral(initial), lambda i, p: b.call(
+                b.const('Nat.mul'), b.call(b.const('Nat.succ'), i), p), b.numeral(k))
+
+        d.theorem('example', b.call(b.const('Eq', b.ONE), b.NAT, f(a), b.numeral(result)),
+                  b.call(b.const('Eq.refl', b.ONE), b.NAT, f(n)))
+        yield name, d.encode(), valid, None
+
+    # Change both the initial value and the recurrence, keeping the
+    # recursion depth fixed. With seed 1 the value is 6! = 720. Changing
+    # the seed in the witness alone leaves that true statement intact.
+    def product(seed):
+        return iterate(b.numeral(seed), lambda i, p: b.call(
+            b.const('Nat.mul'), b.call(b.const('Nat.add'), i, b.numeral(seed)), p), b.numeral(6))
+
+    large = 2**64 + 1
+    for label, stated, supplied, reason in (
+            ('same-seed', 1, 1, ''),
+            ('changed-statement', large, 1, 'Disproved'),
+            ('changed-witness', 1, large, 'TypeMismatch')):
+        d = arithmetic()
+        d.theorem('example', b.call(b.const('Eq', b.ONE), b.NAT, product(stated), b.numeral(720)),
+                  b.call(b.const('Eq.refl', b.ONE), b.NAT, product(supplied)))
+        yield label, d.encode(), not reason, reason
+
+
+def record_expansions():
+    """Rebuild a record from its fields, then change just the last data field."""
+    b = blocks
+    eq, refl = b.const('Eq', b.ONE), b.const('Eq.refl', b.ONE)
+    for changed, reverse in itertools.product((False, True), repeat=2):
+        doc = b.Library().need('Nat', 'True', 'Bool', 'Eq')
+        doc.family('Row', b.TYPE, [('mk', [b.NAT, b.TRUE, lambda a, *_: a])], [b.TYPE])
+        row = b.call(b.const('Row'), b.BOOL)
+        domain = b.arrow(b.NAT, row)
+
+        def sides(f):
+            r = b.call(f, b.numeral(0))
+            last = b.const('Bool.true') if changed else b.project('Row', 2, r)
+            made = b.call(b.const('Row.mk'), b.BOOL, b.project('Row', 0, r), b.const('True.intro'), last)
+            return (made, r) if reverse else (r, made)
+
+        doc.theorem('example', b.every(domain, body=lambda f: b.call(eq, row, *sides(f))),
+                    b.fun(domain, body=lambda f: b.call(refl, row, sides(f)[0])))
+        yield f'record eta, changed={changed}, reverse={reverse}', doc.encode(), not changed
 
 
 def open_classes():
@@ -1003,6 +1088,27 @@ def diagnosis_cases():
     d.axiom('OtherType', blocks.TYPE)
     d.define('mismatch', blocks.const('OtherType'), blocks.numeral(5))
     yield 'numeral cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'numeral at a different declared type'
+    d = blocks.Library()
+    d.axiom('OtherType', blocks.TYPE)
+    d.define('mismatch', blocks.const('OtherType'), ('str', 'a'))
+    yield 'string literal cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library()
+    d.axiom('String', blocks.TYPE)
+    d.axiom('OtherType', blocks.TYPE)
+    d.define('mismatch', blocks.const('OtherType'), ('str', 'a'))
+    yield 'string literal with axiom String cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library().need('Nat', 'List')
+    d.define('mismatch', blocks.call(blocks.const('List', blocks.ZERO), blocks.NAT), ('str', 'a'))
+    yield 'string literal cannot inhabit an applied unrelated family', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library()
+    d.axiom('String', blocks.TYPE)
+    d.define('Alias', blocks.TYPE, blocks.const('String'))
+    d.define('maybe', blocks.const('Alias'), ('str', 'a'))
+    yield 'string literal at transparent alias of axiom String stays declined', d.encode(), 'declined', 'value typing'
+    d = blocks.Library()
+    d.axiom('OtherType', blocks.TYPE)
+    d.add_def('mismatch', d.term(blocks.const('OtherType')), d._expr(('bytes', '00'), {'byteArrayVal': '00'}))
+    yield 'byte array literal cannot inhabit an unrelated rigid type', declared_records(d), 'rejected', 'literal at a different declared type'
     b = workloads.NDJSONBuilder()
     b.add_def('P', b.sort(b.lsucc(0)), b.sort(0))
     for flag in ('unsafe', 'partial'):
@@ -1360,6 +1466,325 @@ def diagnosis_cases():
 
         b.claim((b.binary if partial else b.unary,), b.nat, lambda f: chain(f, b.zero), lambda f: chain(f, b.lit(1)))
         yield f'the ends of two chains of {depth} calls', b.encode(), 'rejected', 'different natural numbers'
+
+
+def variable_cases():
+    """Variables of one type stay different ones, below eta, let and a substitution."""
+    A, c, d, g, h = map(blocks.const, 'Acdgh')
+    fun, call, let = blocks.fun, blocks.call, blocks.let
+    unary, heads, bodies = blocks.arrow(A, A), 'different neutral heads', 'different local variables'
+    f = blocks.arrow(unary, A, unary)
+    two = blocks.arrow(A, A, A)
+    record = blocks.const('Pair')
+    first = lambda pair: blocks.project('Pair', 0, pair)
+    equations = [
+        ('eta below a variable of the same type', two, fun(A, body=lambda x: call(h, x)), [
+            (fun(A, A, body=lambda x, y: call(h, x, y)), None),
+            (fun(A, A, body=lambda x, y: call(h, y, y)), bodies),
+            (fun(A, A, body=lambda x, y: call(h, y, x)), bodies),
+            (fun(A, A, body=lambda x, y: call(h, x, x)), bodies)]),
+        ('eta of a function beside a variable', f, fun(unary, A, body=lambda f, x: f), [
+            (fun(unary, A, A, body=lambda f, x, y: call(f, y)), None),
+            (fun(unary, A, A, body=lambda f, x, y: call(f, x)), bodies)]),
+        ('let below a variable of the same type', unary, fun(A, body=lambda x: let(A, c, lambda y: call(h, x, y))), [
+            (fun(A, body=lambda x: call(h, x, c)), None),
+            (fun(A, body=lambda x: call(h, c, c)), heads),
+            (fun(A, body=lambda x: call(h, x, x)), heads)]),
+        ('variable below a let of the same type', unary, let(A, c, lambda x: fun(A, body=lambda y: call(h, x, y))), [
+            (fun(A, body=lambda y: call(h, c, y)), None),
+            (fun(A, body=lambda y: call(h, y, y)), heads),
+            (fun(A, body=lambda y: call(h, d, y)), 'different axiom constants')]),
+        ('two lets of one type', A, call(h, let(A, c, lambda x: x), let(A, d, lambda x: x)), [
+            (call(h, c, d), None),
+            (call(h, c, c), 'different axiom constants'),
+            (call(h, d, d), 'different axiom constants')]),
+        ('one open part below two binders', unary, fun(A, body=lambda x: call(h, call(g, x), call(fun(A, body=lambda y: call(g, y)), c))), [
+            (fun(A, body=lambda x: call(h, call(g, x), call(g, c))), None),
+            (fun(A, body=lambda x: call(h, call(g, x), call(g, x))), heads),
+            (fun(A, body=lambda x: call(h, call(g, c), call(g, c))), heads)]),
+        ('field of a variable', blocks.arrow(record, A, A), fun(record, A, body=lambda p, x: first(p)), [
+            (fun(record, A, body=lambda p, x: call(fun(A, body=lambda y: y), first(p))), None),
+            (fun(record, A, body=lambda p, x: x), heads),
+            (fun(record, A, body=lambda p, x: c), heads)]),
+    ]
+    for name, ty, left, answers in equations:
+        for number, (right, reason) in enumerate(answers):
+            doc = blocks.Library().need('Eq')
+            for axiom, its in (('A', blocks.TYPE), ('c', A), ('d', A), ('g', unary), ('h', two)):
+                doc.axiom(axiom, its)
+            doc.family('Pair', blocks.TYPE, [('Pair.mk', (A, A))])
+            doc.theorem('test', call(blocks.const('Eq', blocks.ONE), ty, left, right),
+                        call(blocks.const('Eq.refl', blocks.ONE), ty, right))
+            yield f'{name}, {number}', doc.encode(), 'rejected' if reason else 'accepted', reason or 'checked'
+
+
+def neutral_type_cases():
+    """A type that no computation can change is no sort, no function type and no inductive type."""
+    A, c = blocks.const('A'), blocks.const('c')
+    every, fun, call = blocks.every, blocks.fun, blocks.call
+    neutral = {
+        'a parameter': ((blocks.TYPE,), lambda t: t),
+        'a parameter with an argument': ((blocks.arrow(A, blocks.TYPE),), lambda p: call(p, c)),
+        'an axiom with an argument': ((), lambda: call(blocks.const('P'), c)),
+        'a field of a parameter': ((blocks.const('Box'),), lambda r: blocks.project('Box', 0, r)),
+    }
+    others = {
+        'a sort': (blocks.TYPE, A),
+        'a function type': (blocks.arrow(A, A), fun(A, body=lambda x: x)),
+        'an inductive type': (blocks.const('Pair'), call(blocks.const('Pair.mk'), c, c)),
+    }
+
+    def below(binder, context, body):
+        return binder(*context, body=body) if context else body()
+
+    for (one, (context, stuck)), (other, (kind, value)) in itertools.product(neutral.items(), others.items()):
+        for given in (True, False):
+            doc = blocks.Library()
+            doc.axiom('A', blocks.TYPE)
+            doc.axiom('c', A)
+            doc.axiom('P', blocks.arrow(A, blocks.TYPE))
+            doc.family('Pair', blocks.TYPE, [('mk', (A, A))])
+            doc.family('Box', blocks.sort(blocks.up(blocks.ONE)), [('mk', (blocks.TYPE,))])
+            if given:
+                doc.define('test', below(every, context, stuck), below(fun, context, lambda *_: value))
+            else:
+                doc.define('test', below(every, context, lambda *xs: every(stuck(*xs), body=lambda h: kind)),
+                           below(fun, context, lambda *xs: fun(stuck(*xs), body=lambda h: h)))
+            yield (f'{other} where {one} is wanted' if given else f'{one} where {other} is wanted'), doc.encode()
+
+
+def quotient_element_cases():
+    """An element of a quotient that no computation can change is no Quot.mk. A proof is, by irrelevance."""
+    A, r, c, d = map(blocks.const, 'Arcd')
+    every, fun, call, arrow = blocks.every, blocks.fun, blocks.call, blocks.arrow
+    for level, base, name in ((blocks.ONE, blocks.TYPE, 'data'), (blocks.ZERO, blocks.PROP, 'proofs')):
+        quotient = call(blocks.const('Quot', level), A, r)
+        made = [call(blocks.const('Quot.mk', level), A, r, x) for x in (c, d, call(fun(A, body=lambda x: x), c))]
+        elements = {
+            'a parameter': ((quotient,), lambda s: s),
+            'the value of a parameter': ((arrow(A, quotient),), lambda f: call(f, c)),
+            'a field of a parameter': ((blocks.const('Box'),), lambda b: blocks.project('Box', 0, b)),
+            'an axiom': ((), lambda: blocks.const('q')),
+            'an axiom with an argument': ((), lambda: call(blocks.const('p'), c)),
+            'another element': ((), lambda: made[1]),
+            'the same element': ((), lambda: made[2]),
+        }
+        for (label, (context, element)), swapped in itertools.product(elements.items(), (False, True)):
+            doc = blocks.Library().need('Quot')
+            doc.axiom('A', base)
+            doc.axiom('r', arrow(A, A, blocks.PROP))
+            doc.axiom('c', A)
+            doc.axiom('d', A)
+            doc.axiom('q', quotient)
+            doc.axiom('p', arrow(A, quotient))
+            doc.family('Box', base, [('mk', (quotient,))])
+
+            def equation(*xs):
+                sides = (made[0], element(*xs)) if swapped else (element(*xs), made[0])
+                return call(blocks.const('Eq', level), quotient, *sides)
+
+            def proof(*_):
+                return call(blocks.const('Eq.refl', level), quotient, made[0])
+
+            doc.theorem('test', every(*context, body=equation) if context else equation(),
+                        fun(*context, body=proof) if context else proof())
+            good = name == 'proofs' or label == 'the same element'
+            yield f'{label} and Quot.mk of {name}' + ', swapped' * swapped, doc.encode(), good
+
+
+def eta_opaque_nat_cases():
+    """Eta expansion of a neutral function must follow body diagnosis, not refuse undecided stock builtins."""
+    nat, succ = blocks.NAT, blocks.const('Nat.succ')
+    eq1, refl1 = blocks.const('Eq', blocks.ONE), blocks.const('Eq.refl', blocks.ONE)
+    nat_rec = blocks.const('Nat.rec', blocks.ONE)
+    every, fun, call, arrow = blocks.every, blocks.fun, blocks.call, blocks.arrow
+
+    def add_nat_add(doc, opaque):
+        body = fun(nat, nat, body=lambda x, y: (
+            x if opaque else call(nat_rec, fun(nat, body=lambda _: nat), x,
+                                  fun(nat, nat, body=lambda _, r: call(succ, r)), y)))
+        if opaque:
+            doc.opaque('Nat.add', arrow(nat, nat, nat), body)
+        else:
+            doc.define('Nat.add', arrow(nat, nat, nat), body)
+
+    for label, opaque, rhs_n, verdict, reason in (
+        ('eta with defined Nat.add 1 1 = 2', False, 2, 'accepted', ''),
+        ('eta with opaque Nat.add 1 1 = 2', True, 2, 'declined', 'value typing'),
+        ('eta with opaque Nat.add 1 1 = 3', True, 3, 'rejected', 'opaque natural operation disagrees with numeral'),
+    ):
+        for swapped in (False, True):
+            doc = blocks.Library().need('Nat', 'Eq')
+            add_nat_add(doc, opaque)
+
+            def sides(f):
+                lam_side = fun(nat, body=lambda u: call(f, call(blocks.const('Nat.add'), blocks.numeral(1), blocks.numeral(1)), u))
+                neu_side = call(f, blocks.numeral(rhs_n))
+                return (neu_side, lam_side) if swapped else (lam_side, neu_side)
+
+            doc.theorem('test',
+                        every(arrow(nat, nat, nat), body=lambda f: call(eq1, arrow(nat, nat), *sides(f))),
+                        fun(arrow(nat, nat, nat), body=lambda f: call(refl1, arrow(nat, nat), call(f, blocks.numeral(rhs_n)))))
+            yield label + (', swapped' if swapped else ''), doc.encode(), verdict, reason
+
+    # Alias domain under eta: expansion enters bodies below domain(wide), not domain(a).
+    doc = blocks.Library().need('Nat', 'Eq')
+    doc.define('MyNat', blocks.TYPE, nat)
+    doc.theorem('test',
+                every(arrow(nat, nat), body=lambda f: call(eq1, arrow(nat, nat),
+                                                           fun(blocks.const('MyNat'), body=lambda _: blocks.numeral(0)), f)),
+                fun(arrow(nat, nat), body=lambda f: call(refl1, arrow(nat, nat), f)))
+    yield 'eta with aliased lambda domain', doc.encode(), 'rejected', ''
+
+
+def undefined_operation_cases():
+    """Official Lean computes Nat.mul by its name, also where a document gives it no definition. Whatever waits for it is open here."""
+    nat, succ, A, pair = blocks.NAT, blocks.const('Nat.succ'), blocks.const('A'), blocks.const('Pair')
+    every, fun, call, arrow, number = blocks.every, blocks.fun, blocks.call, blocks.arrow, blocks.numeral
+    context = (arrow(nat, nat), arrow(nat, blocks.TYPE), arrow(nat, nat, nat), A)
+
+    def recursion(n, zero, step, result=nat):
+        return call(blocks.const('Nat.rec', blocks.ONE), fun(nat, body=lambda _: result), zero, fun(nat, result, body=step), n)
+
+    def made(x, a):
+        return call(blocks.const('Pair.mk'), x, a)
+
+    places = {
+        'alone': (nat, lambda x, *_: x),
+        'as an argument': (nat, lambda x, f, F, g, a: call(f, x)),
+        'as the first argument': (nat, lambda x, f, F, g, a: call(g, x, number(0))),
+        'in a successor': (nat, lambda x, *_: call(succ, x)),
+        'in a record': (pair, lambda x, f, F, g, a: made(x, a)),
+        'as a field': (nat, lambda x, f, F, g, a: blocks.project('Pair', 0, made(x, a))),
+        'in a function': (arrow(nat, nat), lambda x, f, F, g, a: call(g, x)),
+        'below a binder': (arrow(nat, nat), lambda x, f, F, g, a: fun(nat, body=lambda u: call(g, x, u))),
+        'in a type': (blocks.TYPE, lambda x, f, F, g, a: call(F, x)),
+        'as a selector': (nat, lambda x, *_: recursion(x, number(0), lambda n, _: n)),
+        'as a selector of a call': (nat, lambda x, f, F, g, a: recursion(x, number(7), lambda n, _: call(f, n))),
+        'as the length of a recursion': (nat, lambda x, *_: recursion(x, number(5), lambda _, z: call(succ, z))),
+        'below a field of a recursion': (nat, lambda x, f, F, g, a: blocks.project('Pair', 0, recursion(
+            x, made(number(0), a), lambda n, _: made(n, a), pair))),
+    }
+    for kind, (place, (ty, put)), right in itertools.product(('opaque', 'axiom'), places.items(), (True, False)):
+        doc = blocks.Library().need('Nat', 'Eq')
+        doc.axiom('A', blocks.TYPE)
+        doc.family('Pair', blocks.TYPE, [('mk', (nat, A))])
+        if kind == 'axiom':
+            doc.axiom('Nat.mul', arrow(nat, nat, nat))
+        else:
+            doc.opaque('Nat.mul', arrow(nat, nat, nat), fun(nat, nat, body=lambda x, _: x))
+        product, answer = call(blocks.const('Nat.mul'), number(2), number(3)), number(6 if right else 7)
+        level = blocks.up(blocks.ONE) if ty == blocks.TYPE else blocks.ONE
+        doc.theorem('test',
+                    every(*context, body=lambda *xs: call(blocks.const('Eq', level), ty, put(product, *xs), put(answer, *xs))),
+                    fun(*context, body=lambda *xs: call(blocks.const('Eq.refl', level), ty, put(answer, *xs))))
+        yield f'2 * 3 without a definition ({kind}) {place}, {"right" if right else "wrong"}', doc.encode(), right
+
+
+def waiting_for_proof_cases(*, mixed=False):
+    """f x h computes with the constructor of h and waits for a variable. Two such calls agree by congruence, whatever the proofs.
+
+    Their values need not agree: with h a variable there is none. So the arguments of a common function are compared as they stand.
+    Since 4.37 no proof computes unless it is written as a constructor, so there the call and its value differ."""
+    every, fun, call, arrow, const, prop = blocks.every, blocks.fun, blocks.call, blocks.arrow, blocks.const, blocks.PROP
+    a, t, acc, data = const('A'), const('T'), const('Acc'), blocks.ONE
+
+    def related(y, x):
+        return call(const('R'), y, x)
+
+    def smaller(x, result):
+        return every(a, lambda y: related(y, x), body=result)
+
+    def access(level, result, step, x, h):
+        return call(const('Acc.rec', level), fun(a, lambda x: call(acc, x), body=lambda x, _: result(x)), step, x, h)
+
+    def step(result, body):
+        return fun(a, lambda x: smaller(x, lambda y, _: call(acc, y)), lambda x, _: smaller(x, lambda y, _: result(y)), body=body)
+
+    def shown(x, h):
+        return call(const('Acc.intro'), x, fun(a, lambda y: related(y, x), body=lambda y, r: call(const('inverse'), x, y, h, r)))
+
+    def f(x, h):
+        return call(const('f'), x, h)
+
+    def library():
+        doc = blocks.Library().need('Eq')
+        for name, ty in (('A', blocks.TYPE), ('T', blocks.TYPE), ('R', arrow(a, a, prop)), ('F', arrow(t, blocks.TYPE))):
+            doc.axiom(name, ty)
+        doc.family('Acc', prop, [('intro', [a, lambda x: smaller(x, lambda y, _: call(acc, y))], lambda x, _: [x])], indices=[a])
+        doc.axiom('step', every(a, lambda x: smaller(x, lambda *_: t), body=lambda *_: t))
+        doc.theorem('inverse', every(a, a, lambda x, _: call(acc, x), lambda x, y, _: related(y, x), body=lambda x, y, *_: call(acc, y)),
+                    fun(a, a, lambda x, _: call(acc, x), body=lambda x, y, h: access(
+                        blocks.ZERO, lambda x: arrow(related(y, x), call(acc, y)), step(
+                            lambda x: arrow(related(y, x), call(acc, y)), lambda x, below, _: call(below, y)), x, h)))
+        same = every(a, lambda x: call(acc, x), body=lambda x, _: call(acc, x))
+        doc.theorem('shown', same, fun(a, lambda x: call(acc, x), body=shown))
+        doc.define('seen', same, fun(a, lambda x: call(acc, x), body=shown))
+        doc.define('f', every(a, lambda x: call(acc, x), body=lambda *_: t), fun(a, lambda x: call(acc, x), body=lambda x, h: access(
+            data, lambda _: t, step(lambda _: t, lambda x, _, values: call(const('step'), x, values)), x, h)))
+        return doc
+
+    def value(x, h):
+        return call(const('step'), x, fun(a, lambda y: related(y, x), body=lambda y, r: f(y, call(const('inverse'), x, y, h, r))))
+
+    # Over x y : A, h i : Acc x, j : Acc y and u : T, with the answer.
+    pairs = {
+        'a proof and its constructor': (lambda x, y, h, i, j, u: (f(x, h), f(x, call(const('shown'), x, h))), True),
+        'a proof and its definition': (lambda x, y, h, i, j, u: (f(x, call(const('seen'), x, h)), f(x, i)), True),
+        'two proofs': (lambda x, y, h, i, j, u: (f(x, h), f(x, i)), True),
+        'two constructors': (lambda x, y, h, i, j, u: (f(x, call(const('shown'), x, h)), f(x, call(const('seen'), x, i))), True),
+        'a constructor and its value': (lambda x, y, h, i, j, u: (f(x, call(const('shown'), x, h)), value(x, h)), True),
+        'two elements': (lambda x, y, h, i, j, u: (f(x, h), f(y, j)), False),
+        'two elements with constructors': (lambda x, y, h, i, j, u: (f(x, call(const('shown'), x, h)), f(y, call(const('shown'), y, j))), False),
+        'a call and a variable': (lambda x, y, h, i, j, u: (f(x, h), u), False),
+    }
+
+    if mixed:
+        # Expose just one proof. Vary the data index and, independently,
+        # the proof at the same index, keeping the surrounding call.
+        def exposed(x, h):
+            return f(x, call(const('shown'), x, h))
+
+        pairs = {
+            'two elements, right exposed': (lambda x, y, h, i, j, u: (f(x, h), exposed(y, j)), False),
+            'two elements, left exposed': (lambda x, y, h, i, j, u: (exposed(x, h), f(y, j)), False),
+            'one proof, right exposed': (lambda x, y, h, i, j, u: (f(x, h), exposed(x, h)), True),
+            'one proof, left exposed': (lambda x, y, h, i, j, u: (exposed(x, h), f(x, h)), True),
+            'two proofs, right exposed': (lambda x, y, h, i, j, u: (f(x, h), exposed(x, i)), True),
+            'two proofs, left exposed': (lambda x, y, h, i, j, u: (exposed(x, h), f(x, i)), True),
+        }
+
+    # The place of the call, below variables g : T -> T, k : T -> T -> T and D : T -> Type.
+    places = {
+        'alone': (t, lambda v, g, k, D: v), 'as an argument': (t, lambda v, g, k, D: call(g, v)),
+        'as an argument, twice': (t, lambda v, g, k, D: call(g, call(g, v))), 'as the first argument': (t, lambda v, g, k, D: call(k, v, call(g, v))),
+        'as the last argument': (t, lambda v, g, k, D: call(k, call(g, v), v)), 'in a function': (arrow(t, t), lambda v, g, k, D: call(k, v)),
+        'below a binder': (arrow(t, t), lambda v, g, k, D: fun(t, body=lambda z: call(k, z, v))),
+        'in a type': (blocks.TYPE, lambda v, g, k, D: call(D, v)), 'in a domain': (blocks.TYPE, lambda v, g, k, D: arrow(call(D, call(g, v)), t)),
+        'in a declared type': (blocks.TYPE, lambda v, g, k, D: call(const('F'), v)),
+    }
+    context = (a, a, lambda x, _: call(acc, x), lambda x, *_: call(acc, x), lambda x, y, *_: call(acc, y), t,
+               arrow(t, t), arrow(t, t, t), arrow(t, blocks.TYPE))
+    for (what, (pair, good)), (place, (ty, put)) in itertools.product(pairs.items(), places.items()):
+        def side(i, xs):
+            return put(pair(*xs[:6])[i], *xs[6:9])
+
+        def editions(label, doc):
+            yield label, doc.encode(), good
+            header, *body = doc.lines
+            header = json.loads(header)
+            header['meta']['lean']['version'] = '4.37.1'
+            yield label + ' in 4.37', encode([header, *map(json.loads, body)]), good and what != 'a constructor and its value'
+
+        doc, level = library(), blocks.up(data) if ty == blocks.TYPE else data
+        doc.theorem('test', every(*context, body=lambda *xs: call(const('Eq', level), ty, side(0, xs), side(1, xs))),
+                    fun(*context, body=lambda *xs: call(const('Eq.refl', level), ty, side(0, xs))))
+        yield from editions(f'{what} {place}', doc)
+        if ty == blocks.TYPE:
+            doc = library()
+            doc.define('test', every(*context, lambda *xs: side(0, xs), body=lambda *xs: side(1, xs)),
+                       fun(*context, lambda *xs: side(0, xs), body=lambda *xs: xs[-1]))
+            yield from editions(f'{what} {place}, given', doc)
 
 
 def literal_type_cases():
@@ -2753,7 +3178,7 @@ def main():
             f.write(data)
             f.seek(0)
             p = subprocess.run([*verdict_only, '-'], stdin=f, capture_output=True, env=env)
-        if p.returncode not in (0, 1, 2) or (p.returncode == 0) != good:
+        if p.returncode not in (0, 1, 2) or (p.returncode == 1 if good is None else (p.returncode == 0) != good):
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
         if write_compact(label, data, *place(p.stderr)):
             q = subprocess.run([*verdict_only, compact], capture_output=True, env=env)
@@ -2851,7 +3276,7 @@ def main():
     check('incorrect theorem type', first.replace(b'"type":4', b'"type":0'), False)
     check('forward reference', source.replace(b'"fn":11', b'"fn":12'), False)
     check('syntax version', source.replace(b'"3.1.0"', b'"0.0.0"'), False, verdict='declined')
-    for label, data, verdict, reason in (*diagnosis_cases(), *literal_type_cases()):
+    for label, data, verdict, reason in (*diagnosis_cases(), *variable_cases(), *literal_type_cases()):
         row = check(label, data, verdict == 'accepted', verdict=verdict)
         if reason not in row['reason']:
             raise AssertionError((label, row))
@@ -2944,10 +3369,38 @@ def main():
         check(label, data, False, verdict='rejected')
     for label, data, good in blocks.changed_records():
         check(label, data, good, verdict='accepted' if good else 'rejected')
+    for label, data, good in head_forms.equations():
+        check(label, data, good, verdict='accepted' if good else 'rejected')
+    for label, data, good in quotient_element_cases():
+        check(label, data, good, verdict='accepted' if good else 'rejected')
+        check_verdict(label, data, good)
+    for label, data, verdict, reason in eta_opaque_nat_cases():
+        row = check(label, data, verdict == 'accepted', verdict=verdict)
+        if reason and reason not in row['reason']:
+            raise AssertionError((label, reason, row))
+        check_verdict(label, data, verdict == 'accepted')
+    for label, data, good in waiting_for_proof_cases():
+        check(label, data, good)
+        check_verdict(label, data, good)
+    for label, data, right in undefined_operation_cases():
+        check(label, data, None if right else False)
+        check_verdict(label, data, None if right else False)
+    for label, data in neutral_type_cases():
+        check(label, data, False, verdict='rejected')
+        check_verdict(label, data, False)
+    for label, data, good in record_expansions():
+        check(label, data, good, verdict='accepted' if good else 'rejected')
+        check_verdict(label, data, good)
+    for label, data, good, _ in product_endpoint_controls():
+        row = check(label, data, good, verdict='accepted' if good else 'rejected')
+        if label in ('large-factor', 'large-statement') and 'smaller than a factor' not in row['reason']:
+            raise AssertionError((label, row))
+        if check_verdict(label, data, good) != int(not good):
+            raise AssertionError((label, 'expected a decision without explanations'))
     for label, data, good in constant_cases():
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data, good in (*name_cases(), *anonymous_cases()):
-        check(label, data, good)
+        check(label, data, good, verdict='accepted' if good else 'rejected')
         check_verdict(label + ', turned', turned(data), good)
     for label, data, good in component_cases():
         check(label, data, good, verdict='accepted' if good else 'rejected')
@@ -3044,6 +3497,12 @@ def main():
                      workloads.gen_a3_nat_lit_add, workloads.gen_a4_let_chain):
         for size in (8, 100, 1000):
             check(generate.__name__, generate(size), True)
+    # The index of a counter grows by one successor per step. Asking for its
+    # number at every step must not count the earlier steps again.
+    short, long = (check('counter', workloads.gen_a5_counter(size), True)['work'] for size in (1000, 8000))
+    if long > 10 * short:
+        raise AssertionError(('a counter that asks for its number', short, long))
+    check('counter with a wrong answer', workloads.gen_a5_counter(1000, 1001), False, verdict='rejected')
     # Multi-threaded wave checking must match single-threaded verdicts, theorem
     # reuse across waves, and exact earliest-line failure reporting (both NDJSON
     # and compact LEANB001; total work/proofs across threads may vary).
@@ -3112,6 +3571,9 @@ def main():
                 check(label, data, good)
             for label, data, good in blocks.random_exports(1, 40, blocks.reference(tools.resolve() / 'leanchecker')):
                 check(label, data, good)
+            for proofs_too in (False, True):
+                for label, data, good in random_terms.random_equations(1, 80, blocks.reference(tools.resolve() / 'leanchecker'), proofs_too):
+                    check(label, data, good, verdict='accepted' if good else 'rejected')
             for label, data, good in extra_exports(project, Path(work), tools.resolve()):
                 row = check(label, data, good)
                 check_verdict(label, data, good)

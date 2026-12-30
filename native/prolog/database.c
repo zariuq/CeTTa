@@ -2390,9 +2390,21 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
     pl_collection_turn(p, rebuild_clauses, &epoch);
 }
 
+/* How many arguments of predicates, or groups of them, have an index now. */
+size_t pl_clause_indexes(const Pl *p) {
+    size_t n = 0;
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        n += pred->joint && pred->joint->capacity;
+        for (unsigned i = 0; pred->columns && i < pred->arity; ++i)
+            n += pred->columns[i].index.capacity > 0;
+    }
+    return n;
+}
 /* Build indexes privately. A failed allocation must not publish half a
  * predicate or strand a cursor on storage that is about to be retired. */
 static void rebuild_clauses(Pl *p, void *state) {
+    double started = pl_thread_cputime();
+    size_t retired = p->retired_clauses, indexes = pl_clause_indexes(p);
     uint64_t epoch = pl_work_epoch(p, *(uint64_t *)state);
     pl_flush_retired(p);
     ClauseStore *old = p->clauses;
@@ -2466,6 +2478,10 @@ static void rebuild_clauses(Pl *p, void *state) {
     pl_move_references(p, &saved);
     arena_reset(&p->scratch, mark);
     arena_reset(p->heap, temp);
+    p->statistics.clause_sweeps++;
+    p->statistics.clauses_freed += retired;
+    p->statistics.indexes_dropped += indexes;
+    p->statistics.clearing += pl_thread_cputime() - started;
     p->retired_clauses = p->retired_bytes = 0;
     p->clauses = next;
     p->building = NULL;
@@ -2488,8 +2504,7 @@ Pred *pl_definition(Pl *p, Name module, Name name, unsigned arity) {
                           pl_owner_indicator(p, from));
             return NULL;
         }
-        fprintf(p->err, "warning: local definition of %s:%s/%u overrides weak import from %s\n",
-                module ? module : "user", name, arity, from->module ? from->module : "user");
+        pl_weak_import(p, module, name, arity, from->module);
         pl_drop_import(p, pred);
     }
     if (pred->protected) {

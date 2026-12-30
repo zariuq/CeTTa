@@ -1,0 +1,6 @@
+; The definition of both converts the instance im a a of refl into both a.
+(read-judgment (derivation
+  (inference (sequent 0 (arguments ("Wff") ("im" ("a") ("a"))) (context)) 1)
+  (computed (sequent 2 (arguments "Wff" ("im" ("a") ("a")) = ("both" ("a"))) arguments (context))
+    4 (prove "Wff" ("im" ("a") ("a")) = ("both" ("a")) (witness (reverse "both" (at) ("both" ("a"))))))
+  (inference (sequent 0 (arguments ("Wff") ("both" ("a"))) (context)) 0 (parents 1 2))))

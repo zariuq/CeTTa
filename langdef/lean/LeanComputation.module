@@ -2296,6 +2296,7 @@ Module LeanComputation {
       incompatible(Scheme);
       clashes(Expr, Expr);
       comparedAt(Expr, Expr, Expr);
+      waitingAgainst(Expr, Expr, Expr);
       bareData(Expr);
       familyCases(Expr) -> (Constructors);
       unexpanded(Constructors);
@@ -2369,6 +2370,10 @@ Module LeanComputation {
         [Expr] x /= y, maker(x, h), bareData(A),
         type(x, B), agree(B, A), head(y, w, C), agree(C, A), arrested(w)
         |- comparedAt(A, x, y);
+      -- A closed term can still wait on an opaque proof. Look for an
+      -- obstruction at the supplied terms before trying to run a program.
+      WaitingLeft . A:Expr, x:Expr, y:Expr | waitingAgainst(A, x, y) |- comparedAt(A, x, y);
+      WaitingRight . A:Expr, x:Expr, y:Expr | waitingAgainst(A, y, x) |- comparedAt(A, x, y);
       AtComputed . A:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
         [Expr] x /= y, bareData(A), closed(x), closed(y),
         evaluated(x, B, v), agree(B, A), evaluated(y, C, w), agree(C, A), contrast(v, w)

@@ -15,13 +15,11 @@ base64_encoded(Plain, Encoded, Options) :-
     translated(Plain, Encoded, Signs, Padding, As, Encoding).
 
 signs_and_padding(Options, Signs, Padding) :-
-    option(charset(Signs0), Options, classic), option(padding(Padding0), Options, true),
-    ( var(Signs0) -> Signs = classic ; signs(Signs0, _) -> Signs = Signs0 ),
-    ( Padding0 == false -> Padding = false ; Padding0 = true, Padding = true ).
+    option(charset(Signs), Options, classic), option(padding(Padding), Options, true).
 
 translated(Plain, Encoded, Signs, Padding, As, Encoding) :-
     (   nonvar(Plain)
-    ->  string_bytes(Plain, Bytes, Encoding), encoded(Bytes, Signs, Padding, Codes),
+    ->  string_bytes(Plain, Bytes, Encoding), encoded(Bytes, Signs, Padding, Codes, []),
         string_codes(Text, Codes), as_type(Encoded, Text, As)
     ;   nonvar(Encoded)
     ->  split_string(Encoded, "", "", [Text]), string_codes(Text, Codes),
@@ -33,54 +31,58 @@ translated(Plain, Encoded, Signs, Padding, As, Encoding) :-
 /* A text that is given may be of any type. */
 as_type(Given, Text, As) :-
     ( var(As) -> As = atom ; must_be(oneof([atom, string]), As) ),
-    (   nonvar(Given) -> split_string(Given, "", "", [Text])
-    ;   As == atom -> atom_string(Given, Text)
-    ;   Given = Text
+    (   As == atom -> atom_string(Given, Text)
+    ;   var(Given) -> Given = Text
+    ;   string_codes(Text, Codes), string_bytes(Given, Codes, utf8)
     ).
 
-/* The same for lists of bytes and codes. */
+/* The same for lists of bytes and codes, which are never the same list. */
 base64(Bytes) --> base64_encoded(Bytes, []).
 base64url(Bytes) --> base64_encoded(Bytes, [charset(url), padding(false)]).
 base64_encoded(Bytes, Options, Codes, Rest) :-
     signs_and_padding(Options, Signs, Padding),
-    (   nonvar(Bytes) -> encoded(Bytes, Signs, Padding, Codes0), all_before(Codes0, Codes, Rest)
+    (   nonvar(Bytes) -> encoded(Bytes, Signs, Padding, Codes, Rest)
     ;   nonvar(Codes) -> decoded(Codes, Signs, Padding, Bytes, Rest)
-    ;   instantiation_error(Bytes)
+    ;   Bytes \== Codes, instantiation_error(Bytes)
     ).
-all_before([], Rest, Rest).
-all_before([Code|Codes], [Code|All], Rest) :- all_before(Codes, All, Rest).
 
 /* ----- Encoding ----- */
 
-encoded(Bytes, Signs, Padding, Codes) :- signs(Signs, Table), encode(Bytes, Table, Padding, Codes).
+encoded(Bytes, Signs, Padding, Codes, Rest) :-
+    (   Bytes == [] -> Codes = Rest
+    ;   signs(Signs, Table), encode(Bytes, Table, Padding, Codes, Rest)
+    ).
 
-encode([], _, _, []).
-encode([A|Bytes], Table, Padding, Codes) :- encode(Bytes, A, Table, Padding, Codes).
+encode([A|Bytes], Table, Padding, Codes, Rest) :- encode(Bytes, A, Table, Padding, Codes, Rest).
+encode([], _, _, Rest, Rest).
 
-encode([B, C|Bytes], A, Table, Padding, [S1, S2, S3, S4|Codes]) :- !,
+encode([B, C|Bytes], A, Table, Padding, [S1, S2, S3, S4|Codes], Rest) :- !,
     V is (A<<16)+(B<<8)+C,
     I1 is ((V>>18) /\ 63)+1, arg(I1, Table, S1), I2 is ((V>>12) /\ 63)+1, arg(I2, Table, S2),
     I3 is ((V>>6) /\ 63)+1, arg(I3, Table, S3), I4 is (V /\ 63)+1, arg(I4, Table, S4),
-    encode(Bytes, Table, Padding, Codes).
-encode([B], A, Table, Padding, [S1, S2, S3|End]) :-
+    encode(Bytes, Table, Padding, Codes, Rest).
+encode([B], A, Table, Padding, [S1, S2, S3|End], Rest) :-
+    ( Padding = true -> End = [0'=|End1] ; Padding == false, End = End1 ),
     V is (A<<8)+B,
     I1 is ((V>>10) /\ 63)+1, arg(I1, Table, S1), I2 is ((V>>4) /\ 63)+1, arg(I2, Table, S2),
-    I3 is ((V<<2) /\ 63)+1, arg(I3, Table, S3),
-    ( Padding == true -> End = `=` ; End = [] ).
-encode([], A, Table, Padding, [S1, S2|End]) :-
-    I1 is ((A>>2) /\ 63)+1, arg(I1, Table, S1), I2 is ((A<<4) /\ 63)+1, arg(I2, Table, S2),
-    ( Padding == true -> End = `==` ; End = [] ).
+    I3 is ((V<<2) /\ 63)+1, arg(I3, Table, S3), Rest = End1.
+encode([], A, Table, Padding, [S1, S2|End], Rest) :-
+    ( Padding = true -> End = [0'=, 0'=|End1] ; Padding == false, End = End1 ),
+    I1 is ((A>>2) /\ 63)+1, arg(I1, Table, S1), I2 is ((A<<4) /\ 63)+1, arg(I2, Table, S2), Rest = End1.
 
 /* ----- Decoding ----- */
 
 /* Groups of four signs. What does not fill one is left; without padding two or three signs are enough
  * at the end. */
 decoded(Codes, Signs, Padding, Bytes, Rest) :-
-    values(Signs, Table), decode(Codes, Table, Padding, Bytes, Rest).
+    (   Codes == [] -> Bytes = [], Rest = []
+    ;   values(Signs, Table), ( Padding = true ; Padding = false ), decode(Codes, Table, Padding, Bytes, Rest) -> true
+    ).
 
 decode(Codes, Table, Padding, Bytes, Rest) :-
     (   Codes = [A, B, C, D|More]
-    ->  (   I1 is A+1, arg(I1, Table, V1), I2 is B+1, arg(I2, Table, V2),
+    ->  (   integer(A), integer(B), integer(C), integer(D),
+            I1 is A+1, arg(I1, Table, V1), I2 is B+1, arg(I2, Table, V2),
             I3 is C+1, arg(I3, Table, V3), I4 is D+1, arg(I4, Table, V4),
             V is (V1<<18) \/ (V2<<12) \/ (V3<<6) \/ V4, V >= 0       % a sign without a value has -1
         ->  Byte1 is V>>16, Byte2 is (V>>8) /\ 255, Byte3 is V /\ 255,
@@ -89,14 +91,14 @@ decode(Codes, Table, Padding, Bytes, Rest) :-
         ),
         decode(More, Table, Padding, Bytes1, Rest)
     ;   Padding == false, Codes = [A, B|End], ( End = [] ; End = [_] )
-    ->  Rest = [], incomplete(End, A, B, Table, Bytes, [])
+    ->  incomplete(End, A, B, Table, Bytes, []), Rest = []
     ;   Bytes = [], Rest = Codes
     ).
 
 padded(A, B, C, D, Table, Padding, Bytes, Rest) :-
     value(A, Table, _), value(B, Table, _),
-    (   D =:= 0'=, Padding == true
-    ->  ( C =:= 0'= -> End = [] ; End = [C] ), incomplete(End, A, B, Table, Bytes, Rest)
+    (   D == 0'=, Padding == true
+    ->  ( C == 0'= -> End = [] ; End = [C] ), incomplete(End, A, B, Table, Bytes, Rest)
     ;   value(C, Table, _), value(D, Table, _)
     ).
 
@@ -107,7 +109,8 @@ incomplete(End, A, B, Table, [Byte1|Bytes], Rest) :-
     ).
 
 value(Code, Table, Value) :-
-    (   I is Code+1, arg(I, Table, Value), Value >= 0 -> true
+    (   var(Code) -> instantiation_error(Code)
+    ;   integer(Code), I is Code+1, arg(I, Table, Value), Value >= 0 -> true
     ;   throw(error(syntax_error(base64_char(_, Code)), _))
     ).
 

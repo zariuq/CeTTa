@@ -6,8 +6,9 @@
                     connect_ugraph/3]).
 :- autoload(library(error)).
 :- autoload(library(ordsets)).
-:- autoload(library(lists), [append/2, append/3]).
-:- autoload(library(pairs), [pairs_keys/2, pairs_keys_values/3, group_pairs_by_key/2]).
+:- autoload(library(lists), [append/2]).
+:- autoload(library(pairs),
+    [pairs_keys/2, pairs_values/2, pairs_keys_values/3, group_pairs_by_key/2]).
 :- autoload(library(assoc)).
 
 % A graph whose rows end in a variable ends there.
@@ -29,7 +30,10 @@ adjacency([K|Ks], Groups, [K-Ns|Rows]) :-
     adjacency(Ks, Tail, Rows).
 
 neighbors(V, [X-Ns|Rows], Neighbors) :-
-    ( X == V -> Neighbors = Ns ; X @< V, neighbors(V, Rows, Neighbors) ).
+    (   X == V -> Neighbors = Ns
+    ;   var(Rows) -> instantiation_error(Rows)
+    ;   neighbors(V, Rows, Neighbors)
+    ).
 neighbours(V, Graph, Ns) :- neighbors(V, Graph, Ns).
 
 edges([], []) :- !.
@@ -43,15 +47,38 @@ transpose_ugraph(Graph, Transposed) :-
     pairs_keys_values(Reversed, To, From), vertices_edges_to_ugraph(Vs, Reversed, Transposed).
 
 reachable(V, Graph, Reachable) :-
-    list_to_assoc(Graph, Index), empty_assoc(Empty),
-    visit([V], Index, Empty, Seen), assoc_to_list(Seen, Pairs),
-    pairs_keys(Pairs, Reachable).
+    rows(Graph, Rows, _), index(Rows, Index),
+    empty_assoc(Empty), visit([[V]], Index, Empty, Seen), assoc_to_keys(Seen, Reachable).
 
+% The rows of a graph and what follows the last one.
+rows(Graph, Rows, End) :-
+    (   var(Graph) -> instantiation_error(Graph)
+    ;   Graph = [V-Ns|Graph1] -> Rows = [V-Ns|Rows1], rows(Graph1, Rows1, End)
+    ;   Rows = [], End = Graph
+    ).
+
+% The neighbours by vertex. Of two rows for one vertex the first counts.
+index(Rows, Index) :-
+    (   Rows = [V-_|Rest], ascending(Rest, V) -> list_to_assoc(Rows, Index)
+    ;   keysort(Rows, Ordered), firsts(Ordered, Unique), list_to_assoc(Unique, Index)
+    ).
+ascending([], _).
+ascending([W-_|Rows], V) :- V @< W, ascending(Rows, W).
+firsts([], []).
+firsts([V-Ns|Rows], [V-Ns|Firsts]) :- behind(Rows, V, Rest), firsts(Rest, Firsts).
+behind([W-_|Rows], V, Rest) :- W == V, !, behind(Rows, V, Rest).
+behind(Rows, _, Rows).
+
+% The vertices to look at come in lists. Each has to be a vertex of the graph.
 visit([], _, Seen, Seen).
-visit([V|Rest], Index, Visited, Seen) :-
-    ( get_assoc(V, Visited, _) -> visit(Rest, Index, Visited, Seen)
-    ; get_assoc(V, Index, Ns), put_assoc(V, Visited, true, More),
-      append(Ns, Rest, Todo), visit(Todo, Index, More, Seen) ).
+visit([Vs|Rest], Index, Seen0, Seen) :-
+    (   Vs == [] -> visit(Rest, Index, Seen0, Seen)
+    ;   Vs = [V|Vs1],
+        (   get_assoc(V, Seen0, _) -> visit([Vs1|Rest], Index, Seen0, Seen)
+        ;   get_assoc(V, Index, Ns), put_assoc(V, Seen0, true, Seen1),
+            visit([Ns,Vs1|Rest], Index, Seen1, Seen)
+        )
+    ).
 
 top_sort(Graph, Sorted) :- ugraph_layers(Graph, Layers), append(Layers, Sorted).
 
@@ -59,7 +86,7 @@ top_sort(Graph, Sorted) :- ugraph_layers(Graph, Layers), append(Layers, Sorted).
 % determines when its target joins the next queue.
 ugraph_layers(Graph, Layers) :-
     transpose_ugraph(Graph, Incoming), counts(Incoming, Counts, Ready),
-    list_to_assoc(Counts, Degrees), list_to_assoc(Graph, Index),
+    index(Counts, Degrees), index(Graph, Index),
     length(Graph, N), layers(Ready, N, Index, Degrees, Layers).
 
 counts([], [], []).
@@ -96,8 +123,14 @@ united(=, V-Ns, Rows, _-Ms, Others, [V-Both|Union]) :-
     ugraph_union(Rows, Others, Union).
 
 add_vertices(Graph, Vertices, NewGraph) :-
-    msort(Vertices, Ordered), isolated(Ordered, Rows),
-    ugraph_union(Graph, Rows, NewGraph).
+    msort(Vertices, Ordered), with_vertices(Graph, Ordered, NewGraph).
+with_vertices([], Vs, Rows) :- !, isolated(Vs, Rows).
+with_vertices(Rows, [], Rows) :- !.
+with_vertices([V-Ns|Rows], [W|Ws], NewRows) :-
+    compare(Order, V, W), with_vertices(Order, V-Ns, Rows, W, Ws, NewRows).
+with_vertices(<, Row, Rows, W, Ws, [Row|NewRows]) :- with_vertices(Rows, [W|Ws], NewRows).
+with_vertices(=, Row, Rows, _, Ws, [Row|NewRows]) :- with_vertices(Rows, Ws, NewRows).
+with_vertices(>, Row, Rows, W, Ws, [W-[]|NewRows]) :- with_vertices([Row|Rows], Ws, NewRows).
 isolated([], []).
 isolated([V|Vs], [V-[]|Rows]) :- isolated(Vs, Rows).
 
@@ -108,11 +141,11 @@ add_edges(Graph, Edges, NewGraph) :-
 del_vertices(Graph, Vertices, NewGraph) :-
     sort(Vertices, Gone),
     ( Gone == [] -> NewGraph = Graph ; without_vertices(Graph, Gone, Gone, NewGraph) ).
-without_vertices([], _, _, []) :- !.
+without_vertices([], _, _, []).
 without_vertices([V-Ns|Rows], Gone, Later, NewGraph) :-
     from(Later, V, Next),
     (   Next = [W|_], W == V -> NewGraph = NewRows
-    ;   ord_subtract(Ns, Gone, Left), NewGraph = [V-Left|NewRows]
+    ;   NewGraph = [V-Left|NewRows], ord_subtract(Ns, Gone, Left)
     ),
     without_vertices(Rows, Gone, Next, NewRows).
 
@@ -124,9 +157,10 @@ del_edges(Graph, Edges, NewGraph) :-
     sort(Edges, Ordered), pairs_keys(Ordered, _), group_pairs_by_key(Ordered, Gone),
     without_edges(Graph, Gone, NewGraph).
 without_edges(Rows, [], Rows) :- !.
-without_edges([], _, []) :- !.
-without_edges([V-Ns|Rows], Gone, [V-Left|NewRows]) :-
-    row(Gone, V, Without, Next), ord_subtract(Ns, Without, Left),
+without_edges([], _, []).
+without_edges([V-Ns|Rows], Gone, [Row|NewRows]) :-
+    row(Gone, V, Without, Next),
+    ( Without == [] -> Row = V-Ns ; Row = V-Left, ord_subtract(Ns, Without, Left) ),
     without_edges(Rows, Next, NewRows).
 
 % What the ordered rows say of V, nothing if they have no row for it, and the rows behind it.
@@ -139,9 +173,10 @@ row([W-Ns|Rows], V, Found, Rest) :-
 row([], _, [], []).
 
 /* A vertex is its own neighbour in the closure if a path leads back to it. */
+transitive_closure([], []) :- !.
 transitive_closure(Graph, Closure) :-
-    vertices(Graph, _), list_to_assoc(Graph, Index),
-    closed(Graph, Index, Closure).
+    rows(Graph, Rows, []), pairs_values(Rows, Sets), must_be(list(list), Sets),
+    index(Rows, Index), closed(Rows, Index, Closure0), Closure = Closure0.
 closed([], _, []).
 closed([V-Ns|Rows], Index, [V-All|Closure]) :-
     empty_assoc(Empty), reached(Ns, Index, Empty, Seen), assoc_to_keys(Seen, All),
@@ -157,15 +192,16 @@ reached([V|Vs], Index, Seen0, Seen) :-
 /* The paths of one edge of the first graph and one of the second. */
 compose(First, Second, Composition) :-
     vertices(First, Vs), vertices(Second, Ws), ord_union(Vs, Ws, All),
-    list_to_assoc(Second, Index), composed(All, First, Index, Composition).
+    index(Second, Index), composed(All, First, Index, Composition).
 composed([], _, _, []).
 composed([V|Vs], First, Index, [V-Ends|Rows]) :-
     row(First, V, Middle, Rest), ends(Middle, Index, Sets), ord_union(Sets, Ends),
     composed(Vs, Rest, Index, Rows).
-ends([], _, []).
-ends([V|Vs], Index, Sets) :-
-    ( get_assoc(V, Index, Ns) -> Sets = [Ns|Rest] ; Sets = Rest ),
-    ends(Vs, Index, Rest).
+ends(Vs, Index, Sets) :-
+    (   nonvar(Vs), Vs = [V|Vs1]
+    ->  ( get_assoc(V, Index, Ns) -> Sets = [Ns|Rest] ; Sets = Rest ), ends(Vs1, Index, Rest)
+    ;   Sets = []
+    ).
 
 % No vertex becomes a neighbour of itself.
 complement(Graph, Complement) :-
@@ -179,7 +215,7 @@ complement([V-Ns|Rows], Vertices, [V-Others|Complement]) :-
 % as all that is no number and no variable comes after the numbers.
 connect_ugraph([], 0, []) :- !.
 connect_ugraph(Graph, Start, [Start-Vertices|Graph]) :-
-    Graph = [First-_|_], vertices(Graph, Vertices),
+    vertices(Graph, Vertices), Vertices = [First|_],
     (   var(First) -> instantiation_error(First)
     ;   number(First) -> Start is First-1
     ;   Start = 0

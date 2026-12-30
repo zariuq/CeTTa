@@ -24,6 +24,7 @@ set_prolog_gc_thread(Status) :-
 
 /* reset(:Goal, ?Ball, -Continuation). shift/1 looks for '$reset_end'(Ball, Continuation) among the goals
  * that are still to be done. It makes a term of those before it and goes on after it. */
+reset(_, _, Continuation) :- nonvar(Continuation), !, uninstantiation_error(Continuation).
 reset(Goal, Ball, Continuation) :- call(Goal), '$reset_end'(Ball, Continuation).
 '$reset_end'(_, 0).
 
@@ -45,9 +46,21 @@ engine_next_reified(Engine, Result) :-
 
 '$run_thread'(Goal, AtExit, Release) :-
     thread_self(Self),
-    setup_call_cleanup(true,
-                       ( '$start_thread'(Self), once(Goal) ),
-                       finish_thread(Self, Release, AtExit)).
+    setup_call_catcher_cleanup(true,
+                               ( '$start_thread'(Self), once(Goal) ),
+                               End,
+                               ( told_end(End, Self, Goal), finish_thread(Self, Release, AtExit) )).
+
+/* Nobody asks a detached thread how it ended. */
+told_end(End, Self, Goal) :-
+    (   unexpected(End, How), thread_property(Self, detached(true))
+    ->  ( Goal = user:Plain -> true ; Plain = Goal ),
+        print_message(warning, abnormal_thread_completion(Plain, How))
+    ;   true
+    ).
+unexpected(fail, fail).
+unexpected(exception(Ball), exception(Ball)) :-
+    \+ ( nonvar(Ball), Ball = unwind(How), nonvar(How), ( How = thread_exit(_) ; How = halt(_) ) ).
 
 thread_at_exit(Goal) :-
     strip_module(Goal, _, Plain),
@@ -80,12 +93,13 @@ thread_update(Goal, Options) :-
 
 finish_thread(Self, Release, AtExit) :-
     (   current_module(system_listen)
-    ->  catch(ignore('$event'(this_thread_exit, [])), _, true)
+    ->  at_end('$event'(this_thread_exit, []))
     ;   true
     ),
     call(Release),
-    ( AtExit == true -> true ; catch(ignore(AtExit), _, true) ),
+    ( AtExit == true -> true ; at_end(AtExit) ),
     (   current_module(system_listen)
-    ->  catch(ignore('$event'(thread_exit, [Self])), _, true)
+    ->  at_end('$event'(thread_exit, [Self]))
     ;   true
     ).
+at_end(Goal) :- catch(ignore(Goal), Ball, print_message(warning, goal_at_thread_exit(Ball))).

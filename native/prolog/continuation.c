@@ -200,6 +200,13 @@ void pl_set_stack_limit(Pl *p, size_t limit) {
     p->stack_limit = limit;
 }
 
+const PlTask *pl_running_thread(const Pl *p) {
+    const PlTask *self = p->run.self;
+    for (const Job *frame = p->caller; self && !self->thread && frame; frame = frame->caller)
+        self = frame->run.self;
+    return self && self->thread ? self : NULL;
+}
+
 /* Borrow only the suffix above the caller's temporary allocations.
  * Opening a query, cancelling one and running its next turn can all
  * close an inner cursor. None may close the surrounding arena. */
@@ -210,6 +217,9 @@ static void enter_job(Pl *p, Job *job) {
     p->caller = job;
     job->ceiling = p->stack_limit;
     exchange(p, job, true);
+    p->run.enclosed = !(p->run.self && p->run.self->thread) && pl_signals_wait(&job->run);
+    if (p->profiler)
+        pl_profile_switch(p);
     job->outside = p->parked;
     pl_set_stack_limit(p, p->requested_stack);
 }
@@ -228,6 +238,8 @@ static size_t leave_job(Pl *p, Job *job, bool retain) {
     p->stack_limit = job->ceiling;
     p->caller = job->caller;
     job->root = job->caller = NULL;
+    if (p->profiler)
+        pl_profile_switch(p);
     arena_reset(&p->scratch, job->scratch);
     return held;
 }
@@ -1368,6 +1380,8 @@ bool pl_schedule_worker(Pl *p, PlTask *t) {
     team->slots[i].task = t;
     if (!p->workers++)
         p->next_turn = 0;
+    if (p->workers > p->statistics.most_threads)
+        p->statistics.most_threads = p->workers;
     return true;
 }
 
@@ -1406,7 +1420,9 @@ static void advance_worker(Pl *p, PlTask *t, int64_t *budget) {
         t->system_id = pl_system_thread_id();
         Job *job = t->job;
         unsubscribe(job);
+        uint64_t steps = p->run.steps;
         Turn r = run_job(p, job, budget, WORK_QUANTUM, NULL);
+        p->run.others += p->run.steps - steps;
         pl_leave(&guard);
         if (r.status == PL_PENDING) {
             /* The requesting scope owns the refusal. A borrowed worker
@@ -1433,6 +1449,9 @@ static void worker_slice(Pl *p, PlTask *t, int64_t *budget) {
             return;
     } else
         t->status = PL_EXCEPTION;
+    const PlControl *run = pl_task_storage(p, t).run;
+    t->steps = run ? run->steps - run->others : 0;
+    p->statistics.finished_cpu += t->cpu;
     if (t->detached)
         pl_destroy_task(p, t);
     else
@@ -1718,7 +1737,7 @@ void pl_worker_turn(Pl *p, int64_t *budget) {
         idle(p, 0);
     double now = pl_seconds();
     p->next_turn = p->run.steps + WORK_QUANTUM;
-    if ((pl_waiting_event(p) && !p->run.closing && !pl_atomic_context(p, p->run.todo)) ||
+    if ((pl_waiting_event(p) && !p->run.closing && !pl_signals_wait(&p->run)) ||
         (p->run.wake_at && p->run.wake_at <= now)) {
         pl_drop_io_wait(p);
         p->run.wake_at = 0;

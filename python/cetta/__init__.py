@@ -356,7 +356,10 @@ class Atom:
 
 
 class Engine:
-    def __init__(self, *, language="petta", profile=None, resource_root=None, output=None, memory_limit=None):
+    def __init__(self, *, language="petta", profile=None, resource_root=None, output=None, memory_limit=None,
+                 process_changes=False):
+        """With process_changes a program may change what the whole process shares: its
+        directory and environment, the descriptors 0 to 2, and what signals do."""
         self._closed = True
         self._close_native = _native.close
         self._callbacks = []
@@ -381,6 +384,8 @@ class Engine:
         self._handle = _native.engine(language, profile, resource_root, self,
                                      2**64 - 1 if memory_limit is None else memory_limit)
         self._closed = False
+        if process_changes:
+            _native.allow_process_changes(self._handle, True)
 
     def close(self):
         if not self._closed:

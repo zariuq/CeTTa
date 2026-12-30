@@ -7,7 +7,9 @@
 :- autoload(library(lists)).
 :- autoload(library(apply)).
 :- multifile prolog:message//1, prolog:error_message//1, prolog:message_context//1,
-             prolog:message_location//1, prolog:message_action/2,
+             prolog:message_location//1, prolog:deprecated//1,
+             prolog:message//2, prolog:error_message//2, prolog:message_context//2,
+             prolog:message_location//2, prolog:deprecated//2, prolog:message_action/2,
              prolog:message_prefix_hook/2, prolog:message_line_element/2.
 :- dynamic version_message/1.
 :- public predicate_reference//1, swi_location//1, prolog_message//1, term_message//1,
@@ -64,11 +66,8 @@ version(Term) :-
 /* Printing. A line ends before the next one or with the message, so that the
  * prefix of a line comes only if there is something to print in it. */
 print_message_lines(Stream, Prefix, Lines) :-
+    (   var(Lines) -> instantiation_error(Lines) ; is_list(Lines)   ),
     (   var(Stream) -> instantiation_error(Stream) ; true   ),
-    (   is_list(Lines) -> true
-    ;   var(Lines) -> instantiation_error(Lines)
-    ;   type_error(list, Lines)
-    ),
     prefixes(Prefix, Lines, First, Next, Kind),
     with_colors(Stream),
     elements(Lines, First, Next, Context, Elements, Rest),
@@ -196,8 +195,8 @@ own_place([First|_]) :-
     nonvar(First),
     ( First = url(_) ; First = Format-_, Format == 'Stream ~w:~d:~d ' ), !.
 
-/* The flag tells what else belongs to the prefix. There is one thread, and
- * its name says nothing. */
+/* The flag tells what else belongs to the prefix. The name of the main thread says
+ * nothing. */
 message_context(Context) :-
     (   current_prolog_flag(message_context, List), is_list(List) -> true ; List = []   ),
     findall(Part, ( member(X, List), context_part(X, Part) ), Parts),
@@ -205,10 +204,13 @@ message_context(Context) :-
 
 context_part(X, Part) :-
     (   prolog:message_prefix_hook(X, Text) -> true
+    ;   X == thread -> thread_self(Me), Me \== main, thread_name(Me, Name), atomic_list_concat(['[Thread ', Name, ']'], Text)
     ;   X == time -> now('%T.%3f', Text)
     ;   nonvar(X), X = time(Format), now(Format, Text)
     ),
     atomic_concat(Text, ' ', Part).
+
+thread_name(Thread, Name) :- ( thread_property(Thread, alias(Name)) -> true ; thread_property(Thread, id(Name)) -> true ; Name = Thread ).
 
 now(Format, Text) :-
     get_time(Stamp),
@@ -218,12 +220,31 @@ atomic_concat(X, Y, Z) :- atomic_list_concat([X, Y], Z).
 
 /* Translation. The program's own text comes first. */
 translate_message(Term) --> { var(Term) }, !, unknown(Term).
-translate_message(Term) --> prolog:message(Term), !.
+translate_message(Term) --> supplied(message, Term), !.
 translate_message(Term) --> message(Term), !.
 translate_message(Term) --> '$prompt_message'(Term), !.
 translate_message(Term) --> unknown(Term).
 
 unknown(Term) --> [ 'Unknown message: ~p'-[Term] ].
+
+/* What a hook of the program says of X. One that has the language as another argument
+ * is asked first, for each language that the user may read. */
+supplied(Hook, X) --> { language(Language) }, call(prolog:Hook, Language, X), !.
+supplied(Hook, X) --> call(prolog:Hook, X), !.
+
+/* The languages that the user reads: nl_NL, nl and then en, which is for everybody. */
+language(Language) :-
+    current_prolog_flag(message_language, Flag),
+    (   Flag == default -> '$message_language'(Name) ; Name = Flag   ),
+    Name \== 'C',
+    atomic_list_concat(Parts, -, Name), atomic_list_concat(Parts, '_', Whole),
+    less_special(Whole, Language).
+language(en).
+
+less_special(Language, Language).
+less_special(Special, Language) :-
+    atomic_list_concat(Parts, '_', Special), append(Front, [_], Parts), Front \== [],
+    atomic_list_concat(Front, '_', Whole), less_special(Whole, Language).
 
 /* Parts of messages by the names that the libraries of SWI-Prolog use. */
 swi_location(Context) --> place(Context), caller(_, Context).
@@ -240,8 +261,17 @@ message(error(Formal, Context)) -->
     { nonvar(Formal) }, !,
     place(Context), caller(Formal, Context), error_text(Formal), remark(Context).
 message(format(Format, Args)) --> [ Format-Args ].
+message(abnormal_thread_completion(Goal, exception(Ball))) --> !,
+    [ 'Thread running "~p" died on exception: '-[Goal] ], translate_message(Ball).
+message(abnormal_thread_completion(Goal, fail)) -->
+    [ 'Thread running "~p" died due to failure'-[Goal] ].
+message(goal_at_thread_exit(Ball)) -->
+    [ 'A goal at the end of a thread raised an exception: ' ], translate_message(Ball).
 message(goal_failed(What, Goal)) --> [ 'Goal (~w) failed: ~p'-[What, Goal] ].
 message(no_current_module(Module)) --> [ '~w is not a current module (created)'-[Module] ].
+message(unknown_option(Kind, Option)) --> [ 'Unknown ~w option: ~p'-[Kind,Option] ].
+message(deprecated(What)) --> supplied(deprecated, What), !.
+message(ambiguous_stream_pair(Pair)) --> [ 'Ambiguous operation on stream pair ~p'-[Pair] ].
 message(autoload(disabled(Count))) --> [ 'Disabled autoloading (loaded ~D files)'-[Count] ].
 message(init_goal_failed(What, @(Goal, At))) -->
     [ url(At) ],
@@ -263,7 +293,11 @@ message(initialization_exception(Ball)) -->
     [ 'Prolog initialisation failed:', nl ], translate_message(Ball).
 message(unwind(Term)) --> unwinding(Term).
 message(singletons(_, Names)) --> [ 'Singleton variables: ~w'-[Names] ].
-message(compiler_warnings(_, _)) --> [].
+message(compiler_warnings(_, Warnings)) -->
+    { nb_current('$variable_names', Names) -> true ; Names = [] },
+    { copy_term(Warnings-Names, Shown-Names1), maplist(by_name, Names1) },
+    oddities(Shown).
+message(cannot_redefine_comma) --> [ 'Full stop in clause-body?  Cannot redefine ,/2' ].
 message(discontiguous(PI, Current)) -->
     [ 'Clauses of ' ], predicate_reference(PI), [ ' are not together in the source-file', nl ],
     [ 'Current predicate: ' ], predicate_reference(Current), [ nl ],
@@ -274,6 +308,11 @@ message(redefined_procedure(Kind, PI)) -->
 message(import_private(Into, PI)) -->
     [ 'import/1: ' ], predicate_reference(PI),
     [ ' is not exported (still imported into ~q)'-[Into] ].
+message(unknown_in_module_user) -->
+    [ 'Using a non-error value for unknown in the global module', nl,
+      'causes most of the development environment to stop working.', nl,
+      'Please use :- dynamic or limit usage of unknown to a module.', nl,
+      'See https://www.swi-prolog.org/howto/database.html' ].
 message(ignored_weak_import(Into, From:PI)) -->
     [ 'Local definition of ', ansi(code, '~q', [Into:PI]),
       ' overrides weak import from ~q'-[From] ].
@@ -295,6 +334,25 @@ message(decl_no_effect(Declaration)) -->
 message(halt) --> [ halt ].
 message(assertion_failed(Goal)) --> [ 'Assertion failed: ~p'-[Goal] ].
 
+/* What is odd about a clause. A test is only shown by the names of its variables. */
+by_name(Name='$VAR'(Name)).
+oddities([]) --> [].
+oddities([Odd|Odds]) --> oddity(Odd), ( { Odds == [] } -> [] ; [ nl ] ), oddities(Odds).
+oddity(multiton(X)) --> [ 'Singleton-marked variable appears more than once: ~W'-[X,[numbervars(true)]] ].
+oddity(branch_singleton(X)) --> [ 'Singleton variable in branch: ~W'-[X,[numbervars(true)]] ].
+oddity(negation_singleton(X)) --> [ 'Singleton variable in \\+: ~W'-[X,[numbervars(true)]] ].
+oddity(unbalanced_var(X)) --> [ 'Variable not introduced in all branches: ~W'-[X,[numbervars(true)]] ].
+oddity(always(Truth, Test, X)) --> { Goal =.. [Test,X] }, known_test(Truth, Goal).
+oddity(eq_vv(X, Y)) --> { X == Y -> Truth = true ; Truth = false }, known_test(Truth, X==Y).
+oddity(neq_vv(X, Y)) --> { X == Y -> Truth = false ; Truth = true }, known_test(Truth, X\==Y).
+oddity(eq_singleton(X, Y)) --> known_test(false, X==Y).
+oddity(neq_singleton(X, Y)) --> known_test(true, X\==Y).
+known_test(Truth, Goal) --> { has_name(Goal) }, !,
+    [ 'Test is always ~w: ~W'-[Truth, Goal, [quoted(true),numbervars(true)]] ].
+known_test(_, _) --> [].
+has_name('$VAR'(_)) :- !.
+has_name(Term) :- compound(Term), arg(_, Term, X), nonvar(X), has_name(X), !.
+
 unwinding(Term) --> { var(Term) }, !, [ 'Unknown unwind message: ~p'-[Term] ].
 unwinding(abort) --> !, [ 'Execution Aborted' ].
 unwinding(halt(_)) --> !, [].
@@ -304,7 +362,7 @@ unwinding(Term) --> [ 'Unknown "unwind" exception: ~p'-[Term] ].
 /* An error starts with the place of the text or with the predicate, and what
  * its context adds comes last. */
 place(Context) --> { var(Context) }, !.
-place(Context) --> prolog:message_location(Context), !.
+place(Context) --> supplied(message_location, Context), !.
 place(file(File, Line, LinePos, _)) --> !,
     (   { integer(LinePos), LinePos >= 0 } -> { Column is LinePos+1 }, [ url(File:Line:Column) ]
     ;   [ url(File:Line) ]
@@ -321,7 +379,7 @@ caller(_, Context) --> { nonvar(Context), Context = context(PI, _), nonvar(PI) }
 caller(_, _) --> [].
 
 remark(Context) --> { var(Context) }, !.
-remark(Context) --> prolog:message_context(Context), !.
+remark(Context) --> supplied(message_context, Context), !.
 remark(context(_, Text)) --> { nonvar(Text) }, !,
     (   { Text = already_from(Module) } -> [ ' (already imported from ~q)'-[Module] ]
     ;   [ ' (~w)'-[Text] ]
@@ -410,7 +468,7 @@ belongs(=>, 2, 'Rules must be loaded from a file').
 definitions([]) --> [].
 definitions([Head|Heads]) --> [ '        ' ], '$definition'(Head), [ nl ], definitions(Heads).
 
-error_text(Formal) --> prolog:error_message(Formal), !.
+error_text(Formal) --> supplied(error_message, Formal), !.
 error_text(Formal) --> { nonvar(Formal) }, formal(Formal), !.
 error_text(Formal) --> [ 'Unknown error term: ~p'-[Formal] ].
 

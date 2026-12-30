@@ -1750,6 +1750,7 @@
                     (<= $n (+ $np $i)))))))
           ($_ true))))
       ((Nat $_n) (== (collapse (kernel:numbers)) ()))
+      ((Bytes $_xs) (kernel:do MissingSymbol ByteArray))
       ((Str $codes)
        (if (kernel:some MissingSymbol (String.ofList List.nil Char)) true
            (== (collapse (kernel:bad-string $codes)) (cons true ()))))
@@ -1981,11 +1982,21 @@
 (= (kernel:bad-argument $e)
    (case (collapse (kernel:at "arguments" $e))
      (((cons Seen ()) false)
-      (() (let* (((App $f $x) (kernel:form (kernel:diagnostic-input $e)))
-                 ($bad (== (collapse (kernel:argument-clash $e $f $x)) (cons true ()))))
-            (if $bad true
-                (if (kernel:bad-subject $f) true
-                    (let $_ (add-atom &kernel:file (At "arguments" $e Seen)) false))))))))
+      (() (if (kernel:bad-call $e) true
+              (let $_ (add-atom &kernel:file (At "arguments" $e Seen)) false))))))
+
+; A known sort for a product does not type every argument in it.
+; Inspect both the domain and the body at the same fresh local as
+; inversion. Keep the existing per-expression sharing for both walks.
+(= (kernel:bad-call $e)
+   (case (kernel:form (kernel:diagnostic-input $e))
+     (((App $f $x)
+       (if (== (collapse (kernel:argument-clash $e $f $x)) (cons true ())) true
+           (kernel:bad-subject $f)))
+      ((Pi $a $b)
+       (let* (((Marks 0 $n $_p false) (kernel:marks $e)) ($x (kernel:node (Local $n $a))))
+         (if (== (collapse (kernel:bad-argument $a)) (cons true ())) true
+             (== (collapse (kernel:bad-argument (kernel:open $b (cons $x ())))) (cons true ()))))))))
 
 ; A lambda in function position must itself be well typed, also
 ; before beta reduction discards an argument or identifies variables.
@@ -1997,12 +2008,32 @@
       ((App $_g $_x) (kernel:bad-argument $f))
       ($_ false))))
 
+; Each actual application needs a function, even inside a discarded
+; argument. For a hidden product require a positive obstruction before
+; refusing. A value bound by a let has already been substituted here.
 (= (kernel:argument-clash $e $f $x)
-   (let* (($a (case (kernel:form $f)
-                (((Lam $domain $_body) $domain)
-                 ($_ (let (Pi $domain $_b) (kernel:form (kernel:required $f)) $domain)))))
-          ((Marks $_i $n $_p $_z) (kernel:marks $e)))
-     (kernel:clash $n $x (kernel:observe $a))))
+   (let (Marks $_i $n $_p $_z) (kernel:marks $e)
+     (case (kernel:form $f)
+       (((Lam $a $_body) (kernel:clash $n $x (kernel:observe $a)))
+        ($_ (let $t (kernel:required $f)
+              (case (kernel:form $t)
+                (((Pi $d $_b) (kernel:clash $n $x (kernel:observe $d)))
+                 ($_ (kernel:nonfunction $t))))))))))
+
+(= (kernel:nonfunction $t)
+   (let* (((Marks 0 $_n $_p false) (kernel:marks $t))
+          ((Sort $_u) (kernel:form (kernel:required $t))))
+     (if (kernel:not-product $t) true
+         (let (Sort $_v) (kernel:form (kernel:local-projection $t)) true))))
+
+; A let value or a constructor can still expose a concrete field. Only
+; the actual projection of an open local is blocked in this comparison.
+(= (kernel:local-projection $e)
+   (let* (((App $f $x) (kernel:form $e)) ((Proj $owner $i) (kernel:form $f))
+          ((Local $_k $_t) (kernel:form $x))
+          ((Projection $l $a) (kernel:projection-domain $owner $i $x))
+          (true (kernel:no-higher (Succ Zero) $l)))
+     $a))
 
 ; Rigid types with the same inductive head can agree only at convertible
 ; arguments. Inspect each difference at the domain of that argument.
@@ -2032,18 +2063,27 @@
          (let* ((true (kernel:postulated $carrier))
                 ((Sort $l) (kernel:form (kernel:required $d)))
                 (true (kernel:no-higher (Succ Zero) $l))
-                ($i (kernel:assumed-index $d $x)) ($j (kernel:assumed-index $d $y)))
-           (== (== $i $j) false)))
+                ($i (kernel:observed-index $d $x)) ($j (kernel:observed-index $d $y)))
+           (if (== $i $j) false (kernel:separate-heads $d $i $j))))
         ((Pi $_a $t)
          (let* (((Sort $_v) (kernel:form $t))
                 ($d (kernel:required $x)) ($d (kernel:required $y)))
            (kernel:separate $d $x $y)))))))
 
-(= (kernel:assumed-index $domain $x)
+; Use the same comparison at a type index as at an ordinary argument.
+; The original and exposed expressions must be at the actual domain.
+; A stuck method may still have the motive application as its type.
+(= (kernel:observed-index $domain $x)
    (let* (($domain (kernel:observe (kernel:required $x)))
-          ($y (kernel:observe $x)) ((Const $c $_us) (kernel:form $y))
-          (true (kernel:postulated $c)) ($domain (kernel:required $y)))
-     $c))
+          ($y (kernel:observe $x)) ($t (kernel:required $y))
+          ((Spine $h $_args) (kernel:spine $y))
+          ($domain (case (kernel:form $h)
+                     (((Local $_n $_t) $t)
+                      ((Const $c $_us)
+                       (if (kernel:fixed-head $c)
+                           (let true (kernel:postulated $c) $t)
+                           (kernel:expose $t)))))))
+     $y))
 
 ; A local type family is rigid when its arguments reach a sort.
 ; A fully applied inductive type has a different head. The arguments
@@ -2150,14 +2190,116 @@
 (= (kernel:separate-heads $a $x $y)
    (case (collapse (kernel:separate-data $a $x $y))
      (((cons $v ()) $v)
-      (() (if (== (collapse (kernel:elim-apart $a $x $y)) (cons true ())) true
-              (kernel:elim-apart $a $y $x))))))
+      (() (if (== (collapse (kernel:proof-apart $a $x $y)) (cons true ())) true
+              (if (== (collapse (kernel:elim-apart $a $x $y)) (cons true ())) true
+                  (kernel:elim-apart $a $y $x)))))))
+
+; Consider only an installed equation with one remaining constructor
+; field. The part before that field must be exactly the supplied
+; recursor spine, including every index. Inspect the right-hand side
+; under a fresh local. No value is inferred for the proof or its field.
+(= (kernel:possible-step $ni $a $e)
+   (let* (((Marks 0 $n $_u false) (kernel:marks $e))
+          ((Spine $h (cons $p $args)) (kernel:spine $e))
+          ((Const $r $us) (kernel:form $h)) ((Pair $s "rec") (kernel:name-link $r))
+          (true (case (kernel:form $p)
+                  (((Local $_n $_d) true) ((Const $c $_ls) (kernel:postulated $c)))))
+          ($type (kernel:required $p)) ((Spine $f $indices) (kernel:spine $type))
+          ((Const $s $ls) (kernel:form $f)) ($ni (size-atom $indices))
+          ((Sort $l) (kernel:form (kernel:required $type)))
+          (true (kernel:proof-branch $s $ni $l)) ($k (kernel:only-constructor $s))
+          ($a (kernel:expose (kernel:required $e)))
+          ((Equation $_r $_k $ps $left $right $_t) (kernel:equation $r $k))
+          (true (kernel:fit $ps $us)) ($op (Levels $ps $us)) ($xs (kernel:onto $args ()))
+          ((Lam $d $lhs) (kernel:form (kernel:instantiate (kernel:image $op $left) $xs)))
+          ((Lam $d $rhs) (kernel:form (kernel:instantiate (kernel:image $op $right) $xs)))
+          ($g (kernel:node (Const $k $ls)))
+          ($ctor (kernel:apply $g (cons (kernel:node (Bound 0)) $indices)))
+          ($lhs (kernel:node (App (kernel:apply $h $args) $ctor)))
+          ($z (kernel:node (Local $n $d))))
+     (Possible $h $indices $n (kernel:expose (kernel:open $rhs (cons $z ()))))))
+
+; The head of the result must be an assumed operation applied to
+; the data index first. Keep its exact level instance and position.
+; The remaining argument can depend on the unknown field.
+(= (kernel:retained-index $a $v)
+   (let* (((Spine $h ($_rest $i)) (kernel:spine $v))
+          ((Const $c $_us) (kernel:form $h)) (true (kernel:postulated $c))
+          ((Pi $u $b) (kernel:form (kernel:required $h)))
+          ((Local $level $u) (kernel:form $i))
+          ((Pi $_tail $a) (kernel:form (kernel:open $b (cons $i ()))))
+          ((Const $d $_ls) (kernel:form $u)) (true (kernel:postulated $d))
+          ((Sort $l) (kernel:form (kernel:required $u)))
+          (true (kernel:no-higher (Succ Zero) $l)))
+     (Retained $h $i $level)))
+
+; For a waiting recursor, the sole method must retain its very
+; index. Its counterpart may already have exposed that method.
+(= (kernel:waiting-index $a $e)
+   (case (kernel:form $e)
+     (((Local $_i $a) Variable)
+      ($_ (case (collapse (kernel:possible-step 1 $a $e))
+            (((cons (Possible $r ($i) $_n $v) ())
+              (let (Retained $h $i $level) (kernel:retained-index $a $v) (Indexed $r $h $level)))
+             (() (let (Retained $h $_i $level) (kernel:retained-index $a $e) (Presented $h $level)))))))))
+
+(= (kernel:proof-apart $a $x $y)
+   (let* (((Const $c $_ls) (kernel:form $a)) (true (kernel:postulated $c))
+          ((Sort $l) (kernel:form (kernel:required $a)))
+          (true (kernel:no-higher (Succ Zero) $l)))
+     (case (Pair (kernel:waiting-index $a $x) (kernel:waiting-index $a $y))
+       (((Pair (Indexed $r $h $i) (Indexed $r $h $j)) (== (== $i $j) false))
+        ((Pair (Indexed $_r $h $i) (Presented $h $j)) (== (== $i $j) false))
+        ((Pair (Presented $h $i) (Indexed $_r $h $j)) (== (== $i $j) false))
+        ((Pair Variable (Indexed $_r $_h $_i)) true)
+        ((Pair (Indexed $_r $_h $_i) Variable) true)))))
 
 (= (kernel:elim-apart $a $x $y)
    (case (kernel:form $x)
      (((Str $_codes) (kernel:data-vs-literal String $a $x $y))
       ((Bytes $_xs) (kernel:data-vs-literal ByteArray $a $x $y))
-      ($_ (kernel:eliminator-apart $a $x $y)))))
+      ($_ (if (== (collapse (kernel:method-clash $a $x $y)) (cons true ())) true
+              (kernel:eliminator-apart $a $x $y))))))
+
+; For a proposition with no indices, inspect a possible branch only
+; when its result is independent of the last field. Follow a projection
+; or a data selector through that result using the receiving file's
+; actual permissions and equations. Remaining stuck cannot give the
+; opposite constructor either. These views never enter admission.
+(= (kernel:independent-result $a $n $v)
+   (let* (((Marks 0 $m $_u false) (kernel:marks $v)) (true (<= $m $n))
+          ($a (kernel:expose (kernel:required $v))))
+     $v))
+
+(= (kernel:possible-result $a $e)
+   (case (collapse (kernel:possible-step 0 $a (kernel:expose $e)))
+     (((cons (Possible $_h () $n $v) ()) (kernel:independent-result $a $n $v))
+      (() (let* (((App $f $x) (kernel:form $e))
+                 ($t (kernel:expose (kernel:required $x))))
+            (case (kernel:form $f)
+              (((Proj $s $i)
+                (let* (((Projection $l $a) (kernel:projection-domain $s $i $x))
+                       (true (kernel:no-higher (Succ Zero) $l))
+                       ((Structure $_ps $_c $_t $_np 0 $_nf $_l true) (kernel:structure $s))
+                       ($y (kernel:possible-result $t $x)))
+                  (kernel:projected-head $s $i $y)))
+               ($_ (let* (((Cases $s $_ls $_ks) (kernel:branch-domain $t))
+                          ((Spine $h $_args) (kernel:spine $f))
+                          ((Const $r $_us) (kernel:form $h)) ($r (kernel:pair $s "rec"))
+                          ($a (kernel:expose (kernel:required $e)))
+                          ($y (kernel:possible-result $t $x)))
+                     (kernel:observe-rule (kernel:node (App $f $y))))))))))))
+
+(= (kernel:enum-member $a $e)
+   (let* (((Cases $_s $ls $ks) (kernel:branch-domain $a))
+          ((Const $k $ls) (kernel:form $e)) ($a (kernel:required $e))
+          (true (kernel:some (Is $k) $ks)))
+     $k))
+
+(= (kernel:method-clash $a $x $y)
+   (let* (($k (kernel:enum-member $a $y))
+          ($j (kernel:enum-member $a (kernel:possible-result $a $x))))
+     (== (== $j $k) false)))
 
 ; A literal and a constructor are distinct heads without eta.
 ; With eta, compare their first projections at the actual field type.
@@ -2175,10 +2317,17 @@
 
 (= (kernel:eliminator-apart $a $x $y)
    (let (App $f $z) (kernel:form $x)
-     (case (kernel:form $z)
-       (((Bytes $_xs) (kernel:literal-elim ByteArray $f $a $y))
-        ((Str $_codes) (kernel:literal-elim String $f $a $y))
-        ($_ (kernel:branches $a $f $z $y))))))
+     (case (kernel:form $f)
+       (((Proj $_s $_i)
+         (let* (($a (kernel:local-projection $x)) ($a (kernel:required $y))
+                ((Sort $m) (kernel:form (kernel:required $a)))
+                (true (kernel:no-higher (Succ Zero) $m)) (true (kernel:rigid-data $a)))
+           (case (kernel:form $y)
+             (((Local $_n $_t) true) ((Const $postulate $_us) (kernel:postulated $postulate))))))
+        ($_ (case (kernel:form $z)
+              (((Bytes $_xs) (kernel:literal-elim ByteArray $f $a $y))
+               ((Str $_codes) (kernel:literal-elim String $f $a $y))
+               ($_ (kernel:branches $a $f $z $y)))))))))
 
 ; A literal in the newer edition supplies its projections. Turning
 ; it into a constructor for an eliminator additionally requires eta.
@@ -2247,27 +2396,62 @@
                    ((Spine $f $xs) (kernel:spine (kernel:constructor-form $x)))
                    ((Spine $g $ys) (kernel:spine (kernel:constructor-form $y)))
                    ($i (kernel:inert (kernel:form $f) $xs)) ($j (kernel:inert (kernel:form $g) $ys)))
-              (if (kernel:without-eta $a)
+              (if (kernel:rigid-data $a)
                   (if (== $i $j) (kernel:apart-spines $f $xs $g $ys) true)
-                  (kernel:observe-field $a $i $f $xs $j $g $ys))))))))
+                  (if (== (collapse (kernel:blocked-record $a $f $xs $g $ys)) (cons true ())) true
+                      (kernel:observe-field $a $i $f $xs $j $g $ys)))))))))
+
+; A case split stuck on a local of a finite enumeration retains its
+; branches. For a common record result, require the same instantiated
+; motive application and a field path to observable data. Inspect each
+; method only at a shared domain of the actual recursor.
+(= (kernel:blocked-record $a $f $xs $g $ys)
+   (let* (($t (kernel:blocked-result $f $xs)) ($t (kernel:blocked-result $g $ys))
+          ($a (kernel:expose $t)) (true (kernel:record-observation () $a Both)))
+     (kernel:apart-spines $f $xs $g $ys)))
+
+(= (kernel:blocked-result $f $xs)
+   (let* (((Const $r $_ls) (kernel:form $f))
+          (true (kernel:enumeration $r)) (true (kernel:neutral-major $r $xs)))
+     (kernel:required (kernel:apply $f $xs))))
+
+; For this comparison both heads are inert and the type is known
+; to be data. If it has no inductive declaration, an actual rigid
+; assumption at its head also excludes structure eta.
+(= (kernel:rigid-data $a)
+   (case (collapse (kernel:without-eta $a))
+     (((cons $answer ()) $answer)
+      (() (let* (((Spine $h $_args) (kernel:spine $a)) ((Const $c $_us) (kernel:form $h)))
+            (kernel:postulated $c))))))
 
 ; Structure eta permits comparison by observation. Only a field whose
 ; type excludes both proof irrelevance and eta can separate neutrals.
 (= (kernel:observe-field $a $i $f $xs $j $g $ys)
-   (let* (((Spine $h $_args) (kernel:spine $a)) ((Const $s $_ls) (kernel:form $h))
-          ((Structure $_ps $ctor $_t $_np 0 $_nf $_l true) (kernel:structure $s)))
+   (let* (((Spine $h $params) (kernel:spine $a)) ((Const $s $ls) (kernel:form $h))
+          ((Structure $_ps $ctor $_t $np 0 $nf $_l true) (kernel:structure $s))
+          ($a (kernel:required (kernel:apply $f $xs))) ($a (kernel:required (kernel:apply $g $ys))))
      (if (== $i $j)
-         (if (== $i (Symbol $ctor)) (kernel:apart-spines $f $xs $g $ys) false)
+         (case $i
+           (((Symbol $ctor) (kernel:apart-spines $f $xs $g $ys))
+            ((Variable $_v) (if (kernel:record-observation () $a Both)
+                                (kernel:apart-spines $f $xs $g $ys) false))
+            ($_ false)))
          (case (Pair $i $j)
            (((Pair (Variable $_n) (Variable $_m)) (kernel:record-observation () $a Both))
-            ((Pair (Symbol $ctor) (Variable $_n)) (kernel:record-observation () $a (FieldsOf $xs)))
-            ((Pair (Variable $_n) (Symbol $ctor)) (kernel:record-observation () $a (FieldsOf $ys)))
+            ((Pair (Symbol $_c) (Variable $_n))
+             (kernel:observe-constructor $a (Const $ctor $ls) $params $np $nf $f $xs))
+            ((Pair (Variable $_n) (Symbol $_c))
+             (kernel:observe-constructor $a (Const $ctor $ls) $params $np $nf $g $ys))
             ($_ false))))))
+
+(= (kernel:observe-constructor $a $head $params $np $nf $f $xs)
+   (let* (($head (kernel:form $f)) ($params (kernel:params-in $xs $np $nf)))
+     (kernel:record-observation () $a (FieldsOf $xs))))
 
 ; A record can contain other records and functions. Find a path through
 ; actual projections and applications to a data type without eta. Only
 ; independently typed fields are considered. For a constructor against a
-; neutral, the selected constructor field must itself be a variable.
+; neutral require an actual variable or a numeral at the field type.
 (= (kernel:record-observation $seen $a $mode)
    (let* ((false (kernel:some (Is $a) $seen))
           ((Telescope $_s $nf $fields) (kernel:eta-fields $a)))
@@ -2287,21 +2471,24 @@
 
 (= (kernel:observe-domain $seen $field $nf $mode)
    (let* (((Marks 0 $_n $_p $_lets) (kernel:marks $field))
-          (true (case $mode ((Both true) ((FieldsOf $xs) (kernel:local-field $xs $nf))))))
+          (true (case $mode ((Both true) ((FieldsOf $xs) (kernel:visible-field $field $xs $nf))))))
      (kernel:exposes-data $seen $field)))
 
 (= (kernel:exposes-data $seen $field)
    (let $a (kernel:observe $field)
      (case (kernel:form $a)
-       (((Pi $domain $codomain)
+       (((Sort $_u) true)
+        ((Pi $domain $codomain)
          (let* (((Marks $_b $n $_p $_v) (kernel:marks $a)) ($x (kernel:node (Local $n $domain))))
            (kernel:exposes-data $seen (kernel:open $codomain (cons $x ())))))
         ($_ (let* (((Sort $m) (kernel:form (kernel:required $a)))
                    (true (kernel:no-higher (Succ Zero) $m)))
               (if (kernel:without-eta $a) true (kernel:record-observation $seen $a Both))))))))
 
-(= (kernel:local-field $xs $nf)
-   (let (Local $_n $_t) (kernel:form (index-atom $xs (- $nf 1))) true))
+(= (kernel:visible-field $field $xs $nf)
+   (case (kernel:form (index-atom $xs (- $nf 1)))
+     (((Local $_n $field) true)
+      ((Nat $n) (let* (($field (kernel:meaning () Nat)) ($_nat (kernel:numeral-form $n))) true)))))
 
 (= (kernel:without-eta $a)
    (let (Spine $h $_args) (kernel:spine $a)
@@ -2344,17 +2531,15 @@
    (let true (kernel:equality-eliminator $c)
      (kernel:separate $a $x $y)))
 
-; A local recursive proof cannot be observed by projection or
-; rebuilt by K. Test both properties of the actual installed family.
-; Even a proof-valued field would have to be supplied to its constructor.
-(= (kernel:neutral-type $s $type $l)
-   (if (kernel:no-higher (Succ Zero) $l) (kernel:without-eta $type)
-       (let* ((true (kernel:same-level $l Zero))
-              ((Inductive $_s (Says $_cs $np $ni 0 true $info) (cons $ctor ())) (kernel:inductive $s))
-              (true (< 0 $ni))
-              ((Constant $_k $_ps $t) (kernel:constant $ctor))
-              ((End $n $_end) (kernel:end $t 0)))
-         (kernel:no-rebuild $info $np $n))))
+; A proof variable can agree with a constructor by proof irrelevance.
+; Lack of projection or K alone cannot make its eliminator rigid.
+; These tests identify a possible single branch for inspection.
+(= (kernel:proof-branch $s $ni $l)
+   (let* ((true (kernel:same-level $l Zero))
+          ((Inductive $_s (Says ($s) 0 $ni 0 true $info) (cons $ctor ())) (kernel:inductive $s))
+          ((Constant $_k $_ps $t) (kernel:constant $ctor))
+          ((End $n $_end) (kernel:end $t 0)))
+     (kernel:no-rebuild $info 0 $n)))
 
 (= (kernel:no-rebuild $info $params $arity)
    (if (< $params $arity)
@@ -2363,11 +2548,25 @@
           ($_ true)))
        false))
 
-; A fully applied eliminator stays neutral on this variable.
+; If an inner proof elimination stays stuck, an outer data selector
+; must wait too. It also waits if every possible step of the inner
+; expression leaves the same data variable. Neither case makes the
+; proof itself rigid.
+(= (kernel:frozen-type $c $x)
+   (case (kernel:form $x)
+     (((Local $_n $t) $t)
+      ((App $_f $_p)
+       (let* (((Pair $s "rec") (kernel:name-link $c))
+              ($t (kernel:expose (kernel:required $x)))
+              ((Cases $s $_ls $_ks) (kernel:branch-domain $t))
+              ((Local $_n $t) (kernel:form (kernel:possible-result $t $x))))
+         $t)))))
+
+; A fully applied eliminator stays neutral on this major.
 (= (kernel:neutral-major $c (cons $x $more))
-   (let* (((Local $_n $type) (kernel:form $x)) ((Spine $h $_args) (kernel:spine $type))
+   (let* (($type (kernel:frozen-type $c $x)) ((Spine $h $_args) (kernel:spine $type))
           ((Const $s $_ls) (kernel:form $h)) ((Sort $l) (kernel:form (kernel:required $type)))
-          (true (kernel:neutral-type $s $type $l))
+          (true (kernel:no-higher (Succ Zero) $l)) (true (kernel:without-eta $type))
           ((Constant $_c $_ps $t) (kernel:constant $c)) ((End $n $_end) (kernel:end $t 0))
           ($n (+ 1 (size-atom $more))))
      (if (== $s (kernel:library Quot)) (== $c (kernel:library Quot.lift))
@@ -2645,7 +2844,54 @@
               ((Observed $q $w) (kernel:applied-projection $scope $a $y $k $l))
               (true (if (== $p $q) (kernel:separate $a $u $w) true)))
          Refuted))
+      ((Pair (Product $part $license $i $j $k) (Endpoint $l $m))
+       (kernel:point-gap $part $m (Multiple $license $i $j $k) (Exact $l)))
+      ((Pair (ExactAt $part $i) (Endpoint $other $m))
+       (kernel:point-gap $part $m (Exact $i) $other))
       ($_ (kernel:apart-numbers $left $right)))))
+
+; The argument of a theorem need not be the point of its conclusion.
+; Require the closed typing of the actual proof and the result forced
+; by its declaration. Both indices must be the same at precisely the
+; requested family, universe and carrier.
+(= (kernel:claimed-point $t $v $part)
+   (case $part
+     (((From $tag $i)
+       (let* (((EqualityAt $_eq $_l $h $a $x $y) (kernel:equality-statement $t))
+              ((Proved () $v $_v $d) (kernel:line $i)) ($d (kernel:required $v))
+              ((Spine $h (cons $r (cons $r (cons $a ())))) (kernel:spine $d)))
+         (ClaimedAt $tag $a $x $y $r)))
+      ($_ (let* (((Reflexivity $a $x $y $r) (kernel:reflexivity $t $v))
+                 (false (== $x $r)) (false (== $y $r)))
+            (ClaimedAt $part $a $x $y $r))))))
+
+; At a third reflexivity point all three terms must agree. Keep the
+; unused term's typing even when only two observations separate them.
+(= (kernel:point-gap $part $m $left $right)
+   (let* (((Value "thm" (Constant $_name () $t) $v ()) (get-state &kernel:asked))
+          (true (kernel:numbers)) ((ClaimedAt $tag $a $x $y $r) (kernel:claimed-point $t $v $part))
+          ($a (kernel:meaning () Nat))
+          ((Triple $p $q $other)
+           (case $tag
+             ((Witness (Triple $r $y $x))
+              (Statement (Triple $x $y $r))
+              (Other (Triple $x $r $y)))))
+          ((Proved () $other $_other $a) (kernel:line $m))
+          (true (kernel:number-gap $a $p $q $left $right)))
+     Refuted))
+
+; A natural product is zero or at least its first factor. The licence
+; contains both multiplication and addition laws. The closed equation
+; for this endpoint must actually expose the licensed product, with
+; typed operands. The second operand does not need a numerical value.
+(= (kernel:factor $a $term $license $i $j $k)
+   (let* (((Licence $_id mul Nat.mul $_env) (kernel:licence $license))
+          ((Proved () $term $product $a) (kernel:line $i))
+          ((App $f $v) (kernel:form $product)) ((App $head $u) (kernel:form $f))
+          ($head (kernel:meaning () Nat.mul))
+          ((Measured $u $n) (kernel:measurement $a $j))
+          ((Proved () $v $_v $a) (kernel:line $k)))
+     $n))
 
 ; Both endpoints here have closed equations at the same type.
 ; An eliminator or projection stuck on a rigid data value cannot
@@ -2656,10 +2902,7 @@
            (kernel:stalled-data $a $y $x))))
 
 (= (kernel:stalled-data $a $x $y)
-   (let* (((Cases $_s $ls $ks) (kernel:branch-domain $a))
-          ((Const $k $ls) (kernel:form $y))
-          (true (kernel:some (Is $k) $ks)) ($a (kernel:required $y)))
-     (kernel:stalled $x)))
+   (let $_checked (kernel:enum-member $a $y) (kernel:stalled $x)))
 
 ; Inspect only the designated major. The result of that observation
 ; may itself be applied to further arguments.
@@ -2780,14 +3023,24 @@
    (let true (kernel:numbers) (kernel:equality-claim $type $v)))
 
 (= (kernel:equality-claim $type $v)
-   (let* ((true (kernel:do Installed Equality))
-          ($eq (kernel:library Eq)) ($k (kernel:only-constructor $eq))
-          ((Spine $h (cons $y (cons $x (cons $a ())))) (kernel:spine $type))
-          ((Const $eq (cons $l ())) (kernel:form $h)) (true (kernel:same-level $l (Succ Zero)))
-          ((Spine $f (cons $point (cons $a ()))) (kernel:spine (kernel:expose $v)))
-          ((Const $k (cons $l ())) (kernel:form $f))
+   (let* (((Reflexivity $a $x $y $point) (kernel:reflexivity $type $v))
           (true (kernel:either (== $point $x) (== $point $y))))
      (Endpoints $a $x $y)))
+
+(= (kernel:equality-statement $type)
+   (let* ((true (kernel:do Installed Equality))
+          ($eq (kernel:library Eq))
+          ((Spine $h (cons $y (cons $x (cons $a ())))) (kernel:spine $type))
+          ((Const $eq (cons $l ())) (kernel:form $h)) (true (kernel:same-level $l (Succ Zero))))
+     (EqualityAt $eq $l $h $a $x $y)))
+
+; Keep the actual argument of the proof even if it is neither endpoint.
+(= (kernel:reflexivity $type $v)
+   (let* (((EqualityAt $eq $l $_h $a $x $y) (kernel:equality-statement $type))
+          ($k (kernel:only-constructor $eq))
+          ((Spine $f (cons $point (cons $a ()))) (kernel:spine (kernel:expose $v)))
+          ((Const $k (cons $l ())) (kernel:form $f)))
+     (Reflexivity $a $x $y $point)))
 
 ; By default a mismatch must rule out any computation supplied by the
 ; host for this name. In declaration-only mode a checked opaque binary
@@ -2858,9 +3111,25 @@
                 ((Plus $base $m) (kernel:offset $a $x $i $j))
                 ((Plus $base $n) (kernel:offset $a $y $k $l)))
            (== (== $m $n) false)))
-        ($_ (let* (($a $nat) ((Measured $x $m) (kernel:measure $a $left))
-                   ((Measured $y $n) (kernel:measure $a $right)))
-              (kernel:disjoint $m $n)))))))
+        ($_ (let $a $nat (kernel:number-gap $a $x $y $left $right)))))))
+
+; A factor is a bound only against an exact, positive observation.
+; Two unequal factors by themselves do not establish a difference.
+(= (kernel:number-gap $a $x $y $left $right)
+   (case (Pair $left $right)
+     (((Pair (Multiple $law $i $j $k) (Exact $l))
+       (kernel:below-factor $a $x $y $law $i $j $k $l))
+      ((Pair (Exact $l) (Multiple $law $i $j $k))
+       (kernel:below-factor $a $y $x $law $i $j $k $l))
+      ($_ (let* (((Measured $x $m) (kernel:measure $a $left))
+                 ((Measured $y $n) (kernel:measure $a $right)))
+            (kernel:disjoint $m $n))))))
+
+(= (kernel:below-factor $a $x $y $license $i $j $k $l)
+   (let* (((Measured $y $n) (kernel:measurement $a $l))
+          ($factor (kernel:factor $a $x $license $i $j $k))
+          (true (< 0 $n)))
+     (< $n $factor)))
 
 ; With the two checked addition equations, m + i and m + j can only
 ; agree at equal offsets. The common term m need never be evaluated.

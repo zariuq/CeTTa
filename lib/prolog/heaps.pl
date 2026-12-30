@@ -3,7 +3,6 @@
     merge_heaps/3, min_of_heap/3, min_of_heap/5, heap_size/2, heap_to_list/2,
     list_to_heap/2, is_heap/1
 ]).
-:- autoload(library(error)).
 
 /* A heap gives out pairs of a key and a value, those with the smallest keys in the
  * standard order first. Of equal keys the last that came in is the first to leave.
@@ -46,12 +45,13 @@ delete_from_heap(Heap0, Key, Value, Heap) :-
     ;   delete_from_heap(Heap1, Key, Value, Heap2),
         add_to_heap(Heap2, Key0, Value0, Heap) ).
 
-heap_to_list(heap(Tree, _), Pairs) :- in_order(Tree, Pairs).
+heap_to_list(heap(nil, 0), []) :- !.
+heap_to_list(Heap, [Key-Value|Pairs]) :-
+    get_from_heap(Heap, Key, Value, heap(Tree, _)), in_order(Tree, Pairs).
 in_order(nil, []).
 in_order(t(Value, Key, Trees), [Key-Value|Pairs]) :- meld_all(Trees, Tree), in_order(Tree, Pairs).
 
 list_to_heap(Pairs, Heap) :- empty_heap(Empty), add_pairs(Pairs, Empty, Heap).
-add_pairs(Pairs, _, _) :- var(Pairs), !, instantiation_error(Pairs).
 add_pairs([], Heap, Heap).
 add_pairs([Key-Value|Pairs], Heap0, Heap) :-
     add_to_heap(Heap0, Key, Value, Heap1), add_pairs(Pairs, Heap1, Heap).

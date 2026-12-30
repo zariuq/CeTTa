@@ -476,11 +476,16 @@ static size_t ref_bytes(const void *x) {
     (void)x;
     return sizeof(Reference);
 }
+/* Records come after clauses. */
+static int ref_order(const void *x, const void *y) {
+    int a = ((const Reference *)x)->record, b = ((const Reference *)y)->record;
+    return a != b ? a - b : pl_opaque_order(x, y);
+}
 static const CettaStructuralClass reference_type = {"PrologClauseReference",
                                                     pl_opaque_retain,
                                                     pl_opaque_release,
                                                     pl_opaque_equal,
-                                                    pl_opaque_order,
+                                                    ref_order,
                                                     pl_opaque_hash,
                                                     ref_display,
                                                     ref_inspect,

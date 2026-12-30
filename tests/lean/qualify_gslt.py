@@ -15,7 +15,7 @@ import tempfile
 import time
 
 import conversion_paths
-from lean_test_support import Reader, require
+from lean_test_support import GRAMMAR, Reader, require
 
 
 def arena(directories):
@@ -70,12 +70,84 @@ def versions(tmp):
         yield f'version/{i} {name}', 'good' if valid else 'bad', path
 
 
+def argument_cases(kernel):
+    """A variable can observe any data input. A constant function may discard it."""
+    for arity in (1, 2, 3, 5, 7):
+        for at in range(arity):
+            for kind in ('same', 'distinct', 'beta', 'proof', 'discarded'):
+                b = kernel.Counting()
+                types = [b.nat] * arity
+                left = [b.lit(j + 1) for j in range(arity)]
+                right = left.copy()
+                if kind == 'proof':
+                    types[at] = b.ref('True')
+                    b.add_thm('fact', b.arrow(b.nat, types[at])(0),
+                              b.fun(b.nat, body=lambda _: b.ref('True.intro'))(0))
+                    left[at] = b.call(b.ref('fact'), b.lit(at + 1))
+                    right[at] = b.call(b.ref('fact'), b.lit(at + 2))
+                elif kind == 'beta':
+                    right[at] = b.call(b.fun(b.nat, body=lambda x: x), left[at])
+                elif kind != 'same':
+                    right[at] = b.lit(at + 2)
+                ty = b.arrow(*types, b.nat)
+                if kind == 'discarded':
+                    f = b.define('discard', ty, b.fun(*types, body=lambda *_: b.lit(0)))
+                    b.claim((), b.nat, lambda: b.call(f, *left), lambda: b.call(f, *right))
+                else:
+                    b.claim((ty,), b.nat, lambda f: b.call(f, *left), lambda f: b.call(f, *right))
+                yield f'argument {at + 1} of {arity}, {kind}', b.encode(), kind != 'distinct'
+
+
+def structural_cases():
+    """Take the expected judgments from the fixtures, without querying a native checker."""
+    import check_kernel as kernel
+    from test_neutral_and_prop_args import let_assignment_controls, nested_proposition_controls
+    for make in (kernel.metadata_indices, kernel.local_type_families, kernel.local_and_inductive_families,
+                 kernel.indexed_fields, kernel.constant_cases, kernel.name_cases, kernel.component_cases,
+                 kernel.level_name_cases, kernel.proof_name_cases, kernel.anonymous_cases,
+                 kernel.nested_name_cases, kernel.changed_shift):
+        yield from make()
+    for make in (kernel.diagnosis_cases, kernel.position_cases, kernel.literal_type_cases, kernel.level_lists):
+        for label, data, expected, *_ in make():
+            # A native policy decline supplies no positive or negative reference judgment.
+            if expected != 'declined':
+                require(expected in ('accepted', 'rejected'), (label, expected))
+                yield label, data, expected == 'accepted'
+    for label, good, build in kernel.blocks.examples():
+        for name in (('T',), ()):
+            doc = kernel.spelled(T=name)
+            build(doc)
+            yield f'{label}, T is {name}', doc.encode(), good
+    for label, data in kernel.blocks.contradictions():
+        yield label, data, False
+    yield from kernel.blocks.changed_records()
+    for generate in (nested_proposition_controls, let_assignment_controls):
+        for label, data, rc, _ in generate():
+            yield label, data, rc == 0
+    for label, data, good in kernel.comparison_cases(3):
+        yield label, data, good
+        for hint, changed in kernel.advice(data):
+            yield f'{label}, {hint}', changed, good
+    yield from argument_cases(kernel)
+
+
+def structures(tmp):
+    for i, (label, data, good) in enumerate(structural_cases()):
+        path = tmp / f'structure-{i}.ndjson'
+        path.write_bytes(data)
+        yield f'structure/{i} {label}', 'good' if good else 'bad', path
+
+
 def observe(reader, case, args):
     label, category, path = case
-    row = dict(id=label, cat=category, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    with path.open('rb') as source:
+        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+    row = dict(id=label, cat=category, sha256=digest)
     start = time.monotonic()
     try:
-        row.update(asdict(reader.check_file(path, timeout=args.timeout, work=args.work, policy=args.policy)))
+        row.update(asdict(reader.check_file(path, timeout=args.timeout, work=args.work, policy=args.policy,
+                                            compact_input=args.compact_input,
+                                            portable_core=args.portable_core)))
     except subprocess.TimeoutExpired:
         row.update(status='timeout', reason='wall')
     except (AssertionError, UnicodeError, OSError, TypeError, ValueError) as err:
@@ -97,13 +169,19 @@ def main():
     parser.add_argument('--hostile', action='store_true')
     parser.add_argument('--conversions', action='store_true')
     parser.add_argument('--versions', action='store_true')
+    parser.add_argument('--structure', action='store_true',
+                        help='check signed name, family, literal and conversion fixtures')
     parser.add_argument('--policy', choices=('open', 'standard', 'sealed'), default='open')
+    parser.add_argument('--reader', choices=GRAMMAR, default='transform')
+    parser.add_argument('--compact-input', action='store_true')
+    parser.add_argument('--portable-core', action='store_true',
+                        help='explicitly allow the pure dependent-function fragment under an unknown format')
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--work', type=int, default=10**12)
     parser.add_argument('--timeout', type=float, default=120)
     parser.add_argument('--output', type=Path, required=True, help='new JSON lines report')
     args = parser.parse_args()
-    if not (args.arena or args.hostile or args.conversions or args.versions):
+    if not (args.arena or args.hostile or args.conversions or args.versions or args.structure):
         parser.error('select one or more suites')
     if args.jobs < 1 or args.work <= 0 or not 0 < args.timeout < float('inf'):
         parser.error('invalid job count or limits')
@@ -126,13 +204,19 @@ def main():
             cases.extend(conversions(tmp))
         if args.versions:
             cases.extend(versions(tmp))
+        if args.structure:
+            cases.extend(structures(tmp))
         require(len({label for label, _, _ in cases}) == len(cases), 'duplicate case')
-        identity = dict(binary=hashlib.sha256(binary.read_bytes()).hexdigest(), timeout=args.timeout)
+        identity = dict(binary=hashlib.sha256(binary.read_bytes()).hexdigest(), timeout=args.timeout,
+                        input_reader=args.reader, compact_input=args.compact_input,
+                        portable_core=args.portable_core)
         start = time.monotonic()
-        reader = Reader(binary, tmp)
+        reader = Reader(binary, tmp, reader=args.reader)
         print('Preparation seconds', round(time.monotonic() - start, 3), flush=True)
+        grammar = GRAMMAR[args.reader]
         identity.update(program=hashlib.sha256(reader.program.read_bytes()).hexdigest(),
-                        reader=hashlib.sha256(reader.program.with_suffix('.reader').read_bytes()).hexdigest(),
+                        reader=hashlib.sha256(reader.program.with_suffix(grammar).read_bytes()).hexdigest()
+                        if grammar else None,
                         allowance=args.work, policy=args.policy)
         with args.output.open('x') as out, ThreadPoolExecutor(args.jobs) as pool:
             pending = [pool.submit(observe, reader, case, args) for case in cases]

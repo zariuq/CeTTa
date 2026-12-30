@@ -59,10 +59,9 @@ kept(In, How, Before) :-
 /* If there is more to read, those who rewrite terms still get to know that
  * this is the end. */
 prolog_close_source(In) :-
-    (   var(In) -> instantiation_error(In)
-    ;   opened(In, _, _) -> true
-    ;   is_stream(In) -> fail
-    ;   existence_error(stream, In)
+    (   nonvar(In), opened(In, _, _) -> true
+    ;   nonvar(In), is_stream(In) -> fail
+    ;   at_end_of_stream(In)            % the error for what is no stream
     ),
     catch(( at_end_of_stream(In) -> true ; ignore(expand_term(end_of_file, _)) ), Ball, true),
     retract(opened(In, How, before(Module, Style, Place))), !,
@@ -91,7 +90,7 @@ operators_as_before(In) :-
 /* prolog_read_source_term(+In, -Term, -Expanded, +Options): the next term as
  * read_clause/3 gives it, and what expand_term/2 makes of it. */
 prolog_read_source_term(In, Term, Expanded, Options0) :-
-    (   is_dict(Options0) -> dict_options(Options0, Options) ; Options = Options0   ),
+    (   is_list(Options0) -> Options = Options0 ; merge_options(Options0, [], Options)   ),
     next_term(In, Term0, Position, Places, Options),
     expansion(In, Term0, Position, Places, Expanded0),
     obey(Expanded0, In),
@@ -350,13 +349,13 @@ asks([ current_prolog_flag/2, prolog_load_context/2, current_predicate/1, curren
  * Offset is unbound if the reader does not know it. The other options are for
  * read_term/3. */
 read_source_term_at_location(Stream, Term, Options) :-
+    (   option(line(Line), Options) -> seek(Stream, 0, bof, _), to_line(Line, Stream)
+    ;   option(offset(Offset), Options) -> seek(Stream, Offset, bof, _)
+    ;   must_be(nonvar, Stream)
+    ),
     option(operators(Operators), Options, []),
     is_list(Operators),
     (   option(module(Module), Options) -> true ; prolog_load_context(module, Module)   ),
-    (   option(line(Line), Options) -> seek(Stream, 0, bof, _), to_line(Line, Stream)
-    ;   option(offset(Offset), Options) -> seek(Stream, Offset, bof, _)
-    ;   true
-    ),
     exclude(own_option, Options, Options1),
     asked(syntax_errors(error), [module(Module)|Options1], Options2),
     setup_call_cleanup(asserta(was(Stream, [])),
@@ -466,7 +465,7 @@ alias_directory(Alias, Directory) :-
  * those in the directories below it are added. The other options are for
  * absolute_file_name/3, which gives the names. */
 directory_source_files(Directory, Files, Options) :-
-    option(if(Which), Options, loaded),
+    ( option(if(loaded), Options, loaded) -> Which = loaded ; Which = all ),
     option(recursive(Recursive), Options, false),
     absolute_file_name(Directory, Root, [file_type(directory), access(read)]),
     (   Which == loaded

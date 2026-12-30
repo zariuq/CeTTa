@@ -150,6 +150,16 @@ class Faults:
 
 # Faults of the driver that are no condition left out: what it must not say to the kernel, and what it must not say itself.
 OTHER_FAULTS = [
+    ('lean_kernel', 'kernel:bad-node', 'byte literal with an absent owner goes unnoticed',
+     '((Bytes $_xs) (kernel:do MissingSymbol ByteArray))', '((Bytes $_xs) false)'),
+    ('lean_kernel', 'kernel:bad-node', 'all byte literals are impossible',
+     '((Bytes $_xs) (kernel:do MissingSymbol ByteArray))', '((Bytes $_xs) true)'),
+    ('lean_kernel', 'kernel:eliminator-apart', 'any fixed value counts as a postulate',
+     '(kernel:postulated $postulate)', '(kernel:fixed-head $postulate)'),
+    ('lean_kernel', 'kernel:visible-field', 'the literal has no formation check',
+     '($_nat (kernel:numeral-form $n))) true)))))', '($_nat 0)) true)))))'),
+    ('lean_kernel', 'kernel:rigid-data', 'any fixed type counts as a postulate',
+     '(kernel:postulated $c))))))', '(kernel:fixed-head $c))))))'),
     ('lean_kernel', 'kernel:inversion', 'a numeral has a type without its definition',
      '(let $_checked (kernel:numeral-form $n) (kernel:meaning () Nat))', '(kernel:meaning () Nat)'),
     ('lean_kernel', 'kernel:remember-opaque', 'an ordinary opaque becomes rigid by default',
@@ -480,10 +490,10 @@ MINIMUM = {
     'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 36,
     'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 429, 'lean_kernel_neutral': 75, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 274, 'lean_kernel_rules': 93,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 483, 'lean_kernel_neutral': 86, 'lean_kernel_nested': 1,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 311, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 88,
-    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
+    'lean_kernel_terms': 506, 'lean_kernel_waiting': 70, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
     'lean_check_reading': 81, 'lean_search_data': 42,
 }
 
@@ -844,10 +854,37 @@ def observation_round_trips(cetta, timeout):
         # the file's Nat.shiftLeft multiplies by three at each step. The
         # exact measurements must come from that definition.
         sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
-        from check_kernel import changed_shift, indexed_fields
+        from check_kernel import Counting, changed_shift, indexed_fields, two_proofs
+
+        def function_inputs():
+            for good in (True, False):
+                b = Counting()
+                two_proofs(b, 3, good)
+                yield 'proofs or numbers under one function', b.encode(), good
+
+        def projected_inputs():
+            for slot in range(3):
+                for good in (True, False):
+                    b = Counting()
+                    domain = b.arrow(b.nat, b.nat, b.nat, b.nat)
+                    before, after = [b.lit(7)] * slot, [b.lit(7)] * (2 - slot)
+                    b.claim((domain,), b.nat, lambda f: b.call(f, *before, b.to(2), *after),
+                            lambda f: b.call(f, *before, b.to(2 if good else 3), *after))
+                    yield f'argument {slot} of three', b.encode(), good
+
+            # The last argument has the type named by the first. Choosing
+            # the middle Nat argument must keep the actual dependent binders.
+            for good in (True, False):
+                b = Counting()
+                domain = b.every(b.kind, body=lambda a: b.arrow(b.nat, a, b.nat))
+                b.claim((domain,), b.nat, lambda f: b.call(f, b.nat, b.to(2), b.lit(7)),
+                        lambda f: b.call(f, b.nat, b.to(2 if good else 3), b.lit(7)))
+                yield 'dependent function argument', b.encode(), good
 
         for generate, form, name, total in ((indexed_fields, 'AtInputs', 'observe', 4),
-                                            (changed_shift, 'Exact', 'value2', 9)):
+                                            (changed_shift, 'Exact', 'value2', 9),
+                                            (function_inputs, 'AtInputs', 'claim', 9),
+                                            (projected_inputs, 'AtInputs', 'claim', 8)):
             for label, article, good in generate():
                 data = article.decode().splitlines()
                 if good:
@@ -861,11 +898,225 @@ def observation_round_trips(cetta, timeout):
                     raise ValueError(f'{label}: missing {form} observation of the original declaration')
                 # Neither a missing measurement nor the second one repeated
                 # at the first endpoint is evidence against this declaration.
-                for tail in ([], [f'(Apart {apart[2]} {apart[2]})']):
+                altered = [[], [f'(Apart {apart[2]} {apart[2]})']]
+                if form == 'AtInputs':
+                    x, left = re.findall(r'\d+', apart[1])
+                    y, right = re.findall(r'\d+', apart[2])
+                    if x != y or left == right:
+                        raise ValueError(f'{label}: expected two measurements on one input')
+                    # Both measurements have type Nat. Neither can replace
+                    # the original function or indexed constructor argument.
+                    altered.append([f'(Apart (AtInputs ({left}) {left}) (AtInputs ({left}) {right}))'])
+                for tail in altered:
                     witness.write_text('\n'.join(lines[:-2] + tail) + '\n')
                     if verdict(cetta, replay, timeout) != ([f'(Unproved {n} "thm" ("{name}"))'], 2):
                         raise ValueError(f'{label}: incomplete or repeated measurement misclassified')
             print(f'{generate.__name__}: replayed positive, negative and altered evidence', flush=True)
+
+        # A bad application in a discarded argument is still a fault.
+        # The same syntax under a valued let can instead expose a product.
+        # Preserve every supplied assertion, including the ones whose
+        # declaration asks for an equation under a fresh binder.
+        from test_neutral_and_prop_args import (
+            blocked_method_controls, diagnostic_spine_controls, fixed_call_controls, product_position_controls,
+        )
+        from check_kernel import product_endpoint_controls, undefined_operation_cases, variable_cases
+
+        def check_row(blob, good):
+            rows = blob.decode().splitlines()
+            decls = {'inductive', 'def', 'thm', 'opaque', 'axiom'}
+            count = sum(not decls.isdisjoint(json.loads(row)) for row in rows)
+            if good:
+                return round_trip(rows, 0, rf'\(Verified {count}(?: \(Assuming .+\))?\)')
+            return round_trip(rows, 1, re.escape(f'(Refused {count - 1} {json.dumps(rows[-1])})'))
+
+        # A blocked method can return a record with observable data.
+        # An ignored argument, a converted method and a proof-only
+        # change at the same field do not establish a difference.
+        for generate, size in ((blocked_method_controls, 8), (fixed_call_controls, 9)):
+            calls = list(generate())
+            if len(calls) != size or sum(bad for _, _, bad in calls) != 3:
+                raise ValueError(f'incomplete controls for {generate.__name__}')
+            for label, blob, bad in calls:
+                lines = check_row(blob, not bad)
+                if generate is fixed_call_controls and not bad and '(Assuming ' not in lines[-1]:
+                    raise ValueError(f'{label} lost a declaration assumption')
+        print('blocked methods and calls with observable results replayed', flush=True)
+
+        # A local proof and its presentation at a constructor may be
+        # interchangeable. Dropping the final proof must not turn
+        # their equality into a refutation, even under another call.
+        def check_waiting(label, blob, good, name):
+            lines = check_row(blob, good)
+            if good:
+                assumptions = any('axiom' in json.loads(row) for row in blob.splitlines())
+                if not lines[-2].startswith('(Proof ') or ('(Assuming ' in lines[-1]) != assumptions:
+                    raise ValueError(f'{label}: missing proof or incorrect assumption status')
+                kind = next(iter(json.loads(blob.splitlines()[-1])))
+                prefix = int(lines[-1].split()[1]) - 1
+                witness.write_text('\n'.join(lines[:-2]) + '\n')
+                expected = f'(Unproved {prefix} "{kind}" ("{name}"))'
+                if verdict(cetta, replay, timeout) != ([expected], 2):
+                    raise ValueError(f'{label}: a withdrawn proof changed the comparison')
+
+        from check_kernel import waiting_for_proof_cases
+        from observable_calls import proof_presentations, recursive_proof_observations
+        waiting = list(waiting_for_proof_cases())
+        if len(waiting) != 208:
+            raise ValueError('incomplete controls for calls on proofs')
+        differences = 0
+        for label, blob, stock in waiting:
+            # Stock 4.37 misses these supplied witnesses. The receiving
+            # checker can verify the same term by another derivation.
+            direct = label.startswith('a constructor and its value ') and label.endswith(' in 4.37')
+            if direct:
+                if stock:
+                    raise ValueError(f'{label}: expected a difference on the original witness')
+                differences += 1
+            check_waiting(label, blob, stock or direct, 'test')
+        if differences != 13:
+            raise ValueError('missing a release-specific witness comparison')
+        mixed = list(waiting_for_proof_cases(mixed=True))
+        if len(mixed) != 156 or sum(good for _, _, good in mixed) != 104:
+            raise ValueError('incomplete controls for the same and different input indices')
+        for label, blob, good in mixed:
+            check_waiting(label, blob, good, 'test')
+        presentations = list(proof_presentations())
+        if len(presentations) != 22 or sum(bad for _, _, bad in presentations) != 12:
+            raise ValueError('incomplete applications of the nested selectors')
+        selectors = list(recursive_proof_observations())
+        if len(selectors) != 4 or sum(bad for _, _, bad in selectors) != 2:
+            raise ValueError('incomplete controls for the local data returned by a method')
+        for label, blob, bad in presentations + selectors:
+            check_waiting(label, blob, not bad, 'example')
+        print('applications to proof arguments and omitted witnesses replayed', flush=True)
+
+        # The host can reduce a primitive by name. With no admitted
+        # equation in the file, the default reader must leave this
+        # application open, including under another eliminator.
+        operations = list(undefined_operation_cases())
+        if len(operations) != 52 or sum(good for _, _, good in operations) != 26:
+            raise ValueError('incomplete controls for undefined operations')
+        for label, blob, _ in operations:
+            lines = round_trip(blob.decode().splitlines(), 2, re.escape('(Unproved 5 "thm" ("test"))'))
+            if lines[-2] != '(Stopped "value")':
+                raise ValueError(f'{label} stopped before the comparison of the actual value')
+        print('unlicensed operations left open in the receiving checker', flush=True)
+
+        controls = list(diagnostic_spine_controls())
+        if len(controls) != 40 or sum(bad for _, _, bad in controls) != 20:
+            raise ValueError('incomplete application and projection controls')
+        for label, blob, bad in controls:
+            lines = check_row(blob, not bad)
+            if label == 'row-proof-0-1-0':
+                # Both neutral calls agree through the same eta
+                # constructor, even where an older conversion misses it.
+                if not all(any(row.startswith(f'(Step ({rule} ') for row in lines)
+                           for rule in ('Rebuild', 'Irrelevant')):
+                    raise ValueError('missing eta or proof irrelevance in the neutral comparison')
+                witness.write_text('\n'.join(lines[:-2]) + '\n')
+                if verdict(cetta, replay, timeout) != (['(Unproved 4 "thm" ("example"))'], 2):
+                    raise ValueError('the proof of agreement cannot be omitted')
+        for label, blob, outcome, _ in variable_cases():
+            check_row(blob, outcome == 'accepted')
+        print('applications, observable fields and local projections replayed', flush=True)
+
+        # The third reflexivity point can disagree with the target
+        # while the statement itself is true. Keep those roles distinct.
+        for label, blob, good, _ in product_endpoint_controls():
+            lines = check_row(blob, good)
+            if good:
+                continue
+            which = 'Statement' if 'statement' in label else 'Witness'
+            apart = re.fullmatch(rf'\(Apart \(Product {which} (\d+) (\d+) (\d+) (\d+)\) '
+                                 r'\(Endpoint (\d+) (\d+)\)\)', lines[-2])
+            if not apart:
+                raise ValueError(f'{label} needs an observation at the correct endpoint')
+            opposite = 'Witness' if which == 'Statement' else 'Statement'
+            altered = [[], [lines[-2].replace(which, opposite)]]
+            for i in range(1, 7):
+                start, end = apart.span(i)
+                altered.append([lines[-2][:start] + str(len(lines) + 1) + lines[-2][end:]])
+            for tail in altered:
+                witness.write_text('\n'.join(lines[:-2] + tail) + '\n')
+                if verdict(cetta, replay, timeout) != (['(Unproved 4 "thm" ("example"))'], 2):
+                    raise ValueError(f'{label} incomplete or misdirected product evidence')
+        print('positive, altered and out-of-range product evidence replayed', flush=True)
+
+        from product_controls import rec_lit, wrapped_products
+
+        for controls in (rec_lit, wrapped_products):
+            for label, blob, role in controls():
+                lines = check_row(blob, not role)
+                if role and not lines[-2].startswith(f'(Apart (Product {role} '):
+                    raise ValueError(f'{label} needs the actual operation and the correct endpoint')
+        print('numeral instances, methods and transparent reflexivity replayed', flush=True)
+        for generate, invalid in ((rec_lit, (-1, 6, True, 7.5)), (product_position_controls, (-1, 0, 5, 6, True, 7.5))):
+            for index in invalid:
+                try:
+                    list(generate(index))
+                except ValueError:
+                    continue
+                raise ValueError(f'{generate.__name__} accepted the invalid index {index!r}')
+        for index in (7, 2**36 + 6, 2**64 + 6):
+            positions = list(product_position_controls(index))
+            if len(positions) != 21 or sum(row[2] for row in positions) != 2:
+                raise ValueError('incomplete comparisons of the two indices and the submitted proof')
+            for label, blob, good, _ in positions:
+                lines = check_row(blob, good)
+                if not good and not lines[-2].startswith('(Apart '):
+                    raise ValueError(f'{label} needs explicit evidence of the difference')
+        print('three sizes of the index, including ignored arguments, replayed', flush=True)
+
+        # A checked Quot type makes its other constants available, even
+        # when this export omits their individual descriptors. An explicit
+        # descriptor still has to follow its owner and match its signature.
+        import quotient_controls as quot
+
+        prefix = (quot.EQ_PREFIX + quot.QUOT_TYPE_SYNTAX + quot.QUOT_CTOR_SYNTAX +
+                  quot.QUOT_LIFT_SYNTAX + quot.QUOT_IND_SYNTAX)
+        owner = quot.QUOT_TYPE_DECL
+        for part, levels in ((quot.QUOT_CTOR_DECL, [2]), (quot.QUOT_LIFT_DECL, [2, 3]),
+                             (quot.QUOT_IND_DECL, [2])):
+            fields = json.loads(part)['quot']
+            use = [json.dumps({'ie': 200, 'const': {'name': fields['name'], 'us': levels}}),
+                   json.dumps({'in': 300, 'str': {'pre': 0, 'str': 'witness'}}),
+                   json.dumps({'def': {'name': 300, 'all': [300], 'levelParams': fields['levelParams'],
+                                       'type': fields['type'], 'value': 200, 'safety': 'safe', 'hints': 'opaque'}})]
+            messages = [round_trip(prefix + [owner] + after, 0, r'\(Verified 3\)')
+                        for after in (use, [part] + use, use + [part])]
+            if messages[0] != messages[1] or messages[0] != messages[2]:
+                raise ValueError(f'quotient {fields["kind"]}: redundant descriptor changed the proof')
+            forged = json.dumps({'quot': {**fields, 'type': 3}})
+            for records, n, bad in (([part, owner] + use, 1, part), (use + [owner], 1, use[-1]),
+                                    ([owner] + use + [forged], 3, forged)):
+                round_trip(prefix + records, 1, re.escape(f'(Refused {n} {json.dumps(bad)})'))
+        print('implicit quotient parts, early use and changed descriptors replayed', flush=True)
+
+        # These historical files postulate String, Char and List. Their
+        # list comparison reads Unicode scalars, including embedded zero.
+        from literal_operations import string_case
+
+        for text, codes, other, good in (('é', [233], None, True), ('é', [195, 169], None, False),
+                                         ('a\0b', [97, 0, 98], None, True), ('a\0b', [], 'a\0c', False)):
+            data = string_case(text, codes, other).decode().splitlines()
+            if good:
+                round_trip(data, 0, r'\(Verified 10 \(Assuming .+\)\)')
+            else:
+                round_trip(data, 1, re.escape(f'(Refused 9 {json.dumps(data[-1])})'))
+
+        # Storing an unused literal makes no demand on the byte library.
+        from check_kernel import blocks, declared_records
+
+        article = blocks.Library()
+        article.axiom('OtherType', blocks.TYPE)
+        byte = article._expr(('bytes', '00'), {'byteArrayVal': '00'})
+        data = declared_records(article).decode().splitlines()
+        round_trip(data, 0, re.escape('(Verified 1 (Assuming (("OtherType"))))'))
+        article.add_def('mismatch', article.term(blocks.const('OtherType')), byte)
+        data = declared_records(article).decode().splitlines()
+        round_trip(data, 1, re.escape(f'(Refused 1 {json.dumps(data[-1])})'))
+        print('postulated character lists and byte literal requirements replayed', flush=True)
 
         fibers = (files / 'fibers.ndjson').read_text().splitlines()
         round_trip(fibers, 0, r'\(Verified 15\)')

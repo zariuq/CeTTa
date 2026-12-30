@@ -455,6 +455,39 @@ def gen_a4_let_chain(n: int) -> bytes:
     return b.encode()
 
 
+def _add_nat_add(b: NDJSONBuilder):
+    nat, one = b.const("Nat"), b.lsucc(0)
+    b.add_def("Nat.add", b.pi("a", nat, b.pi("b", nat, nat)),
+              b.lam("a", nat, b.lam("b", nat,
+                    b.apps(b.const("Nat.rec", [one]), b.lam("_", nat, nat), b.bvar(1),
+                           b.lam("_", nat, b.lam("ih", nat, b.app(b.const("Nat.succ"), b.bvar(0)))),
+                           b.bvar(0)))))
+
+
+def gen_a5_counter(n: int, answer: int | None = None) -> bytes:
+    """A counter whose every step asks for its number: count n 0 = n."""
+    b = NDJSONBuilder()
+    b.add_eq()
+    b.add_nat_like("Nat")
+    _add_nat_add(b)
+    nat, one = b.const("Nat"), b.lsucc(0)
+    step = b.pi("i", nat, nat)
+    rec = b.const("Nat.rec", [one])
+    # Both cases of the inner recursion go on with the successor of the index.
+    on_zero = b.app(b.bvar(1), b.app(b.const("Nat.succ"), b.bvar(0)))
+    on_succ = b.lam("_", nat, b.lam("_", nat, b.app(b.bvar(3), b.app(b.const("Nat.succ"), b.bvar(2)))))
+    demand = b.apps(b.const("Nat.add"), b.bvar(0), b.nat_val(0))
+    body = b.apps(rec, b.lam("_", nat, nat), on_zero, on_succ, demand)
+    b.add_def("count", b.pi("n", nat, step),
+              b.lam("n", nat, b.apps(rec, b.lam("_", nat, step), b.lam("i", nat, b.bvar(0)),
+                                     b.lam("_", nat, b.lam("ih", step, b.lam("i", nat, body))), b.bvar(0))))
+    lhs = b.apps(b.const("count"), b.nat_val(n), b.nat_val(0))
+    rhs = b.nat_val(n if answer is None else answer)
+    b.add_thm("count_n", b.apps(b.const("Eq", [one]), nat, lhs, rhs),
+              b.apps(b.const("Eq.refl", [one]), nat, rhs))
+    return b.encode()
+
+
 # ---------------------------------------------------------------------------
 # Measurement helpers
 # ---------------------------------------------------------------------------

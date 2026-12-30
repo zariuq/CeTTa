@@ -1270,6 +1270,181 @@
    (collapse (let $i (compute pow (1099511627776 1))
                (proves $i (nat-application "pow" 1 1099511627776) (Nat 1) (NN)))))
 
+; A factor bounded away from a positive target refutes either the
+; proposed reflexivity point or the statement. A computation of the
+; other operand is unnecessary, but all four terms have typing lines.
+(= (product-line $mode $part $term)
+   (if (== $mode (Open $part)) (scoped-line $term)
+       (if (or (== $mode (Alias $part)) (== $mode Carrier))
+           (as-alias "NumberAlias" (line $term))
+           (line $term))))
+(= (product-check $side $mode)
+   (let* (($n (case $mode ((Zero 0) (Equal 7) ($_ 3))))
+          ($target (Nat $n))
+          ($expr (nat-application (if (== $mode Operator) "add" "mul") 7 4))
+          ($other (case $mode ((First $expr) (Second $target) ($_ (Nat 2)))))
+          ((Pair $x $r) (if (== $side Statement) (Pair $expr $other) (Pair $other $expr)))
+          ($a (if (== $mode Carrier) (Const ("NumberAlias") ()) (NN)))
+          ($t (known (App (App (App (at-one ("Eq")) $a) $x) $target)))
+          ($v (known (App (App (at-one ("Eq" "refl")) $a) $r)))
+          ($law (if (== $mode Law) (licence add) (licence mul)))
+          ($i (product-line $mode Product (if (== $mode Expansion) (nat-application "mul" 7 8) $expr)))
+          ($j (product-line $mode Factor (if (== $mode Factor) (Nat 8) (Nat 7))))
+          ($k (product-line $mode Operand (if (== $mode Operand) (Nat 5) (Nat 4))))
+          ($l (product-line $mode Target (if (== $mode Target) (Nat 1) $target)))
+          ($m (product-line $mode Other (if (== $mode Other) (Nat 5) $other)))
+          ($message (Apart (Product (if (== $mode Position) Statement $side) $law $i $j $k) (Endpoint $l $m)))
+          ($name (kernel:name ("pending"))) ($kind (if (== $mode Kind) "def" "thm"))
+          ($levels (if (== $mode Levels) ((Param 0)) ()))
+          ($claims (if (== $mode Claim) ((Claim () (known $r) (known $a))) ()))
+          ($goal (Value $kind (Constant $name $levels $t) $v $claims))
+          ($old (kernel:constant (kernel:library Nat)))
+          ($_hide (if (== $mode Missing) (remove-atom &kernel:constants $old) true))
+          ($_reset (if (== $mode Missing) (change-state! &kernel:numbers false) true))
+          ($_goal (kernel:ask $goal)) ($answer (collapse (kernel:hear $message)))
+          ($_restore (if (== $mode Missing) (kernel:do Add $old) true))
+          ($goal (get-state &kernel:asked)) (true (kernel:do Fresh $name))
+          ($_done (change-state! &kernel:asked Nothing)))
+     $answer))
+!(answers "a product at the submitted point" (product-check Witness Valid) Refuted)
+!(answers "a product at the stated left side" (product-check Statement Valid) Refuted)
+!(refused "a stale licence without the natural family" (product-check Witness Missing))
+!(refused "the product can be zero" (product-check Witness Zero))
+!(refused "the product can equal the first factor" (product-check Witness Equal))
+!(refused "a mismatched multiplication licence" (product-check Witness Law))
+!(refused "the exposed operation must be multiplication" (product-check Witness Operator))
+!(refused "the exposed product starts elsewhere" (product-check Witness Expansion))
+!(refused "an observation at another first operand" (product-check Witness Factor))
+!(refused "a line for another second operand" (product-check Witness Operand))
+!(refused "a measurement of another target" (product-check Witness Target))
+!(refused "a typing of another endpoint" (product-check Witness Other))
+!(refused "a measurement assigned to the other position" (product-check Witness Position))
+!(refused "an open product" (product-check Witness (Open Product)))
+!(refused "an open second operand" (product-check Witness (Open Operand)))
+!(refused "an open third endpoint" (product-check Witness (Open Other)))
+!(refused "a product at an alias" (product-check Witness (Alias Product)))
+!(refused "a second operand at an alias" (product-check Witness (Alias Operand)))
+!(refused "another endpoint at an alias" (product-check Witness (Alias Other)))
+!(refused "the carrier itself is an alias" (product-check Witness Carrier))
+!(refused "a point at the first endpoint uses the ordinary observation" (product-check Witness First))
+!(refused "a point at the second endpoint uses the ordinary observation" (product-check Statement Second))
+!(refused "the declaration is not a theorem" (product-check Witness Kind))
+!(refused "the declaration has level parameters" (product-check Witness Levels))
+!(refused "the declaration has outstanding let annotations" (product-check Witness Claim))
+
+!(holds "a visible field at the exact natural family"
+   (collapse (kernel:visible-field (known (NN)) ((known (Nat 7))) 1)))
+!(refused "a malformed numeral cannot observe a data field"
+   (collapse (kernel:visible-field (known (NN)) ((kernel:node (Nat -1))) 1)))
+!(refused "a numeral cannot stand in for a Boolean field"
+   (collapse (kernel:visible-field (known (BB)) ((known (Nat 7))) 1)))
+
+; On a local Boolean, differing methods can still be distinguished
+; through a record field. A computed selector, an unrelated motive
+; application, or a proposed type other than that result cannot use it.
+(= (carrier-box) (Const ("CarrierBox") ()))
+(= (pack-bit $b) (App (Const ("CarrierBox" "mk") ()) $b))
+(= (install-box)
+   (let* (($s (kernel:name ("CarrierBox"))) ($k (kernel:pair $s "mk"))
+          ($t (known (Pi (BB) (carrier-box)))))
+     (kernel:declare ((Constant $s () (known (Sort (Succ Zero)))) (Constant $k () $t)
+                      (Inductive $s (Says ($s) 0 0 0 false (Features false false true true true)) ($k))))))
+!(install-box)
+(= (blocked-comparison $case)
+   (let* (($f (known (at-one ("Bool" "rec"))))
+          ($plain (or (== $case Plain) (== $case WrongType)))
+          ($result (if $plain (BB) (carrier-box)))
+          ($a (known (if (== $case WrongType) (carrier-box) $result)))
+          ($m (known (Lam (BB) $result)))
+          ($b (known (BB))) ($x (if (== $case Known) (known (tt)) (kernel:node (Local 0 $b))))
+          ($y (if (== $case Changed) (kernel:node (Local 1 $b)) $x))
+          ($u (known (if $plain (ff) (pack-bit (ff)))))
+          ($v (known (if $plain (tt) (pack-bit (tt)))))
+          ($w (if (== $case Same) $u $v)))
+     (kernel:blocked-record $a $f ($x $u $u $m) $f ($y $u $w $m))))
+!(holds "a difference under a common blocked field" (collapse (blocked-comparison Data)))
+!(answers "a repeated method does not distinguish records" (collapse (blocked-comparison Same)) false)
+!(refused "the constructor selects the unchanged method" (collapse (blocked-comparison Known)))
+!(refused "different applications of the motive" (collapse (blocked-comparison Changed)))
+!(refused "the proposed field has a different owner" (collapse (blocked-comparison WrongType)))
+!(refused "the special observation requires a record" (collapse (blocked-comparison Plain)))
+!(refused "an arbitrary natural recursion is not a finite choice"
+   (collapse
+     (let* (($f (known (at-one ("Nat" "rec")))) ($m (known (Lam (NN) (NN))))
+            ($s (known (Lam (NN) (Lam (NN) 0)))) ($n (kernel:node (Local 0 (known (NN))))))
+       (kernel:blocked-result $f ($n $s (known (Nat 0)) $m)))))
+
+; A product alone proves no numerical result. Both operands must
+; be typed and the other observation must give a positive number
+; strictly below the first factor, in either order.
+(= (multiple-line $k $n)
+   (Multiple (licence mul) (line (nat-application "mul" $k $n)) (line (Nat $k)) (line (Nat $n))))
+(= (product-pair $left $right $i $j)
+   (against (nat-eq $left $right) (nat-refl $left) (Apart $i $j)))
+!(answers "a proved multiple before a smaller exact numeral"
+   (product-pair (nat-application "mul" 7 4) (Nat 3) (multiple-line 7 4) (exact 3)) Refuted)
+!(answers "a proved multiple after a smaller exact numeral"
+   (product-pair (Nat 3) (nat-application "mul" 7 4) (exact 3) (multiple-line 7 4)) Refuted)
+!(refused "the actual other result can equal a product"
+   (product-pair (Nat 6) (nat-application "mul" 3 2) (exact 6) (multiple-line 3 2)))
+!(refused "unequal factors alone cannot separate two equal products"
+   (product-pair (nat-application "mul" 2 3) (nat-application "mul" 3 2)
+                 (multiple-line 2 3) (multiple-line 3 2)))
+!(refused "a multiple cannot be compared to an abstract lower bound"
+   (product-pair (nat-application "mul" 7 4) (nat-application "pow" 2 1)
+                 (multiple-line 7 4) (LowerBits (licence pow) (line (Nat 2)) (line (Nat 1)))))
+!(refused "the exact result must concern this side"
+   (product-pair (Nat 2) (nat-application "mul" 7 4) (exact 3) (multiple-line 7 4)))
+
+; The argument to this theorem is discarded. Its result has indices
+; 1 and 1, irrespective of the supplied 7.
+!(answers "a theorem at a fixed point"
+   (collapse (give "thm" ("fixedProof") 0
+       (Pi (NN) (nat-eq (Nat 1) (Nat 1))) (Lam (NN) (nat-refl (Nat 1))))) Accepted)
+(= (fixed-proof) (App (Const ("fixedProof") ()) (Nat 7)))
+(= (from-point $part $mode)
+   (let* (($v (fixed-proof))
+          ($i (case $mode
+                ((Open (scoped-line $v))
+                 (OtherProof (line (nat-refl (Nat 1))))
+                 ($_ (line $v)))))
+          ((Triple $l $r $other)
+           (case $part
+             ((Witness (Triple 1 2 3)) (Statement (Triple 3 2 1)) (Other (Triple 3 1 2)))))
+          ($a (line (Nat (if (== $mode Argument) 7 $l)))) ($b (exact $r))
+          ($c (line (Nat (if (== $mode Remaining) 7 $other)))))
+     (against (nat-eq (Nat 3) (Nat 2)) $v
+       (Apart (ExactAt (From $part $i) $a) (Endpoint $b $c)))))
+!(answers "the two stated indices" (from-point Statement Valid) Refuted)
+!(answers "the right index and the submitted result" (from-point Witness Valid) Refuted)
+!(answers "the left index and the submitted result" (from-point Other Valid) Refuted)
+!(refused "the supplied argument is not the point of the theorem" (from-point Witness Argument))
+!(refused "the other side still has a typing obligation" (from-point Other Remaining))
+!(refused "a shifted proof line retains its local" (from-point Witness Open))
+!(refused "another term has the same proof type" (from-point Witness OtherProof))
+
+; Alter one boundary in a raw typing line. No conclusion is installed.
+(= (changed-point $fault)
+   (let* (($name (kernel:name ("changedPoint" $fault)))
+          ($e (kernel:node (Const $name ()))) ($nat (known (NN)))
+          ($eq (known (at-one ("Eq")))) ($y (known (Nat 1))) ($w (known (Nat 2)))
+          ($a (if (== $fault "carrier") (known (BB)) $nat))
+          ($h (if (== $fault "head") (known (at-one ("Eq" "refl"))) $eq))
+          ($p (if (== $fault "point") $w $y)) ($tail (if (== $fault "arity") ($w) ()))
+          ($d (kernel:apply $h (cons $y (cons $p (cons $a $tail)))))
+          ($t (if (== $fault "converted") (known (nat-eq (Nat 1) (plus 0 1))) $d))
+          ($c (Constant $name () $t)) ($row (Line -715 () $e $e $d))
+          ($_put (kernel:do Add $c)) ($_raw (add-atom &kernel:lines $row))
+          ($type (known (nat-eq (Nat 3) (Nat 2))))
+          ($answer (collapse (kernel:claimed-point $type $e (From Witness -715))))
+          ($_drop (remove-atom &kernel:lines $row)) ($_out (remove-atom &kernel:constants $c)))
+     $answer))
+!(refused "the proof must have the declared type" (changed-point "converted"))
+!(refused "the submitted result has another family" (changed-point "head"))
+!(refused "the submitted result has unequal indices" (changed-point "point"))
+!(refused "the carrier of the theorem is different" (changed-point "carrier"))
+!(refused "the equality family has an extra parameter" (changed-point "arity"))
+
 ; The same name at two different levels under binders is not a
 ; submitted reflexivity proof. The actual telescope is opened in order.
 (= (release-scope $j $domain)

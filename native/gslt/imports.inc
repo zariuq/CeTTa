@@ -82,6 +82,22 @@ static const char *resolve_document(GsltReader *o, Catalog *catalog, const char 
     return result;
 }
 
+/* A Strategy block selects among the steps and derivations that the
+ * theories allow. It declares none. An import takes only the theories of
+ * a file, and an observer asks only about theories, so both read the file
+ * without these blocks. A compiler needs those of its entry file. */
+static CeTree *without_strategies(GsltReader *o, CeTree *root, bool imported) {
+    if ((o->declared && !imported) || !tag(o,root,"MFileAttached")) return root;
+    CeTree **parts=ce_alloc(o->arena,4*sizeof(*parts));
+    for (size_t i=0;i<3;++i) parts[i]=child(root,i);
+    parts[3]=child(root,root->len-1);
+    CeTree *file=ce_alloc(o->arena,sizeof(*file));
+    *file=*root;
+    file->children=parts;
+    file->len=4;
+    return file;
+}
+
 static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, const char *relative, size_t depth) {
     if (depth>256) { ce_error(o->error,0,"import depth exceeded"); return NULL; }
     const CettaGsltSource *item=NULL;
@@ -112,7 +128,9 @@ static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, co
         else if (!ce_read_file(o->arena,s->path,&text,o->error)) return NULL;
         if (!parse(o,text,&s->root)) return NULL;
     }
-    if (!tag(o,s->root,"MFile")) { ce_error(o->error,0,"expected an ordinary module"); return NULL; }
+    CeTree *file=without_strategies(o,s->root,depth>0);
+    if (file==s->root && !tag(o,s->root,"MFile")) { ce_error(o->error,0,"expected an ordinary module"); return NULL; }
+    s->root=file;
     s->next=catalog->loaded;
     catalog->loaded=s;
     s->visiting=true;

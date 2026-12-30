@@ -86,9 +86,9 @@ decoded(Codes, Where, Atom) :-
 
 bytes([], _, []).
 bytes([C|Cs], Where, Bytes) :-
-    (   C =:= 0'%
+    (   C == 0'%
     ->  hexadecimal(Cs, Byte, Cs1), one_line_end(Byte, Cs1, Cs2, Byte1), Bytes = [Byte1|Bytes1]
-    ;   C =:= 0'+ -> Cs2 = Cs, Bytes = [0'\s|Bytes1]
+    ;   C == 0'+ -> Cs2 = Cs, Bytes = [0'\s|Bytes1]
     ;   may_stand(C, Where), Cs2 = Cs, Bytes = [C|Bytes1]
     ),
     bytes(Cs2, Where, Bytes1).
@@ -100,7 +100,7 @@ one_line_end(Byte, Cs, Cs, Byte).
 hexadecimal([A, B|Cs], Byte, Cs) :- code_type(A, xdigit(X)), code_type(B, xdigit(Y)), Byte is X*16+Y.
 
 may_stand(C, Where) :-
-    C > 32, C < 127, \+ memberchk(C, `"<>#\\^\`{|}`),
+    integer(C), C > 32, C < 127, \+ memberchk(C, `"<>#\\^\`{|}`),
     ( Where == host -> \+ memberchk(C, `:[]?`) ; Where == path -> \+ memberchk(C, `[]?`) ; true ).
 
 /* ----- Writing an address ----- */
@@ -193,16 +193,30 @@ is_absolute_url(URL) :-
     ),
     phrase(scheme(Protocol), Codes, _), !, atom_length(Protocol, N), N > 1.
 
-/* parse_url(+URL, +Base, -Parts): Base is an address or the list of its parts. */
+/* parse_url(?URL, +Base, ?Parts): Base is an address or the list of its parts, with a path. To make
+ * an address of Parts, what they lack is taken from the address Base. */
 parse_url(URL, Base, Parts) :-
-    (   is_absolute_url(URL) -> parse_url(URL, Parts)
+    (   var(URL) -> completed(Parts, Base, All), written(All, URL)
+    ;   is_absolute_url(URL) -> parse_url(URL, Parts)
     ;   base_parts(Base, BaseParts), atom_codes(URL, Codes),
         phrase(relative(BaseParts, Parts0), Codes), !, Parts = Parts0
     ).
 base_parts(Base, Parts) :-
     (   var(Base) -> instantiation_error(Base)
-    ;   is_list(Base) -> \+ ( member(Part, Base), \+ compound(Part) ), Parts = Base
-    ;   parse_url(Base, Parts)
+    ;   atomic(Base) -> parse_url(Base, Parts)
+    ;   Base = [_|_], must_be(list, Base), memberchk(path(_), Base), Parts = Base
+    ).
+
+completed(Parts, Base, All) :-
+    atom_codes(Base, _), parse_url(Base, BaseParts), must_be(list, Parts),
+    (   memberchk(path(Path0), Parts)
+    ->  whole_path(Path0, BaseParts, Path), append([path(Path)|Parts], BaseParts, All)
+    ;   append(Parts, BaseParts, All)
+    ).
+
+whole_path(Path0, Base, Path) :-
+    (   sub_atom(Path0, 0, _, _, /) -> Path = Path0
+    ;   memberchk(path(BasePath), Base), from_place(BasePath, Path0, Path)
     ).
 
 /* Another host, another path, or a path from the place of the base. */
@@ -213,8 +227,7 @@ relative(Base, Parts) --> "//", !,
 relative(Base, Parts) -->
     until(`?#`, Codes),
     {   \+ ( phrase(until(`/`, First), Codes, _), memberchk(0':, First) ),
-        decoded(Codes, path, Path0), ( memberchk(path(BasePath), Base) -> true ; BasePath = (/) ),
-        ( sub_atom(Path0, 0, _, _, /) -> Path = Path0 ; from_place(BasePath, Path0, Path) ),
+        decoded(Codes, path, Path0), whole_path(Path0, Base, Path),
         without_location(Base, Path, Parts, Parts1)
     },
     after_path(Parts1).
@@ -243,13 +256,13 @@ up(Place, Path0, Path) :-
 global_url(URL, Base, Global) :-
     (   is_absolute_url(URL)
     ->  (   sub_atom(URL, _, _, _, '%')
-        ->  ( parse_url(URL, Parts) -> parse_url(Global0, Parts), Global = Global0 ; illegal(URL) )
+        ->  ( parse_url(URL, Parts) -> written(Parts, Global0), result(Global0, Global) ; illegal(URL) )
         ;   Global = URL
         )
-    ;   sub_atom(URL, 0, _, _, #), atomic(Base) -> atom_concat(Base, URL, Global)
-    ;   sub_atom(URL, 0, _, _, //), protocol_of(Base, Protocol)
+    ;   sub_atom(URL, 0, _, _, #) -> atom_codes(Base, _), atom_concat(Base, URL, Global)
+    ;   sub_atom(URL, 0, _, _, //), atom_codes(Base, _), protocol_of(Base, Protocol)
     ->  atomic_list_concat([Protocol, :, URL], Global)
-    ;   parse_url(URL, Base, Parts) -> parse_url(Global0, Parts), Global = Global0
+    ;   parse_url(URL, Base, Parts) -> written(Parts, Global0), result(Global0, Global)
     ;   illegal(URL)
     ).
 protocol_of(Base, Protocol) :- base_parts(Base, Parts), memberchk(protocol(Protocol), Parts).
@@ -258,26 +271,29 @@ illegal(URL) :- throw(error(syntax_error(illegal_url), URL)).
 /* http_location(?Parts, ?Location): path, search and fragment alone. The fragment is not sent to a
  * server, so it is not written. */
 http_location(Parts, Location) :-
-    (   nonvar(Location)
-    ->  ( is_list(Location) -> Codes = Location ; atom(Location), atom_codes(Location, Codes) ),
-        ( Codes = [C|_] -> memberchk(C, `/?#`) ; true ),
-        phrase(location(Parts0), Codes), !, Parts = Parts0
-    ;   must_be(list, Parts),
+    (   nonvar(Parts)
+    ->  must_be(list, Parts),
         ( memberchk(path(Path), Parts) -> escaped(Path, path, Path1) ; Path1 = '' ),
-        written_search(Parts, Search), atom_concat(Path1, Search, Location)
+        written_search(Parts, Search), atom_concat(Path1, Search, Location1), result(Location1, Location)
+    ;   ( is_list(Location) -> Codes = Location ; atom(Location), atom_codes(Location, Codes) ),
+        ( Codes = [C|_] -> memberchk(C, `/?#`) ; true ),
+        phrase(location(Parts), Codes), !
     ).
+
+/* A given address may be of another kind of text. */
+result(Atom, Text) :- atom_codes(Atom, Codes), atom_codes(Text, Codes).
 
 /* ----- Forms, and texts with escapes ----- */
 
 parse_url_search(Text, Fields) :-
-    (   var(Text) -> written_fields(Fields, Atom), atom_codes(Atom, Text)
-    ;   Fields == [] -> atomic_codes(Text, [])
-    ;   atomic_codes(Text, Codes), fields(Codes, Fields0), Fields = Fields0
+    (   ( atomic(Text) -> atom_codes(Text, Codes) ; is_list(Text), must_be(ground, Text), Codes = Text )
+    ->  ( Fields == [] -> Codes == [] ; fields(Codes, Fields0), Fields = Fields0 )
+    ;   written_fields(Fields, Atom), atom_codes(Atom, Codes), Text = Codes
     ).
 
 /* What is no escape stands for itself here. */
 www_form_encode(Value, Encoded) :-
-    (   atomic(Value) -> atom_codes(Value, _), escaped(Value, form, Encoded0), Encoded = Encoded0
+    (   atomic(Value) -> atom_codes(Value, _), escaped(Value, form, Encoded)
     ;   atom_codes(Encoded, Codes), form_bytes(Codes, Bytes), plain_text(Bytes, Value)
     ).
 form_bytes([], []).
@@ -289,9 +305,10 @@ form_bytes([C|Cs], [Byte|Bytes]) :-
 
 /* Bytes, unless there are characters beyond them. */
 plain_text(Bytes, Text) :-
-    (   member(Byte, Bytes), Byte > 255 -> atom_codes(Text, Bytes)
-    ;   string_bytes(String, Bytes, utf8), atom_string(Text, String)
-    ).
+    (   member(Byte, Bytes), Byte > 255 -> Codes = Bytes
+    ;   string_bytes(String, Bytes, utf8), string_codes(String, Codes)
+    ),
+    atom_codes(Text, Codes).
 
 /* url_iri(?URL, ?IRI): an IRI has the characters themselves. */
 url_iri(URL, IRI) :-
@@ -314,6 +331,6 @@ valid_text(Bytes, Codes) :-
 
 /* file_name_to_url(?File, ?URL): the name is taken as it is. */
 file_name_to_url(File, URL) :-
-    (   nonvar(File) -> absolute_file_name(File, Path), atom_concat('file://', Path, URL0), URL = URL0
+    (   nonvar(File) -> absolute_file_name(File, Path), atom_concat('file://', Path, URL)
     ;   atom_concat('file://', File, URL)
     ).

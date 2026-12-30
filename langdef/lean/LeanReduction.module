@@ -22,7 +22,6 @@ Module LeanReduction {
       reduceHead(Expr) -> (Expr);
       reduceAt(Expr, Expr) -> (Expr);
       reduceField(Expr) -> (Expr, Block);
-      selectedArgument(Expr, Name, Place, Place) -> (Expr);
       fieldHead(Expr) -> (Expr);
       fieldAt(Expr, Expr) -> (Expr);
       commonTelescope(Expr, Expr) -> (Expr);
@@ -319,13 +318,12 @@ Module LeanReduction {
       ReducePart . e:Expr, a:Expr, D:Expr, U:Expr, B:Expr -> Block |
         reduceField(e, D, (Former U ^x.?B[x]))
         |- reduceField("lean:app"(e, a), D, (Former U ^x.?B[x]));
-      -- The data argument is taken from the constructor at its actual
-      -- parameters. Both computations use the same permission to project.
-      SelectedArgument . c:Name, k:Place, n:Place, v:Expr, D:Expr, I:Block, b:Expr, A:Expr, a:Expr |
-        reduceField(v, D, I), selectField(D, c, k, v, n, b, A), argument(b, v, n, a)
-        |- selectedArgument(v, c, k, n, a);
-      ReduceProjection . c:Name, k:Place, n:Place, e:Expr, v:Expr, a:Expr, w:Expr |
-        reduceHead(e, v), selectedArgument(v, c, k, n, a), reduceHead(a, w)
+      -- Resolve the projection at the constructor's own parameters.
+      -- Check the field permission before reducing its argument.
+      ReduceProjection . c:Name, k:Place, n:Place, e:Expr, v:Expr, D:Expr, I:Block, b:Expr, A:Expr,
+          a:Expr, w:Expr |
+        reduceHead(e, v), reduceField(v, D, I),
+        selectField(D, c, k, v, n, b, A), argument(b, v, n, a), reduceHead(a, w)
         |- reduceHead((Field c k n e), w);
       PreserveProjection . c:Name, k:Place, n:Place, e:Expr |-
         reduceHead((Field c k n e), (Field c k n e));
@@ -342,8 +340,11 @@ Module LeanReduction {
       ExposeBeta . A:Expr, b:Expr -> Expr, a:Expr, w:Expr |
         fieldHead(?b[a], w) |- fieldAt("lean:lam"(A, ^x.?b[x]), a, w);
       KeepApplication . f:Expr, a:Expr |- fieldAt(f, a, "lean:app"(f, a));
-      ExposeField . c:Name, k:Place, n:Place, e:Expr, v:Expr, a:Expr, w:Expr |
-        fieldHead(e, v), selectedArgument(v, c, k, n, a), fieldHead(a, w)
+      -- The same field permission applies under the restricted exposure.
+      ExposeField . c:Name, k:Place, n:Place, e:Expr, v:Expr, D:Expr, I:Block, b:Expr, A:Expr,
+          a:Expr, w:Expr |
+        fieldHead(e, v), reduceField(v, D, I),
+        selectField(D, c, k, v, n, b, A), argument(b, v, n, a), fieldHead(a, w)
         |- fieldHead((Field c k n e), w);
       KeepHead . x:Expr |- fieldHead(x, x);
 
@@ -662,8 +663,12 @@ Module LeanReduction {
     Projections()
     Judgments {
       needsPremise(Expr);
+      premiseOf(Constructors) -> (Expr);
       neutralProof(Expr);
       waitingProof(Expr) -> (Expr);
+      awaitingProof(Expr);
+      waitsForProof(Expr);
+      stableResult(Expr);
     }
     Inferences {
       LastPremise . P:Expr, C:Expr | sorted(P, "lean:zero") |- needsPremise("lean:pi"(P, ^p.C));
@@ -677,14 +682,45 @@ Module LeanReduction {
       WaitingDefinition . a:Expr, v:Expr, T:Expr |
         head(a, v, T), [Expr] a /= v, neutralProof(v) |- neutralProof(a);
       WaitingPrior . a:Expr, v:Expr | proposal(a, v), neutralProof(v) |- neutralProof(a);
+      -- The older reader can mark a sole constructor as projectable
+      -- even without eta. Both encodings retain its proof premise.
+      OrdinaryPremise . C:Expr |- premiseOf((Constructor C (Complete (Done))), C);
+      ProjectablePremise . C:Expr |- premiseOf((Structure (WithoutEta) (Constructor C (Complete (Done)))), C);
       WaitingProof . f:Expr, p:Expr, F:Expr, b:Expr, K:Expr, B:Expr -> Expr,
-          A:Expr, h:Head, k:Place, q:Head -> Expr, r:Recursion, I:Block, C:Expr |
+          A:Expr, h:Head, k:Place, q:Head -> Expr, r:Recursion, I:Block, J:Constructors, C:Expr |
         turn(f, "lean:app"(F, b), "lean:pi"(K, ^t."lean:app"(?B[t], t))),
         family(K, h, k, ^d.?q[d]), says(h, (Inductive "lean:zero" (Inferred (Large)) r I)),
-        familyCases(K, (Constructor C (Complete (Done)))), needsPremise(C),
+        familyCases(K, J), premiseOf(J, C), needsPremise(C),
         type(p, A), agree(A, K), neutralProof(p)
         |- waitingProof("lean:app"(f, p), K);
-      WaitingForIntroduction . e:Expr, K:Expr | waitingProof(e, K) |- inhibited(e);
+      -- A recursor waiting on p and the same recursor on an equal
+      -- proof q can agree, even when only q exposes a constructor.
+      -- Propagate the demand through applications, projections and
+      -- case splits without turning it into a rigid neutral head.
+      WaitingForIntroduction . e:Expr, K:Expr | waitingProof(e, K) |- awaitingProof(e);
+      AwaitingCall . f:Expr, a:Expr | awaitingProof(f) |- awaitingProof("lean:app"(f, a));
+      AwaitingField . c:Name, k:Place, i:Place, e:Expr |
+        waitsForProof(e) |- awaitingProof((Field c k i e));
+      AwaitingCase . f:Expr, x:Expr, F:Expr, a:Expr, K:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, a), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        bareData(K), waitsForProof(x) |- awaitingProof("lean:app"(f, x));
+      WaitingHead . e:Expr, v:Expr, T:Expr |
+        head(e, v, T), awaitingProof(v) |- waitsForProof(e);
+      WaitingMethods . e:Expr | awaitingProof(e) |- suspendedCase(e);
+
+      -- A fixed result on the other side must be visible from the
+      -- original term, without inspecting a proof. A case split on
+      -- data can contribute its checked constructor equation.
+      StableHead . e:Expr, v:Expr | fieldHead(e, v), fixed(v) |- stableResult(e);
+      StableChoice . e:Expr, g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr,
+          v:Expr, L:Expr, C:Expr, R:Expr |
+        fieldHead(e, "lean:app"(g, a)),
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        bareData(D), fieldHead(a, v), reduceFields(v, "lean:app"(F, b), "lean:app"(L, C), R, (First)),
+        sameSpineAt(L, g), stableResult(R) |- stableResult(e);
+      WaitingAgainst . A:Expr, x:Expr, y:Expr, B:Expr, C:Expr, v:Expr |
+        [Expr] x /= y, bareData(A), head(x, v, B), agree(B, A), awaitingProof(v),
+        stableResult(y), type(y, C), agree(C, A) |- waitingAgainst(A, x, y);
       DistinctMajors . e:Expr, f:Expr, K:Expr, H:Expr |
         waitingProof(e, K), waitingProof(f, H), differentIndices(K, H) |- contrast(e, f);
     }

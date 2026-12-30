@@ -1602,6 +1602,24 @@ bool space_occurrence_cursor_init_newest(Space *s, Atom *pattern,
 bool space_occurrence_cursor_init_positions(Space *s, CettaIndex *positions,
                                             CettaCount count,
                                             SpaceOccurrenceCursor *cursor);
+/* Read-only snapshot of the live raw AtomIds of a plain native small space
+ * (<= MATCH_TRIE_THRESHOLD slots, no overlay/dependencies/priority/dense/proof
+ * image/type evidence). Acquires no pin and decodes no persistent Atoms; callers
+ * that push a backtracking frame spanning potential mutations pin the snapshot
+ * via space_small_stored_pin_acquire / space_small_stored_pin_release. */
+typedef struct {
+    const TermUniverse *universe;
+    SpaceReadToken read;
+    bool newest_first;
+    uint32_t count;
+    AtomId ids[MATCH_TRIE_THRESHOLD];
+} SpaceSmallStoredView;
+
+bool space_small_stored_snapshot(Space *s, bool newest_first,
+                                 SpaceSmallStoredView *out);
+struct SpacePinnedOccurrences *space_small_stored_pin_acquire(
+    Space *s, SpaceReadToken expected);
+void space_small_stored_pin_release(struct SpacePinnedOccurrences *pin);
 /* The index the cursor gives the first own occurrence of the space's first
  * dependency: every index below it names an occurrence or a kept fact of the space
  * itself.  UINT64_MAX for a space without dependencies. */

@@ -22,13 +22,13 @@ call_residual_program(Goal, Output) :-
 answer_residual(Answer, Output) :-
     strip_module(Answer, Home, Spec),
     strip_module(Output, Context, Body),
-    (   nonvar(Spec), Spec = Module:Goal, var(Module)
+    (   nonvar(Spec), Spec = Module:Goal
     ->  M = Module, Head = Goal
     ;   M = Home, Head = Spec
     ),
-    (   var(Head)
+    (   var(Head), \+ \+ predicate_property(M:_, tabled)
     ->  '$tables'(_, _, Tables)
-    ;   predicate_property(M:Head, tabled)
+    ;   nonvar(Head), predicate_property(M:Head, tabled)
     ->  functor(Head, Name, Arity), '$tables'(Name, Arity, Tables)
     ;   throw(error(permission_error(answer_residual,non_tabled_procedure,M:Head),_))
     ),

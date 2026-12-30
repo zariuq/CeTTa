@@ -1,7 +1,7 @@
 ; nat : Type.  zero : nat.  S : nat -> nat.  def plus : nat -> nat -> nat.  [m] plus zero m --> m.
 ; even : nat -> Type.  even-zero : even zero.
 ; The type of even-zero is  even (plus zero zero),  and not  even (S zero).
-(budget 100000)
+(budget 100000 (again 100000))
 (result-sort "nat" "Expr")
 (result-sort "zero" "Expr")
 (result-sort "S" "Expr")

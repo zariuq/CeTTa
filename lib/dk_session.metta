@@ -31,6 +31,7 @@
 !(import! &self "dk_source.metta")
 !(bind! &dk-session:parser (new-state none))
 !(bind! &dk-session:folders (new-state ()))
+!(bind! &dk-session:explicit-import (new-state none))
 ; Optional syntactic restrictions on a rewrite pattern. The default admits
 ; partial applications and repeated variables, with their ordinary checks.
 !(bind! &dk-session:strict-arity (new-state none))
@@ -45,7 +46,8 @@
 !(bind! &dk-session:rules (new-state 0))
 !(bind! &dk-session:sums (new-state ()))    ; the symbols that are associative and commutative, see dk_sums
 ; (Constant MODULE NAME public) or (Constant MODULE NAME private), and the modules, (Module NAME read) or
-; (Module NAME begun).
+; (Module NAME begun). With explicit imports, (Visible HERE MODULE) records
+; the dependencies introduced by successful require entries in HERE.
 !(bind! &dk-session:constants (new-space))
 !(bind! &dk-session:modules (new-space))
 
@@ -58,6 +60,7 @@
           ($_guards (change-state! &dk-session:has-guards false))
           ($_constants (checker:empty &dk-session:constants (Constant $_m $_c $_k)))
           ($_modules (checker:empty &dk-session:modules (Module $_n $_state)))
+          ($_imports (checker:empty &dk-session:modules (Visible $_from $_to)))
           ($open (checker:open $definition (dk-session:assumed)))
           ($verdict (if (== $open true) (dk-session:source $source) $open)))
      (checker:checked $verdict ())))
@@ -112,7 +115,7 @@
        (let* (($_right (checker:begin-entry)) ($said (dk-session:line $module $folder $line)) ($wrong (checker:wrong)))
          (case ($wrong $said)
            (((none true) (dk-session:lines $module $folder $more (+ $i 1)))
-            ((none (Ended $verdict)) $verdict)
+            (($_reason (Ended $verdict)) $verdict)
             ((none $why) (checker:verdict ($module $i) $why))
             (((Unread $other) $_said)
              (case (dk-session:need $module $folder $other)
@@ -152,8 +155,10 @@
              (case (checker:ask-about "the right side" (type $v))
                (((Yes ($b $_u)) (dk-session:comparison $word $u $v $a $b)) ($stop $stop))))
             ($stop $stop)))))
-      ((DkLineRequire $_word $id) (dk-session:need $m $folder (dk-session:unquoted (dk:id $id))))
-      ((DkLineName $_n) true) ((DkLinePrint $_t) true) ((DkLineGdt $_n) true))))
+      ((DkLineRequire $_word $id) (dk-session:require $m $folder (dk-session:unquoted (dk:id $id))))
+      ((DkLineName $_n) true) ((DkLinePrint $_t) true)
+      ((DkLineGdt (DkNameId $id)) (dk-session:inspect $m $m (dk:id $id)))
+      ((DkLineGdt (DkNameQid $q)) (dk-session:qualified $m $q dk-session:inspect)))))
 (= (dk-session:typed $m $t)
    (let* (($u (dk-session:term $m $t () 0)) ($answer (checker:ask-about "a term" (type $u))))
      (case $answer (((Yes $_parts) true) ($stop $stop)))))
@@ -235,6 +240,19 @@
         (((DkCheck) (NotAdmitted $_what)) true) (((DkCheck) (NoProof $_what $_end)) true)
         (((DkCheckNot) (NotAdmitted $_what)) true) (((DkCheckNot) (NoProof $_what $_end)) true)
         ($_ $answer))))
+; A require opens the module and its dependencies in the importing file.
+; A module read by an unrelated file stays outside this scope.
+(= (dk-session:visible $here $module)
+   (not (== (collapse (match &dk-session:modules (Visible $here $module) true)) ())))
+(= (dk-session:require $here $folder $module)
+   (let $result (dk-session:need $here $folder $module)
+     (if (and (== $result true) (== (get-state &dk-session:explicit-import) true))
+         (let* (($imports (collapse (match &dk-session:modules (Visible $module $dep) $dep)))
+                ($_opened (map-atom (cons $module $imports) $name
+                           (if (dk-session:visible $here $name) true
+                               (add-atom &dk-session:modules (Visible $here $name))))))
+           true)
+         $result)))
 ; A module is read once. One that is begun waits for the module HERE, so HERE cannot wait for it.
 (= (dk-session:need $here $folder $module)
    (case (dk-session:state $module)
@@ -297,8 +315,10 @@
 (= (dk-session:claims $c $says)
    (case $says ((() ()) ((cons $j $more) (let $rest (dk-session:claims $c $more) (cons ($j ($c)) $rest))))))
 (= (dk-session:full $m $name) (str:join "." ($m $name)))
+(= (dk-session:access $m $x)
+   (collapse (match &dk-session:constants (Constant $m $x $k) $k)))
 (= (dk-session:unless-new $m $name)
-   (if (== () (collapse (match &dk-session:constants (Constant $m $name $k) $k))) true
+   (if (== () (dk-session:access $m $name)) true
        (checker:is-wrong (DeclaredTwice $name))))
 
 ; ---- Terms, with a name for each binder that says how many stand outside it. SCOPE has the pairs of
@@ -313,7 +333,7 @@
       ((DkApp $f $args) (let $g (dk-session:term $m $f $scope $d) (dk-session:applied $m $g $args $scope $d)))
       ((DkSType) ("Sort" ("Type")))
       ((DkSId $id) (dk-session:named $m (dk:id $id) $scope))
-      ((DkSQid $q) (dk-session:qualified $m $q))
+      ((DkSQid $q) (dk-session:qualified $m $q dk-session:known))
       ((DkLam $x $b) (let $body (dk-session:below $m $x $b $scope $d) ("Fun" $body)))
       ((DkLamTyped $x $a $b) (dk-session:bound $m "Lam" (dk:id $x) $a $b $scope $d))
       ((DkPiNamed $x $a $b) (dk-session:bound $m "Pi" (dk:id $x) $a $b $scope $d))
@@ -350,19 +370,26 @@
 (= (dk-session:named $m $x $scope)
    (case (dk-session:look $x $scope)
      ((none (dk-session:known $m $m $x)) ((NotHere $why) (checker:is-wrong $why)) ($here $here))))
+; #GDT can inspect even a private symbol. Using that symbol in a term
+; or pattern still requires access to its type.
+(= (dk-session:inspect $_here $m $x)
+   (if (== () (dk-session:access $m $x)) (checker:is-wrong (Unknown $x)) true))
 (= (dk-session:known $here $m $x)
-   (case (collapse (match &dk-session:constants (Constant $m $x $k) $k))
+   (case (dk-session:access $m $x)
      (((public) (let $c (dk-session:full $m $x) ($c)))
       ((private) (if (== $here $m) (let $c (dk-session:full $m $x) ($c)) (checker:is-wrong (Private $x))))
       ($_ (checker:is-wrong (Unknown $x))))))
-(= (dk-session:qualified $here $q)
+(= (dk-session:qualified $here $q $lookup)
    (let* (($text (case $q (((DkQualPlain $t) $t) ((DkQualSid $t) $t) ((DkQualSidQ $t) $t) ((DkQualSidQSid $t) $t))))
           ($separator (if (str:starts-with $text "{|") "|}." ".")) ($at (str:find $text $separator))
           ($end (if (str:starts-with $text "{|") (+ $at 2) $at)) ($n (str:byte-length $text))
           ($module (dk-session:unquoted (str:byte-slice $text 0 $end))) ($name (str:byte-slice $text (+ $end 1) $n)))
-     (case (if (== $here $module) read (dk-session:state $module))
-       ((read (dk-session:known $here $module $name)) (begun (checker:is-wrong (Circle $module)))
-        ($_ (checker:is-wrong (Unread $module)))))))
+     (if (and (== (get-state &dk-session:explicit-import) true)
+              (not (or (== $here $module) (dk-session:visible $here $module))))
+         (checker:is-wrong (NotRequired $module))
+         (case (if (== $here $module) read (dk-session:state $module))
+           ((read ($lookup $here $module $name)) (begun (checker:is-wrong (Circle $module)))
+            ($_ (checker:is-wrong (Unread $module))))))))
 (= (dk-session:unquoted $name)
    (if (str:starts-with $name "{|") (str:byte-slice $name 2 (- (str:byte-length $name) 2)) $name))
 
@@ -398,7 +425,7 @@
               ($question (dk-session:rule $m $context (dk-session:shape $pattern) $right)))
          (case (dk-session:check-rule $question)
            (((Yes ($q))
-             (let* (($checked (dk-session:shown $q () 0)) ($told (dk-session:told $checked))
+             (let* (($checked (dk-session:shown $q () 0)) ($told (dk-session:told $question $checked))
                     ($all (append $lines $told)))
                (if (== (checker:wrong) none) (dk-session:rules $m $more $all) wrong)))
             ($stop $stop))))))))
@@ -547,7 +574,7 @@
        (let* (($i (size-atom (get-state &dk-session:places)))
               ($_kept (dk-session:append! &dk-session:places (Place $t $scope))))
          (dk-session:local "z" $i)))
-      ((global $q) (dk-session:qualified $m $q))
+      ((global $q) (dk-session:qualified $m $q dk-session:known))
       ((named "_")
        (let* (($i (get-state &dk-session:unnamed)) ($_next (change-state! &dk-session:unnamed (+ $i 1)))
               ($x (dk-session:unnamed-name $i))
@@ -615,6 +642,7 @@
                 ($body (dk-session:shown $b (cons $name $scope) (+ $d 1))))
            ($binder $body)))
         ((bound $i) (index-atom $scope $i))
+        ((name $i) (dk-session:local "x" $i))
         ($_ $e)))))
 (= (dk-session:shown-parts $parts $scope $d)
    (case $parts
@@ -634,14 +662,93 @@
 !(bind! &dk-session:conditions (new-state ()))    ; (Same UNKNOWN T) for a place, or a judgment
 !(bind! &dk-session:variables (new-state ()))     ; the names of the rule's variables
 !(bind! &dk-session:given-places (new-state ()))  ; (NAME T)
-!(bind! &dk-session:found (new-state ()))         ; (NAME (UNKNOWN ARGUMENTS ENV))
-(= (dk-session:told $rule)
+!(bind! &dk-session:found (new-state ()))         ; (NAME (UNKNOWN ARGUMENTS ENV TYPED))
+(= (dk-session:told $question $rule)
    (let* (($_1 (change-state! &dk-session:variables ())) ($_2 (change-state! &dk-session:given-places ()))
           ((Arrow $left $right) (dk-session:opened $rule 0)))
-     (if (== (get-state &dk-session:sums) ())
-         (let* (($_new (dk-session:new-line)) ($l (dk-session:form $left ())))
-           (dk-session:lines-for $l $right))
-         (dk-sums:told $left $right))))
+     (case (dk-session:scopes $question $left ())
+       (((Ready $p)
+         (if (== (get-state &dk-session:sums) ())
+             (let* (($_new (dk-session:new-line)) ($l (dk-session:form $p ())))
+               (dk-session:lines-for $l $right))
+             (dk-sums:told $p $right)))
+        ($stop (let $_why (checker:is-wrong $stop) ()))))))
+
+; A repeated function needs the Has facts of the very pattern that
+; keeps checked. Ask pattern under the original fresh rule variables,
+; including guards. The output names stand for the corresponding
+; binders of the checked rule. A different elaboration cannot be used.
+(= (dk-session:scopes $question $left $names)
+   (case $question
+     ((("Arrow" $l $_r)
+       (let $uses (dk-session:uses $l 0 $names)
+         (if (dk-session:repeated-function $uses)
+             (dk-session:scope-facts $names $l $left)
+             (Ready $left))))
+      ($_ (let* ((($binder $more) (dk:last-part $question)) ($x (dk-session:bound-name $binder))
+                 ($all (append $names ($x))))
+            (dk-session:scopes $more $left $all))))))
+(= (dk-session:repeated-function $uses)
+   (case $uses
+     ((() false)
+      ((cons ($x $arity) $more)
+       (if (and (> $arity 0) (not (== (dk-session:look $x $more) none)))
+           true (dk-session:repeated-function $more))))))
+(= (dk-session:scope-facts $names $l $left)
+   (let* (($pairs (dk-session:numbered "@" $names 0 ())) ($bindings (dk-session:bindings $pairs))
+          ($given (map-atom $pairs $pair (let ($_x $v) $pair (given (variable $v)))))
+          ($ctx (cons context (append $bindings $given))) ($raw (dk-session:renamed $pairs $l))
+          ($query (sequent $ctx (pattern $raw))) ($depth (size-atom $names)))
+     (case (checker:ask-about "the types of pattern variables" $query)
+       (((Yes ($p $_a $facts))
+         (let $actual (dk-session:shown $p () $depth)
+           (if (== $actual $left)
+               (let* (($tree (dk-session:shown $facts () $depth)) ($flags (dk-session:occurrences $tree true)))
+                 (case (dk-session:marked $left $flags)
+                   ((($marked ()) (Ready $marked)) ($_ (NotRead "unmatched pattern facts")))))
+               (NotRead "different elaborations of a rewrite pattern"))))
+        ((NotAdmitted $_what) (NotRead "missing pattern facts"))
+        ($stop $stop)))))
+; PatternApplication combines the two lists of facts in source order.
+; Closing a binder preserves that order. UnderEach skips any Has
+; still inside Each, even if only the result type depends on the binder.
+(= (dk-session:occurrences $tree $typed)
+   (case $tree
+     ((("Both" $l $r) (append (dk-session:occurrences $l $typed) (dk-session:occurrences $r $typed)))
+      (("Each" $_d ($_x $more)) (dk-session:occurrences $more false))
+      (("Has" $place $_a) (let ($f $_args) (dk-session:spine $place ()) (($f $typed))))
+      ($_ ()))))
+; Associate each Has with its occurrence before any sum can reorder it.
+(= (dk-session:marked $p $flags)
+   (let* ((($f $args) (dk-session:spine $p ()))
+          ($variable (or (is-member $f (get-state &dk-session:variables))
+                         (not (== (dk-session:look $f (get-state &dk-session:given-places)) none)))))
+     (if $variable
+         (case $flags
+           (((cons ($f $typed) $rest) (if (or $typed (== $args ())) ($p $rest) ((LocalCapture $p) $rest)))
+            ($_ (let $_why (checker:is-wrong (NotRead "missing or misplaced pattern fact")) ($p ())))))
+         (case $p
+           ((("App" $g $a)
+             (let* ((($h $after) (dk-session:marked $g $flags)) (($b $rest) (dk-session:marked $a $after)))
+               (("App" $h $b) $rest)))
+            (("Lam" $a ($x $body))
+             (let ($inside $rest) (dk-session:marked $body $flags) (("Lam" $a ($x $inside)) $rest)))
+            ($_ ($p $flags)))))))
+(= (dk-session:typed-place $p) (case $p (((LocalCapture $_p) false) ($_ true))))
+; Both the pattern query and a sum under binders use local names in
+; a sequent. Their bindings and their uses must be renamed together.
+(= (dk-session:bindings $pairs)
+   (case $pairs
+     ((() ())
+      ((cons ($_x $y) $more) (let $rest (dk-session:bindings $more) (cons (binding $y "Expr") $rest))))))
+(= (dk-session:renamed $pairs $t)
+   (if (== (get-metatype $t) Expression) (dk-session:all-renamed $pairs $t)
+       (let $v (dk-session:look $t $pairs) (if (== $v none) $t $v))))
+(= (dk-session:all-renamed $pairs $ts)
+   (case $ts
+     ((() ())
+      ((cons $t $more)
+       (let* (($u (dk-session:renamed $pairs $t)) ($rest (dk-session:all-renamed $pairs $more))) (cons $u $rest))))))
 (= (dk-session:new-line)
    (let* (($_1 (change-state! &dk-session:unknowns ())) ($_2 (change-state! &dk-session:premises ()))
           ($_3 (change-state! &dk-session:conditions ())))
@@ -649,6 +756,8 @@
 (= (dk-session:lines-for $l $right)
    (let* (($r (dk-session:value $right ())) ($conditions (get-state &dk-session:conditions))
           ($asked (dk-session:conditions $conditions))
+          ; Projecting a dependent domain in a partial application can introduce more unknowns.
+          ($_closed (if (== (get-state &dk-session:sums) ()) true (dk-sums:close)))
           ($main (dk-session:sequent $asked (fires $l $r)))
           ($extra (if (and (== (get-state &dk-session:checked-guards) true)
                            (not (== (get-state &dk-session:given-places) ())))
@@ -690,7 +799,9 @@
       (("Arrow" $l $r) (Arrow $l $r)))))
 (= (dk-session:hypotheses $judgments)
    (case $judgments ((() ()) ((cons $j $more) (let $rest (dk-session:hypotheses $more) (cons (given $j) $rest))))))
-(= (dk-session:spine $t $args) (case $t ((("App" $f $a) (dk-session:spine $f (cons $a $args))) ($_ ($t $args)))))
+(= (dk-session:spine $t $args)
+   (case $t (((LocalCapture $p) (dk-session:spine $p $args))
+             (("App" $f $a) (dk-session:spine $f (cons $a $args))) ($_ ($t $args)))))
 (= (dk-session:apply-to $f $args) (case $args ((() $f) ((cons $a $more) (dk-session:apply-to ("App" $f $a) $more)))))
 ; A new unknown, a function of so many arguments, and an unknown at its arguments.
 (= (dk-session:unknown $arity)
@@ -700,8 +811,8 @@
      $u))
 (= (dk-session:sort $arity) (if (== $arity 0) "Expr" (let $more (dk-session:sort (- $arity 1)) (Arrow "Expr" $more))))
 (= (dk-session:at $u $args) (if (== $args ()) $u (cons @apply (cons $u $args))))
-; ENV has the binders around a place, the outermost first: (NAME UNKNOWN), where the unknown at the
-; names before it is the type of the variable.
+; ENV has the outer binders first. In (NAME UNKNOWN), UNKNOWN applied
+; to earlier names is the actual domain at this occurrence.
 (= (dk-session:names $env)
    (case $env ((() ()) ((cons ($x $_u) $more) (let $rest (dk-session:names $more) (cons $x $rest))))))
 (= (dk-session:holes $ps $env)
@@ -714,27 +825,45 @@
      (if (not (== $place none))
          (let* (($u (dk-session:unknown 0)) ($_asked (dk-session:append! &dk-session:conditions (Same $u $place))))
            (dk-session:at-place $u () (dk-session:names $env)))
-         (if (is-member $f (get-state &dk-session:variables)) (dk-session:variable-place $f $args $env)
+         (if (is-member $f (get-state &dk-session:variables))
+             (dk-session:variable-place $f $args $env (dk-session:typed-place $p))
              (let* (($names (dk-session:names $env)) ($n (size-atom $names)) ($u (dk-session:unknown $n))
                     ($e (dk-session:at $u $names)) ($before (get-state &dk-session:premises))
                     ($_empty (change-state! &dk-session:premises ())) ($form (dk-session:form $p $env))
                     ($inner (get-state &dk-session:premises)) ($premise (dk-session:computed $e $form $env $n))
                     ($all (append $before (cons $premise $inner))) ($_all (change-state! &dk-session:premises $all)))
                $e)))))
-(= (dk-session:variable-place $f $args $env)
-   (let* (($names (dk-session:names $env)) ($_distinct (dk-session:distinct $args $names)) ($n (size-atom $args))
-          ($u (dk-session:unknown $n)) ($e (dk-session:at $u $args))
+(= (dk-session:variable-place $f $args $env $typed)
+   (let* (($names (dk-session:names $env)) ($n (size-atom $args))
+          ($u (dk-session:unknown $n))
           ($old (dk-session:look $f (get-state &dk-session:found)))
           ($_said (case $old
-                    ((none (dk-session:append! &dk-session:found ($f ($u $args $env))))
-                     (($v $others $_env)
-                      (if (== (size-atom $others) $n)
-                          (let* (($o (dk-session:at $v $args)) ($pairs (dk-session:pairs $names $names))
-                                 ($a (dk-session:function $names $env $pairs () $e))
-                                 ($b (dk-session:function $names $env $pairs () $o)))
-                            (dk-session:append! &dk-session:conditions (same $a $b)))
-                          (checker:is-wrong "a variable of a pattern with different numbers of arguments")))))))
+                    ((none (let $_distinct (dk-session:distinct $args $names)
+                             (dk-session:remember $f $u $args $env $typed)))
+                     ($first (dk-session:agree $f $u $args $env $typed $first))))))
      (dk-session:at-place $u $args $names)))
+(= (dk-session:remember $f $u $args $env $typed)
+   (let* (($old (get-state &dk-session:found)) ($all (cons ($f ($u $args $env $typed)) $old)))
+     (change-state! &dk-session:found $all)))
+(= (dk-session:agree $f $u $args $env $typed ($v $others $prior $previous))
+   (if (not (== (size-atom $others) (size-atom $args)))
+       (checker:is-wrong "a variable of a pattern with different numbers of arguments")
+       (case (dk-session:distinct $args (dk-session:names $env))
+         ((true (dk-session:compare-places $f $u $args $env $typed $v $others $prior $previous))
+          ($why $why)))))
+; Compare the bodies in every case. When both occurrences supply a
+; function type, rename by argument position and retain both sets of
+; domains. Otherwise compare under the current binders, keeping the
+; first independently typed occurrence for all later comparisons.
+(= (dk-session:compare-places $f $u $args $env $current $v $others $prior $previous)
+   (let* (($_keep (if (and $current (not $previous)) (dk-session:remember $f $u $args $env true) true))
+          ($both (and $current $previous))
+          ($names (if $both $args (dk-session:names $env)))
+          ($from (if $both $others $names)) ($source (if $both $prior $env))
+          ($here (dk-session:pairs $names $names)) ($there (dk-session:pairs $from $names))
+          ($a (dk-session:function $names $env $here () (dk-session:at $u $args)))
+          ($b (dk-session:function $from $source $there () (dk-session:at $v $args))))
+     (dk-session:append! &dk-session:conditions (same $a $b))))
 ; Both a variable and a bracket below binders can receive an expression
 ; whose dependence on the other binders disappears by computation.
 (= (dk-session:at-place $u $args $names)
@@ -810,15 +939,21 @@
               ($binder (dk-session:binder $y))
               ($inside (dk-session:function $more $env $pairs (cons ($x $y) $outside) $t)))
          ("Lam" $type ($binder $inside)))))))
-; The type of a bound variable mentions those that are bound outside it, so each has to be there.
+; A domain can use the earlier formal arguments. If another binder was
+; in scope at this occurrence, prove the domain independent of it first.
 (= (dk-session:type-of $x $env $pairs $before)
    (case $env
      (((cons ($y $u) $more)
-       (if (== $x $y) (dk-session:at $u $before)
-           (let $v (dk-session:look $y $pairs)
-             (if (== $v none)
-                 (checker:is-wrong (NotRead "a function of a bound variable whose type mentions another one"))
-                 (let $all (append $before ($v)) (dk-session:type-of $x $more $pairs $all)))))))))
+       (if (== $x $y) (dk-session:domain $u $before $pairs)
+           (let $all (append $before ($y)) (dk-session:type-of $x $more $pairs $all)))))))
+(= (dk-session:domain $u $names $pairs)
+   (let* (($available (map-atom $pairs $pair (index-atom $pair 0)))
+          ($left (dk-session:not-among $names $available)) ($kept (dk-session:not-among $names $left))
+          ($values (map-atom $kept $y (dk-session:look $y $pairs))))
+     (if (== $left ()) (dk-session:at $u $values)
+         (let* (($v (dk-session:unknown (size-atom $kept)))
+                ($_gone (dk-session:leave-out $u $names $left $v $kept)))
+           (dk-session:at $v $values)))))
 ; A term of the rule, with what the pattern has found for its variables. BOUND has the names that the
 ; term binds around this place: in a place {t} they can be the names of later places.
 (= (dk-session:value $t $bound)
@@ -847,7 +982,7 @@
 (= (dk-session:used $f $args)
    (case (dk-session:look $f (get-state &dk-session:found))
      ((none (checker:is-wrong "a variable of the rule does not stand on its left side"))
-      (($u $names $env)
+      (($u $names $env $_typed)
        (let* (($n (size-atom $names)) (($these $more) (dk-session:split $args $n ()))
               ($others (dk-session:new-names (- $n (size-atom $these)))) ($all (append $these $others))
               ($pairs (dk-session:pairs $names $all)) ($value (dk-session:at $u $all))

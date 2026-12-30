@@ -237,6 +237,7 @@ bool lean_level_eq(LeanKernel *k, LeanTerm a, LeanTerm b) {
 }
 
 bool lean_levels_eq(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (a == b) return a != 0;
     if (!a || !b || width(k, a) != width(k, b)) return false;
     for (uint32_t i = 0; i < width(k, a); ++i)
         if (!lean_level_eq(k, part(k, a, i), part(k, b, i))) return false;

@@ -7,7 +7,7 @@ typedef struct {
     PlText *out;
     Stream *stream; /* takes a long text piece by piece */
     Vars vars;
-    PlMap names;
+    PlMap names, attributed;
     int last; /* the character before the next token, 0 after a delimiter */
     bool prefix, minus, spaced, finite, partial, truncated;
     Term **path;
@@ -78,7 +78,14 @@ void pl_number_string(Term *t, char *out) {
     else
         pl_float_string(pl_f64(t), 3, out);
 }
+/* Canonical text has no attributes, and only the other variables get letters. */
+bool pl_wants_attributes(const Pl *p, const PlStyle *style) {
+    return (style->attributes || (style->letters && pl_swi(p))) && !style->attributed &&
+           p->run.delays.service;
+}
 PlStyle pl_flagged(Pl *p, PlStyle style) {
+    if (!style.letters)
+        style.attributes = p->write_attributes;
     style.literal = pl_module_syntax(p, pl_syntax_module(p))->no_escapes;
     style.unicode &= !p->short_escapes;
     return style;
@@ -275,7 +282,7 @@ static void spelling(Writer *w, Name name) {
 /* Pending output is a stack of tokens and terms. List spines, arbitrary
  * arity and canonical notation use the same stack. Only a back edge of a
  * rational term may be elided. Repeated finite subterms are printed fully. */
-typedef enum { TERM, TOKEN, COLON, PREFIX, INFIX, POSTFIX, BEFORE_BLOCK, TAIL, POP } PrintOp;
+typedef enum { TERM, TOKEN, COLON, PREFIX, INFIX, POSTFIX, BEFORE_BLOCK, TAIL, POP, CLOSE } PrintOp;
 typedef struct {
     PrintOp op;
     Term *term;
@@ -307,6 +314,28 @@ static Variable *name_of(Writer *w, Term *t) {
             return v;
     }
     return NULL;
+}
+/* What stands behind a variable between braces. Inside of it the variable is
+ * written without. */
+typedef struct {
+    Term *items; /* a list, or dots, or none if they are not written */
+    bool open;
+} Attributes;
+static Attributes *attributes_of(Writer *w, Term *x) {
+    if (!w->attributed.cap || pl_tag(x) != VARIABLE || name_of(w, x))
+        return NULL;
+    Attributes *a = pl_lookup(&w->attributed, x);
+    return a && !a->open && !has(a->items, "none", 0) ? a : NULL;
+}
+static void index_attributes(Writer *w) {
+    for (Term *l = w->style->attributed; l && pl_is_cell(w->p, l); l = arg(l, 1)) {
+        Term *x = arg(arg(l, 0), 0);
+        if (pl_tag(x) != VARIABLE)
+            continue;
+        Attributes *a = pl_raw(&w->p->scratch, sizeof(*a));
+        *a = (Attributes){.items = arg(arg(l, 0), 1)};
+        pl_remember(w->p, &w->attributed, x, a);
+    }
 }
 static bool leaf(Writer *w, Term *x) {
     Pl *p = w->p;
@@ -383,16 +412,7 @@ static const Operator *writer_op(Writer *w, Term *x) {
     }
     if (arity > 2)
         return NULL;
-    /* ISO writing used the first visible unary entry in the operator
-     * list. Its per-name chain preserves that order. SWI prefers prefix. */
-    if (arity == 1 && !pl_swi(w->p)) {
-        Operator **all = pl_operators_of(w->p, name);
-        for (const Operator *o = all ? *all : NULL; o; o = o->other)
-            if (o->kind != PL_INFIX && o->priority > 0 &&
-                pl_operator(w->p, module, name, o->kind) == o)
-                return o;
-        return NULL;
-    }
+    /* A name can be a prefix and a postfix operator. The prefix form is written. */
     const Operator *op = pl_operator(w->p, module, name, arity == 2 ? PL_INFIX : PL_PREFIX);
     return op || arity == 2 ? op : pl_operator(w->p, module, name, PL_POSTFIX);
 }
@@ -468,7 +488,7 @@ static bool write_value(Writer *w, Term *root, int max) {
     bool ok = true;
     Print *todo = NULL;
     size_t n = 0, cap = 0;
-    if (!pl_arity(root) && deepest && max >= 0)
+    if (!pl_arity(root) && deepest && max >= 0 && !attributes_of(w, root))
         return leaf(w, root);
     bool cyclic = !w->finite && !pl_acyclic(w->p, root);
 #define TOKEN_PUSH(s) PUSH_TEMP(todo, n, cap, ((Print){.op = TOKEN, .text = (s)}))
@@ -491,6 +511,10 @@ static bool write_value(Writer *w, Term *root, int max) {
             w->partial = true;
             continue;
         case POP: w->depth--; continue;
+        case CLOSE:
+            bracket(w, "}", 1);
+            ((Attributes *)pl_lookup(&w->attributed, item.term))->open = false;
+            continue;
         case PREFIX:
             spelling(w, item.text);
             w->prefix = true;
@@ -563,6 +587,25 @@ static bool write_value(Writer *w, Term *root, int max) {
             ok = leaf(w, x);
             if (item.priority < 0)
                 delimiter(w, ')');
+            Attributes *a = attributes_of(w, x);
+            if (a && !pl_is_cell(w->p, a->items))
+                bracket(w, "{…}", strlen("{…}"));
+            else if (a) {
+                a->open = true;
+                bracket(w, "{", 1);
+                PUSH_TEMP(todo, n, cap, ((Print){.op = CLOSE, .term = x}));
+                size_t first = n;
+                for (Term *l = a->items; pl_is_cell(w->p, l); l = arg(l, 1)) {
+                    if (n > first)
+                        TOKEN_PUSH(",");
+                    TERM_PUSH(raw_arg(l, 0), 999, item.depth + 1);
+                }
+                for (size_t last = n; last > first + 1; ++first) {
+                    Print swapped = todo[--last];
+                    todo[last] = todo[first];
+                    todo[first] = swapped;
+                }
+            }
             continue;
         }
         if (cyclic) {
@@ -774,7 +817,7 @@ static void letter_names(Writer *w, Term *root) {
         Term *x = deref(todo[--n]);
         for (unsigned i = pl_arity(x); i; i--)
             PUSH_TEMP(todo, n, cap, raw_arg(x, i - 1));
-        if (pl_tag(x) != VARIABLE)
+        if (pl_tag(x) != VARIABLE || (w->attributed.cap && pl_lookup(&w->attributed, x)))
             continue;
         size_t k = node_of(&places, x);
         if (k != SIZE_MAX)
@@ -808,6 +851,7 @@ static bool write_all(Writer *w, Term *t, int max) {
             return pl_domain(p, "cyclic_term", t);
         t = finite_terms(w, t);
     }
+    index_attributes(w);
     if (w->style->letters)
         letter_names(w, t);
     index_names(w);

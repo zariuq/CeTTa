@@ -194,7 +194,11 @@ scoped substitution.
 that a singleton is its member and that `Zero` is the empty bag. A selected
 member can then be a sub-bag. With `(context bag each)` these sub-bags are
 also places for rewriting. The same declarations on `vec` keep the order of
-its members and use contiguous sub-vectors as places.
+its members and use contiguous sub-vectors as places. A bag with n members
+has 2^n sub-bags. `(context bag each once)` leaves out those at which a rule
+only repeats a step that it takes at the whole bag or at a single member.
+The successors and their proofs from other places stay the same, and
+`(derivations ...)` lists fewer proofs of the same step.
 
 Two flattening operations can share a sort. If `D` erases its singleton
 wrapper, `D(C(A,B))` can match the part `C(A,B)` of `C(A,B,K)`.

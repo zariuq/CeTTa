@@ -60,6 +60,12 @@ BUILD ?= core
 ENABLE_PIC ?= 1
 ENABLE_LIB_PROLOG ?= 0
 endif
+# The proof kernels on their own use no Prolog, so nothing looks for one.
+ifneq ($(filter cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ifeq ($(filter-out cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ENABLE_LIB_PROLOG ?= 0
+endif
+endif
 PREFIX ?= /usr/local
 CABI_LIBDIR ?= $(PREFIX)/lib
 CABI_INCLUDEDIR ?= $(PREFIX)/include
@@ -955,6 +961,7 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
 SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
+SRC += $(patsubst %,native/dedukti/dk_%.c,check cli keep read rules)
 # Megalodon's syntax presentations (langdef/megalodon/) compiled to C at
 # build time through rulec (native/megalodon/test.mk generates the module and
 # its instance's names) and the reader around them, one instance of the rule
@@ -2568,7 +2575,8 @@ LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ = runtime/bootstrap/langdef_gslt_tcalc_direct_v
 LANGDEF_ARTIFACT_V1_OBJ = runtime/bootstrap/langdef_artifact_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 LANGDEF_PARSER_V1_OBJ = runtime/bootstrap/langdef_parser_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 # Parser clients link both atom and term-ID paths independently of optimizer pruning.
-PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c
+PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c \
+	src/shared_transition.c src/native_memory.c src/petta_numeric.c src/u64_index.c
 PARSER_TERM_SUPPORT_V1_OBJ = $(patsubst %.c,runtime/bootstrap/parser_support/%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(PARSER_TERM_SUPPORT_V1_SRC))
 LANGDEF_STATS_V1_OBJ = $(RUNTIME_STATS_SECTIONED_OBJ)
 LANGDEF_COMPILER_V1_LINK_OBJ = \
@@ -52304,6 +52312,13 @@ $(EMBED_MODULE_TEST): tests/test_embedding_modules.c $(EMBED_OBJ) $(EMBED_RUNTIM
 .PHONY: test-embedding-modules
 test-embedding-modules: $(EMBED_MODULE_TEST)
 	./$(EMBED_MODULE_TEST)
+
+EMBED_PROCESS_TEST = runtime/test_embedding_process-$(EMBED_TAG)
+$(EMBED_PROCESS_TEST): tests/test_embedding_process.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$@" $< $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+.PHONY: test-embedding-process
+test-embedding-process: $(EMBED_PROCESS_TEST)
+	./$(EMBED_PROCESS_TEST)
 
 .PHONY: test-embedding-module-mutants
 test-embedding-module-mutants: $(EMBED_MODULE_TEST)

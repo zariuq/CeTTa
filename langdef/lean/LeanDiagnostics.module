@@ -8,6 +8,7 @@ Module LeanDiagnostics {
     core.Observations()
     Judgments {
       sameEliminationSpine(Expr, Expr);
+      suspendedCase(Expr);
       differentEliminations(Expr, Expr);
       separateArgument(Expr, Expr);
       separateMethod(Expr, Expr, Expr);
@@ -25,6 +26,7 @@ Module LeanDiagnostics {
       fixedHead(Expr) -> (Expr);
       fixedType(Expr);
       pendingCase(Expr);
+      classConstructor(Expr) -> (Expr);
       visibleResult(Expr);
       laterDifference(Name, Place, Expr, Expr, Place, Expr);
       requiredType(Expr) -> (Expr);
@@ -345,8 +347,8 @@ Module LeanDiagnostics {
         arrested(x) |- contrast(x, "lean:lit"((Number h n)));
       NumberArrested . y:Expr, h:Head, n:Digits |
         arrested(y) |- contrast("lean:lit"((Number h n)), y);
-      -- Two eliminations blocked on data have to agree even on
-      -- the methods that a constructor would have discarded. Align
+      -- Two case splits that are still waiting compare even the
+      -- methods that a constructor would have discarded. Align
       -- their spines at the same recursor and compare each argument
       -- at a common domain. In particular a difference in the
       -- representation of a proof cannot distinguish two methods.
@@ -367,8 +369,9 @@ Module LeanDiagnostics {
         fresh a:Expr with declared(a, D) in {
           separateMethod(?E[a], "lean:app"(x, a), "lean:app"(y, a)) }
         |- separateMethod(A, x, y);
+      SuspendedOnData . e:Expr | eliminatedOn(e) |- suspendedCase(e);
       SeparatedEliminations . x:Expr, y:Expr |
-        [Expr] x /= y, sameEliminationSpine(x, y), eliminatedOn(x), eliminatedOn(y), separateArgument(x, y)
+        [Expr] x /= y, sameEliminationSpine(x, y), suspendedCase(x), suspendedCase(y), separateArgument(x, y)
         |- differentEliminations(x, y);
       -- The same observation through a field stays blocked. Only
       -- the final observable data type can use it as a contrast.
@@ -397,6 +400,39 @@ Module LeanDiagnostics {
         [Expr] x /= y, fixedType(A),
         head(x, v, B), agree(B, A), head(y, w, C), agree(C, A),
         differentEliminations(v, w) |- comparedAt(A, x, y);
+      -- The argument at a later position may have a common domain
+      -- even when the prefixes are written differently. Check that
+      -- the prefixes agree before using that domain.
+      AfterEqualInputs . f:Expr, g:Expr, x:Expr, y:Expr, h:Expr, T:Expr, A:Expr, B:Expr -> Expr, u:Level |
+        [Expr] f /= g, [Expr] x /= y, fixedHead(f, h), fixedHead(g, h),
+        neutral(f, g, T), typehead(T, "lean:pi"(A, ^a.?B[a]), u), comparedAt(A, x, y)
+        |- differentIndices("lean:app"(f, x), "lean:app"(g, y));
+      NamedAndLocal . v:Expr, w:Expr, h:Head, x:Expr, T:Expr |
+        fixedHead(v, (Const h)), fixedHead(w, x), declared(x, T) |- differentEliminations(v, w);
+      LocalAndNamed . v:Expr, w:Expr, h:Head, x:Expr, T:Expr |
+        fixedHead(v, x), declared(x, T), fixedHead(w, (Const h)) |- differentEliminations(v, w);
+
+      -- This compares constructor forms for conversion. Quot.sound
+      -- can prove equality without making these forms convertible.
+      -- A class in Prop has no observable representative.
+      DataClass . h:Head, e:Head, l:Level, ed:Edition, u:Level, A:Expr, R:Expr |
+        says(h, (Quotient e l ed)), classSort(ed, l, u), within("lean:succ"("lean:zero"), u)
+        |- classConstructor("lean:app"("lean:app"((Const (ConstructorOf (Member h (First)) (First))), A), R), A);
+      ClassRepresentatives . c:Expr, A:Expr, W:Expr, x:Expr, y:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, classConstructor(c, A),
+        type("lean:app"(c, x), B), agree(B, W), type("lean:app"(c, y), C), agree(C, W), comparedAt(A, x, y)
+        |- comparedAt(W, "lean:app"(c, x), "lean:app"(c, y));
+      DifferentFixedNames . v:Expr, w:Expr, h:Head, k:Head, c:Name, d:Name |
+        fixedHead(v, (Const h)), fixedHead(w, (Const k)), named(h, c), named(k, d), [Name] c /= d
+        |- differentEliminations(v, w);
+      -- A result in a data type without eta can distinguish
+      -- functions. Give both sides the same fresh argument and
+      -- compare only what survives at that result type.
+      AtFunctionInput . D:Expr, B:Expr -> Expr, x:Expr, y:Expr, u:Level |
+        [Expr] x /= y, sorted(D, u),
+        fresh a:Expr with declared(a, D) in {
+          bareData(?B[a]), comparedAt(?B[a], "lean:app"(x, a), "lean:app"(y, a)) }
+        |- comparedAt("lean:pi"(D, ^a.?B[a]), x, y);
       MethodContrast . x:Expr, y:Expr | differentEliminations(x, y) |- contrast(x, y);
       -- Contrast is used only at a checked data type without eta.
       DifferentVariables . x:Expr, y:Expr, S:Expr, T:Expr |

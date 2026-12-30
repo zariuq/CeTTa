@@ -176,9 +176,9 @@ static bool universe_cache_control(LeanKernel *k) {
     return true;
 }
 
-/* The bound for one result is in bits. The running charge is in
- * packed bytes, rounded up even for the zeroth power. Exercise the
- * guard through both operations without ever allocating a large value. */
+/* The charge for a result is its packed size in bytes, rounded up even
+ * for the zeroth power, and has to fit into the remaining work. Exercise
+ * the guard through both operations without ever allocating a large value. */
 static bool output_budget(void) {
     LeanKernel budget = {.remaining=24};
     CettaBigInteger x, y, z;
@@ -195,8 +195,14 @@ static bool output_budget(void) {
     CHECK(cetta_big_set_i64(&y, 18));
     CHECK(lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
     CHECK(budget.remaining == 18 && budget.work == 6);
+    /* 4 << 141 fills the last 18 bytes. One more bit does not fit. */
+    LeanKernel full = budget;
+    CHECK(cetta_big_set_i64(&y, 142));
     CHECK(!lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
     CHECK(budget.status == LEAN_RESOURCE && budget.limit == LEAN_TOO_LARGE && budget.work == 6);
+    CHECK(cetta_big_set_i64(&y, 141));
+    CHECK(lean_compute_nat(&full, SHL, 0, &x, &y, &z, &boolean));
+    CHECK(!full.remaining && full.work == 24);
     budget = (LeanKernel){.remaining=UINT64_MAX};
     CHECK(cetta_big_set_i64(&y, INT64_MAX));
     CHECK(!lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
@@ -3433,10 +3439,10 @@ static bool application_consumers(LeanKernel *k) {
     return !k->status;
 }
 
-static bool retained_prefix(const LeanKernel *k, LeanTerm body, unsigned count) {
+static bool retained_prefix(const LeanKernel *k, LeanTerm source, unsigned count) {
     for (unsigned i = 0; i < LEAN_HEAD_PLANS; ++i) {
         const LeanHeadPlan *p = k->graph.history->plans+i;
-        if (p->stamp == k->graph.stamp && p->body == body)
+        if (p->body && p->stamp == k->graph.stamp && p->key.syntax == source)
             return p->captures == count;
     }
     return false;

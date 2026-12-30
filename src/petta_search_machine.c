@@ -29,6 +29,7 @@
 #include "petta_specializer.h"
 #include "producer_reads.h"
 #include "../native/support/support_v1.h"
+#include "../native/mam/cetta_mam_context_strengthen.h"
 #include "producer_dependencies.h"
 #include "producer_schedule.h"
 #include "shared_transition.h"
@@ -424,6 +425,10 @@ typedef enum {
     PETTA_GOAL_CASE_BEGIN,
     PETTA_GOAL_CASE_MATCH,
     PETTA_GOAL_CASE_COMMIT,
+    /* Shared MAM Region 2 context-strengthening hoist goals for pure
+     * binder-independent let* bindings. */
+    PETTA_GOAL_HOIST_PROBE,
+    PETTA_GOAL_HOIST_COMMIT,
 } PettaGoalKind;
 
 typedef struct PettaPreparedCallerPlan {
@@ -770,6 +775,8 @@ static void petta_machine_record_goal_class(
     case PETTA_GOAL_CASE_BEGIN:
     case PETTA_GOAL_CASE_MATCH:
     case PETTA_GOAL_CASE_COMMIT:
+    case PETTA_GOAL_HOIST_PROBE:
+    case PETTA_GOAL_HOIST_COMMIT:
     case PETTA_GOAL_CUT:
     case PETTA_GOAL_ONCE_COMMIT:
     case PETTA_GOAL_TRANSACTION_COMMIT:
@@ -1486,6 +1493,24 @@ typedef enum {
     PETTA_VALUE_CALLS,
 } PettaValueCall;
 
+typedef enum {
+    PETTA_HOIST_EMPTY = 0,
+    PETTA_HOIST_PROBING,
+    PETTA_HOIST_CACHED,
+    PETTA_HOIST_DISABLED,
+} PettaHoistState;
+
+typedef struct {
+    PettaHoistState state;
+    uint32_t entry_choice_len;
+    size_t probe_choice_len;
+    uint64_t probe_program_epoch;
+    uint64_t probe_impure_clock;
+    uint64_t cached_program_epoch;
+    uint64_t cached_impure_clock;
+    Atom *cached_value;
+} PettaHoistSlot;
+
 struct PettaMachineImpl {
     struct PettaResultTemplates *result_templates;
     bool observing_result;
@@ -1732,6 +1757,10 @@ struct PettaMachineImpl {
     uint64_t last_binding_count_growth;
     bool first_answer_timed;
     bool equation_template_c0_enabled;
+    PettaHoistSlot *hoist_slots;
+    uint32_t hoist_len;
+    uint32_t hoist_cap;
+    uint64_t hoist_impure_clock;
     PettaMachineTraceConfig trace;
     PettaMachineStats stats;
 };
@@ -2017,6 +2046,10 @@ static bool petta_machine_grounded_call_checked(
         CettaCallOutcome *outcome, bool arguments_cast) {
     if (!machine || !petta_machine_builtin_allowed(machine, head))
         return false;
+    if (__builtin_expect(machine->hoist_len != 0u, 0) &&
+        !grounded_is_plain_scalar_tree_operator(head, argument_count)) {
+        machine->hoist_impure_clock++;
+    }
     Atom *inline_frozen[8];
     Atom **frozen = NULL;
     if (__builtin_expect(machine->place_state.env.used != 0u, 0) &&
@@ -9350,6 +9383,65 @@ static bool petta_machine_collect_choice_heap(
     uint64_t *next_place_values = place_copy_count <= 64u
         ? inline_place_values
         : cetta_malloc(place_copy_count * sizeof(*next_place_values));
+    uint32_t hoist_len = machine->hoist_len;
+    uint32_t hoist_live_end = 0u;
+    uint8_t inline_hoist_live[64];
+    uint8_t *hoist_live = NULL;
+    Atom *inline_hoist_values[64];
+    Atom **next_hoist_values = NULL;
+    if (hoist_len > 0u) {
+        hoist_live = hoist_len <= 64u
+            ? inline_hoist_live
+            : cetta_malloc(hoist_len * sizeof(*hoist_live));
+        if (!hoist_live) {
+            free(next_goals);
+            free(next_goal_trail);
+            free(next_choices);
+            free(next_visible);
+            if (next_place_values != inline_place_values)
+                free(next_place_values);
+            return false;
+        }
+        memset(hoist_live, 0, hoist_len * sizeof(*hoist_live));
+        for (size_t i = 0u; i < rooted_goal_len; i++) {
+            PettaGoalKind k = machine->goals[i].kind;
+            if ((k == PETTA_GOAL_HOIST_PROBE || k == PETTA_GOAL_HOIST_COMMIT) &&
+                machine->goals[i].choice_index < hoist_len) {
+                uint32_t sid = (uint32_t)machine->goals[i].choice_index;
+                hoist_live[sid] = 1u;
+                if (sid + 1u > hoist_live_end)
+                    hoist_live_end = sid + 1u;
+            }
+        }
+        for (size_t i = 0u; i < machine->goal_trail_len; i++) {
+            PettaGoalKind k = machine->goal_trail[i].previous.kind;
+            if ((k == PETTA_GOAL_HOIST_PROBE || k == PETTA_GOAL_HOIST_COMMIT) &&
+                machine->goal_trail[i].previous.choice_index < hoist_len) {
+                uint32_t sid = (uint32_t)machine->goal_trail[i].previous.choice_index;
+                hoist_live[sid] = 1u;
+                if (sid + 1u > hoist_live_end)
+                    hoist_live_end = sid + 1u;
+            }
+        }
+        if (hoist_live_end > 0u) {
+            next_hoist_values = hoist_live_end <= 64u
+                ? inline_hoist_values
+                : cetta_malloc(hoist_live_end * sizeof(*next_hoist_values));
+            if (!next_hoist_values) {
+                if (hoist_live != inline_hoist_live)
+                    free(hoist_live);
+                free(next_goals);
+                free(next_goal_trail);
+                free(next_choices);
+                free(next_visible);
+                if (next_place_values != inline_place_values)
+                    free(next_place_values);
+                return false;
+            }
+            memset(next_hoist_values, 0,
+                   hoist_live_end * sizeof(*next_hoist_values));
+        }
+    }
     if (rooted_goal_len) {
         memcpy(next_goals, machine->goals,
                rooted_goal_len * sizeof(*next_goals));
@@ -9370,6 +9462,10 @@ static bool petta_machine_collect_choice_heap(
             free(next_visible);
             if (next_place_values != inline_place_values)
                 free(next_place_values);
+            if (hoist_live && hoist_live != inline_hoist_live)
+                free(hoist_live);
+            if (next_hoist_values && next_hoist_values != inline_hoist_values)
+                free(next_hoist_values);
             return false;
         }
     }
@@ -9392,6 +9488,10 @@ static bool petta_machine_collect_choice_heap(
         free(next_visible);
         if (next_place_values != inline_place_values)
             free(next_place_values);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
         return false;
     }
 
@@ -9430,6 +9530,10 @@ static bool petta_machine_collect_choice_heap(
         free(next_visible);
         if (next_place_values != inline_place_values)
             free(next_place_values);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
         return false;
     }
 
@@ -9450,6 +9554,14 @@ static bool petta_machine_collect_choice_heap(
         Atom *copied = petta_copy_optional_atom(session, val, &ok);
         if (ok)
             next_place_values[i] = (uint64_t)(uintptr_t)copied;
+    }
+    for (uint32_t i = 0u; ok && i < hoist_live_end; i++) {
+        if (hoist_live[i] &&
+            machine->hoist_slots[i].state == PETTA_HOIST_CACHED &&
+            machine->hoist_slots[i].cached_value) {
+            next_hoist_values[i] = petta_copy_optional_atom(
+                session, machine->hoist_slots[i].cached_value, &ok);
+        }
     }
     for (size_t i = 0u; ok && i < rooted_goal_len; i++)
         ok = petta_copy_goal_atoms(session, &next_goals[i]);
@@ -9485,6 +9597,10 @@ static bool petta_machine_collect_choice_heap(
         free(next_visible);
         if (next_place_values != inline_place_values)
             free(next_place_values);
+        if (hoist_live && hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
         return false;
     }
 
@@ -9581,6 +9697,25 @@ static bool petta_machine_collect_choice_heap(
     }
     if (next_place_values != inline_place_values)
         free(next_place_values);
+    if (hoist_len > 0u) {
+        for (uint32_t i = 0u; i < hoist_live_end; i++) {
+            if (hoist_live[i]) {
+                machine->hoist_slots[i].cached_value = next_hoist_values[i];
+            } else {
+                machine->hoist_slots[i].cached_value = NULL;
+                machine->hoist_slots[i].state = PETTA_HOIST_DISABLED;
+            }
+        }
+        for (uint32_t i = hoist_live_end; i < hoist_len; i++) {
+            machine->hoist_slots[i].cached_value = NULL;
+            machine->hoist_slots[i].state = PETTA_HOIST_DISABLED;
+        }
+        machine->hoist_len = hoist_live_end;
+        if (hoist_live != inline_hoist_live)
+            free(hoist_live);
+        if (next_hoist_values && next_hoist_values != inline_hoist_values)
+            free(next_hoist_values);
+    }
     bindings_replace(&builder->current, &next_bindings);
     ArenaMark nursery_origin = arena_mark(&machine->heap);
     for (size_t i = 0u; i < machine->choice_len; i++) {
@@ -9644,6 +9779,7 @@ static bool petta_machine_owned_profile_supported(
     if (!machine || machine->search.scratch_arena != NULL ||
         machine->search.owns_scratch_arena ||
         machine->place_state.env.used != 0u ||
+        machine->hoist_len != 0u ||
         petta_machine_delay_holds(machine) ||
         machine->table_generator != PETTA_TABLE_ENTRY_NONE ||
         (machine->table_shared &&
@@ -28725,6 +28861,8 @@ static bool petta_machine_start_match_choice_policy_resolved(
     Atom *pre_resolved_pattern) {
     if (!machine || !space || !pattern || !template || !expected)
         return false;
+    if (__builtin_expect(machine->hoist_len != 0u, 0))
+        machine->hoist_impure_clock++;
     CETTA_SCOPED_SPACE_OBSERVE(shared_transition, space);
     bool terminal_count_fold = false;
     if (!pattern_query && machine->observation_algebra ==
@@ -32836,6 +32974,274 @@ static bool petta_let_star_identity(const Atom *bindings, const Atom *body,
         var_id_eq(last->expr.elems[pattern_child]->var_id, body->var_id);
 }
 
+static Atom *petta_machine_apply_activation_epoch(
+    PettaMachineImpl *machine, const PettaGoal *goal, Atom *source);
+
+static bool petta_hoist_atom_is_ground_value(
+        const Atom *atom, unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 128u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED:
+        switch (atom->ground.gkind) {
+        case GV_INT:
+        case GV_FLOAT:
+        case GV_BOOL:
+        case GV_STRING:
+        case GV_BIGINT:
+        case GV_RATIONAL:
+            return true;
+        default:
+            return false;
+        }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR:
+        if (petta_atom_may_have_place_closure(atom))
+            return false;
+        for (CettaExprLen i = 0u; i < atom->expr.len; i++) {
+            if (!petta_hoist_atom_is_ground_value(
+                    atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool petta_hoist_collect_pattern_vars(
+        const Atom *pat, VarId *vars, size_t *len, size_t cap,
+        unsigned depth) {
+    if (!pat || depth > 64u)
+        return false;
+    if (pat->kind == ATOM_VAR) {
+        if (var_id_is_none(pat->var_id))
+            return false;
+        for (size_t i = 0u; i < *len; i++) {
+            if (var_id_eq(vars[i], pat->var_id))
+                return true;
+        }
+        if (*len >= cap)
+            return false;
+        vars[(*len)++] = pat->var_id;
+        return true;
+    }
+    if (pat->kind == ATOM_EXPR) {
+        for (CettaExprLen i = 0u; i < pat->expr.len; i++) {
+            if (!petta_hoist_collect_pattern_vars(
+                    pat->expr.elems[i], vars, len, cap, depth + 1u))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool petta_hoist_head_is_pure_or_inert(
+        PettaMachineImpl *machine, Atom *head, uint32_t nargs,
+        bool allow_inert) {
+    if (!head || head->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId hid = head->sym_id;
+    unsigned admitted_forms =
+        CETTA_RULE_SYNTAX_ORDINARY | machine->host.admitted_rule_forms;
+    if (grounded_is_plain_scalar_tree_operator(head, nargs)) {
+        bool defined = false;
+        return space_query_effect_for_head(
+                   machine->space, hid, admitted_forms, &defined) ==
+               CETTA_GSLT_QUERY_EFFECT_PURE;
+    }
+    if (petta_semantics_form(hid) == PETTA_FORM_IF && nargs == 3u)
+        return true;
+    if (petta_semantics_form(hid) != PETTA_FORM_NONE ||
+        is_grounded_op(hid)) {
+        return false;
+    }
+    bool defined = false;
+    CettaGsltQueryEffect eff = space_query_effect_for_head(
+        machine->space, hid, admitted_forms, &defined);
+    return eff == CETTA_GSLT_QUERY_EFFECT_PURE ||
+           (allow_inert && eff == CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL);
+}
+
+/* An outer variable bound via an Atom-typed parameter or cons-atom can hold
+ * an unevaluated expression such as (read-kb) that is syntactically ground
+ * yet dynamically reads a space or mutable state when re-evaluated. */
+static bool petta_hoist_value_is_pure_ground(
+        PettaMachineImpl *machine, const Atom *atom,
+        unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return petta_hoist_atom_is_ground_value(atom, 0u, &vb);
+    }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR: {
+        if (petta_atom_may_have_place_closure(atom))
+            return false;
+        if (atom->expr.len == 0u)
+            return true;
+        Atom *head = atom->expr.elems[0];
+        CettaExprLen start = 0u;
+        if (head && head->kind == ATOM_SYMBOL) {
+            if (!petta_hoist_head_is_pure_or_inert(
+                    machine, head, (uint32_t)(atom->expr.len - 1u), true))
+                return false;
+            start = 1u;
+        }
+        for (CettaExprLen i = start; i < atom->expr.len; i++) {
+            if (!petta_hoist_value_is_pure_ground(
+                    machine, atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool petta_hoist_expr_is_pure_rec(
+        PettaMachineImpl *machine, const PettaGoal *goal, bool activation,
+        const Bindings *env, const Atom *expr,
+        const VarId *bound_vars, size_t bound_len,
+        unsigned depth, uint32_t *budget) {
+    if (!expr || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (expr->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return petta_hoist_atom_is_ground_value(expr, 0u, &vb);
+    }
+    case ATOM_VAR: {
+        if (var_id_is_none(expr->var_id))
+            return false;
+        for (size_t i = 0u; i < bound_len; i++) {
+            if (var_id_eq(bound_vars[i], expr->var_id))
+                return false;
+        }
+        Atom *resolved = activation
+            ? petta_machine_apply_activation_epoch(machine, goal, (Atom *)expr)
+            : petta_machine_apply_bindings(machine, env, &machine->heap, (Atom *)expr);
+        uint32_t vb = 512u;
+        return resolved && !atom_is_error(resolved) &&
+               petta_hoist_value_is_pure_ground(machine, resolved, 0u, &vb);
+    }
+    case ATOM_EXPR: {
+        if (expr->expr.len == 0u)
+            return true;
+        if (petta_atom_may_have_place_closure(expr))
+            return false;
+        Atom *head = expr->expr.elems[0];
+        if (!petta_hoist_head_is_pure_or_inert(
+                machine, head, (uint32_t)(expr->expr.len - 1u), false))
+            return false;
+        for (CettaExprLen i = 1u; i < expr->expr.len; i++) {
+            if (!petta_hoist_expr_is_pure_rec(
+                    machine, goal, activation, env, expr->expr.elems[i],
+                    bound_vars, bound_len, depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool petta_hoist_binding_admissible(
+        PettaMachineImpl *machine, const PettaGoal *goal, bool activation,
+        Atom *bindings,
+        const PettaRegionHoleBindingSequenceProgram *sequence,
+        size_t binding_index,
+        Atom *producer_source, const PettaPlanNode *producer_plan) {
+    if (!machine || !goal || !bindings || bindings->kind != ATOM_EXPR ||
+        binding_index == 0u || !producer_source ||
+        (producer_plan
+             ? !producer_plan->contains_call
+             : (producer_source->kind != ATOM_EXPR ||
+                producer_source->expr.len == 0u)) ||
+        machine->hoist_len >= 4096u) {
+        return false;
+    }
+    VarId bound_vars[64];
+    size_t bound_len = 0u;
+    for (size_t j = 0u; j < binding_index; j++) {
+        const PettaRegionHoleBinding *prev_cb =
+            sequence ? &sequence->bindings[j] : NULL;
+        CettaExprIndex prev_si =
+            prev_cb ? prev_cb->binding_index : (CettaExprIndex)j;
+        CettaExprIndex prev_pc = prev_cb ? prev_cb->pattern_child : 0u;
+        if (prev_si >= bindings->expr.len)
+            return false;
+        Atom *prev_b = bindings->expr.elems[prev_si];
+        if (!prev_b || prev_b->kind != ATOM_EXPR ||
+            prev_pc >= prev_b->expr.len)
+            return false;
+        if (!petta_hoist_collect_pattern_vars(
+                prev_b->expr.elems[prev_pc], bound_vars, &bound_len, 64u, 0u))
+            return false;
+    }
+    const Bindings *env = search_context_bindings(&machine->search);
+    if (!env)
+        return false;
+    uint32_t budget = 256u;
+    return petta_hoist_expr_is_pure_rec(
+        machine, goal, activation, env, producer_source,
+        bound_vars, bound_len, 0u, &budget);
+}
+
+static uint32_t petta_machine_try_alloc_hoist_slot(PettaMachineImpl *machine) {
+    if (!machine || machine->hoist_len >= 4096u)
+        return UINT32_MAX;
+    if (machine->hoist_len >= machine->hoist_cap) {
+        uint32_t next_cap = machine->hoist_cap ? machine->hoist_cap * 2u : 8u;
+        if (next_cap > 4096u)
+            next_cap = 4096u;
+        PettaHoistSlot *next = realloc(
+            machine->hoist_slots, (size_t)next_cap * sizeof(*next));
+        if (!next)
+            return UINT32_MAX;
+        machine->hoist_slots = next;
+        machine->hoist_cap = next_cap;
+    }
+    uint32_t slot_id = machine->hoist_len++;
+    machine->hoist_slots[slot_id] = (PettaHoistSlot){
+        .state = PETTA_HOIST_EMPTY,
+        .entry_choice_len = (uint32_t)machine->choice_len,
+    };
+    return slot_id;
+}
+
+static bool petta_push_hoist_probe_goal(
+        PettaMachineImpl *machine, const PettaGoal *goal,
+        uint32_t slot_id, Atom *producer_source,
+        const PettaPlanNode *producer_plan, Atom *destination,
+        bool activation) {
+    return petta_goal_push(machine, &(PettaGoal){
+        .kind = PETTA_GOAL_HOIST_PROBE,
+        .barrier = goal->barrier,
+        .first = producer_source,
+        .second = destination,
+        .plan = producer_plan,
+        .choice_index = (size_t)slot_id,
+        .activation_template = activation ? goal->activation_template : NULL,
+        .activation_epoch = activation ? goal->activation_epoch
+                                       : CETTA_FRAME_IDENTITY_NONE,
+        .activation_first_entry = activation ? goal->activation_first_entry : 0u,
+        .activation_source_fields = activation ? PETTA_ACTIVATION_SOURCE_FIRST : 0u,
+    });
+}
+
 /* HE `let` / `let*` binds each pair by evaluating the producer into a fresh
  * destination, returning any error before pattern matching or later steps
  * (eager_argument_faults), then unifying the literal pattern (never evaluating
@@ -32845,8 +33251,9 @@ static bool petta_push_he_sequence_binding(
         Atom *pattern_source, const PettaPlanNode *pattern_plan,
         Atom *producer_source, const PettaPlanNode *producer_plan,
         Atom *expected, size_t return_height,
-        bool activation, bool mark_resume, bool allow_direct) {
-    Atom *direct_var = allow_direct
+        bool activation, bool mark_resume, bool allow_direct,
+        uint32_t hoist_slot) {
+    Atom *direct_var = (allow_direct && hoist_slot == UINT32_MAX)
         ? petta_he_sequence_direct_var(
               machine, goal, pattern_source, pattern_plan,
               producer_source, expected, activation)
@@ -32879,6 +33286,11 @@ static bool petta_push_he_sequence_binding(
             .choice_index = return_height,
         }))
         return false;
+    if (hoist_slot != UINT32_MAX) {
+        return petta_push_hoist_probe_goal(
+            machine, goal, hoist_slot, producer_source, producer_plan,
+            joined, activation);
+    }
     bool pushed = activation
         ? petta_push_solve_activation_planned(
               machine, producer_source, joined, goal->barrier, producer_plan,
@@ -33075,11 +33487,18 @@ static bool petta_push_activation_let_star(
         }
         Atom *pattern_source = binding->expr.elems[pattern_child];
         if (machine->host.literal_binding_patterns) {
+            uint32_t hoist_slot = UINT32_MAX;
+            if (binding_index > first_call &&
+                petta_hoist_binding_admissible(
+                    machine, goal, true, bindings, sequence, binding_index,
+                    binding->expr.elems[producer_child], producer_plan)) {
+                hoist_slot = petta_machine_try_alloc_hoist_slot(machine);
+            }
             if (!petta_push_he_sequence_binding(
                     machine, goal, pattern_source, pattern_plan,
                     binding->expr.elems[producer_child], producer_plan,
                     goal->second, return_height, true, binding_index > 0u,
-                    false))
+                    false, hoist_slot))
                 return false;
             continue;
         }
@@ -33093,6 +33512,14 @@ static bool petta_push_activation_let_star(
         bool count_only = petta_let_binding_count_only(
             machine, goal->activation_epoch, bindings, bindings_plan, source_index,
             goal->first->expr.elems[body_source_child], body_plan);
+        uint32_t hoist_slot = UINT32_MAX;
+        if (pattern && !count_only && !decided_later &&
+            binding_index > first_call &&
+            petta_hoist_binding_admissible(
+                machine, goal, true, bindings, sequence, binding_index,
+                binding->expr.elems[producer_child], producer_plan)) {
+            hoist_slot = petta_machine_try_alloc_hoist_slot(machine);
+        }
         bool pushed = pattern && (count_only
             ? petta_push_counted_collection_activation_planned(
                   machine, binding->expr.elems[producer_child], pattern,
@@ -33100,6 +33527,11 @@ static bool petta_push_activation_let_star(
                   goal->activation_template,
                   goal->activation_epoch,
                   goal->activation_first_entry)
+            : hoist_slot != UINT32_MAX
+            ? petta_push_hoist_probe_goal(
+                  machine, goal, hoist_slot,
+                  binding->expr.elems[producer_child], producer_plan,
+                  pattern, true)
             : petta_push_solve_activation_planned(
                   machine, binding->expr.elems[producer_child], pattern,
                   goal->barrier, producer_plan,
@@ -33111,7 +33543,7 @@ static bool petta_push_activation_let_star(
         }
         if (count_only)
             machine->stats.count_aggregate_let_fusions++;
-        if (!count_only && binding_index > 0u &&
+        if (!count_only && hoist_slot == UINT32_MAX && binding_index > 0u &&
             !petta_mark_top_goal_segment_resume(machine)) {
             return false;
         }
@@ -44182,7 +44614,8 @@ translated:
                         pattern, petta_plan_child(plan, binder_index),
                         expression->expr.elems[source_index],
                         petta_plan_child(plan, source_index),
-                        expected, return_height, false, false, true)) {
+                        expected, return_height, false, false, true,
+                        UINT32_MAX)) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
                     return false;
                 }
@@ -44273,11 +44706,20 @@ translated:
                     petta_plan_child(plan, bindings_child),
                     index - 1u);
             if (machine->host.literal_binding_patterns) {
+                uint32_t hoist_slot = UINT32_MAX;
+                if (index - 1u > first_call &&
+                    petta_hoist_binding_admissible(
+                        machine, goal, false, bindings, NULL,
+                        (size_t)(index - 1u), binding->expr.elems[1],
+                        petta_plan_child(binding_plan, 1u))) {
+                    hoist_slot = petta_machine_try_alloc_hoist_slot(machine);
+                }
                 if (!petta_push_he_sequence_binding(
                         machine, goal,
                         binding->expr.elems[0], petta_plan_child(binding_plan, 0u),
                         binding->expr.elems[1], petta_plan_child(binding_plan, 1u),
-                        expected, return_height, false, false, false)) {
+                        expected, return_height, false, false, false,
+                        hoist_slot)) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
                     return false;
                 }
@@ -44319,12 +44761,26 @@ translated:
                 }
                 continue;
             }
+            uint32_t hoist_slot = UINT32_MAX;
+            if (!count_only && index - 1u > first_call &&
+                petta_hoist_binding_admissible(
+                    machine, goal, false, bindings, NULL,
+                    (size_t)(index - 1u), binding->expr.elems[1],
+                    petta_plan_child(binding_plan, 1u))) {
+                hoist_slot = petta_machine_try_alloc_hoist_slot(machine);
+            }
             bool pushed = count_only
                 ? petta_push_counted_collection_planned(
                       machine, binding->expr.elems[1],
                       binding->expr.elems[0],
                       goal->barrier,
                       petta_plan_child(binding_plan, 1u))
+                : hoist_slot != UINT32_MAX
+                ? petta_push_hoist_probe_goal(
+                      machine, goal, hoist_slot,
+                      binding->expr.elems[1],
+                      petta_plan_child(binding_plan, 1u),
+                      binding->expr.elems[0], false)
                 : petta_push_solve_planned(
                       machine, binding->expr.elems[1],
                       binding->expr.elems[0],
@@ -46215,7 +46671,149 @@ static bool petta_machine_dispatch_goal(
             return petta_machine_unify(machine, goal.third, chains.skeleton);
     }
 
+    if (__builtin_expect(machine->hoist_len != 0u, 0) &&
+        (goal.kind == PETTA_GOAL_NAMED_STATE_READY ||
+         goal.kind == PETTA_GOAL_EXTENSION_READY ||
+         goal.kind == PETTA_GOAL_PREDICATE_READY ||
+         goal.kind == PETTA_GOAL_PREDICATE_CALL_READY ||
+         goal.kind == PETTA_GOAL_TRANSLATE_PREDICATE_READY ||
+         goal.kind == PETTA_GOAL_RELATIONAL_EXTENSION_READY ||
+         goal.kind == PETTA_GOAL_MATCH_SPACE_READY ||
+         goal.kind == PETTA_GOAL_PATTERN_SPACE_READY ||
+         goal.kind == PETTA_GOAL_MATCH_CONJUNCTION_NEXT ||
+         goal.kind == PETTA_GOAL_HOST_READY ||
+         goal.kind == PETTA_GOAL_HOST_STRICT_READY ||
+         goal.kind == PETTA_GOAL_OPEN_RESUME)) {
+        machine->hoist_impure_clock++;
+    }
+
     switch (goal.kind) {
+    case PETTA_GOAL_HOIST_PROBE: {
+        bool is_act = (goal.activation_source_fields &
+                       PETTA_ACTIVATION_SOURCE_FIRST) != 0u;
+        uint32_t sid = (uint32_t)goal.choice_index;
+        if (sid >= machine->hoist_len) {
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        PettaHoistSlot *slot = &machine->hoist_slots[sid];
+        uint64_t prog_ep = space_global_program_epoch();
+        if (slot->state == PETTA_HOIST_CACHED && slot->cached_value &&
+            slot->cached_program_epoch == prog_ep) {
+            Atom *cached = slot->cached_value;
+            if (machine->choice_len <= (size_t)slot->entry_choice_len &&
+                sid + 1u == machine->hoist_len) {
+                slot->cached_value = NULL;
+                slot->state = PETTA_HOIST_DISABLED;
+                machine->hoist_len--;
+            }
+            return petta_machine_unify(machine, cached, goal.second);
+        }
+        bool can_probe = (slot->state == PETTA_HOIST_EMPTY ||
+                          slot->state == PETTA_HOIST_CACHED) &&
+                         machine->choice_len > (size_t)slot->entry_choice_len;
+        if (can_probe) {
+            Atom *fresh = petta_fresh_variable(machine);
+            if (!fresh) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            slot->state = PETTA_HOIST_PROBING;
+            slot->cached_value = NULL;
+            slot->probe_choice_len = machine->choice_len;
+            slot->probe_program_epoch = prog_ep;
+            slot->probe_impure_clock = machine->hoist_impure_clock;
+            if (!petta_push_unify(machine, fresh, goal.second, goal.barrier) ||
+                !petta_goal_push(machine, &(PettaGoal){
+                    .kind = PETTA_GOAL_HOIST_COMMIT,
+                    .barrier = goal.barrier,
+                    .first = fresh,
+                    .choice_index = (size_t)sid,
+                })) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            bool pushed = is_act
+                ? petta_push_solve_activation_planned(
+                      machine, goal.first, fresh, goal.barrier, goal.plan,
+                      goal.activation_template, goal.activation_epoch,
+                      goal.activation_first_entry)
+                : petta_push_solve_planned(
+                      machine, goal.first, fresh, goal.barrier, goal.plan);
+            if (!pushed) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            return true;
+        }
+        if (slot->state == PETTA_HOIST_PROBING ||
+            slot->state == PETTA_HOIST_CACHED) {
+            slot->cached_value = NULL;
+            slot->state = PETTA_HOIST_DISABLED;
+        }
+        if (machine->choice_len <= (size_t)slot->entry_choice_len &&
+            sid + 1u == machine->hoist_len) {
+            slot->cached_value = NULL;
+            slot->state = PETTA_HOIST_DISABLED;
+            machine->hoist_len--;
+        }
+        bool pushed = is_act
+            ? petta_push_solve_activation_planned(
+                  machine, goal.first, goal.second, goal.barrier, goal.plan,
+                  goal.activation_template, goal.activation_epoch,
+                  goal.activation_first_entry)
+            : petta_push_solve_planned(
+                  machine, goal.first, goal.second, goal.barrier, goal.plan);
+        if (!pushed) {
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        return true;
+    }
+    case PETTA_GOAL_HOIST_COMMIT: {
+        uint32_t sid = (uint32_t)goal.choice_index;
+        if (sid >= machine->hoist_len)
+            return true;
+        PettaHoistSlot *slot = &machine->hoist_slots[sid];
+        if (slot->state != PETTA_HOIST_PROBING)
+            return true;
+        CettaMamReadClock before = { slot->probe_program_epoch };
+        CettaMamReadClock after = { space_global_program_epoch() };
+        bool has_effect =
+            (machine->hoist_impure_clock != slot->probe_impure_clock) ||
+            petta_machine_delay_holds(machine);
+        bool multiplicity_sensitive =
+            (machine->choice_len != slot->probe_choice_len);
+        if (!cetta_mam_hoist_admissible(
+                before, after, has_effect, multiplicity_sensitive)) {
+            slot->cached_value = NULL;
+            slot->state = PETTA_HOIST_DISABLED;
+            return true;
+        }
+        Atom *resolved = petta_machine_apply_bindings(
+            machine, environment, &machine->heap, goal.first);
+        if (resolved && __builtin_expect(machine->place_state.env.used != 0u, 0) &&
+            petta_atom_may_have_place_closure(resolved)) {
+            resolved = petta_machine_freeze_atom(
+                machine, &machine->heap, resolved);
+        }
+        uint32_t budget = 4096u;
+        if (resolved && !atom_is_error(resolved) &&
+            petta_hoist_atom_is_ground_value(resolved, 0u, &budget)) {
+            Atom *tenured = petta_machine_copy_atom(
+                machine, &machine->tenured, resolved, PETTA_ATOM_COPY_ANSWER);
+            if (tenured) {
+                slot->cached_value = tenured;
+                slot->cached_program_epoch = after.reads;
+                slot->cached_impure_clock = machine->hoist_impure_clock;
+                slot->state = PETTA_HOIST_CACHED;
+                return true;
+            }
+        }
+        slot->cached_value = NULL;
+        slot->state = PETTA_HOIST_DISABLED;
+        return true;
+    }
     case PETTA_GOAL_CASE_BEGIN:
         if (petta_machine_begin_case_arm(machine, &goal))
             return true;
@@ -50060,6 +50658,10 @@ static void petta_machine_destroy_local(PettaMachineImpl *impl) {
     }
     search_context_free(&impl->search);
     petta_place_state_free(&impl->place_state);
+    free(impl->hoist_slots);
+    impl->hoist_slots = NULL;
+    impl->hoist_len = 0u;
+    impl->hoist_cap = 0u;
     if (impl->native_pressure_observer)
         state_cell_pressure_observer_free(impl->native_pressure_observer);
     petta_native_cache_clear(impl, false);

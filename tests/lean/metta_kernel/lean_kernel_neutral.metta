@@ -50,14 +50,14 @@
 !(refused "the same eliminator could reduce at a constructor"
    (collapse (kernel:inert (Const (con-name "Data" "rec") ()) ((new-ctor "Data" "mk") (kind)))))
 
-; A recursive proposition has to have an index and require a field
-; even when all of the arguments of its constructor are proofs.
+; The indexed comparison requires the actual single index and a
+; field. A qualifying shape alone gives no rigidity to a proof.
 (= (probe-proof $l $indices $nested $rec $many $flags)
    (let* (($s (name-of "Predicate")) ($k (con-name "Predicate" "mk"))
           ($ks (if $many ($k (con-name "Predicate" "more")) ($k)))
           ($info (Inductive $s (Says ($s) 0 $indices $nested $rec $flags) $ks))
           ($_put (kernel:do Add $info))
-          ($answer (collapse (kernel:neutral-type $s (new-type "Predicate") $l)))
+          ($answer (collapse (kernel:proof-branch $s 1 $l)))
           ($_undo (remove-atom &kernel:inductives $info)))
      $answer))
 !(kernel:do Add (Constant (con-name "Predicate" "mk") () (under 1 (new-type "Predicate"))))
@@ -263,5 +263,43 @@
      (kernel:proof-major (new-type "Data") (eliminate "Index" "rec" $x) (new-ctor "Data" "mk") $raw)))
 !(holds "a let in the observed major hides its constructor" (collapse (major-before-lets "rec")))
 !(refused "a let under an unrelated operator" (collapse (major-before-lets "map")))
+
+; The data comparison may use an actual postulate only after both
+; endpoints have proved inert. It does not grant projection or eta.
+(= (compare-assumed $c $l $recorded $defined)
+   (let* (($a (constant-head $c)) ($x (kernel:node (Local 0 $a))) ($y (kernel:node (Local 1 $a)))
+          ($_type (kernel:do Add (Constant $c () (kernel:node (Sort $l)))))
+          ($_fact (if $recorded (kernel:do Add (Assumption $c)) true))
+          ($_value (if $defined (kernel:do Add (Equation $c 0 () $a (new-type "One") (kind))) true)))
+     (kernel:separate-data $a $x $y)))
+!(holds "two independent values of a postulated data type"
+   (collapse (compare-assumed (name-of "Carrier") (Succ Zero) true false)))
+!(refused "the head has to be a recorded assumption"
+   (collapse (compare-assumed (name-of "Unrecorded") (Succ Zero) false false)))
+!(refused "a proof carrier does not separate assumptions"
+   (collapse (compare-assumed (name-of "Statement") Zero true false)))
+!(refused "a possible head equation prevents this observation"
+   (collapse (compare-assumed (name-of "Defined") (Succ Zero) true true)))
+!(refused "a primitive operation cannot establish a rigid type"
+   (collapse (compare-assumed (con-name "Nat" "add") (Succ Zero) true false)))
+!(refused "the data test grants no general eta exemption"
+   (collapse (kernel:without-eta (new-type "Carrier"))))
+!(answers "a structure still gets its own eta test"
+   (collapse (kernel:rigid-data (new-type "One"))) false)
+
+(= (postulated-application $domain)
+   (let* (($a (new-type "Carrier")) ($x (kernel:node (Local 0 $domain))) ($y (kernel:node (Local 1 $domain)))
+          ($f (kernel:node (Local 2 (kernel:node (Pi $domain $a))))))
+     (kernel:separate-data $a (kernel:node (App $f $x)) (kernel:node (App $f $y)))))
+!(holds "a rigid call may distinguish data at its actual domain"
+   (collapse (postulated-application (new-type "Carrier"))))
+!(answers "the same call cannot tell two proofs apart"
+   (collapse (postulated-application (new-type "Statement"))) false)
+
+!(holds "a byte literal requires a ByteArray declaration"
+   (collapse (kernel:bad-node (Bytes (0)))))
+!(kernel:do Add (Constant (kernel:library ByteArray) () (kind)))
+!(answers "existence alone settles neither byte formation nor a refusal"
+   (collapse (kernel:bad-node (Bytes (0)))) false)
 
 !(summary neutral)

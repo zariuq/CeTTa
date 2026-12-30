@@ -19,7 +19,7 @@ display(Stream, Term) :- write_term(Stream, Term, [quoted(true), ignore_ops(true
 
 fileerrors(Old, New) :- current_prolog_flag(fileerrors, Old), set_prolog_flag(fileerrors, New).
 
-reconsult(Files) :- load_files(Files, []).
+reconsult(Files) :- consult(Files).
 
 /* What happens when a predicate is missing, under the old names: the call
  * fails, or it leads to the debugger, where an error is raised today. */

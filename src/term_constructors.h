@@ -122,6 +122,12 @@ CettaTermOrder term_graph_compare_under(
 CettaTermMatchStatus term_graph_equal_under(
     Atom *left, Atom *right, CettaTermConstructors constructors,
     bool (*leaf_eq)(Atom *, Atom *), CettaReadVariable read, void *context);
+/* The order by the first unequal arguments, which two cyclic terms need not
+ * have. The result is then INCOMPARABLE, and CYCLE holds the two subterms at
+ * which the comparison meets itself. */
+CettaTermOrder term_graph_order_under(
+    Atom *left, Atom *right, CettaTermConstructors constructors, CettaCompareLabels compare,
+    CettaReadVariable read, void *context, Arena *arena, Atom *cycle[2]);
 
 /* Read one constructor of a sealed graph, keeping recursive children
  * as graph references. Ordinary atoms pass through unchanged. */

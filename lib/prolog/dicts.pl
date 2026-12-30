@@ -4,7 +4,6 @@
     dicts_join/3, dicts_join/4, dicts_to_compounds/4
 ]).
 :- autoload(library(error)).
-:- autoload(library(lists)).
 :- autoload(library(pairs)).
 :- autoload(library(ordsets)).
 :- meta_predicate
@@ -13,19 +12,16 @@
 
 /* Call Goal with every key and its value in each of the dicts. One that is
  * unbound becomes a dict with the same keys. */
-mapdict(Goal, Dict) :- same_shape([Dict], [Pairs]), map(Pairs, Goal).
-mapdict(Goal, A, B) :- same_shape([A, B], [PairsA, PairsB]), map(PairsA, PairsB, Goal).
+mapdict(Goal, Dict) :- must_be(dict, Dict), dict_pairs(Dict, _, Pairs), map(Pairs, Goal).
+mapdict(Goal, A, B) :-
+    same_keys(A, B),
+    dict_pairs(A, _, PairsA), dict_pairs(B, _, PairsB), map(PairsA, PairsB, Goal).
 mapdict(Goal, A, B, C) :-
-    same_shape([A, B, C], [PairsA, PairsB, PairsC]), map(PairsA, PairsB, PairsC, Goal).
+    ( var(A), var(B) -> same_keys(C, A) ; true ), same_keys(A, B), same_keys(B, C),
+    dict_pairs(A, _, PairsA), dict_pairs(B, _, PairsB), dict_pairs(C, _, PairsC),
+    map(PairsA, PairsB, PairsC, Goal).
 
-same_shape(Dicts, Pairs) :-
-    ( member(Dict, Dicts), is_dict(Dict) -> true ; Dicts = [First|_], must_be(dict, First) ),
-    same_shape(Dicts, Dict, Pairs).
-same_shape([], _, []).
-same_shape([Dict|Dicts], Shape, [Pairs|Rest]) :-
-    ( dict_same_keys(Dict, Shape) -> true ; domain_error(incompatible_dict, Dict) ),
-    dict_pairs(Dict, _, Pairs),
-    same_shape(Dicts, Shape, Rest).
+same_keys(A, B) :- ( dict_same_keys(A, B) -> true ; domain_error(incompatible_dict, B) ).
 
 map([], _).
 map([Key-Value|Pairs], Goal) :- call(Goal, Key, Value), map(Pairs, Goal).
@@ -44,14 +40,13 @@ dict_no_fill(Key, Dict, Dict.Key).
 dicts_same_tag([], _).
 dicts_same_tag([Dict|Dicts], Tag) :- is_dict(Dict, Tag), dicts_same_tag(Dicts, Tag).
 
-dicts_same_keys(Dicts, Keys) :- must_be(list, Dicts), have_keys(Dicts, Keys).
-have_keys([], _).
-have_keys([Dict|Dicts], Keys) :- dict_keys(Dict, Keys), have_keys(Dicts, Keys).
+dicts_same_keys([], _).
+dicts_same_keys([Dict|Dicts], Keys) :- dict_keys(Dict, Keys), dicts_same_keys(Dicts, Keys).
 
 /* Give every dict the keys of all, with the value call(OnEmpty, Key, Dict, Value)
- * for one that it lacks. */
+ * for one that it lacks. A list with an unbound end stops there. */
 dicts_to_same_keys(Dicts, OnEmpty, Filled) :-
-    all_keys(Dicts, [], Keys), fill_all(Dicts, Keys, OnEmpty, Filled).
+    once(all_keys(Dicts, [], Keys)), fill_all(Dicts, Keys, OnEmpty, Filled).
 all_keys([], Keys, Keys).
 all_keys([Dict|Dicts], Keys0, Keys) :-
     dict_keys(Dict, New), ord_union(Keys0, New, Keys1), all_keys(Dicts, Keys1, Keys).
@@ -62,7 +57,7 @@ fill_all([Dict|Dicts], Keys, OnEmpty, [New|Filled]) :-
     fill_all(Dicts, Keys, OnEmpty, Filled).
 values([], _, _, []).
 values([Key|Keys], Dict, OnEmpty, [Value|Values]) :-
-    ( get_dict(Key, Dict, Found) -> Value = Found ; call(OnEmpty, Key, Dict, Value) -> true ),
+    ( get_dict(Key, Dict, Found) -> Value = Found ; call(OnEmpty, Key, Dict, Value) ),
     values(Keys, Dict, OnEmpty, Values).
 
 /* Only the values of Keys. */
@@ -78,14 +73,20 @@ chosen([Key-Value|Pairs], Keys, Chosen) :-
 
 /* Unite the dicts with the same value for Key, which agree on their other
  * common keys. The result is in the order of these values. */
-dicts_join(Key, Dicts, Joined) :- by_value(Dicts, Key, Pairs), join(Pairs, Joined).
+dicts_join(Key, Dicts, Joined) :-
+    (   valued(Dicts, Key, Pairs0) -> keysort(Pairs0, Pairs), join(Pairs, Joined)
+    ;   sort(Key, @=<, Dicts, Sorted), ( Sorted == [] -> Joined = [] ; Joined = [_|_], all_have(Sorted, Key) )
+    ).
 join([], []).
 join([Value-A, Other-B|Pairs], Joined) :- Value == Other, !, unite(A, B, C), join([Value-C|Pairs], Joined).
 join([_-Dict|Pairs], [Dict|Joined]) :- join(Pairs, Joined).
 
 /* The same for two lists of which each has a value once. */
 dicts_join(Key, DictsA, DictsB, Joined) :-
-    by_value(DictsA, Key, A), by_value(DictsB, Key, B), join(A, B, Joined).
+    (   valued(DictsA, Key, A0), valued(DictsB, Key, B0)
+    ->  keysort(A0, A), keysort(B0, B), join(A, B, Joined)
+    ;   sort(Key, @=<, DictsA, A), sort(Key, @=<, DictsB, B), all_have(A, Key), all_have(B, Key), Joined = []
+    ).
 join([], Pairs, Dicts) :- !, pairs_values(Pairs, Dicts).
 join(Pairs, [], Dicts) :- !, pairs_values(Pairs, Dicts).
 join([KeyA-A|As], [KeyB-B|Bs], [Dict|Joined]) :-
@@ -94,13 +95,18 @@ join([KeyA-A|As], [KeyB-B|Bs], [Dict|Joined]) :-
     ;   Order == (<) -> Dict = A, join(As, [KeyB-B|Bs], Joined)
     ;   Dict = B, join([KeyA-A|As], Bs, Joined)
     ).
-
-by_value(Dicts, Key, Pairs) :- valued(Dicts, Key, Pairs0), keysort(Pairs0, Pairs).
-valued([], _, []).
-valued([Dict|Dicts], Key, [Value-Dict|Pairs]) :-
-    ( get_dict(Key, Dict, Found) -> Value = Found ; existence_error(key, Key, Dict) ),
-    valued(Dicts, Key, Pairs).
 unite(A, B, C) :- A >:< B, put_dict(A, B, C).
+
+/* valued(+Dicts, +Key, -Pairs) fails if another kind of key or term is in the
+ * way. Then sort/4 tells what is wrong, or the first term without the key. */
+valued(Dicts, Key, Pairs) :-
+    ( atom(Key) -> true ; integer(Key) -> true ; Key == [] ), is_list(Dicts), values_of(Dicts, Key, Pairs).
+values_of([], _, []).
+values_of([Dict|Dicts], Key, [Value-Dict|Pairs]) :-
+    is_dict(Dict), get_dict(Key, Dict, Value), !, values_of(Dicts, Key, Pairs).
+all_have([], _).
+all_have([Dict|Dicts], Key) :-
+    ( get_dict(Key, Dict, _) -> true ; existence_error(key, Key, Dict) ), all_have(Dicts, Key).
 
 /* A compound has the values of Keys as arguments and the tag as name, which
  * is row if the dict has none. */

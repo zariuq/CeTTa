@@ -40,6 +40,7 @@
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
+#include "native/dedukti/dk_cli.h"
 #include "native/hol_light/hol_cli.h"
 #include "native/lean/lean_cli.h"
 #if CETTA_BUILD_WITH_JSON_GSLT
@@ -1919,7 +1920,7 @@ done:
 }
 
 static void print_usage(FILE *out) {
-    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog>] <file>\n", out);
+    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog|dk>] <file>\n", out);
     fputs("       note: without --lang, cetta runs corrected stable petta\n", out);
     fputs("       cetta [options] -- <file>           # filenames beginning with a dash\n", out);
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
@@ -1944,6 +1945,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang prime@0.0.1 <file.metta> # frozen Prime draft\n", out);
     fputs("       cetta --lang mm0 [--steps N] FILE.mmb FILE.mm0\n", out);
     fputs("       cetta --lang megalodon [-hf|-mizar|-hoas|-setmm] [-I SIG.mgs]... FILE.mg\n", out);
+    fputs("       cetta --lang dedukti [OPTIONS] FILE.dk... # its options follow the name, see docs/dedukti_check.txt\n", out);
     fputs("       cetta --lang <pipeline> --stage NAME <file> # stop after the named stage\n", out);
     fputs("       --emit-mmb FILE.mmb writes a Lean receipt and its companion FILE.mm0\n", out);
     fputs("       --check-mmb FILE.mmb checks a receipt against the Lean export\n", out);
@@ -3779,6 +3781,13 @@ static int cetta_main(int argc, char **argv) {
                 fprintf(stderr, "error: repeated --lang requires --translate\n");
                 return 2;
             }
+            /* Dedukti's kernel reads its own options and any number of files. */
+            const CettaLanguageSpec *named = translate_mode ? NULL : cetta_language_lookup(argv[i]);
+            if (named && named->id == CETTA_LANGUAGE_DEDUKTI && i + 1 < argc) {
+                filename_arg_index = ++i;
+                filename = script_path = argv[i];
+                break;
+            }
             continue;
         }
         if (strcmp(argv[i], "--syntax") == 0) {
@@ -4249,7 +4258,7 @@ static int cetta_main(int argc, char **argv) {
         return tcalc_rc;
     }
 
-    if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON) {
+    if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON || lang->id == CETTA_LANGUAGE_DEDUKTI) {
         if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
@@ -4266,6 +4275,13 @@ static int cetta_main(int argc, char **argv) {
                 return 2;
             }
             return cetta_mg_run_files(argc - filename_arg_index, argv + filename_arg_index);
+        }
+        if (lang->id == CETTA_LANGUAGE_DEDUKTI) {
+            if (mm2_steps_requested || count_only || g_no_results) {
+                fputs("error: dedukti takes its options after --lang dedukti\n", stderr);
+                return 2;
+            }
+            return cetta_dk_run_files(argc - filename_arg_index, argv + filename_arg_index);
         }
         if (argc != filename_arg_index + 2) {
             fputs("error: mm0 requires FILE.mmb and FILE.mm0\n", stderr);

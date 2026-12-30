@@ -2,9 +2,10 @@
 :- module(shell, [
     shell/0, shell_command/1, ls/0, ls/1, cd/0, cd/1, pushd/0, pushd/1, popd/0, dirs/0, pwd/0, mv/2,
     rm/1, cls/0]).
-:- autoload(library(lists), [append/3, last/2, max_list/2, nth0/3]).
+:- autoload(library(lists), [nth1/3]).
 :- autoload(library(error), [must_be/2, existence_error/2]).
 :- autoload(library(filesex), [directory_file_path/3]).
+:- autoload(library(prolog_source), [path_segments_atom/2]).
 
 /* file_style(+File, -Style): how ls/1 shows a file: Style is url for a link, or a style of
  * ansi_format/3. The first answer counts. Files of Prolog are links. */
@@ -33,12 +34,19 @@ chosen_shell(Shell) :- current_prolog_flag(posix_shell, Shell).
 cd :- cd(~).
 cd(Spec) :- one_name(Spec, Directory), working_directory(_, Directory).
 
-/* The directories that pushd left, the last one first. */
+/* The directories that pushd left, the last one first. pushd(N) goes to the Nth of them. */
 :- dynamic left/1.
 
 pushd :-
     (   retract(left(Directory)) -> pushd_to(Directory)
     ;   warn('Directory stack empty', [])
+    ).
+pushd(N) :- integer(N), !,
+    findall(Directory, left(Directory), Left),
+    (   nth1(N, Left, Directory)
+    ->  once(retract(left(Directory))), pushd_to(Directory),
+        print_message(information, shell(directory(Directory)))
+    ;   warn('Directory stack not that deep', [])
     ).
 pushd(Spec) :- one_name(Spec, Directory), pushd_to(Directory).
 pushd_to(Directory) :- working_directory(Old, Directory), asserta(left(Old)).
@@ -101,8 +109,8 @@ into_directory([File|Files], Directory) :-
 
 rm(Spec) :- one_name(Spec, File), delete_file(File).
 
-/* names(+Spec, -Names): the files there are that a pattern or a term such as library(lists) stands
- * for. A message says that there is none. */
+/* names(+Spec, -Names): the files there are that a pattern, a path such as a/b or a term such as
+ * library(lists) stands for. A message says that there is none. */
 names(Spec, Names) :-
     stands_for(Spec, Names),
     (   Names = [Name], \+ exists_file(Name), \+ exists_directory(Name)
@@ -112,6 +120,7 @@ names(Spec, Names) :-
     ).
 stands_for(Spec, Names) :-
     (   compound(Spec), functor(Spec, _, 1) -> findall(Name, under_alias(Spec, Name), Names)
+    ;   compound(Spec), Spec = _/_ -> path_segments_atom(Spec, Path), expand_file_name(Path, Names)
     ;   must_be(atomic, Spec), expand_file_name(Spec, Names)
     ).
 under_alias(Spec, Name) :-

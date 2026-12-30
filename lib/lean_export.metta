@@ -499,8 +499,11 @@
 ; A record of the quotient. Quot.lift has five fixed arguments and one field of Quot.mk,
 ; and the file does not write the right side of its rule.
 (= (lean:quotient $r)
-   (let* (((Signature $name $keys $type) (lean:signature $r)) ($kind (lean:field $r "kind"))
-          ($role (case $kind (("ctor" (ConstructorOf ("Quot") 2 1)) ("lift" (Recursor 5 0 Quotient))
+   (let (Signature $name $keys $type) (lean:signature $r)
+     (lean:quotient-part (lean:field $r "kind") $name $keys $type)))
+
+(= (lean:quotient-part $kind $name $keys $type)
+   (let* (($role (case $kind (("ctor" (ConstructorOf ("Quot") 2 1)) ("lift" (Recursor 5 0 Quotient))
                               ($_ Opaque))))
           (true (lean:put &lean:constants $name (Declared $keys $type $role))))
      (if (== $kind "lift") (lean:put &lean:clauses (At $name ("Quot" "mk")) Written) true)))

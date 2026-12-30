@@ -29,9 +29,9 @@ thread_initialization(Goal) :- assertz(initial_goal(Goal)), once(Goal).
     forall(initial_goal(Goal), once(Goal)).
 
 /* dynamic/2 takes a list and what else the predicates are. */
-dynamic(Spec, Options) :-
+dynamic(Spec, Options0) :-
     strip_module(Spec, M, List),
-    must_be(list, List), must_be(list, Options),
+    must_be(list, List), '$options'(Options0, Options),
     (   memberchk(thread(Thread), Options) -> must_be(oneof([local, shared]), Thread) ; true   ),
     (   memberchk(incremental(Follows), Options) -> must_be(boolean, Follows) ; true   ),
     dynamic(M:List),
