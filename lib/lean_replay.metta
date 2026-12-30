@@ -5,7 +5,7 @@
 
 (= (witness:next (Reading $i) $_goal)
    (let* (($text (system:read-line))
-          (false (== $text ""))
+          (false (== $text end_of_file))
           ((cons $witness ()) (collapse (catch (parse $text)))))
      (Next $witness (Reading (+ $i 1)))))
 
@@ -17,7 +17,7 @@
      (((Lines $lines)
        (let* (($answer (check:with-policy $policy $lines (Reading 0)))
               ($end (system:read-line)))
-         (if (== $end "") $answer (Failed TrailingWitness))))
+         (if (== $end end_of_file) $answer (Failed TrailingWitness))))
       ($unread (Failed $unread)))))
 
 (= (stream-check:main-with $policy $export)

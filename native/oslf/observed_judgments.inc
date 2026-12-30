@@ -268,39 +268,7 @@ static void revalidate(Graph *g, Observation *old, const char *goal) {
 /* Each query graph has its own session. Observations in the same graph
  * share a signature, a work bound and the same closed declarations.
  * Neither a suspended search nor a malformed request proves negation. */
-static Truth asks_judgment(Graph *g, Formula *f, Node *subject) {
-    Judgment *j=f->judgment;
-    if (f->focus && !j->telescope &&
-        !fits_value(&g->o->guest,slot_type(&g->arena,*f->focus,0,NULL),subject->sort)) return NO;
-    if (subject->open && (!f->claim || f->claim->open)) return suspended(g,LIMIT_JUDGMENT);
-    const char **values=j->telescope?ce_alloc(&g->arena,j->arity*sizeof(*values)):NULL;
-    const char *goal=ce_format(&g->arena,"(%s",j->name);
-    for (size_t i=0;i<j->arity;++i) {
-        Slot port=gslt_instance_slot(&g->arena,&g->o->guest,j->ports[i],values,NULL);
-        Node *arg=f->claim?claim_value(g,f->claim->parts[i],port,subject,f):
-                              f->targets[i]?instance(g,f->targets[i]):subject;
-        if (!arg && f->claim && g->o->guest.indexed) return NO;
-        if (!arg || arg->open) {
-            fail(g,"a judgment argument is not a closed value of its port");
-            return OPEN;
-        }
-        if (values) {
-            const char *expected=object_sort(g,slot_type(&g->arena,port,0,NULL));
-            /* A section can depend on a law variable in its type
-             * alone. The closed identity has exactly the same body at
-             * every instantiation. Check that body in the new domain. */
-            if (!same(arg->sort,expected) && !f->claim && f->targets[i] && f->scope &&
-                port.levels && arg->lambda) {
-                CeAtom *body=NULL;
-                if (!ce_atom_read(&g->arena,ce_cstr(&g->arena,arg->text),&body,&g->o->error)) return NO;
-                arg=read_abstraction(g,body,port,NULL,NULL,true);
-            }
-            if (!arg || !same(arg->sort,expected)) return NO;
-            values[i]=arg->text;
-        }
-        goal=ce_format(&g->arena,"%s %s",goal,arg->text);
-    }
-    goal=ce_format(&g->arena,"%s)",goal);
+static Truth asks_goal(Graph *g, Judgment *j, const char *goal) {
     for (Answer *a=g->answers;a;a=a->next) if (same(a->goal,goal)) {
         if (a->truth!=OPEN) return a->truth;
         question_result(g,j->name,a->report);
@@ -356,6 +324,71 @@ static Truth asks_judgment(Graph *g, Formula *f, Node *subject) {
     free(data);
     free(errors);
     return result==OPEN?suspended(g,LIMIT_JUDGMENT):result;
+}
+
+/* An argument is a class of terms that the declared equations connect.
+ * The judgment holds of the classes if it holds of one spelling of each.
+ * Without a whole class a failure at the known ones proves nothing. */
+static Truth asks_spellings(Graph *g, Judgment *j, Node **args, size_t at, const char *goal) {
+    if (at==j->arity) {
+        if (!g->remaining) return suspended(g,LIMIT_WORK|LIMIT_JUDGMENT);
+        --g->remaining;
+        return asks_goal(g,j,ce_format(&g->arena,"%s)",goal));
+    }
+    Conversion *set=conversions(g,args[at]);
+    if (!set) {
+        Truth truth=asks_spellings(g,j,args,at+1,ce_format(&g->arena,"%s %s",goal,args[at]->text));
+        return truth==NO?suspended(g,LIMIT_EQUATION|LIMIT_JUDGMENT):truth;
+    }
+    Truth found=set->members.complete?NO:OPEN;
+    for (Edge *e=set->members.edges;e && !g->failed;e=e->next) {
+        Truth truth=asks_spellings(g,j,args,at+1,ce_format(&g->arena,"%s %s",goal,e->target->text));
+        if (truth==YES) return YES;
+        if (truth==OPEN) found=OPEN;
+    }
+    return found==OPEN?suspended(g,LIMIT_EQUATION|LIMIT_JUDGMENT):found;
+}
+
+static Truth asks_judgment(Graph *g, Formula *f, Node *subject) {
+    Judgment *j=f->judgment;
+    if (f->focus && !j->telescope &&
+        !fits_value(&g->o->guest,slot_type(&g->arena,*f->focus,0,NULL),subject->sort)) return NO;
+    if (subject->open && (!f->claim || f->claim->open)) return suspended(g,LIMIT_JUDGMENT);
+    const char **values=j->telescope?ce_alloc(&g->arena,j->arity*sizeof(*values)):NULL;
+    const char *goal=ce_format(&g->arena,"(%s",j->name);
+    Node **args=ce_alloc(&g->arena,j->arity*sizeof(*args));
+    for (size_t i=0;i<j->arity;++i) {
+        Slot port=gslt_instance_slot(&g->arena,&g->o->guest,j->ports[i],values,NULL);
+        Node *arg=f->claim?claim_value(g,f->claim->parts[i],port,subject,f):
+                              f->targets[i]?instance(g,f->targets[i]):subject;
+        if (!arg && f->claim && g->o->guest.indexed) return NO;
+        if (!arg || arg->open) {
+            fail(g,"a judgment argument is not a closed value of its port");
+            return OPEN;
+        }
+        if (values) {
+            const char *expected=object_sort(g,slot_type(&g->arena,port,0,NULL));
+            /* A section can depend on a law variable in its type
+             * alone. The closed identity has exactly the same body at
+             * every instantiation. Check that body in the new domain. */
+            if (!same(arg->sort,expected) && !f->claim && f->targets[i] && f->scope &&
+                port.levels && arg->lambda) {
+                CeAtom *body=NULL;
+                if (!ce_atom_read(&g->arena,ce_cstr(&g->arena,arg->text),&body,&g->o->error)) return NO;
+                arg=read_abstraction(g,body,port,NULL,NULL,true);
+            }
+            if (!arg || !same(arg->sort,expected)) return NO;
+            values[i]=arg->text;
+        }
+        args[i]=arg;
+        goal=ce_format(&g->arena,"%s %s",goal,arg->text);
+    }
+    if (g->o->guest.explicit_equations && !values) return asks_spellings(g,j,args,0,ce_format(&g->arena,"(%s",j->name));
+    Truth truth=asks_goal(g,j,ce_format(&g->arena,"%s)",goal));
+    /* Another spelling of an index changes the sorts after it. Those
+     * goals are not asked, so a failure here is no refutation. */
+    if (truth==NO && g->o->guest.explicit_equations) return suspended(g,LIMIT_EQUATION|LIMIT_JUDGMENT);
+    return truth;
 }
 
 static void judgment_evidence(Graph *g, FILE *out) {

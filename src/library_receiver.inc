@@ -112,7 +112,11 @@ static Atom *receiver_data_leaf(Arena *a, Atom *value, ReceiverTransfer *transfe
     }
     if (value->kind == ATOM_GROUNDED) {
         switch (value->ground.gkind) {
-        case GV_INT: return atom_int(a, value->ground.ival);
+        case GV_INT:
+            /* A native identifier prints as an integer. Rebuilding it as
+             * plain data would silently drop the owner's reference. */
+            if (atom_is_plain_integer(value)) return atom_int(a, value->ground.ival);
+            break;
         case GV_BOOL: return transfer->to == CETTA_LANGUAGE_PETTA
             ? petta_semantics_boolean_value(a, value->ground.bval)
             : atom_bool(a, value->ground.bval);

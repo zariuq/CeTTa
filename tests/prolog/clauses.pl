@@ -202,4 +202,11 @@ law(( load_supply, offers(_), retractall(supply(_,elsewhere,_)), garbage_collect
       asserta(supply(slot(0),here,front)), offers(After) ), After,
     [[front,start,repeat,repeat]]).
 
+% A number can be too large for any clause, but it has to be one.
+:- dynamic counted/1.
+counted(1). counted(2).
+law(nth_clause(counted(_), 1000000000000000000000, _), x, []).
+law(nth_clause(counted(_), 0, _), x, []).
+law(( nth_clause(counted(_), 2, R), clause(counted(X), true, R) ), X, [2]).
+
 :- initialization(( check_laws(clauses), halt )).

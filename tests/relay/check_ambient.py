@@ -74,7 +74,50 @@ def pictures(r):
                                 else f"(AgreeThrough {d})")
         r.check("\n".join(lines), *expected)
 
+def mapped_bits(r):
+    # Enumerate completions first. A bit is justified if all complete
+    # images agree on it, including queries at and beyond the marker.
+    last = "(Residual (reading 1))"
+    partial = f"(Answers (False {last} {last} True True False))"
+    constant = "(Answers (True True True True True False))"
+    full = "(Answers (False False False True True False))"
+    source = ROOT / "examples/relay/observations/mapped_bits.indent.metta"
+    r.check(source.read_text(), *["()"] * 7, partial, constant, full, full, constant,
+            args=("--syntax", "indent"))
+
+    for n in range(5):
+        positions = [*range(n + 2), 0, *reversed(range(n))]
+        lines, want = ["!(import! &self set)"], ["()"]
+        for bits in product([False, True, "Unknown"], repeat=n):
+            choices = [(False, True) if b == "Unknown" else (b,) for b in bits]
+            for body, fn in [("x", lambda b: b), ("False", lambda b: False),
+                             ("(App (fn y Bool True) x)", lambda b: True)]:
+                images = [{n} | {i for i, b in enumerate(xs) if fn(b)} for xs in product(*choices)]
+                answers = []
+                for i in positions:
+                    seen = {i in image for image in images}
+                    answers.append(seen.pop() if len(seen) == 1 else f"(Residual (reading {i}))")
+                lines.append(f"!(set:mapped-bits (fn x {body}) {term(bits)} {term(positions)})")
+                want.append(f"(Answers {term(answers)})")
+        r.check("\n".join(lines), *want)
+    r.check("""
+        !(import! &self set)
+        !(set:mapped-bits (fn x x) () ())
+        !(set:mapped-bits (fn x x) (True $hole) (0))
+        !(set:mapped-bits (fn x False) (Unknown zero) (0))
+        !(set:mapped-bits (fn x x) (False) (-1))
+        !(set:mapped-bits (fn x x) (False) (1.0))
+        !(set:mapped-bits (fn x x) False (0))
+        !(set:mapped-bits (fn x zero) (True) (0))
+        !(set:mapped-bits (fn x (Ref missing)) (Unknown) (0))
+    """, "()", "(Answers ())", "(Unresolved open observer)", "(Invalid reading)",
+        "(Invalid position)", "(Invalid position)", "(Invalid inputs)",
+        "(Rejected type-mismatch (type:check (Lam zero) (Pi Bool Bool)))",
+        "(Residual unknown-definition (type:check (Lam (Ref missing)) (Pi Bool Bool)))")
+
+
 def ambient(r):
+    mapped_bits(r)
     pictures(r)
     r.check("""!(import! &self set)
         !(set:comprehend (quote $what))
@@ -177,8 +220,8 @@ def ambient(r):
     # Distinct spellings: permutations of row order, repeated edges,
     # an unreachable cycle. Decode by material tests, not by shape.
     for n in range(5):
-        lines = ["!(import! &self set)"]
-        want = ["()"]
+        lines = ["!(import! &self set)", "!(import! &self vmap (vmap))"]
+        want = ["()", "()"]
         for bits in product([False, True], repeat=n):
             body, k = "(vectors::Nil Bool)", "zero"
             for b in reversed(bits):
@@ -191,6 +234,9 @@ def ambient(r):
                           f"!(set:decode-vector {variant} {n})",
                           f"!(set:in-vector {variant} {n+1})"])
             want.extend([code, f"(Normal (vectors::Vec Bool {k}) {body})", "False"])
+            for f, on in [("x", members), ("False", []), ("(App (fn y Bool True) x)", list(range(n)))]:
+                lines.append(f"!(set:encode-vector (Ref vmap Bool Bool (fn x {f}) {k} {body}))")
+                want.append(source((n+1, rows + [[n] + on])))
         r.check("\n".join(lines), *want)
     r.check("""!(import! &self vectors (Cons Nil))
 !(import! &self set)

@@ -180,6 +180,11 @@ typedef struct { TcTerm head; uint32_t width, field; } TcSlotKey;
 static inline uint32_t tc_reconsider_span(uint32_t rules) {
     return 1u + (rules ? (rules - 1u) / 64u : 0);
 }
+/* Only defaults first assigned by a temporary question need restoring. */
+typedef struct {
+    TcTerm *slots;
+    size_t used, capacity;
+} TcSpellingWrites;
 
 struct TcTerms {
     TcNode *node;
@@ -271,6 +276,7 @@ struct TcTerms {
     const uint64_t *reconsider;
     uint32_t reconsider_rules;
     uint64_t skipped_probes;
+    TcSpellingWrites *question_spellings;
 };
 
 /* Programs and the full higher-order solver both index a single node array

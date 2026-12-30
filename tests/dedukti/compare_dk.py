@@ -8,7 +8,8 @@ the options and independently checking the expected dk error codes.
 An expected code 900 checks the two missing-module diagnostics as an
 I/O control. It never counts as a logical refusal.
 --reference-profile applies one profile to every source and its imports,
-including examples and calls outside the registered tests.
+including examples and calls outside the registered tests. With this mode
+--sr-check sets dk's subject reduction search level, also for exports.
 The registered pattern restrictions and function eta select explicit
 programs. A missing profile is an incomplete comparison. The report
 is JSON Lines, followed by a summary on stderr. A difference returns
@@ -45,8 +46,9 @@ def dk_command(dk, name, folders, options=()):
 
 
 def compile_imports(dk, root, names, timeout, options=()):
-    """Make source dependencies available until a pass creates no new object."""
-    pending = [f for f in names if 'KO' not in f.parts]
+    """Try every module under the chosen flags, including negative test inputs."""
+    failures = {}
+    pending = names
     while pending:
         again = []
         for f in pending:
@@ -56,12 +58,27 @@ def compile_imports(dk, root, names, timeout, options=()):
             if result.returncode == 255:
                 if (root / f.with_suffix('.dko')).exists():
                     raise RuntimeError(f'{f} wrote an object while reporting failure')
-                again.append(f)
+                diagnostic = (result.stderr + result.stdout).decode('utf-8', 'replace')
+                verdict = reference_verdict(result.returncode, diagnostic)
+                failures[f] = dict(name=str(f), reference=verdict,
+                                   diagnostic=diagnostic.replace(str(root) + '/', '').strip()[:500])
+                if verdict == 'MissingObject':
+                    again.append(f)
             elif result.returncode or not (root / f.with_suffix('.dko')).is_file():
                 raise RuntimeError(f'{f} failed to yield a complete dk check')
+            else:
+                failures.pop(f, None)
         if len(again) == len(pending):
             break
         pending = again
+    return failures
+
+
+def missing_object_source(diagnostic):
+    """Use the exact object path, since modules may share their name."""
+    missing = re.findall(r'^No object file \(\.dko\) found for module .+ located at (.+\.dko)$',
+                         diagnostic, re.M)
+    return Path(missing[0]).with_suffix('.dk') if len(missing) == 1 else None
 
 
 def derived_status(name, output, status):
@@ -165,8 +182,11 @@ def reference_verdict(status, diagnostic, registration=None):
         if codes[0] == '900':
             return 'MissingImport' if missing_import(diagnostic) else 'Error'
         if codes[0] == '902':
-            return ('MissingObject' if re.search(r'^No object file \(\.dko\) found for module .+ located at .+$',
-                                                 diagnostic, re.M) else 'Error')
+            return 'MissingObject' if missing_object_source(diagnostic) else 'Error'
+        # Ambiguous paths and failures to open or export a module do not
+        # decide whether a declaration is correct.
+        if codes[0] in ('901', '303', '304', '305', '402'):
+            return 'Error'
         if codes[0] == '207':
             return ('Unsupported' if re.search(r'^Feature not implemented\.$', diagnostic, re.M) else 'Error')
         return 'Invalid'
@@ -174,10 +194,13 @@ def reference_verdict(status, diagnostic, registration=None):
 
 
 def pattern_options(argv, guards="checked", roots="first"):
-    """Match the independently selectable restrictions on rewrite patterns."""
-    return ['--guards', guards, '--roots', roots, '--arity', 'functional' if '--eta' in argv else 'strict',
+    """Match the selected pattern checks and import policy."""
+    opts = ['--guards', guards, '--roots', roots, '--arity', 'functional' if '--eta' in argv else 'strict',
             '--left-linear', 'true' if '--ll' in argv else 'false',
             '--type-lhs', 'true' if '--type-lhs' in argv else 'false']
+    if '--standard' in argv or '--explicit-import' in argv:
+        opts.extend(('--explicit-import', 'true'))
+    return opts
 
 
 def profile(argv):
@@ -258,6 +281,8 @@ def main():
                        help='compare the ordered dk check tests with their registered options')
     modes.add_argument('--reference-profile', choices=('default', 'eta'),
                        help='use the matching checker for dk check or dk check --eta on every file')
+    parser.add_argument('--sr-check', type=int, metavar='LEVEL',
+                        help='set the dk subject reduction search level for a uniform --reference-profile')
     parser.add_argument('--timeout', type=float, help='optional seconds per invocation')
     args = parser.parse_args()
     exe = shutil.which(args.dk)
@@ -267,6 +292,10 @@ def main():
     args.cetta = args.cetta.resolve(strict=True)
     args.program = args.program.resolve(strict=True)
     args.reference_options = ['--eta'] if args.reference_profile == 'eta' else []
+    if args.sr_check is not None:
+        if not args.reference_profile:
+            parser.error('--sr-check requires --reference-profile')
+        args.reference_options.extend(('--sr-check', str(args.sr_check)))
     if args.reference_suite or args.reference_profile:
         args.guards = args.guards or 'checked'
         args.roots = args.roots or 'first'
@@ -291,10 +320,15 @@ def main():
             for name in names:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / name, root / name)
+            failures = {}
             if not args.isolated and not args.reference_suite:
-                compile_imports(args.dk, root, names, args.timeout, args.reference_options)
+                failures = compile_imports(args.dk, root, names, args.timeout, args.reference_options)
             for name, registration in cases:
                 row = compare(args, root, name, registration)
+                if row['reference'] == 'MissingObject':
+                    dependency = missing_object_source(row['diagnostic'])
+                    if dependency in failures:
+                        row['failed_export'] = failures[dependency]
                 if row.get('file_control') == 'missing_import':
                     controls[row['same_missing_import']] += 1
                 else:

@@ -12,8 +12,14 @@
 inferred_meta_predicate(Module:Head, Specification) :- inferred(Module, Head, Specification).
 
 /* infer_meta_predicate(:Head, -Specification): the arguments have the marks of meta_predicate/1, and *
- * where nothing is known. */
-infer_meta_predicate(Goal, Specification) :- start, inferred_for(Goal, Specification).
+ * where nothing is known. What has no clauses that one may see is an error. */
+infer_meta_predicate(Goal, Specification) :-
+    start,
+    (   inferred_for(Goal, Found) -> Specification = Found
+    ;   strip_module(Goal, Module, Head),
+        ( callable(Head) -> functor(Head, Name, Arity), functor(General, Name, Arity) ; General = Head ),
+        clause(Module:General, _), fail
+    ).
 start :- retractall(nothing(_, _)), retractall(looking(_, _)).
 
 inferred_for(Goal0, Specification) :-
@@ -22,14 +28,16 @@ inferred_for(Goal0, Specification) :-
     ( predicate_property(Module0:Head, imported_from(Home)) -> Module = Home ; Module = Module0 ),
     (   inferred(Module, Head, Known) -> Specification = Known
     ;   \+ nothing(Module, Head), \+ looking(Module, Head),
-        (   \+ predicate_property(Module:Head, foreign),
-            assertz(looking(Module, Head)), found(Module, Head, Found)
+        (   assertz(looking(Module, Head)), found(Module, Head, Found)
         ->  retractall(looking(Module, Head)), assertz(inferred(Module, Head, Found)),
             Specification = Found
         ;   retractall(looking(Module, Head)), assertz(nothing(Module, Head)), fail
         )
     ).
 
+found(Module, Head, Specification) :- predicate_property(Module:Head, built_in), !,
+    predicate_property(Module:Head, meta_predicate(Declared)),
+    Declared =.. [Name|Marks0], without_inputs(Marks0, Marks), Specification =.. [Name|Marks].
 found(Module, Head, Specification) :-
     functor(Head, Name, Arity), length(Marks0, Arity), all_unknown(Marks0),
     findall(Marks,
@@ -37,6 +45,9 @@ found(Module, Head, Specification) :-
             All),
     merged(All, Marks0, Marks), member(Mark, Marks), ( calls(Mark) ; Mark == (:) ), !,
     Specification =.. [Name|Marks].
+without_inputs([], []).
+without_inputs([Mark0|Marks0], [Mark|Marks]) :-
+    ( Mark0 == (+) -> Mark = (*) ; Mark = Mark0 ), without_inputs(Marks0, Marks).
 all_unknown([]).
 all_unknown([*|Marks]) :- all_unknown(Marks).
 merged([], Marks, Marks).

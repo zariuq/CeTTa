@@ -147,6 +147,13 @@ static CeTree *clause_form(GsltReader *o, CeTree *where, const char *form, size_
 
 static bool resolve_carriers(GsltReader *, Theory *, const ModuleValue *);
 
+/* A comparison in a condition adds a judgment for its sort. */
+static size_t comparisons(GsltReader *o, CeTree *p) {
+    size_t n=tag(o,p,"PrEquation") || tag(o,p,"PrApart");
+    for (size_t i=0;i<p->len;++i) n+=comparisons(o,child(p,i));
+    return n;
+}
+
 static bool read_signature(GsltReader *o, Theory *t, const ModuleValue *body) {
     CeArena *a=o->arena;
     size_t ns=0, nt=0, nr=0, nj=0, ni=0;
@@ -170,6 +177,7 @@ static bool read_signature(GsltReader *o, Theory *t, const ModuleValue *body) {
         else if (tag(o,b,"BRewrites") || tag(o,b,"BEquations")) {
             size_t n=clause_count(o,child(b,0));
             nr+=n;
+            nj+=comparisons(o,child(b,0));
             if (o->declared && tag(o,b,"BEquations")) t->nequations+=n;
         }
         else if (tag(o,b,"BJudgments")) nj+=child(b,0)->len;
@@ -347,6 +355,8 @@ typedef struct Site {
     RuleBinder *scope;
     struct Site *next;
     const char *sort;
+    /* Whether only conditions ask for it, and on which side of a binder. */
+    bool asked, outside, below;
 } Site;
 
 typedef struct Var {
@@ -416,7 +426,7 @@ typedef struct {
     struct SortName *locals;
     struct CarrierReadings *readings;
     const char *rule;
-    bool equation, scoped, inference, result, request, sites_changed;
+    bool equation, scoped, inference, result, request, sites_changed, asks;
     size_t ports, block;
     CeTree *conditions, *excluding;
     Exclusion *exclusions;
@@ -439,6 +449,7 @@ typedef struct Guard {
     Term left, right;
     PremiseView *view;
     Offer *offers;
+    const char *values;
     size_t test;
 } Guard;
 static Var *lookup(Frame *f, const char *name) {
@@ -798,6 +809,16 @@ static RuleBinder *formal_local(Frame *f, CeTree *arg) {
     return NULL;
 }
 
+/* Only an application to distinct local names determines a function. */
+static bool selects_locals(Frame *f, CeTree *args) {
+    for (size_t i=0;i<args->len;++i) {
+        RuleBinder *b=formal_local(f,child(child(args,i),0));
+        if (!b) return false;
+        for (size_t j=0;j<i;++j) if (formal_local(f,child(child(args,j),0))==b) return false;
+    }
+    return true;
+}
+
 /* Explicit higher-order arguments are themselves terms in the current
  * context. Their order is part of the inference, even at equal sorts. */
 static bool formal_application(Frame *f, CeTree *p, const char *expected, bool bind, Term *out) {
@@ -821,9 +842,15 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
     }
     size_t count=v && v->formal?v->formal->levels:v && v->capture?v->capture->depth:0;
     Support *fresh=tested_value(f,v);
-    if (!v || (v->formal && v->formal->variadic) || (!v->bound && !bind && !f->result && !fresh) ||
+    /* Either side of an explicit law can apply a function that only the
+     * condition determines, as it can use such a value. */
+    bool side=f->equation && (o->declared || f->theory->explicit_equations) && !f->guard && v && v->declared;
+    if (!v || (v->formal && v->formal->variadic) || (!v->bound && !bind && !side && !f->result && !fresh) ||
         count!=args->len || !count)
         return ce_error(o->error,p->offset,"unbound or mistyped application of %s in %s",name,f->rule);
+    if (v->local && v->local->scope)
+        return ce_error(o->error,p->offset,"a value for each member cannot leave out a binder around the test in %s",f->rule);
+    if (v->one_sided && f->guard) require_shared(f,v);
     if (!v->bound && f->result) {
         v->bound=true;
         v->offered=true;
@@ -831,7 +858,8 @@ static bool formal_application(Frame *f, CeTree *p, const char *expected, bool b
     /* A pattern can introduce a higher-order unknown only over a
      * selection of distinct local binders. Occurrences in a premise
      * can then supply arbitrary well-typed arguments in that order. */
-    bool supplied=!v->bound && !fresh && bind && !f->scope && v->declared && v->formal;
+    bool supplied=!v->bound && !fresh && v->declared && v->formal &&
+        ((bind && !f->scope) || (side && !selects_locals(f,args)));
     bool capture=!v->bound && !fresh && !supplied;
     bool repeated=false;
     RuleBinder **selected=capture?ce_alloc(o->arena,count*sizeof(*selected)):NULL;
@@ -1151,6 +1179,8 @@ static void reactive_slot(GsltReader *o, Theory *t, Rule *r, Constructor *c, siz
     const char *domain=field.levels && !field.variadic?field.domains[0]:NULL;
     r->text=ce_format(o->arena,"(context %s %zu%s)\n",quote(o->arena,c->name),index,
         domain ? ce_format(o->arena," (body %s)",wire_sort(o->arena,t,domain)) : "");
+    /* A step backwards inside a field is the same place of a reversed step. */
+    r->inverse=r->text;
 }
 
 /* A single step between corresponding variables, with every other slot
@@ -1473,10 +1503,11 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
             r->projected=true;
             return true;
         }
-        if (!tag(o,r->source,"PConst") || !tag(o,target,"PConst"))
+        const Constructor *source=constant_pattern(o,t,r->source,bindings), *made=constant_pattern(o,t,target,bindings);
+        if (!source || !made)
             return ce_error(o->error,row->offset,"equation %s requires a canonical form beyond constant aliases",name);
-        const char *old=constructor(t,name_of(o,child(target,0)))->representative;
-        const char *rep=constructor(t,name_of(o,child(r->source,0)))->representative;
+        const char *old=made->representative;
+        const char *rep=source->representative;
         /* Keep the specified unit as the representative, including when
          * aliases are chained or the equation is oriented towards it.
          * Searching the reverse unit law would generate arbitrary copies
@@ -1508,6 +1539,22 @@ static bool compile_reading(GsltReader *o, Theory *t, LawBook *book, CeTree *row
     }
     if (inverse && r->nforms && left.variable && left.variable==right.variable)
         r->inverse=r->text;
+    /* A condition that only asks judgments about values of the target is
+     * the same condition backwards. */
+    bool judged=r->conditional && ps && !equation && !f.scoped && !r->nforms && !t->nequations &&
+                !t->collections && same(left.sort,right.sort);
+    for (size_t i=0;judged && i<ps->len;++i) {
+        CeTree *pr=child(ps,i);
+        bool absent=tag(o,pr,"PrAbsent");
+        judged=(absent || tag(o,pr,"PrQuery") || tag(o,pr,"PrNamedQuery")) &&
+               judgment(t,name_of(o,child(pr,absent)))!=NULL;
+    }
+    for (Var *v=f.vars;judged && v;v=v->next) judged=!v->capture && uses_name(o,target,v->name);
+    if (judged) {
+        const char *step=ce_format(a,"%s ~> %s",left.text,right.text), *at=strstr(r->text,step);
+        if (at && !strstr(at+1,step)) r->inverse=ce_format(a,"%.*s%s ~> %s%s",(int)(at-r->text),r->text,
+            right.text,left.text,at+strlen(step));
+    }
     return true;
 }
 
@@ -1581,7 +1628,7 @@ static bool uses_operation(GsltReader *o, CeTree *p, const char *name) {
  * projected by an early alias may silently disappear from the premise
  * of a later guarded law. An explicit conversion keeps both spellings. */
 static bool projected_equation(GsltReader *o, Theory *t, LawBook *book, CeTree *row,
-                               size_t count, const ModuleValue *body) {
+                               size_t count, const ModuleValue *body, bool *retract) {
     if (!(tag(o,row,"EqCore") || tag(o,row,"EqNamedCore") || tag(o,row,"EqNamed"))) return false;
     CeTree *left=child(row,row->len-2), *right=child(row,row->len-1);
     CeTree *bindings=NULL;
@@ -1594,7 +1641,7 @@ static bool projected_equation(GsltReader *o, Theory *t, LawBook *book, CeTree *
         if (!x || (!uses_name(o,left,x) && !uses_name(o,right,x))) return false;
     }
     if (ce_tree_equal(o->grammar,left,right)) return true;
-    if (tag(o,left,"PConst") && tag(o,right,"PConst")) return true;
+    if (constant_pattern(o,t,left,bindings) && constant_pattern(o,t,right,bindings)) return true;
     Contraction law;
     if (contraction(o,t,left,right,&law)) {
         const char *name=name_of(o,child(law.leaf,0));
@@ -1607,6 +1654,7 @@ static bool projected_equation(GsltReader *o, Theory *t, LawBook *book, CeTree *
             if (!shadowed) return false;
         }
         if (!law.inner) return true;
+        *retract=true;
         if (count!=1 || law.outer->ncontexts || law.inner->ncontexts) return false;
         /* S(S x) = x has a single possible overlap. Either contraction
          * of S(S(S x)) yields S x. Only use this normal form when the
@@ -1624,6 +1672,12 @@ static bool projected_equation(GsltReader *o, Theory *t, LawBook *book, CeTree *
     return book->rows && row->len==4 && match_law(o,book,t,&candidate) && candidate.law;
 }
 
+static bool mentions(GsltReader *o, CeTree *p, const char *name) {
+    if (tag(o,p,name)) return true;
+    for (size_t i=0;i<p->len;++i) if (mentions(o,child(p,i),name)) return true;
+    return false;
+}
+
 static bool select_equations(GsltReader *o, Theory *t, LawBook *book, const ModuleValue *body) {
     size_t count=0;
     for (size_t i=0;i<body->count;++i) if (tag(o,body->blocks[i],"BEquations"))
@@ -1633,8 +1687,16 @@ static bool select_equations(GsltReader *o, Theory *t, LawBook *book, const Modu
     if (o->declared) return true;
     /* A constant may occur in the result of a later constructor.
      * Replacing it in patterns alone would change the index of a term
-     * without transporting the enclosing telescope. */
-    if (t->indexed || t->forming) {
+     * without transporting the enclosing telescope.
+     * A judgment and a /= b compare terms as they are written. A law that
+     * puts one spelling in the place of another would change the answer. */
+    bool written=t->indexed || t->forming, asked=false, retract=false;
+    for (size_t i=0;i<body->count;++i) {
+        CeTree *b=body->blocks[i];
+        written|=tag(o,b,"BJudgments") || mentions(o,b,"PrApart");
+        asked|=mentions(o,b,"PrQuery") || mentions(o,b,"PrNamedQuery") || mentions(o,b,"PrAbsent");
+    }
+    if (written) {
         t->explicit_equations=true;
         t->nequations=count;
         return true;
@@ -1655,11 +1717,18 @@ static bool select_equations(GsltReader *o, Theory *t, LawBook *book, const Modu
     }
     for (size_t i=0;i<body->count;++i) if (tag(o,body->blocks[i],"BEquations")) {
         CeTree *rows=child(body->blocks[i],0);
-        for (size_t j=0;j<rows->len;++j) if (!projected_equation(&reader,&probe,book,child(rows,j),count,body)) {
-            t->explicit_equations=true;
-            t->nequations=count;
-            return true;
-        }
+        for (size_t j=0;j<rows->len;++j)
+            if (!projected_equation(&reader,&probe,book,child(rows,j),count,body,&retract)) {
+                t->explicit_equations=true;
+                t->nequations=count;
+                return true;
+            }
+    }
+    /* So does a table of facts. But a process that is sent as a name
+     * needs the retract, and there the laws keep the canonical terms. */
+    if (asked && !retract && !probe.laws) {
+        t->explicit_equations=true;
+        t->nequations=count;
     }
     return true;
 }
@@ -1732,6 +1801,34 @@ static const char *program_text(CeArena *a, const Theory *t, bool reverse) {
     return start;
 }
 
+/* A reversed rule with a judgment as its condition needs that judgment
+ * in the reversed program. One that observes a step would observe it
+ * backwards there, so its rules stay without an inverse. */
+static bool reverse_judgments(GsltReader *o, Theory *t) {
+    bool used=false, steps=t->relations!=0 || !strstr(t->program,"(object-signature");
+    for (size_t i=0;i<t->nrules;++i) used|=t->rules[i].conditional && !t->rules[i].context && t->rules[i].inverse;
+    if (!used) return true;
+    for (size_t i=0;i<t->ninferences;++i)
+        steps|=strstr(t->inferences[i].text," ~> ")!=NULL || strstr(t->inferences[i].text," ~>* ")!=NULL;
+    for (size_t i=0;i<t->njudgments;++i) steps|=strstr(t->judgments[i].mode,"(observe ~>")!=NULL;
+    const char *signature=strstr(t->reverse,"(object-signature");
+    const char *carriers=signature?ce_format(o->arena,"%s",signature):NULL;
+    if (steps) for (size_t i=0;i<t->nrules;++i) if (t->rules[i].conditional && !t->rules[i].context) t->rules[i].inverse=NULL;
+    t->inverse_complete=true;
+    for (size_t i=0;i<t->nrules;++i)
+        if (!t->rules[i].projected && !t->rules[i].equation && !t->rules[i].inverse) t->inverse_complete=false;
+    const char *text=program_text(o->arena,t,true);
+    if (!text) return ce_error(o->error,0,"program too large");
+    text=ce_format(o->arena,"%s%s",text,carriers?carriers:steps?"":"(object-signature)\n");
+    if (!steps) {
+        for (size_t i=0;i<t->njudgments;++i) text=ce_format(o->arena,"%s%s",text,t->judgments[i].mode);
+        text=ce_format(o->arena,"%s%s",text,t->families?t->families:"");
+        for (size_t i=0;i<t->ninferences;++i) text=ce_format(o->arena,"%s%s",text,t->inferences[i].text);
+    }
+    t->reverse=text;
+    return true;
+}
+
 static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signature_only) {
     CeArena *a=o->arena;
     if (!read_signature(o,t,body)) return false;
@@ -1784,11 +1881,11 @@ static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signatur
     if (t->conversions && !t->nequations) t->explicit_equations=false;
     if (t->explicit_equations && t->laws)
         return ce_error(o->error,body->where->offset,"overlapping structural and general conversions");
-    if (!structural_coverage(o,t,body->where)) return false;
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *c=t->terms+i;
         if (c->unit) c->unit=constructor(t,c->unit)->representative;
     }
+    if (!structural_coverage(o,t,body->where)) return false;
     if (!finish_reading(o,t)) return false;
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *c=&t->terms[i];
@@ -1814,7 +1911,7 @@ static bool read_body(GsltReader *o, Theory *t, ModuleValue *body, bool signatur
         Rule *r=&t->rules[i];
         if (!r->projected && !r->equation && !r->inverse) t->inverse_complete=false;
     }
-    if (!compile_judgments(o,t,body)) return false;
+    if (!compile_judgments(o,t,body) || !reverse_judgments(o,t)) return false;
     name_carriers(o,t);
     return true;
 }

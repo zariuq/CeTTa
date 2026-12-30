@@ -509,27 +509,21 @@
           ($err (outside:to-def (Error (domain_error (function_input_arities $fname $arities) $got) none))))
      (language:stop $err)))
 
-(= (outside:excess-error? $err)
-   (case $err
-     ((("Expr" ("Cons" ("Lit" ("Symbol" "Error"))
-               ("Cons" ("Expr" ("Cons" ("Lit" ("Symbol" "domain_error"))
-                               ("Cons" ("Expr" ("Cons" ("Lit" ("Symbol" "function_input_arities")) $_a)) $_b)))
-                $_c))) True)
-      ($_ False))))
-
+; A call whose function only a run gives. Too many operands for this function are an
+; error of the call. An error inside of it takes away the answer it happens in and
+; no other one, and CeTTa does the same for a call through a variable.
 (= (language:quietly $f $us)
-   (let* (($prev (get-state &outside-stopped))
-          ($_ (change-state! &outside-stopped none))
-          ($res (catch (let $v (language:apply-normal $f $us) ("Answered" $v)))))
-     (case $res
-       ((("Answered" $v) $v)
-        ($host-err
-         (let* (($stopped (get-state &outside-stopped))
-                ($_2 (change-state! &outside-stopped $prev))
-                ($err (case $stopped (((some $e) $e) (none (outside:to-def $host-err))))))
-           (if (outside:excess-error? $err)
-               (language:stop $err)
-               (empty))))))))
+   (if (outside:too-many? $f $us) (language:excess $f $us)
+       (let* (($before (get-state &outside-stopped)) ($call language:apply-normal))
+         (case ($call $f $us)
+           ((Empty (let $_ (change-state! &outside-stopped $before) (empty)))
+            ($v (let $_1 (change-state! &outside-stopped $before) $v)))))))
+; Whether it takes operands, and never as many as these.
+(= (outside:too-many? $f $us)
+   (let* (($got (outside:termlist-len $us)) ($arities (collapse (let $a (language:arity-normal $f) (outside:arity-to-int $a)))))
+     (and (not (== $arities ())) (outside:all-less? $arities $got))))
+(= (outside:all-less? $counts $n)
+   (if (== $counts ()) True (and (< (car-atom $counts) $n) (outside:all-less? (cdr-atom $counts) $n))))
 
 (= (language:attempted $term)
    (let* (($prev (get-state &outside-stopped))

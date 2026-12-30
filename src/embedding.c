@@ -66,6 +66,7 @@ struct cetta_engine {
     CettaRuntimeStatsOwner *stats;
     CettaRuntimeReader reader;
     cetta_host_hooks_t host;
+    bool process_changes;
     CettaNativeMemory *memory;
     cetta_diagnostic_t diagnostic;
     char import_error[512];
@@ -266,7 +267,7 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
         .write = engine->host.write ? host_write : NULL,
         .flush = engine->host.flush ? host_flush : NULL,
         .poll = engine->host.interrupt ? host_interrupt : NULL,
-        .foreign = host_foreign};
+        .foreign = host_foreign, .keeps_process = !engine->process_changes};
     cetta_host_scope_enter(&scope->host, &host);
     scope->names = cetta_name_context_current();
     scope->hashcons = g_hashcons;
@@ -357,6 +358,16 @@ cetta_status_t cetta_embed_engine_set_host_hooks(cetta_engine_t *engine, const c
         engine->host = hooks ? *hooks : (cetta_host_hooks_t){0};
         if (previous.release) previous.release(previous.context);
     }
+    engine_leave(engine, &scope);
+    return status;
+}
+
+cetta_status_t cetta_embed_engine_allow_process_changes(cetta_engine_t *engine, int allow) {
+    EmbeddingScope scope;
+    cetta_status_t status = engine_enter(engine, &scope);
+    if (status != CETTA_OK) return status;
+    if (engine->active_entries > 1u) status = CETTA_BUSY;
+    else engine->process_changes = allow != 0;
     engine_leave(engine, &scope);
     return status;
 }

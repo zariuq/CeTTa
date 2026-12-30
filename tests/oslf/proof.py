@@ -337,6 +337,12 @@ def hosted(binary):
         assert values[:3] == ["established", "established", "refuted"], (lang, lines)
         assert len(values) == 4 and values[3].startswith("(Error oslf:replay "), (lang, lines)
 
+    for lang in ("he", "petta"):
+        lines = run([binary], "--quiet", "--lang", lang, "--profile", "extended",
+                    "--syntax", "indent", "examples/oslf/observed_numbers.indent.metta").splitlines()
+        verdicts = [s.strip("[]") for s in lines if s != "true"]
+        assert verdicts == ["established", "refuted", "established", "Outside"], (lang, lines)
+
 
 def hosted_refinement(binary):
     source = ('Module Lights { Theory Test { Types { K; } Terms { K ::= "X" | "Y" | "Z"; } '

@@ -28,6 +28,9 @@ Module DkSyntax {
   Theory Lexical() {
     Empty Terms {
       comment "(;" ";)" ;
+      -- A #PRINT message may span lines. In Dedukti's lexer a backslash
+      -- protects the next character, whatever it is.
+      token DkPrintText '"' ((char - ["\\\""]) | ('\\' char))* '"' ;
       token DkId (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"])+ ;
       token DkQid (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | '_')+
                   '.' (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"])+ ;
@@ -69,7 +72,7 @@ Module DkSyntax {
       DkLineInferCfg  . DkLine ::= "#INFER" DkConfig DkTerm "." ;
       DkLineCheck     . DkLine ::= DkCheckWord DkATerm ":" DkTerm "." ;
       DkLineConvert   . DkLine ::= DkCheckWord DkATerm "==" DkTerm "." ;
-      DkLinePrint     . DkLine ::= "#PRINT" String "." ;
+      DkLinePrint     . DkLine ::= "#PRINT" DkPrintText "." ;
       DkLineGdt       . DkLine ::= "#GDT" DkName "." ;
       DkLineName      . DkLine ::= "#NAME" DkIdent "." ;
       DkLineRequire   . DkLine ::= DkRequireWord DkIdent "." ;

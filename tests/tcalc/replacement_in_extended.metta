@@ -5,13 +5,13 @@
 
 (= (page) "tests/tcalc/collection_replacement.module")
 (= (result $theory $state)
-   (let* (((Compiled $rules $frames $text) (gslt:compile-transform (page) $theory LNil))
+   (let* (((Compiled $rules $frames $text) (gslt:compile-inferences (page) $theory LNil))
           ($written (repr $state)) ($together (format-args "({}{})" ($text $written))) ($program (parse $together)))
      (case (tcalc:outcomes $program "") ((($reading (outcome $term) $explored) $term) ($other $other)))))
 !(println! (result "PackedEntry" ("Pool" ("Request" ("Marker")) ("Marker") ("Marker"))))
 
 (= (taken-along $left $right)
-   (let $route (gslt:compile-transform-route (page) "Binary" "Packed" LNil)
+   (let $route (gslt:compile-inference-route (page) "Binary" "Packed" LNil)
      (case (gslt:transport-transform-proof $route
               (prove "Proc" $left ~> $right (witness (rewrite "Advance" (at 0) $right))) "")
        (((Transported (prove $sort $from ~> $to $witness)) ($from ~> $to)) ($other $other)))))

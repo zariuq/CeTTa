@@ -219,7 +219,9 @@ static bool collection_frame(Frame *f, Rule *r, CeTree *right, CeTree *step) {
     }
     for (size_t i=0;i<index+3;++i) for (size_t j=0;j<i;++j)
         if (same(names[i],names[j])) return false;
-    const char *place=a.kind==VECTOR?ce_format(o->arena,"%zu",index):"each";
+    /* An observer needs each step once. A compiled program keeps the
+     * place of every derivation. */
+    const char *place=a.kind==VECTOR?ce_format(o->arena,"%zu",index):o->declared || a.kind!=BAG?"each":"each once";
     r->text=ce_format(o->arena,"(context %s %s)\n",quote(o->arena,c->name),place);
     if (choice) {
         f->readings->emitted=true;

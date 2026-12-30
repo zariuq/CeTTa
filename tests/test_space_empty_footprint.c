@@ -42,7 +42,10 @@ int main(void) {
      * follows its changes and the space a step's copy stands for.  Rules that
      * wait add the space that lists them and, there, their records, and the
      * copies counted for those that stay.  A transaction's layer counts how
-     * often a reader has gone around it, and says that it is one.
+     * often a reader has gone around it, and says that it is one.  Occurrences
+     * with numbers of their own add the interval of numbers they are in.  A
+     * count of the changes of its theory adds itself and what it was in the
+     * base of an overlay, and a load that can be undone adds its record.
      * Every other allocation remains lazy and is counted below. */
     assert(sizeof(Space) <= 1192u + sizeof(SpaceOwner) +
            sizeof(((Space *)0)->read_stamp) +
@@ -53,7 +56,11 @@ int main(void) {
            sizeof(((Space *)0)->waiting) +
            sizeof(((Space *)0)->rules) +
            sizeof(((Space *)0)->copies) +
-           sizeof(((Space *)0)->layer_detours) + sizeof(void *));
+           sizeof(((Space *)0)->layer_detours) + sizeof(void *) +
+           sizeof(((Space *)0)->births) +
+           sizeof(((Space *)0)->theory_revision) +
+           sizeof(((Space *)0)->overlay_base_theory) +
+           sizeof(((Space *)0)->loads));
     assert(sizeof(EqIndex) < sizeof(EqBucket) * 8u);
     assert(sizeof(ExactAtomIndex) <= 16u * sizeof(void *));
 

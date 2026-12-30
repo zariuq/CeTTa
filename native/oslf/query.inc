@@ -157,15 +157,16 @@ static Truth relation_test(Graph *g, Formula *f) {
     External *r=relation_named(&g->o->guest,f->name);
     if (!r) return suspended(g,LIMIT_RELATION);
     const char *values="";
+    Node **args=ce_alloc(&g->arena,r->arity*sizeof(*args));
     for (size_t i=0;i<r->arity;++i) {
-        Node *arg=instance(g,f->targets[i]);
-        if (!arg) return suspended(g,LIMIT_DOMAIN);
-        values=ce_format(&g->arena,"%s %s",values,arg->text);
+        args[i]=instance(g,f->targets[i]);
+        if (!args[i]) return suspended(g,LIMIT_DOMAIN);
+        values=ce_format(&g->arena,"%s %s",values,args[i]->text);
     }
     External *base=r->negative?r->negative:r;
-    if (r->supplied) for (Tuple *row=base->first;row;row=row->next)
-        if (same(row->values,values)) return truth(!r->negative);
-    if (r->supplied && base->closed) return truth(r->negative!=NULL);
+    Truth in=r->supplied?related(g,base,args,0,""):OPEN;
+    if (in!=OPEN) return r->negative?negate(in):in;
+    if (r->supplied && base->closed) return suspended(g,LIMIT_EQUATION);
     return waiting_for(g,(ObligationSite){.why=LIMIT_RELATION,.op=f->op,.relation=base->name,
                                          .arguments=ce_format(&g->arena,"(%s)",*values?values+1:values)});
 }

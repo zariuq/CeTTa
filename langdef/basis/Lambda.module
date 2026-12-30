@@ -111,11 +111,11 @@ Module Lambda {
       FoldallEval . agg:Term, gen:Term, init:Term, f:Term, z:Term, vs:HashBag(Term), ts:TermList, out:Term |
         value(agg, f), value(init, z),
         collect(vs, v, value(gen, v)), once listed(vs, ts),
-        foldallList(f, z, ts, out)
+        foldallList((Handed f), z, ts, out)
         |- value((Foldall agg gen init), out);
 
       ForallCounterexample . gen:Term, p:Term, u:Term |
-        value(gen, u), not predHit(p, u)
+        value(gen, u), not predHit((Handed p), u)
         |- forallFails(gen, p);
       ForallFailOne . gen:Term, p:Term |
         once forallFails(gen, p)

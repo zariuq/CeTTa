@@ -17,7 +17,7 @@ def relation_answers(binary, work, replay):
     compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
     driver = work / "triangle.metta"
     driver.write_text(f'''!(import! &self {json.dumps(str(compiler))})
-!(case (gslt:compile-transform-observing {json.dumps(str(source))} "Triangle" LNil
+!(case (gslt:compile-inferences-observing {json.dumps(str(source))} "Triangle" LNil
          (("edge" ()) ("reach" ()) ("pick" ()) ("late" ())))
    (((Compiled $rules $frames $text)
      (let $saved (fs:write {json.dumps(str(target))} $text) (compiled $rules $frames)))

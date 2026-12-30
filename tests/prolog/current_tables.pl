@@ -169,6 +169,10 @@ law(( member(G, [word(1, _), word(3, _), word(_, _), letter(_), nobody(_), path(
 law(( filled, findall(L, ( member(G, [abolish_module_tables(nobody), abolish_monotonic_tables, abolish_shared_tables, abolish_private_tables]), call(G), there(L-_) ), Ls) ), Ls, [[6, 6, 6, 0]]).
 law(( filled, abolish_module_tables(user), there(L) ), L, [0-[]]).
 law(( filled, word(1, X), abolish_table_subgoals(word(_, _)), word(1, Y) ), X-Y, [a-a]).
+law(( filled, word(1, X), abolish_table_subgoals(M:word(_, _)), var(M), word(1, Y) ), X-Y, [a-a]).
+law(( abolish_all_tables, all(X, word(1, X), _), abolish_table_subgoals(M:G), var(M), var(G),
+      \+ current_table(word(1, _), _) ), x, [x]).
+law(( abolish_all_tables, all(X, word(1, X), _), abolish_table_subgoals(_:nobody(_)), current_table(word(1, _), _) ), x, [x]).
 law(abolish_table_subgoals(_), x, raises(type_error(callable, user:_))).
 law(abolish_table_subgoals(1), x, raises(type_error(callable, user:1))).
 
@@ -374,5 +378,24 @@ rebuilt(X) :- assertz(trace_of(rebuilt)),member(X,[a,b]).
 law(( reset_events, all(X,clearing(X),L), history(H),
       \+ current_table(clearing(_),_),current_table(rebuilt(_),_) ),
     L-H,[[a,b]-[rebuilt,rebuilt,rebuilt]]).
+
+% A goal names the tables of the predicate that it calls, wherever that is defined.
+:- table elsewhere:tabled_there/1.
+elsewhere:tabled_there(1).
+:- elsewhere:export(elsewhere:tabled_there/1), import(elsewhere:tabled_there/1).
+:- table unsettled/1.
+unsettled(1) :- undefined.
+known_table(G) :- current_table(M:G, _), M \== nowhere, !.
+law(( tabled_there(X), known_table(tabled_there(_)), abolish_table_subgoals(tabled_there(_)),
+      ( known_table(tabled_there(_)) -> R = there ; R = gone ) ), X-R, [1-gone]).
+law(( unsettled(X), abolish_table_subgoals(undefined), ( known_table(unsettled(_)) -> R = there ; R = gone ) ), X-R, [1-gone]).
+
+% Only the finished tables can go. That is an error unless the program skips the others.
+:- table busy/2.
+busy(Options, Outcome) :- catch(( abolish_nonincremental_tables(Options), Outcome = done ), error(E, _), Outcome = E).
+law(( abolish_all_tables, busy([on_incomplete(skip)], X) ), X, [done]).
+law(( abolish_all_tables, busy([on_incomplete(error)], permission_error(A, B, _)) ), A-B, [abolish-incomplete_table]).
+law(( abolish_all_tables, busy([], permission_error(A, B, _)) ), A-B, [abolish-incomplete_table]).
+law(( tabled_there(X), abolish_nonincremental_tables, ( known_table(tabled_there(_)) -> R = there ; R = gone ) ), X-R, [1-gone]).
 
 :- initialization(( check_laws(current_tables), halt )).

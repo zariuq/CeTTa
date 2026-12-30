@@ -217,8 +217,8 @@ values(I, N, Term, Option) :-
 /* has_mode/2 and has_type/2 are predicate_option_mode/2 and predicate_option_type/2 of the system.
  * A value that is not known yet is tried when it gets known. */
 has_mode(_, Value) :- var(Value), !.
-has_mode(output, Value) :- !, uninstantiation_error(Value).
 has_mode(input, _).
+has_mode(output, Value) :- uninstantiation_error(Value).
 
 has_type(Type, Value) :-
     (   var(Value)
@@ -322,7 +322,6 @@ public(Module, Name, Arity) :- functor(Head, Name, Arity), predicate_property(Mo
 
 /* Prints the declarations of what a module exports. */
 derived_predicate_options(Module) :-
-    must_be(atom, Module),
     findall(Name/Arity-Arg-Options,
             ( derived_predicate_options(Module:Name/Arity, Arg, Options0), public(Module, Name, Arity),
               from_module(Options0, Module, Options) ),
@@ -533,7 +532,7 @@ option_access(select_option(Option, Options, _), Option, Options).
 option_access(select_option(Option, Options, _, _), Option, Options).
 
 of_library(Module, Goal) :-
-    predicate_property(Module:Goal, implementation_module(option)).
+    predicate_property(Module:Goal, implementation_module(swi_option)).
 
 /* ----- Options that are looked up as elements of a list ----- */
 
@@ -548,12 +547,14 @@ check_raw_option_access :-
 check_raw_option_access(Spec) :-
     strip_module(Spec, Module, PI),
     (   var(PI) -> check_raw_option_access
-    ;   atom(PI) -> forall(clause_in(PI, Name, Arity, Clause), raw_access(Clause, PI, Name, Arity))
-    ;   known_indicator(PI, Name, Arity), promise_kept(Module:Name/Arity),
+    ;   PI = Name/Arity, atom(Name), integer(Arity)
+    ->  promise_kept(Module:Name/Arity),
         (   home(Module, Name, Arity, Home)
         ->  forall(clause_of(Home, Name, Arity, Clause), raw_access(Clause, Home, Name, Arity))
         ;   true
         )
+    ;   PI == [] -> true
+    ;   must_be(atom, PI), forall(clause_in(PI, Name, Arity, Clause), raw_access(Clause, PI, Name, Arity))
     ).
 
 raw_access(Clause, Module, Name, Arity) :-
@@ -591,7 +592,7 @@ list_event(Call, Variables, Event) :-
         )
     ).
 
-options_of_call(call(Goal, Module, _), option:Name/Arity, List) :-
+options_of_call(call(Goal, Module, _), swi_option:Name/Arity, List) :-
     option_access(Goal, _, Options), of_library(Module, Goal),
     functor(Goal, Name, Arity),
     (   List = Options

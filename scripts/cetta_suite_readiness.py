@@ -289,7 +289,9 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
     argv.extend(goals if goals else [job.name])
     with gate_log(state, job.name).open("w") as log:
-        return subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env)
+        # Without input: a gate that reads its own would wait for the runner's.
+        return subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, env=env)
 
 
 def made_goals(database, target, seen=None):

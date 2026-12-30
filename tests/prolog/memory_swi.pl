@@ -8,6 +8,19 @@ mailbox_turns(N) :-
         ( thread_send_message(Q,reply(I)), thread_get_message(Q,reply(I),[timeout(0)]) )),
     message_queue_property(Q,size(0)), message_queue_destroy(Q).
 
+% What an operation notes for itself does not outlast it, also where nothing fails.
+attributed_parts(N) :-
+    put_attr(X,memory,1), T = f(X,_,g(a)),
+    forall(between(1,N,_), ( term_attvars(T,Vs), Vs == [X] )).
+
+% A trie that nothing refers to goes away with its entries.
+tries(N) :-
+    trie_new(Keep), trie_insert(Keep,kept),
+    forall(between(1,N,I), ( trie_new(T), trie_insert(T,f(I),I) )),
+    tries_in_turn(N), trie_gen(Keep,Key), Key == kept.
+tries_in_turn(0) :- !.
+tries_in_turn(N) :- trie_new(T), trie_insert(T,f(N),N), M is N-1, tries_in_turn(M).
+
 % Neither keeping a queue in its own messages nor exchanging handles
 % between two otherwise unused queues makes them permanent roots.
 mailbox_cycles(N) :-

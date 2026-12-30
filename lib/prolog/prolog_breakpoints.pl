@@ -4,9 +4,7 @@
  * Instruction names are SWI debugger data only. */
 :- module(prolog_breakpoints, [set_breakpoint/4, set_breakpoint/5, delete_breakpoint/1,
                                breakpoint_property/2, set_breakpoint_condition/2,
-                               spy/1,nospy/1,nospyall/0,
                                '$break_pc'/3, '$fetch_vm'/4, '$clause_term_position'/3]).
-:- meta_predicate spy(:), nospy(:).
 :- use_module(library(prolog_clause), []).
 :- autoload(library(lists), [member/2, memberchk/2, nth0/3, nth1/3, reverse/2, last/2]).
 :- autoload(library(error), [must_be/2, domain_error/2, existence_error/2]).
@@ -70,27 +68,6 @@ remove(Id) :-
     ( point(_,Ref,_,_,_,_,_) -> true
     ; '$observe_clause'(Ref,false) ).
 
-% A predicate stop precedes selection, even on a failed lookup. Source
-% breakpoints remain attached to their individual clause occurrences.
-spy(Spec) :- '$spy_spec'(Spec,all),set_prolog_flag(debug,true).
-nospy(Spec) :- '$spy_spec'(Spec,off).
-nospyall :- '$clear_spies'.
-
-'$spy_spec'(Spec,Scope) :-
-    strip_module(Spec,M,PI),
-    ( var(PI) -> throw(error(instantiation_error,_))
-    ; is_list(PI) -> forall(member(Item,PI),'$spy_spec'(M:Item,Scope))
-    ; PI=F/A -> select_head(M,F,A,Scope)
-    ; PI=F//A -> must_be(nonneg,A),B is A+2,select_head(M,F,B,Scope)
-    ; atom(PI) -> findall(A,current_predicate(M:PI/A),Arities),
-      ( Arities=[],Scope\==off -> existence_error(procedure,M:PI)
-      ; forall(member(A,Arities),select_head(M,PI,A,Scope)) )
-    ; domain_error(predicate_indicator,PI) ).
-
-select_head(M,F,A,Scope) :-
-    must_be(atom,F),must_be(nonneg,A),functor(H,F,A),
-    '$spy_point'(M:H,Scope).
-
 % Parse once in the defining module. The condition and its named
 % arguments are copied together for each hit, with fresh local variables.
 set_breakpoint_condition(Id, Cond) :-
@@ -115,7 +92,8 @@ live_values([N=Var|Rest], Frame) :-
 applies(Id,Frame) :-
     ( guard(Id,_,Goal,Links) -> live_values(Links,Frame), once(Goal) ; true ).
 
-% Head entry stops at the first visible call. The frame of the
+% The call of a predicate with a spy point stops before a clause is chosen, even if none is
+% there. Head entry stops at the first visible call. The frame of the
 % pending call is distinct from the clause frame holding the slots.
 at_site(Ref,Position,Parent) :-
     point(Id,Ref,At,_,_,_,_),
@@ -163,7 +141,8 @@ prompt_action(Port,Frame,Reply) :-
     prolog_frame_attribute(Frame,level,Level),
     functor(Port,Name,_),
     ( label(Name,Word) -> Label = Word ; Label = Port ),
-    format(user_error,'   ~w: (~d) ~q',[Label,Level,Goal]),
+    format(user_error,'   ~w: (~d) ',[Label,Level]),
+    current_prolog_flag(debugger_write_options,Options), write_term(user_error,Goal,Options),
     ( leash(?(Name)) ->
         format(user_error,' ? ',[]), flush_output(user_error),
         prompt_key(Port,Frame,Reply)

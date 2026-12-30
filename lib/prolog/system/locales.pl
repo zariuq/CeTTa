@@ -2,10 +2,10 @@
 :- autoload(library(error)).
 :- autoload(library(lists)).
 
-/* A locale tells how numbers are written for people. It has a name, or it is
- * the term '$locale'(Point, Separator, Groups): the decimal point, what goes
- * between the groups of digits before it, and the size of each group from the
- * right. The last size can be repeat(Size). */
+/* A locale tells how numbers are written for people. It has a name or a handle.
+ * Its parts are here '$locale'(Point, Separator, Groups): the decimal point, what
+ * goes between the groups of digits before it, and the size of each group from
+ * the right. The last size can be repeat(Size). */
 
 /* Default is a locale or what the system calls one. */
 locale_create(Locale, Default, Options) :-
@@ -30,10 +30,9 @@ change(grouping, X, '$locale'(P,S,_), '$locale'(P,S,X), Alias, Alias) :- !.
 change(_, _, Parts, Parts, Alias, Alias).
 
 locale_property(Locale, Property) :-
-    ( var(Property) -> true ; known(Property) ),
     '$locale_names'(Names),
-    (   var(Locale) -> member(Locale, Names)
-    ;   Locale = '$locale'(_,_,_) -> true
+    (   var(Locale) -> ( var(Property) -> true ; known(Property) ), member(Locale, Names)
+    ;   '$handle'(Locale, locale, _) -> true
     ;   memberchk(Locale, [current_locale|Names])
     ),
     '$locale_parts'(Locale, Parts),

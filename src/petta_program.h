@@ -660,11 +660,29 @@ bool petta_program_native_eager_equations(
 
 typedef struct {
     void *context;
-    bool (*ordinary)(void *context, SymbolId head);
+    /* A nonzero arity identifies the enclosing answer constructor.
+     * All other positions require an ordinary name at every arity. */
+    bool (*ordinary)(void *context, SymbolId head, CettaExprLen answer_arity);
+    /* A closed query on an installed theory cannot consult or edit a Space. */
+    bool equations_only;
+    /* A caller recording a completed observation can also use deterministic
+     * equations. Ordinary dispatch leaves those to prepared execution. */
+    bool include_deterministic;
 } CettaEagerSource;
 
-bool petta_program_eager_region(PettaProgram *program, Space *space, Atom *query,
-                                const CettaEagerSource *source);
+bool cetta_eager_binary_operation(SymbolId head);
+
+/* A closed data destination may determine the complete answer to an
+ * otherwise open call. This is a property of the checked clauses, not
+ * of the presence or absence of variables in the surrounding query. */
+typedef enum {
+    CETTA_EAGER_DECLINED,
+    CETTA_EAGER_ORDINARY,
+    CETTA_EAGER_CLOSED_DESTINATION
+} CettaEagerAdmission;
+
+CettaEagerAdmission petta_program_eager_region(PettaProgram *program, Space *space,
+                                             Atom *query, const CettaEagerSource *source);
 
 /* True when PeTTa's relational machine, rather than an ordinary user
  * equation or inert constructor, owns the head's execution semantics. */

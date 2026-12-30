@@ -4,6 +4,7 @@
     is_endfile/1, is_endline/1, is_graph/1, is_lower/1, is_newline/1, is_newpage/1, is_paren/2,
     is_period/1, is_print/1, is_punct/1, is_quote/1, is_space/1, is_upper/1, is_white/1, to_lower/2,
     to_upper/2, upper_lower/2]).
+:- autoload(library(error), [must_be/2]).
 
 is_alnum(C) :- code_type(C, alnum).
 is_alpha(C) :- code_type(C, alpha).
@@ -16,7 +17,7 @@ is_endfile(-1).
 is_endline(C) :- code_type(C, end_of_line).
 is_graph(C) :- code_type(C, graph).
 is_lower(C) :- code_type(C, lower).
-is_newline(C) :- code_type(C, newline).
+is_newline(0'\n).
 is_newpage(0'\f).
 is_period(C) :- code_type(C, period).
 is_print(C) :- code_type(C, graph).
@@ -32,16 +33,15 @@ is_paren(0'{, 0'}).
 
 /* is_digit(?Code, ?Base, ?Weight): the bases are 2 to 36. A digit that is looked for is a small letter
  * from the weight 10 on. */
+is_digit(Code, Base, Weight) :- Base == 10, !, code_type(Code, digit(Weight)).
 is_digit(Code, Base, Weight) :-
-    (   nonvar(Code)
-    ->  code_type(Code, alnum), weight(Code, Weight0), Weight = Weight0,
-        (   integer(Base) -> Base >= 2, Base =< 36, Weight < Base
-        ;   Low is max(2, Weight+1), between(Low, 36, Base)
-        )
+    (   integer(Code)
+    ->  ( var(Base) -> true ; between(2, 36, Base) ), ( var(Weight) -> true ; must_be(integer, Weight) ),
+        weight(Code, Weight), Low is max(2, Weight+1), between(Low, 36, Base)
     ;   between(2, 36, Base), Highest is Base-1, between(0, Highest, Weight),
+        ( var(Code) -> true ; must_be(integer, Code) ),
         ( Weight < 10 -> Code is 0'0+Weight ; Code is 0'a+Weight-10 )
     ).
-weight(Char, Weight) :- atom(Char), !, char_code(Char, Code), weight(Code, Weight).
 weight(Code, Weight) :-
     (   Code >= 0'0, Code =< 0'9 -> Weight is Code-0'0
     ;   Code >= 0'a, Code =< 0'z -> Weight is Code-0'a+10
@@ -53,4 +53,5 @@ to_lower(Upper, Lower) :- code_type(Lower, to_lower(Upper)).
 to_upper(Lower, Upper) :- code_type(Upper, to_upper(Lower)).
 
 /* upper_lower(?Upper, ?Lower): the two cases of a letter. */
-upper_lower(Upper, Lower) :- code_type(Lower, lower(Upper)).
+upper_lower(Upper, Lower) :- nonvar(Upper), !, code_type(Lower, lower(Upper)).
+upper_lower(Upper, Lower) :- code_type(Upper, upper(Lower)).

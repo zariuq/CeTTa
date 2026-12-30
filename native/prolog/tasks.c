@@ -280,6 +280,14 @@ void pl_drop_spies(Pl *p, Pred *pred, uint64_t id) {
     }
 }
 
+/* A built-in that is written in C has no clauses. Its spy point is found by the name. */
+Pred *pl_spied_builtin(Pl *p, Name name, unsigned arity) {
+    for (const SpyPoint *s = p->spies; s; s = s->next)
+        if (s->predicate->name == name && s->predicate->arity == arity && !s->predicate->defined &&
+            pl_is_system(p, s->predicate->module))
+            return s->predicate;
+    return NULL;
+}
 static bool spy_point(Pl *p, const PlCall *call) {
     if (!call->signature->arity) {
         pl_drop_spies(p, NULL, 0);
@@ -292,13 +300,16 @@ static bool spy_point(Pl *p, const PlCall *call) {
     if (!name)
         return goal && pl_atom_type(p, "callable", goal);
     Pred *pred = pl_lookup_procedure(p, module, name, arity);
+    bool ours = !(pred && pred->defined) && pl_reserved(p, name, arity);
+    if (ours)
+        pred = pl_pred_in(p, p->system, name, arity, true);
     Atom *scope = pl_value(p, call->args[1]);
     if (pl_has(scope, "off", 0)) {
         if (pred)
             pl_drop_spies(p, pred, 0);
         return true;
     }
-    if (!pred || !pred->defined)
+    if (!pred || !(pred->defined || ours))
         return pl_atom_existence(p, "procedure", pl_indicator_atom(p, name, arity));
     uint64_t id = 0;
     if (!pl_has(scope, "all", 0)) {
@@ -318,6 +329,26 @@ static bool spy_point(Pl *p, const PlCall *call) {
     ++pred->spies;
     pl_enclose(pred);
     return true;
+}
+
+/* '$spy_points'(-Heads): the latest one first. */
+static bool spy_points(Pl *p, const PlCall *call) {
+    Atom **items = NULL;
+    size_t n = 0, room = 0;
+    for (const SpyPoint *s = p->spies; s; s = s->next) {
+        const SpyPoint *other = p->spies;
+        while (other->predicate != s->predicate)
+            other = other->next;
+        if (other != s)
+            continue;
+        const Pred *pred = s->predicate;
+        Name home = pl_is_system(p, pred->module) ? p->system : pred->module;
+        Atom *head = pl_general(p, pred->name, pred->arity, &(PlMade){0});
+        PUSH_TEMP(items, n, room, pl_term(p, ":", pl_module_atom(p, home), head));
+    }
+    Atom *list = pl_atom_list(p, items, n, NULL);
+    pl_drop(items);
+    return meet(p, call->args[0], list);
 }
 
 enum Property { NUMBER, ALIAS, STATUS, DETACHED, DEBUGGABLE, DEBUG_MODE,
@@ -640,7 +671,7 @@ static bool create(Pl *p, const PlCall *call) {
         alias = out;
     if (out->kind != ATOM_VAR && (!alias || out->kind != ATOM_SYMBOL || atom_symbol_register_id(out) != atom_symbol_register_id(alias)))
         return pl_uninstantiation(p, pl_fault_culprit(p, out));
-    pl_resource_creation(p);
+    pl_resource_creation(p, PL_THREAD_BLOB);
     if (alias && (pl_queue_name(p, alias) || lookup(p, alias, false)))
         return pl_atom_permission(p, "create", thread ? "thread" : "engine", alias);
     if (p->last_task == INT64_MAX)
@@ -688,6 +719,7 @@ static bool create(Pl *p, const PlCall *call) {
     t->no_debug = !debug;
     t->options = thread ? pl_inherit_options(p, from) : pl_options(p, true);
     t->options.trace.skip = PL_SKIP_NONE;
+    t->options.prompts_here &= !thread;
     p->parked += pl_task_size(thread);
     t->id = id;
     if (limit != SIZE_MAX)
@@ -708,6 +740,7 @@ static bool create(Pl *p, const PlCall *call) {
         pl_destroy_task(p, t);
         return pl_stack_exhausted(p);
     }
+    ++*(thread ? &p->statistics.threads : &p->statistics.engines);
     if (thread && !pl_schedule_worker(p, t)) {
         pl_destroy_task(p, t);
         pl_exhausted();
@@ -876,6 +909,7 @@ Goal *pl_deliver_post(Pl *p, Goal *g) {
             resume = pl_goal(p, LEAVE_POST, g, g->handler, g->cut);
         }
         Goal *first = pl_syntax_goal(p, once, resume, p->run.depth);
+        p->run.nesting.handling += resume != g;
         discard_post(p, q, before, post);
         return p->run.todo = first;
     }
@@ -924,6 +958,9 @@ static bool join_worker(Pl *p, const PlCall *call) {
     if (t->status == PL_PENDING)
         return pl_work_wait(p, call, &t->waiters, INFINITY);
     Atom *outcome = report_of(p, t);
+    PlTask *by = p->run.self;
+    *(by ? &by->joined_cpu : &p->statistics.joined_cpu) += t->cpu + t->joined_cpu;
+    *(by ? &by->joined_steps : &p->statistics.joined_steps) += t->steps + t->joined_steps;
     pl_destroy_task(p, t);
     if (call->signature->arity == 2)
         return meet(p, call->args[1], outcome);
@@ -967,7 +1004,7 @@ static bool fetch(Pl *p, const PlCall *call) {
  * An ordinary cleanup protects a paused goal. An atomic operation,
  * a transaction, a mutex or redirected output must finish first. */
 static bool can_offer(Pl *p, const Goal *g) {
-    if (p->run.closing || pl_atomic_context(p, g))
+    if (p->run.closing || pl_signals_wait(&p->run))
         return false;
     for (Goal *m = p->run.cleanup; m; m = m->cleanup.outer) {
         Atom *call;
@@ -1045,6 +1082,7 @@ const PlSignature pl_task_operations[] = {
     {"debug_reset_from_class", 0, PL_COMMAND, .holds = reset_debug},
     {"$spy_point", 2, PL_COMMAND, .holds = spy_point},
     {"$clear_spies", 0, PL_COMMAND, .holds = spy_point},
+    {"$spy_points", 1, PL_COMMAND, .holds = spy_points},
     {"thread_statistics", 3, PL_COMMAND, .holds = statistics_of},
     {"current_engine", 1, PL_ANSWERS, .holds = current},
     {"is_engine", 1, PL_COMMAND, .holds = exists},

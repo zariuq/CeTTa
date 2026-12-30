@@ -1,6 +1,7 @@
 #include "activation.h"
 #include "string_ops.h"
 #include "term_canon.h"
+#include "native_sha256.h"
 #include "swi_term_hash.h"
 #include "var_index.h"
 
@@ -388,6 +389,105 @@ bool pl_term_cells(Pl *p, const PlCall *call) {
     pl_drop(todo);
     return meet(p, call->args[1], pl_integer_atom(p, (int64_t)cells));
 }
+/* Whether an argument of the compound X has more than MOST compounds in it. A part that is
+ * shared counts each time. The walk ends with the first one too many. */
+bool pl_oversized(Pl *p, Atom *x, uint64_t most) {
+    Scan *s = p->run.scan;
+    x = pl_value(p, x);
+    if (!pl_is_compound(s, x))
+        return false;
+    Compound whole = taken_apart(p, x);
+    Atom **todo = NULL;
+    size_t n = 0, cap = 0;
+    bool more = false;
+    for (size_t i = 0; i < whole.arity && !more; ++i) {
+        uint64_t left = most;
+        PUSH_TEMP(todo, n, cap, whole.args[i]);
+        while (n && !more) {
+            Atom *y = pl_value(p, todo[--n]);
+            if (!pl_is_compound(s, y))
+                continue;
+            more = !left--;
+            Compound part = taken_apart(p, y);
+            for (size_t j = part.arity; j-- && !more;)
+                PUSH_TEMP(todo, n, cap, part.args[j]);
+        }
+    }
+    pl_drop(todo);
+    return more;
+}
+/* A part of the term that size_abstract_term/3 looks at. Its value goes to PLACE. */
+typedef struct {
+    Atom *x;
+    size_t place;
+} Part;
+/* A compound that stays. The values of its arguments begin at FIRST. */
+typedef struct {
+    Compound of;
+    size_t first, place;
+} Kept;
+/* size_abstract_term(+Size, +Term, -Abstract). Each argument of Term has its own allowance of
+ * compounds, which the parts on the left spend first. A new variable stands for each compound
+ * that is too much. Constants and variables stay. */
+bool pl_abstract_term(Pl *p, const PlCall *call) {
+    size_t most;
+    if (!pl_size_argument(p, call->args[0], &most))
+        return false;
+    Atom *x = pl_value(p, call->args[1]);
+    if (x->kind == ATOM_VAR)
+        return true;
+    if (!pl_oversized(p, x, most))
+        return meet(p, call->args[2], x);
+    Scan *s = p->run.scan;
+    Compound whole = taken_apart(p, x);
+    Part *todo = NULL;
+    Kept *kept = NULL;
+    Atom **values = NULL;
+    size_t n = 0, cap = 0, count = 0, room = 0, used = 0, most_values = 0;
+    PlMade made = {0};
+    for (size_t i = 0; i < whole.arity; ++i)
+        PUSH_TEMP(values, used, most_values, NULL);
+    for (size_t i = 0; i < whole.arity; ++i) {
+        size_t left = most;
+        PUSH_TEMP(todo, n, cap, ((Part){whole.args[i], i}));
+        while (n) {
+            Part part = todo[--n];
+            Atom *y = pl_value(p, part.x);
+            if (!pl_is_compound(s, y)) {
+                values[part.place] = y;
+                continue;
+            }
+            if (!left) {
+                values[part.place] = pl_new_variable(p, &s->terms, &made);
+                continue;
+            }
+            --left;
+            Compound of = taken_apart(p, y);
+            size_t first = used;
+            PUSH_TEMP(kept, count, room, ((Kept){of, first, part.place}));
+            for (size_t j = 0; j < of.arity; ++j)
+                PUSH_TEMP(values, used, most_values, NULL);
+            for (size_t j = of.arity; j--;)
+                PUSH_TEMP(todo, n, cap, ((Part){of.args[j], first + j}));
+        }
+    }
+    /* A compound comes after the one that has it as an argument. */
+    while (count--) {
+        const Kept *k = &kept[count];
+        Atom *built = k->of.arity ? pl_compose(p, k->of.name, values + k->first, k->of.arity)
+                                  : pl_nullary_atom(&s->terms, k->of.name);
+        if (!built)
+            pl_exhausted();
+        values[k->place] = built;
+    }
+    Atom *result = pl_compose(p, whole.name, values, whole.arity);
+    if (!result)
+        pl_exhausted();
+    pl_drop(todo);
+    pl_drop(kept);
+    pl_drop(values);
+    return meet(p, call->args[2], result);
+}
 /* The number of a leaf, which is new if none before is identical to it. */
 typedef struct Leaf {
     struct Leaf *next;
@@ -454,6 +554,117 @@ bool pl_term_graph(Pl *p, const PlCall *call) {
     Atom *list = pl_atom_list(p, states, count, NULL);
     pl_drop(states);
     return meet(p, call->args[1], list);
+}
+/* A digest of a part has what is needed to tell it from every other one: the kind, the
+ * length and the bytes of a leaf, and the name, the arity and the parts of a compound. */
+typedef struct {
+    uint8_t bytes[32];
+} Digest;
+typedef struct {
+    Atom *x;
+    Digest *digest;
+    size_t next;
+} DigestStep;
+static void digest_bytes(CettaNativeSha256 *sha, char kind, const void *bytes, uint64_t length) {
+    cetta_native_sha256_update(sha, (const uint8_t *)&kind, 1);
+    cetta_native_sha256_update(sha, (const uint8_t *)&length, sizeof(length));
+    if (length)
+        cetta_native_sha256_update(sha, bytes, (size_t)length);
+}
+static bool digest_leaf(Pl *p, CettaNativeSha256 *sha, Atom *x, PlMap *places) {
+    if (cetta_term_is_nil(x, p->lists))
+        digest_bytes(sha, 'n', NULL, 0);
+    else if (x->kind == ATOM_VAR) {
+        uint64_t place = leaf_number(p, places, x, 0);
+        digest_bytes(sha, 'v', &place, sizeof(place));
+    } else if (x->kind == ATOM_SYMBOL)
+        digest_bytes(sha, 'a', symbol_bytes(p->symbols, atom_symbol_current_id(x)), symbol_len(p->symbols, atom_symbol_current_id(x)));
+    else if (x->kind != ATOM_GROUNDED)
+        return false;
+    else if (x->ground.gkind == GV_INT)
+        digest_bytes(sha, 'i', &x->ground.ival, sizeof(x->ground.ival));
+    else if (x->ground.gkind == GV_FLOAT)
+        digest_bytes(sha, 'f', &x->ground.fval, sizeof(x->ground.fval));
+    else if (x->ground.gkind == GV_STRING) {
+        CettaText text = atom_string_text(x);
+        digest_bytes(sha, 's', text.bytes, text.len);
+    } else {
+        CettaText text;
+        if ((x->ground.gkind != GV_BIGINT && x->ground.gkind != GV_RATIONAL) ||
+            !pl_argument_text(p, x, PL_TEXT_NUMBER, "atomic", &text))
+            return false;
+        digest_bytes(sha, 'r', text.bytes, text.len);
+    }
+    return true;
+}
+/* '$term_digest'(+Term, -Hash): 40 digits for a finite term, up to the names of its
+ * variables. It is made from the leaves upwards, with each variable known by the place where
+ * it is met first. So it depends on the tree alone, while a part that is shared is looked
+ * at once. It fails for a cyclic term and for one with handles in it. */
+bool pl_term_digest(Pl *p, const PlCall *call) {
+    Scan *s = p->run.scan;
+    Atom *root = pl_ordered_image(p, call->args[0]);
+    if (pl_is_cyclic(root))
+        return false;
+    PlMap parts = {0}, places = {0};
+    DigestStep *steps = NULL;
+    size_t n = 0, cap = 0, variables = 0;
+    pl_new_walk(s);
+    CettaNativeSha256 sha;
+    Digest whole;
+    cetta_native_sha256_init(&sha);
+    const void *key = identity(s, &root);
+    if (!pl_is_compound(s, root)) {
+        if (root->kind == ATOM_VAR)
+            leaf_number(p, &places, root, ++variables);
+        if (!digest_leaf(p, &sha, root, &places))
+            return false;
+        cetta_native_sha256_finish(&sha, whole.bytes);
+    } else {
+        *pl_entry(p, &parts, key, NULL) = &whole;
+        PUSH_TEMP(steps, n, cap, ((DigestStep){root, &whole, 0}));
+    }
+    bool ok = true;
+    while (ok && n) {
+        DigestStep *top = &steps[n - 1];
+        Compound of = taken_apart(p, top->x);
+        Atom *x = NULL;
+        Digest *made = NULL;
+        while (!made && top->next < of.arity) {
+            x = of.args[top->next++];
+            key = identity(s, &x);
+            if (pl_is_compound(s, x)) {
+                void **known = pl_entry(p, &parts, key, NULL);
+                if (!*known)
+                    *known = made = pl_raw(&p->scratch, sizeof(*made));
+            } else if (x->kind == ATOM_VAR && leaf_number(p, &places, x, variables + 1) > variables)
+                ++variables;
+        }
+        if (made) {
+            PUSH_TEMP(steps, n, cap, ((DigestStep){x, made, 0}));
+            continue;
+        }
+        cetta_native_sha256_init(&sha);
+        digest_bytes(&sha, 'c', symbol_bytes(p->symbols, atom_symbol_current_id(of.name)),
+                     symbol_len(p->symbols, atom_symbol_current_id(of.name)));
+        for (size_t i = 0; ok && i < of.arity; ++i) {
+            x = of.args[i];
+            key = identity(s, &x);
+            if (pl_is_compound(s, x))
+                digest_bytes(&sha, 'p', pl_lookup(&parts, key), sizeof(Digest));
+            else
+                ok = digest_leaf(p, &sha, x, &places);
+        }
+        cetta_native_sha256_finish(&sha, top->digest->bytes);
+        --n;
+    }
+    pl_drop(steps);
+    if (!ok)
+        return false;
+    char digits[41];
+    for (size_t i = 0; i < 20; ++i)
+        snprintf(digits + 2 * i, 3, "%02x", whole.bytes[i]);
+    return meet(p, call->args[1], pl_symbol_atom(p, digits));
 }
 /* term_singletons/2. A part that is met a second time repeats each variable in
  * it, so it is walked twice, and never again. */

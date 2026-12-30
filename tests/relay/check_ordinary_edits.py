@@ -964,6 +964,379 @@ def check_refusal_and_boundary_controls(r):
     )
 
 
+def check_symbolic_inputs(r):
+    # The unseen second answer depends both on the arrow and on no
+    # clause matching either the original or the converted input.
+    for name, edit in (
+        ("declaration", "(remove-atom &self (: first (-> Nat Nat)))"),
+        ("ordinary", "(add-atom &self (= (first 0) (add-atom &self touched)))"),
+        ("converted", "(add-atom &self (= (first zero) (add-atom &self touched)))"),
+    ):
+        for term in ("(first 0)", "(quote (first 0))"):
+            run_ordered(r, f"""
+                (: first (-> Nat Nat)) (= (first 3) 1)
+                (: any (-> Nat Nat)) (= (any $x) 7) (= (any $x) 8)
+                !(bind! &read (search (any {term})))
+                !(take &read 1 20000)
+                !(work:revalidate &read)
+                !(add-atom &self (weather hot))
+                !(work:revalidate &read)
+                !{edit}
+                !(work:revalidate &read)
+                !(take &read 3 20000)
+                !(any (quote (first 0)))
+                !(count (reify (match &self touched yes)))
+            """, ["()", "(Page (8) more)", "current", "()", "revalidated",
+                  "()", "invalidated", "invalidated",
+                  "(Residual unknown (type:check (first 0) Nat))", "0"],
+                label=f"symbolic input {name} {term}")
+
+
+def check_denial_at_cuts(r, label, setup, initial, job, error, finish, suffix, cuts):
+    """Spend the first budget at every cut. A second visit owes exactly one denial."""
+    for fuel in range(1, cuts + 1):
+        source = f"{setup} !(take {job} 8 {fuel}) !(take {job} 8 20000) {finish}"
+        reply = r.execute(source)
+        denied = f"(Page ({error}) complete)"
+        pages = reply.stdout.splitlines()
+        if reply.returncode or reply.stderr or not any(
+            pages == [f"[{row}]" for row in [*initial, *pair, *suffix]]
+            for pair in (("(Page () paused)", denied), (denied, "(Page () complete)"))
+        ):
+            raise AssertionError((label, fuel, reply))
+        r.count += 2
+
+
+def check_live_contracts(r):
+    """A missing producer arrow can arrive after the caller has run effects."""
+    for role, body, call, success, writes in (
+        ("input", "(= (any $x) 7) (= (any $x) 8)", "(any (first 5))",
+         "(Seen 8) (Seen 7)", [["7", "8"]]),
+        ("result", "(= (any $x) (let $_ (add-atom &self body) (first $x)))", "(any 5)",
+         "(Seen (first 5))", ["(first 5)"]),
+    ):
+        start = f"""
+            (= (first 0) 1)
+            (: any (-> Nat Nat)) {body}
+            !(bind! &read (work:live
+                (let* (($_ (add-atom &self before)) ($y {call})
+                       ($_ (add-atom &self (after $y)))) (Seen $y))))
+            !(take &read 8 20000)
+            !(bind! &front (work:view &read))
+            !(work:obligations &read)
+            !(add-atom &self (weather hot))
+            !(take &read 8 20000)
+            !(== &front (work:view &read))
+        """
+        initial = ["()", "(Page () waiting)", "()", "(Protected)", "()", "(Page () waiting)", "True"]
+        end = """
+            !(take &read 8 20000)
+            !(take &read 8 20000)
+            !(count (reify (match &self before yes)))
+            !(count (reify (match &self body yes)))
+            !(count (reify (match &self touched yes)))
+            !(match &self (after $y) $y)
+        """
+        counts = ["1", "1" if role == "result" else "0", "0"]
+        add = "!(add-atom &self (: first (-> Nat Nat)))"
+        wrong = "!(add-atom &self (: first (-> Nat Bool)))"
+        change = "!(add-atom &self (= (first 5) (add-atom &self touched)))"
+        stale = "(Residual changed-contract (type:check (first 5) Nat))"
+        error = "(Error (first 5) (TypeMismatch Nat))"
+        for edit, reply, expected, suffix in (
+            (add, ["()"], success, writes),
+            (wrong, ["()"], error, []),
+            (change, ["()"], stale, []),
+            ("!(remove-atom &self (: any (-> Nat Nat)))" + add, ["()", "()"], stale, []),
+            (add + "!(take &read 8 2)" + change, ["()", "(Page () paused)", "()"], stale, []),
+            ("!(bind! &next (work:transfer &read)) !(take &read 8)" + add,
+             ["()", "moved", "()"], success, writes),
+        ):
+            finish = end.replace("&read", "&next") if "transfer" in edit else end
+            run_ordered(r, start + edit + finish, [
+                *initial, *reply, f"(Page ({expected}) complete)", "(Page () complete)",
+                *counts, *suffix], label=f"live {role} {edit}")
+        check_denial_at_cuts(r, role, start + wrong, [*initial, "()"], "&read", error,
+                             end.replace("!(take &read 8 20000)", ""), counts, 224)
+
+
+def check_revised_waits(r):
+    """Keep earlier observations, including misses, specific to each alternative."""
+    preamble = """
+        (= (first 3) 1) (: check-call (-> Nat Nat))
+        (= (check-call $x) (let $_ (add-atom &self ran) 42))
+        (= (prior 8) 6)
+        (= (unused 8) 4)
+        (= (helper $n) (prior $n))
+        (= (failed $n) (miss $n)) (= (miss 4) (empty))
+    """
+    claim = "(type:check (Refl zero) (Id Nat (twice zero) zero))"
+    arithmetic = """
+        (: scale (-> Nat Nat)) (= (scale $n) (+ $n $n))
+        (: twice (-> Nat Nat)) (= (twice $n) (scale $n))
+    """
+    start = """
+        !(bind! &read (work:live (let* (($_ (add-atom &self started)) ($x PREVIOUS))
+                                          (check-call INPUT))))
+        !(take &read 8 20000)
+        !(bind! &front (work:view &read))
+    """
+    end = """
+        !(take &read 8 20000)
+        !(== &front (work:view &read))
+        !(add-atom &self (: first (-> Nat Nat)))
+        !(take &read 8 20000)
+        !(count (reify (match &self started yes)))
+        !(count (reify (match &self ran yes)))
+    """
+    waiting = "(Page () waiting)"
+    stale = "(Page ((Residual changed-contract (type:check (first 0) Nat))) complete)"
+    earlier = "(if True (helper 8) (unused 8))"
+    for before, edit, survives in (
+        (earlier, "!(add-atom &self (= (unused 9) 4))", True),
+        (earlier, "!(remove-atom &self (= (unused 8) 4))", True),
+        (earlier, "!(remove-atom &self (= (prior 8) 6))", False),
+        (earlier, "!(add-atom &self (= (helper 8) 6))", False),
+        (earlier, "!(add-atom &self (= (check-call 5) 9))", False),
+        ("(absent 8)", "!(add-atom &self (= (absent 8) 6))", False),
+        ("(count (reify (failed 4)))", "!(add-atom &self (= (miss 4) 6))", False),
+        ("(case (failed 4) ((Empty 6) ($_ 7)))", "!(add-atom &self (= (miss 4) 6))", False),
+        ("(case (failed 4) ((Empty 6) ($_ 7)))", "!(add-atom &self (= (unused 8) 6))", True),
+        (claim, "!(add-atom &self (= (scale 8) 6))", False),
+        (claim, "!(add-atom &self (= (unused 8) 6))", True),
+        (earlier, "!(add-atom &self (: prior (-> Nat Bool)))", False),
+        (earlier, "!(add-atom &self (: (Strategy prior) (demand eager)))", False),
+        (earlier, "!(add-atom &self (: Counter (Inductive 0 (Sort 0) (Constructors (origin Counter)))))", False),
+        (earlier, "!(add-atom &self (= (first 0) (add-atom &self ran)))", False),
+        (earlier, "!(add-atom &self (= (first zero) (add-atom &self ran)))", False),
+    ):
+        for term in ("(first 0)", "(quote (first 0))"):
+            source = preamble + (arithmetic if before == claim else "")
+            source += start.replace("PREVIOUS", before).replace("INPUT", term) + edit + end
+            replies = ([waiting, "True", "(Page (42) complete)", "1", "1"] if survives else
+                       [stale, "False", "(Page () complete)", "1", "0"])
+            run_ordered(r, source, [waiting, *replies], label=(before, edit, term), args=("--quiet",))
+
+    for rule in ("(= (ctx $f $x) bad)", "(= ($fn $x) bad)"):
+        # Stop before a new general equation can also rewrite the caller's probes.
+        source = preamble + start.replace("PREVIOUS", earlier).replace("INPUT", "(first 0)")
+        source += f"!(add-atom &self (quote {rule})) !(take &read 8 20000)"
+        run_ordered(r, source, [waiting, stale], label=rule, args=("--quiet",))
+
+    # A directly observed miss can be rechecked. One such recheck
+    # cannot validate a second lookup, a quoted term, or a joined result.
+    for before, edit, term, keep in (
+        (earlier, "!(add-atom &self (= (first 4) 9))", "(first 0)", True),
+        (earlier, "!(remove-atom &self (= (first 6) 4))", "(first 0)", True),
+        (earlier, "!(add-atom &self (= (first 4) 9))", "(quote (first 0))", False),
+        ("(first 3)", "!(add-atom &self (= (first 3) 9))", "(first 0)", False),
+        ("(first 4)", "!(add-atom &self (= (first 4) 9))", "(first 0)", False),
+        ("(count (reify (first 3)))", "!(remove-atom &self (= (first 3) 1))", "(first 0)", False),
+        (earlier, "!(add-atom &self (= (first 4) 9)) !(remove-atom &self (= (prior 8) 6))",
+         "(first 0)", False),
+        (earlier, "!(remove-atom &self (: prior (-> Nat Nat))) !(add-atom &self (: prior (-> Nat Bool)))",
+         "(first 0)", False),
+    ):
+        source = preamble + "(: prior (-> Nat Nat)) (= (first 6) 4)"
+        source += start.replace("PREVIOUS", before).replace("INPUT", term) + edit + end
+        replies = ([waiting, "False", "(Page (42) complete)", "1", "1"] if keep else
+                   [stale, "False", "(Page () complete)", "1", "0"])
+        run_ordered(r, source, [waiting, *replies], label=(before, edit, term), args=("--quiet",))
+
+    # Insert another rule across a budget cut in the recheck. Both the
+    # early checks and the late checks must consult the new program.
+    for fuel in range(1, 81):
+        for value in (0, 6):
+            source = preamble + start.replace("PREVIOUS", earlier).replace("INPUT", "(first 0)")
+            source += f"""
+                !(add-atom &self (= (first 4) 9))
+                !(take &read 8 {fuel})
+                !(add-atom &self (= (first {value}) (add-atom &self ran)))
+            """ + end
+            want = ([stale, "False", "(Page () complete)", "1", "0"] if value == 0 else
+                    [waiting, "False", "(Page (42) complete)", "1", "1"])
+            reply = r.execute(source, "--quiet")
+            rows = reply.stdout.splitlines()
+            if (reply.returncode or reply.stderr or len(rows) != 7 or rows[0] != f"[{waiting}]" or
+                    rows[1] not in ("[(Page () paused)]", f"[{waiting}]") or
+                    rows[2:] != [f"[{row}]" for row in want]):
+                raise AssertionError(("revised during recheck", fuel, value, reply))
+            r.count += len(rows)
+
+    # A reply for one request must never be treated as a replacement
+    # for the other. Reverse the branches to catch a shared mutable set.
+    for arms in ("(any (first 5)) (other (second 5))", "(other (second 5)) (any (first 5))"):
+        run_ordered(r, f"""
+            (= (first 0) 1) (= (second 0) 2)
+            (: any (-> Nat Nat)) (= (any $x) 7)
+            (: other (-> Nat Nat)) (= (other $x) 9)
+            !(bind! &job (work:live (amb {arms})))
+            !(take &job 8 20000)
+            !(add-atom &self (= (first 5) 3))
+            !(take &job 8 20000)
+            !(add-atom &self (: second (-> Nat Nat)))
+            !(take &job 8 20000)
+        """, [waiting, "(Page ((Residual changed-contract (type:check (first 5) Nat))) waiting)",
+              "(Page (9) complete)"], label=arms, args=("--quiet",))
+
+
+def check_repeated_observations(r):
+    """The same operator can contribute hits, misses and a later wait."""
+    waiting = "(Page () waiting)"
+    stale = "(Residual changed-contract (type:check (first 5) Nat))"
+    setup = """
+        (= (prior 8) 6)
+        (: receive (-> Nat Nat))
+        (= (receive $x) (let $_ (add-atom &self delivered) 42))
+    """
+    def job(before):
+        return f"""
+            !(bind! &read (work:live (let* (($_ (add-atom &self started)) ($old {before}))
+                                          (receive (first 5)))))
+            !(take &read 8 20000)
+        """
+    end = """
+        !(add-atom &self (: first (-> Nat Nat)))
+        !(take &read 8 20000)
+        !(count (reify (match &self started yes)))
+        !(count (reify (match &self delivered yes)))
+        !(count (reify (match &self touched yes)))
+    """
+    for before, edit, keep in (
+        ("(first 0)", "(first 4) 9", True),
+        ("(first 2)", "(first 4) 9", True),
+        ("(let $v (first 0) (first 2))", "(first 4) 9", True),
+        ("(count (reify (first 2)))", "(first 4) 9", True),
+        ("(first 0)", "(first 0) 1", False),
+        ("(first 2)", "(first 2) (add-atom &self touched)", False),
+        ("(let $v (first 2) (first 3))", "(first 2) 1", False),
+    ):
+        code = setup + "(= (first 0) 1)" + job(before)
+        code += f"!(add-atom &self (= {edit})) !(take &read 8 20000)" + end
+        expected = ([waiting, "(Page (42) complete)", "1", "1", "0"] if keep else
+                    [f"(Page ({stale}) complete)", "(Page () complete)", "1", "0", "0"])
+        run_ordered(r, code, [waiting, *expected], label=(before, edit), args=("--quiet",))
+
+    # Earlier outputs must fit a newly supplied declaration even if the
+    # handoff itself would have ignored them. Keep the two paths distinct.
+    for output, answers, delivered in (
+        ("1", "42", 1), ("True", stale, 0), ("(+ 1 4)", "42", 1),
+        ("(amb 1 True)", f"{stale} 42", 1), ("(amb 1 1)", "42 42", 2),
+    ):
+        code = setup + f"(= (first 0) (let $_ (add-atom &self touched) {output}))"
+        run_ordered(r, code + job("(first 0)") + end,
+                    [waiting, f"(Page ({answers}) complete)", "1", str(delivered), "1"],
+                    label=output, args=("--quiet",))
+
+    # The input 0 previously had no match. Its new natural-number
+    # reading has one. Checking the changed observation cannot run it.
+    code = setup + "(= (first zero) (let $_ (add-atom &self touched) 1))"
+    run_ordered(r, code + job("(first 0)") + end + "!(first 0)",
+                [waiting, f"(Page ({stale}) complete)", "1", "0", "0", "1"],
+                label="late conversion", args=("--quiet",))
+
+    for count in (1, 30, 31, 32, 33, 40, 65):
+        prefix = " ".join("($_ (prior 8))" for _ in range(count))
+        code = setup + "(= (first 0) True)"
+        for before in ("(first 0)", "(prior 8)"):
+            keep = before == "(prior 8)"
+            run_ordered(r, code + job(f"(let* ({prefix}) {before})") + end,
+                        [waiting, f"(Page ({'42' if keep else stale}) complete)", "1",
+                         "1" if keep else "0", "0"], label=(count, before), args=("--quiet",))
+
+
+def check_converted_postings(r):
+    setup = """
+        (: tune (-> Nat Nat))
+        (= (tune zero) 12)
+        (= (tune (succ $n)) 15)
+        (= (sensor 3) 0)
+        (: record (-> Nat Atom))
+        (= (record $z) (let $_ (add-atom &self seen) (reading $z)))
+        !(bind! &read (work:live (let* (($x (tune 0)) ($y (tune 5)) ($z (record (sensor 8))))
+                                       (Pair $x $y $z))))
+        !(take &read 8 20000)
+    """
+    end = """
+        !(take &read 8 20000)
+        !(add-atom &self (: sensor (-> Nat Nat)))
+        !(take &read 8 20000)
+        !(count (reify (match &self seen yes)))
+        !(count (reify (match &self touched yes)))
+    """
+    for pattern in ("4", "0", "zero", "5", "(succ 4)", "$x"):
+        edit = f"!(add-atom &self (= (tune {pattern}) (add-atom &self touched)))"
+        if pattern == "4":
+            expected = ["(Page () waiting)", "(Page ((Pair 12 15 (reading (sensor 8)))) complete)", "1"]
+        else:
+            expected = ["(Page ((Residual changed-contract (type:check (sensor 8) Nat))) complete)",
+                        "(Page () complete)", "0"]
+        run_ordered(r, setup + edit + end, ["(Page () waiting)", *expected, "0"],
+                    label=("paired", pattern), args=("--quiet",))
+
+
+def check_waiting_readings(r):
+    path = ROOT / "benchmarks/relay/waiting_readings.metta"
+    for n in (0, 1, 2, 3, 5, 6, 32, 127, 512, 2048):
+        ids = range(n, 0, -1)
+        east = " ".join(f"(reading (east {i}))" for i in ids if i % 2 == 0 and i != 2)
+        west = " ".join(f"(reading (west {i}))" for i in ids if i % 2)
+        changed = "(Residual changed-contract (type:check (east 2) Nat))" if n >= 2 else ""
+        status = "waiting" if n else "complete"
+        last = "waiting" if east else "complete"
+        expected = [f"(Observed {label} {status} ())" for label in ("start", "added", "removed")]
+        expected += [f"(Observed changed {status} ({changed}))",
+                     f"(Observed west-ready {last} ({west}))",
+                     f"(Observed east-ready complete ({east}))", "[cancelled]"]
+        # A file owns the argument vector. Keep the benchmark itself
+        # independent of the order and membership calculations above.
+        for rebuild in (False, True):
+            env = os.environ.copy()
+            switch = "CETTA_SPACE_STABLE_OCCURRENCE_TRANSPORT_REFERENCE"
+            if rebuild:
+                env[switch] = "1"
+            else:
+                env.pop(switch, None)
+            p = subprocess.run([r.binary, "--quiet", "--lang", "relay", path, str(n), "rows"],
+                               text=True, capture_output=True, timeout=30, env=env)
+            if p.returncode or p.stderr or p.stdout.splitlines() != expected:
+                raise AssertionError(("waiting readings", n, rebuild, p.returncode, p.stderr, p.stdout[:300]))
+            r.count += len(expected)
+    for args, expected in ((["-1"], "InvalidSize -1"), (["wrong"], "InvalidSize wrong"),
+                           (["1", "extra"], "Usage size optional-rows")):
+        p = subprocess.run([r.binary, "--quiet", "--lang", "relay", path, *args],
+                           text=True, capture_output=True, timeout=30)
+        if p.returncode or p.stderr or p.stdout != f"[({expected})]\n":
+            raise AssertionError(("invalid width", args, p))
+        r.count += 1
+    p = subprocess.run([r.binary, "--quiet", "--lang", "relay", path],
+                       text=True, capture_output=True, timeout=30)
+    visits = re.findall(r"\(Visit (\S+) \S+ \(Returned (\d+)\) \(Total (\d+)\) "
+                        r"\(Ready 0\) \(Waiting (\d+)\) \(Steps (\d+)\) \(ElapsedNs \d+\)\)", p.stdout)
+    if p.returncode or p.stderr or [v[:4] for v in visits] != [
+        ("start", "0", "0", "128"), ("added", "0", "0", "128"),
+        ("removed", "0", "0", "128"), ("changed", "1", "1", "127"),
+        ("west-ready", "64", "65", "63"), ("east-ready", "63", "128", "0"),
+    ] or len({v[4] for v in visits[:3]}) != 1:
+        raise AssertionError(("waiting visits", p))
+    r.count += len(visits)
+
+
+def check_interrupted_contracts(r):
+    """An incomplete result check must stay between the producer and its caller."""
+    for head, source, answer in (
+        ("plain", "(= (bad $x) True)", "True"),
+        ("symbolic", "(: first (-> Nat Bool)) (= (first 0) False) (= (bad $x) (first $x))",
+         "(first 4)"),
+    ):
+        setup = f"""
+            (: bad (-> Nat Nat)) {source}
+            !(bind! &job (search (let $y (bad 4) (Used $y))))
+        """
+        check_denial_at_cuts(r, head, setup, ["()"], "&job",
+                             f"(Error {answer} (TypeMismatch Nat))", "", [], 200)
+
+
 def check_effect_routes(r):
     # A final match by itself would make a misleading positive trace.
     # Trace the update without it, then check the store in a separate run.
@@ -1037,6 +1410,13 @@ def main():
     check_repeated_match_variable_shared_with_later_read(r)
     check_no_replay_after_unsuccessful_continuation(r)
     check_refusal_and_boundary_controls(r)
+    check_symbolic_inputs(r)
+    check_live_contracts(r)
+    check_revised_waits(r)
+    check_repeated_observations(r)
+    check_converted_postings(r)
+    check_waiting_readings(r)
+    check_interrupted_contracts(r)
     check_effect_routes(r)
     print(f"PASS: {r.count} ordinary Relay edit observations")
 

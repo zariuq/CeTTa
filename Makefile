@@ -79,6 +79,12 @@ BUILD ?= core
 ENABLE_PIC ?= 1
 ENABLE_LIB_PROLOG ?= 0
 endif
+# The proof kernels on their own use no Prolog, so nothing looks for one.
+ifneq ($(filter cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ifeq ($(filter-out cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ENABLE_LIB_PROLOG ?= 0
+endif
+endif
 PREFIX ?= /usr/local
 CABI_LIBDIR ?= $(PREFIX)/lib
 CABI_INCLUDEDIR ?= $(PREFIX)/include
@@ -1221,6 +1227,7 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
 SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
+SRC += $(patsubst %,native/dedukti/dk_%.c,check cli keep read rules)
 # Megalodon's syntax presentations (langdef/megalodon/) compiled to C at
 # build time through rulec (native/megalodon/test.mk generates the module and
 # its instance's names) and the reader around them, one instance of the rule
@@ -2883,7 +2890,8 @@ LANGDEF_ARTIFACT_V1_OBJ = runtime/bootstrap/langdef_artifact_v1.$(BUILD_OBJ_TAG)
 LANGDEF_PARSER_V1_OBJ = runtime/bootstrap/langdef_parser_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 # Parser bootstrap clients need both atom and term-ID parsing dependencies.
 # Do not rely on compiler-specific dead-code elimination to remove either path.
-PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c src/shared_transition.c
+PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c \
+	src/shared_transition.c src/native_memory.c src/petta_numeric.c src/u64_index.c
 PARSER_TERM_SUPPORT_V1_OBJ = $(patsubst %.c,runtime/bootstrap/parser_support/%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(PARSER_TERM_SUPPORT_V1_SRC))
 LANGDEF_STATS_V1_OBJ = $(RUNTIME_STATS_SECTIONED_OBJ)
 LANGDEF_COMPILER_V1_LINK_OBJ = \
@@ -7359,12 +7367,13 @@ $(SPACE_SOURCE_TEST): tests/test_space_source.c src/space_source.h src/relationa
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 .PHONY: test-space-source
-test-all: test-space-source
+SUITE_CORRECTNESS_GATES += test-space-source
 
 # The same visible Lam data must survive closure capture, invocation and
 # collection. The PeTTa answers were also checked on the Prolog host.
 .PHONY: test-place-data
-test-all test-petta-search-machine test-he-shared-execution: test-place-data
+SUITE_CORRECTNESS_GATES += test-place-data
+test-petta-search-machine test-he-shared-execution: test-place-data
 test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expected \
 		tests/he/place_data.metta tests/he/place_data.expected \
 		tests/petta/lambda_places_v1.metta tests/petta/lambda_places_v1.expected \
@@ -7394,7 +7403,8 @@ test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expe
 	echo 'PASS: object-language binders remain data under local bindings and escaped closures'
 
 .PHONY: test-binding-substitution
-test-he-shared-execution test-all: test-binding-substitution
+SUITE_CORRECTNESS_GATES += test-binding-substitution
+test-he-shared-execution: test-binding-substitution
 test-binding-substitution: $(BIN) tests/support/check_binding_substitution.py
 	@python3 tests/support/check_binding_substitution.py ./$(BIN)
 
@@ -7537,7 +7547,8 @@ test-producer-schedule: $(PRODUCER_SCHEDULE_TEST_BIN)
 	@$(PRODUCER_SCHEDULE_TEST_BIN)
 
 .PHONY: test-condition-graph
-test-prolog test-all: test-condition-graph
+SUITE_CORRECTNESS_GATES += test-condition-graph
+test-prolog: test-condition-graph
 test-condition-graph: $(CONDITION_GRAPH_TEST_BIN)
 	@$(CONDITION_GRAPH_TEST_BIN)
 
@@ -7610,7 +7621,8 @@ $(MAM_DECIMAL_TEST): tests/test_mam_decimal.c native/mam/cetta_mam_decimal.h nat
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-decimal
-test-all test-lean-kernel test-tcalc-core test-parser-word-grounding-v1: test-mam-decimal
+SUITE_CORRECTNESS_GATES += test-mam-decimal
+test-lean-kernel test-tcalc-core test-parser-word-grounding-v1: test-mam-decimal
 test-mam-decimal: $(MAM_DECIMAL_TEST)
 	@$(MAM_DECIMAL_TEST)
 
@@ -7621,7 +7633,8 @@ $(MAM_PACKED_TEST): tests/test_mam_packed_prefix.c native/mam/cetta_mam_bit_rank
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-packed-prefix
-test-all test-lean-kernel test-tcalc-core: test-mam-packed-prefix
+SUITE_CORRECTNESS_GATES += test-mam-packed-prefix
+test-lean-kernel test-tcalc-core: test-mam-packed-prefix
 test-mam-packed-prefix: $(MAM_PACKED_TEST)
 	@$(MAM_PACKED_TEST)
 
@@ -7632,7 +7645,8 @@ $(MAM_ROW_TEST): tests/test_mam_row_index.c native/mam/cetta_mam_byte_names.h na
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-row-index
-test-all test-tcalc-core: test-mam-row-index
+SUITE_CORRECTNESS_GATES += test-mam-row-index
+test-tcalc-core: test-mam-row-index
 test-mam-row-index: $(MAM_ROW_TEST)
 	@$(MAM_ROW_TEST)
 
@@ -7642,7 +7656,8 @@ $(MAM_JOINT_TEST): tests/test_mam_joint_choices.c native/mam/cetta_mam_joint_cho
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-joint-choices
-test-all test-tcalc-core: test-mam-joint-choices
+SUITE_CORRECTNESS_GATES += test-mam-joint-choices
+test-tcalc-core: test-mam-joint-choices
 test-mam-joint-choices: $(MAM_JOINT_TEST)
 	@$(MAM_JOINT_TEST)
 
@@ -7652,7 +7667,7 @@ $(MAM_OCCURRENCES_TEST): tests/support/test_mam_occurrences.c native/mam/cetta_m
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-occurrences
-test-all: test-mam-occurrences
+SUITE_CORRECTNESS_GATES += test-mam-occurrences
 test-mam-occurrences: $(MAM_OCCURRENCES_TEST)
 	@$(MAM_OCCURRENCES_TEST)
 
@@ -7663,7 +7678,7 @@ $(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 .PHONY: test-mam-place-env
-test-all: test-mam-place-env
+SUITE_CORRECTNESS_GATES += test-mam-place-env
 test-mam-place-env: $(MAM_PLACE_ENV_TEST)
 	@$(MAM_PLACE_ENV_TEST)
 
@@ -7722,9 +7737,9 @@ test-ai-he-suite: $(BIN) $(wildcard tests/ai/*.metta)
 	@set -eu; actual=$$($(CETTA_BIN_INVOKE) --lang petta --profile extended -e \
 		"!(import! &self \"./tests/ai/he_suite.metta\") !(hs:run \"$(abspath $(BIN))\") !(hs:graph \"$(abspath $(BIN))\" \"CETTA_HE_CANONICAL_EXECUTION=1\") !(hs:graph \"$(abspath $(BIN))\" \"CETTA_HE_CANONICAL_EXECUTION=0\") !(hs:data-graph \"$(abspath $(BIN))\" \"CETTA_HE_CANONICAL_EXECUTION=1\") !(hs:data-graph \"$(abspath $(BIN))\" \"CETTA_HE_CANONICAL_EXECUTION=0\")") || \
 		{ printf '%s\n' "$$actual"; exit 1; }; \
-	expected=$$(printf 'true\n(HEAISuitePass 1984 164 2)\n(HESharedGraphPass "CETTA_HE_CANONICAL_EXECUTION=1" 60)\n(HESharedGraphPass "CETTA_HE_CANONICAL_EXECUTION=0" 60)\n(HESharedDataGraphPass "CETTA_HE_CANONICAL_EXECUTION=1" 60)\n(HESharedDataGraphPass "CETTA_HE_CANONICAL_EXECUTION=0" 60)'); \
+	expected=$$(printf 'true\n(HEAISuitePass 1984 170 2)\n(HESharedGraphPass "CETTA_HE_CANONICAL_EXECUTION=1" 60)\n(HESharedGraphPass "CETTA_HE_CANONICAL_EXECUTION=0" 60)\n(HESharedDataGraphPass "CETTA_HE_CANONICAL_EXECUTION=1" 60)\n(HESharedDataGraphPass "CETTA_HE_CANONICAL_EXECUTION=0" 60)'); \
 	if [ "$$actual" != "$$expected" ]; then printf '%s\n' "$$actual"; exit 1; fi; \
-	printf '%s\n' 'PASS: native HE AI suite: 1984 composition observations, 164 producer/effect cases and 2 budget controls'
+	printf '%s\n' 'PASS: native HE AI suite: 1984 composition observations, 170 producer/effect cases and 2 budget controls'
 test-ai-native-returns: $(SHARED_RETURN_PRODUCER_TEST_BIN)
 	@CETTA_PETTA_SEARCH_MACHINE=1 $(call cetta_exec,./$(SHARED_RETURN_PRODUCER_TEST_BIN)) --ai-native
 	@$(call cetta_exec,./$(SHARED_RETURN_PRODUCER_TEST_BIN)) --ai-native-he
@@ -29546,6 +29561,7 @@ test-petta-match-decision-modes: $(BIN) tests/support/check_petta_match_decision
 		python3 tests/support/check_petta_match_decision_modes.py \
 		--cetta "$(CETTA_SCRIPT_BIN)" --jobs $(PETTA_MATCH_DECISION_MODES_JOBS) \
 		--timeout $(PETTA_MATCH_DECISION_MODES_TIMEOUT) \
+		$(if $(filter 1,$(LIB_PROLOG_ENABLED)),,--skip tests/petta/rational_terms.metta) \
 		$(if $(strip $(PETTA_CORPUS_ROOT)),--corpus "$(PETTA_CORPUS_ROOT)")
 
 .PHONY: test-petta-memoization
@@ -33995,7 +34011,7 @@ SUITE_CORRECTNESS_GATES += test-priority-order-laws
 # as it takes, and no atom they only unify with; in each kind of space, with
 # duplicates and with atoms that hold variables.
 .PHONY: test-transform-search
-test-all: test-transform-search
+SUITE_CORRECTNESS_GATES += test-transform-search
 test-transform-search: $(BIN) tests/support/check_transform_search.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_search.py "$(CETTA_SCRIPT_BIN)" --carriers
 
@@ -57191,6 +57207,7 @@ test-relay-theories: all
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_standing_readings.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_learner_support.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_dependent_descent.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_clock_transport.py --binary ./$(BIN)
@@ -58292,6 +58309,13 @@ $(EMBED_MODULE_TEST): tests/test_embedding_modules.c $(EMBED_OBJ) $(EMBED_RUNTIM
 .PHONY: test-embedding-modules
 test-embedding-modules: $(EMBED_MODULE_TEST)
 	./$(EMBED_MODULE_TEST)
+
+EMBED_PROCESS_TEST = runtime/test_embedding_process-$(EMBED_TAG)
+$(EMBED_PROCESS_TEST): tests/test_embedding_process.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$@" $< $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+.PHONY: test-embedding-process
+test-embedding-process: $(EMBED_PROCESS_TEST)
+	./$(EMBED_PROCESS_TEST)
 
 .PHONY: test-embedding-module-mutants
 test-embedding-module-mutants: $(EMBED_MODULE_TEST)

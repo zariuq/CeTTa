@@ -5,7 +5,9 @@ import "Invoke.module" as MInvoke
 -- and the first value is applied to the others.
 --
 -- `quiet(h)` is for a language where a call with the head h keeps something to
--- itself, see QuietCallsOf in Errors.module. No head is quiet here.
+-- itself, see QuietCallsOf in Errors.module. No head is quiet here. `quietly(f, us, v)`
+-- is such a call, and also what a word does with a function that it is handed, as
+-- `map-atom` is. `LoudCallsOf` is for a language that keeps nothing to itself.
 --
 -- A function says how many operands it takes, `arity(f, n)`, and it can have
 -- several such numbers. `arity` and `call` are for the functions of a program to
@@ -41,6 +43,7 @@ Module Expressions {
       joined(TermList, TermList) -> (TermList);
       apply(Term, TermList) -> (Term);
       quiet(Term);
+      quietly(Term, TermList) -> (Term);
     }
     Inferences {
       AllNone . |- all((Nil), (Nil));
@@ -86,6 +89,13 @@ Module Expressions {
       ApplyKeeps . f:Term, us:TermList |
         not callable(f, us), not function(f)
         |- apply(f, us, (Expr (Cons f us)));
+    }
+  }
+
+  Theory LoudCallsOf(e: CallsOf) {
+    e
+    Inferences {
+      LoudCall . f:Term, us:TermList, v:Term | apply(f, us, v) |- quietly(f, us, v);
     }
   }
 

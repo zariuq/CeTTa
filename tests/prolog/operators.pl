@@ -110,4 +110,13 @@ law(( X =.. [both, a], Y =.. [both, a, b], with_output_to(string(S), write_term(
 
 law(( here(Dir), delete_directory_and_contents(Dir), \+ exists_directory(Dir) ), x, [x]).
 
+% What is missing in a call comes first, then the type of an operator, and then the priority.
+law(op(a, _, a), x, raises(instantiation_error)).
+law(op(1300, _, a), x, raises(instantiation_error)).
+law(op(a, 2, a), x, raises(type_error(atom, 2))).
+law(op(a, foo, a), x, raises(type_error(integer, a))).
+law(op(1300, foo, a), x, raises(domain_error(operator_priority, 1300))).
+law(op(200, foo, 1), x, raises(domain_error(operator_specifier, foo))).
+law(op(200, xfx, 1), x, raises(type_error(list, 1))).
+
 :- initialization(( check_laws(operators), halt )).

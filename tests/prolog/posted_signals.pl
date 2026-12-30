@@ -62,7 +62,45 @@ law(trials(protected,L),L,[[first,second]]).
 law(trials(exposed,L),L,[[second]]).
 law(trials(indirect,L),L,[[second]]).
 law(trials(catch(two,first,sig_atomic(recorded_signal(first))),L),L,[[first,second]]).
+% A goal that waits for some other variable changes nothing about that.
+law((freeze(X,true),trials(protected,L),X=1),L,[[first,second]]).
+law((freeze(X,true),trials(exposed,L),X=1),L,[[second]]).
+law((freeze(X,true),trials(indirect,L),X=1),L,[[second]]).
+
+% Whether a signal is dealt with at once. What follows a negation or a goal that fails
+% is never run, and a collection drops it. The extent of an atomic goal is not affected.
+steps(0) :- !.
+steps(N) :- M is N-1,steps(M).
+when(W) :- garbage_collect,send(s),steps(10),(retract(got(s)) -> W=now ; W=later).
+when_negated :- \+ (when(W),nb_setval(when,W),fail).
+when_failing :- when(W),nb_setval(when,W),fail.
+when_failing.
+seen(W) :- collect(_),nb_getval(when,W).
+law((when_negated,seen(W)),W,[now]).
+law((when_failing,seen(W)),W,[now]).
+law((sig_atomic(when_negated),seen(W)),W,[later]).
+law((sig_atomic(when_failing),seen(W)),W,[later]).
+law((sig_atomic((sig_atomic(true),when_negated)),seen(W)),W,[later]).
+law((setup_call_cleanup(when_negated,true,true),seen(W)),W,[later]).
+law((setup_call_cleanup(when_failing,true,true),seen(W)),W,[later]).
+law((setup_call_cleanup(true,true,when_negated),seen(W)),W,[later]).
+law((setup_call_cleanup(true,when_negated,true),seen(W)),W,[now]).
+law((sig_atomic(call_with_depth_limit(true,100,_)),when_negated,seen(W)),W,[now]).
+law((sig_atomic((call_with_depth_limit(member(_,[1,2]),100,_),!,when_negated)),seen(W)),W,[later]).
+% However the goal ends, the extent ends with it.
+law((sig_atomic(sig_atomic(true)),when_negated,seen(W)),W,[now]).
+law(((sig_atomic(fail) ; when_negated),seen(W)),W,[now]).
+law((catch(sig_atomic(throw(x)),x,when_negated),seen(W)),W,[now]).
+law((catch(setup_call_cleanup(throw(x),true,true),x,true),when_negated,seen(W)),W,[now]).
+law(((setup_call_cleanup(fail,true,true) ; when_negated),seen(W)),W,[now]).
+law((member(X,[1,2]),sig_atomic(member(_,[a,b])),X>1,when_negated,seen(W)),W,[now]).
+
 law((thread_create((sig_block(recorded_signal(_)),send(ignored),sig_pending([_])),T,[]),
      thread_join(T,true),collect(L),sig_pending([])),L,[[]]).
+
+% The recovery can be put together by the program.
+law((G=sig_atomic(recorded_signal(first)),trials(catch(two,first,G),L)),L,[[first,second]]).
+law((G=sig_atomic(recorded_signal(first)),M=user,trials(catch(two,first,M:G),L)),L,[[first,second]]).
+law((G=recorded_signal(first),trials(catch(two,first,G),L)),L,[[second]]).
 
 :- initialization((check_laws(posted_signals),halt),main).

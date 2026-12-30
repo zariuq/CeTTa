@@ -43,6 +43,7 @@
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
+#include "native/dedukti/dk_cli.h"
 #include "native/hol_light/hol_cli.h"
 #include "native/lean/lean_cli.h"
 #if CETTA_BUILD_WITH_JSON_GSLT
@@ -1992,7 +1993,7 @@ done:
 }
 
 static void print_usage(FILE *out) {
-    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog>] <file>\n", out);
+    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog|dk>] <file>\n", out);
     fputs("       note: without --lang, cetta runs corrected stable petta\n", out);
     fputs("       cetta [options] -- <file>           # filenames beginning with a dash\n", out);
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
@@ -2018,6 +2019,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang prime@0.0.1 <file.metta> # Prime runtime\n", out);
     fputs("       cetta --lang mm0 [--steps N] FILE.mmb FILE.mm0\n", out);
     fputs("       cetta --lang megalodon [-hf|-mizar|-hoas|-setmm] [-I SIG.mgs]... FILE.mg\n", out);
+    fputs("       cetta --lang dedukti [OPTIONS] FILE.dk... # its options follow the name, see docs/dedukti_check.txt\n", out);
     fputs("       --emit-leanb FILE.leanb writes a Lean export in its compact form, which is read like the export itself\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
@@ -2095,7 +2097,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang zero <file.metta> # direct (eval subject) and (zero-query pattern template) requests; ! is not Zero syntax\n", out);
     fputs("       cetta --lang zero --profile emit <file.metta> # revision-threaded match/let/eval/emit; add-atom aliases persistent emit\n", out);
     fputs("       cetta --lang zero --profile interact [--space-engine <native|pathmap>] <file.metta> # authenticated immutable revisions; native C or Rust/PathMap via C ABI\n", out);
-    fputs("       cetta --lang gslt-il <file.metta> # spaces, directed equations, routes, and one-step ! requests\n", out);
+    fputs("       cetta --lang gslt-il <file.metta> # finite indexed command prototype for spaces, routes and one-step ! requests\n", out);
     fputs("       cetta --lang zerouv <file.metta> # productive step, finite paths, authored control, and recurrence articles\n", out);
     fputs("       cetta --lang metta-interact <file.metta> # revisioned events, continuations, and inspectable cost\n", out);
     fputs("       cetta [--lang <name>] --list-profiles\n", out);
@@ -2117,7 +2119,7 @@ static void print_usage(FILE *out) {
             CETTA_MM2_DEFAULT_RUN_STEPS);
     fputs("  observation  final support dump; GSLT expiration is explicit and exits with status 3\n", out);
     fputs("  profiles     plain mm2 retains upstream MORK through its C ABI; gslt selects authored semantics\n", out);
-    fputs("\nGSLT-IL authoring:\n", out);
+    fputs("\nGSLT-IL authoring (finite indexed command prototype)\n", out);
     fputs("  (in &space (= left right))       directed rule in a named semantic space\n", out);
     fputs("  (route name &source &target)     forward operational route declaration\n", out);
     fputs("  (= (name left) right)            finite route action\n", out);
@@ -3045,6 +3047,7 @@ static int main_run_langdef_source(const char *manifest_path,
  * runs as MeTTa in a child of this executable, which writes the standard text
  * of the atoms. The document is then read from that text as usual. */
 static char *main_presentation_read(const char *presentation, const char *filename,
+                                    const char *inline_text,
                                     char *error, size_t error_size) {
     char self[4096], dir[4096], lib[4200], reader[4300];
     ssize_t len = readlink("/proc/self/exe", self, sizeof(self) - 1);
@@ -3066,19 +3069,37 @@ static char *main_presentation_read(const char *presentation, const char *filena
         snprintf(error, error_size, "no lib/presentation reader beside the cetta executable");
         return NULL;
     }
+    /* The run-time reader takes a file. Supply one anonymous input for
+     * the complete document, including all -e arguments. */
+    FILE *input = NULL;
+    if (inline_text) {
+        input = tmpfile();
+        if (!input || fputs(inline_text, input) == EOF || fseek(input, 0, SEEK_SET) != 0) {
+            if (input) fclose(input);
+            snprintf(error, error_size, "cannot supply text to the presentation reader");
+            return NULL;
+        }
+        filename = "/dev/stdin";
+    }
     int fds[2];
     if (pipe(fds) != 0) {
+        if (input) fclose(input);
         snprintf(error, error_size, "cannot open a pipe for the presentation reader");
         return NULL;
     }
     pid_t pid = fork();
     if (pid < 0) {
+        if (input) fclose(input);
         close(fds[0]);
         close(fds[1]);
         snprintf(error, error_size, "cannot start the presentation reader");
         return NULL;
     }
     if (pid == 0) {
+        if (input && fileno(input) != STDIN_FILENO) {
+            if (dup2(fileno(input), STDIN_FILENO) < 0) _exit(127);
+            close(fileno(input));
+        }
         dup2(fds[1], STDOUT_FILENO);
         close(fds[0]);
         close(fds[1]);
@@ -3086,6 +3107,7 @@ static char *main_presentation_read(const char *presentation, const char *filena
               reader, lib, presentation, filename, (char *)NULL);
         _exit(127);
     }
+    if (input) fclose(input);
     close(fds[1]);
     size_t cap = 65536, used = 0;
     char *text = malloc(cap);
@@ -3971,6 +3993,13 @@ static int cetta_main(int argc, char **argv) {
                 fprintf(stderr, "error: repeated --lang requires --translate\n");
                 return 2;
             }
+            /* Dedukti's kernel reads its own options and any number of files. */
+            const CettaLanguageSpec *named = translate_mode ? NULL : cetta_language_lookup(argv[i]);
+            if (named && named->id == CETTA_LANGUAGE_DEDUKTI && i + 1 < argc) {
+                filename_arg_index = ++i;
+                filename = script_path = argv[i];
+                break;
+            }
             continue;
         }
         if (strcmp(argv[i], "--syntax") == 0) {
@@ -4061,7 +4090,8 @@ static int cetta_main(int argc, char **argv) {
                 inline_cap = needed > inline_cap * 2 ? needed : inline_cap * 2;
                 inline_buf = realloc(inline_buf, inline_cap);
             }
-            if (inline_len > 0) inline_buf[inline_len++] = ' ';
+            /* The presentation can be selected after the expressions. */
+            if (inline_len > 0) inline_buf[inline_len++] = '\0';
             memcpy(inline_buf + inline_len, arg, arg_len);
             inline_len += arg_len;
             inline_buf[inline_len] = '\0';
@@ -4108,8 +4138,13 @@ static int cetta_main(int argc, char **argv) {
         }
     }
 
-    if (inline_buf)
+    if (inline_buf) {
+        bool layout = presentation_tables ? presentation_tables->has_layout :
+            presentation_gll && !strcmp(presentation_syntax, "indent");
+        for (size_t j = 0; j < inline_len; ++j)
+            if (!inline_buf[j]) inline_buf[j] = layout ? '\n' : ' ';
         inline_text = inline_buf;
+    }
 
     /* Name options, and the variable that selects the mode, take effect
        before any name is drawn, and a bad value stops the run here, so no
@@ -4476,7 +4511,7 @@ static int cetta_main(int argc, char **argv) {
         return tcalc_rc;
     }
 
-    if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON) {
+    if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON || lang->id == CETTA_LANGUAGE_DEDUKTI) {
         if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
@@ -4493,6 +4528,13 @@ static int cetta_main(int argc, char **argv) {
                 return 2;
             }
             return cetta_mg_run_files(argc - filename_arg_index, argv + filename_arg_index);
+        }
+        if (lang->id == CETTA_LANGUAGE_DEDUKTI) {
+            if (mm2_steps_requested || count_only || g_no_results) {
+                fputs("error: dedukti takes its options after --lang dedukti\n", stderr);
+                return 2;
+            }
+            return cetta_dk_run_files(argc - filename_arg_index, argv + filename_arg_index);
         }
         if (argc != filename_arg_index + 2) {
             fputs("error: mm0 requires FILE.mmb and FILE.mm0\n", stderr);
@@ -5121,28 +5163,27 @@ static int cetta_main(int argc, char **argv) {
             lang->id == CETTA_LANGUAGE_PETTA ? GSLT_PRES_GROUNDING_PETTA
             : lang->id == CETTA_LANGUAGE_RELAY ? GSLT_PRES_GROUNDING_RELAY
                                              : GSLT_PRES_GROUNDING_HOST;
-        if (check_looks && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
-            fprintf(stderr, "error: --check-looks reads a file written in a compiled presentation "
+        if (check_looks && (!presentation_syntax || presentation_gll || (!inline_buf && !filename))) {
+            fprintf(stderr, "error: --check-looks reads a compiled presentation "
                             "(--syntax %s)\n", gslt_presentation_v1_names());
             rc = 2;
             goto cleanup;
         }
-        if (print_tokens && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
-            fprintf(stderr, "error: --print-tokens reads a file written in a compiled presentation "
+        if (print_tokens && (!presentation_syntax || presentation_gll || (!inline_buf && !filename))) {
+            fprintf(stderr, "error: --print-tokens reads a compiled presentation "
                             "(--syntax %s)\n", gslt_presentation_v1_names());
             rc = 2;
             goto cleanup;
         }
-        if (presentation_syntax && !inline_text && filename && presentation_gll) {
-            presentation_text = main_presentation_read(presentation_syntax, filename,
+        if (presentation_syntax && presentation_gll && (inline_buf || filename)) {
+            presentation_text = main_presentation_read(presentation_syntax, filename, inline_buf,
                 document_reader_error, sizeof(document_reader_error));
             if (!presentation_text) {
                 fprintf(stderr, "error: %s\n", document_reader_error);
                 rc = 1;
                 goto cleanup;
             }
-        } else if (presentation_syntax && !presentation_gll &&
-                   ((!inline_text && filename) || (inline_text && lang->id == CETTA_LANGUAGE_RELAY))) {
+        } else if (presentation_syntax && !presentation_gll && (inline_buf || filename)) {
             /* The presentation's reader compiled at build time: atoms are
                built directly, in this process. */
             size_t source_len = inline_text ? strlen(inline_text) : 0u;
@@ -5218,7 +5259,7 @@ static int cetta_main(int argc, char **argv) {
             }
             presented = true;
         }
-        const char *document_text = inline_text ? inline_text : presentation_text;
+        const char *document_text = presentation_text ? presentation_text : inline_text;
         /* Its slices are read where the document is processed. */
         bool sliced = !presented && !print_syntax &&
             lang->id == CETTA_LANGUAGE_PETTA && !document_text &&
@@ -5492,6 +5533,7 @@ static int cetta_main(int argc, char **argv) {
     bool prime_oracle_check_failed = false;
     bool petta_answer_without_text = false;
     bool relay_waiting = false;
+    bool relay_contract_error = false;
     size_t relay_directive = 0;
     FILE *output_spool = NULL;
     if (!compile_mode && !g_no_results) {
@@ -5983,6 +6025,13 @@ petta_next_slice:
                                     !(runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES) &&
                                     lang->id != CETTA_LANGUAGE_PRIME &&
                                     result_set_has_error(results);
+            if (lang->id == CETTA_LANGUAGE_RELAY && detailed_initialized &&
+                detailed.relay_contract_error) {
+                /* The individual branch stopped. Publish its diagnostic
+                 * alongside all surviving answers and continue the file. */
+                relay_contract_error = true;
+                stop_after_error = false;
+            }
             /* SWI-PeTTa goes on after an Error value, a caught error among
              * them, and stops only at an uncaught one.  The evaluator knows
              * which it was on every path but the generic one.  An uncaught
@@ -6219,6 +6268,7 @@ petta_next_slice:
                 write_results(output_spool, &errors, lang->id, profile);
                 result_set_free(&errors);
                 stop_document_sequence = error_answer_ended = true;
+                i++;
                 break;
             }
             result_set_free(&errors);
@@ -6354,7 +6404,7 @@ publish_answers: ;
     }
 
     if (!cetta_eval_session_process_exit_requested(&runtime.libraries.session))
-      rc = prime_need_trace_failed || prime_incomplete_seen || he_fault_reached || relay_waiting ? 1
+      rc = prime_need_trace_failed || prime_incomplete_seen || he_fault_reached || relay_waiting || relay_contract_error ? 1
         : petta_uncaught_error || petta_answer_without_text ? 2 : 0;
     prime_arith_oracle_report_audit(stderr);
     if (prime_oracle_check_failed) rc = 3;

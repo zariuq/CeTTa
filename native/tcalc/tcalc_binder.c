@@ -561,6 +561,8 @@ struct TcBinder {
     uint64_t collection, base_collection;
     size_t base_nodes;
     uint32_t epoch, edit_mask, table_mask;
+    bool has_origins;
+    uint64_t origin_bloom[64];
     IndexTerm indices[INDEX_COUNT];
 };
 
@@ -690,6 +692,10 @@ void tc_binder_forget_recycled(TcBinder *binder) {
     bool rolled = ++binder->epoch == 0;
     if (rolled) binder->epoch = 1;
     invalidate_binder_guards(binder, rolled);
+    if (binder->has_origins) {
+        memset(binder->origin_bloom, 0, sizeof binder->origin_bloom);
+        binder->has_origins = false;
+    }
     if (binder->plans) bump_plan_epoch(binder->plans);
     if (binder->wide) bump_wide_epoch(binder->wide);
     reset_scratch_memo_on_collect(&binder->substitution.overflow);
@@ -705,6 +711,10 @@ void tc_binder_set_epoch_for_rollover(TcBinder *binder, uint32_t epoch) {
     if (!binder || !epoch) return;
     binder->epoch = epoch;
     invalidate_binder_guards(binder, false);
+    if (binder->has_origins) {
+        memset(binder->origin_bloom, 0, sizeof binder->origin_bloom);
+        binder->has_origins = false;
+    }
     if (binder->plans) {
         binder->plans->plan_epoch = epoch;
         stripe_invalidate(&binder->plans->guard, false);
@@ -1299,8 +1309,13 @@ static inline __attribute__((always_inline)) TcTerm edit_variable(
     TcBinder *binder = edit->binder;
     TcTerms *terms = binder->terms;
     TcTerm head = tc_expression_label(source->value);
-    TcTerm digit = node_item_fast(terms, term, source, 1);
-    uint64_t index = (uint64_t)tc_node_fast(terms, digit)->value;
+    uint64_t index;
+    if (source->binder_flags & INFO_KNOWN) {
+        index = ((source->binder_flags & RANGE_HIGH) ? (UINT64_C(1) << 32) : (uint64_t)source->loose) - 1u;
+    } else {
+        TcTerm digit = node_item_fast(terms, term, source, 1);
+        index = (uint64_t)tc_node_fast(terms, digit)->value;
+    }
     if (mode == EDIT_LIFT) return shifted_index(binder, head, index + edit->amount);
     uint64_t slot = index - depth;
     if (mode == EDIT_SCOPE) {
@@ -1320,6 +1335,7 @@ static inline __attribute__((always_inline)) TcTerm edit_variable(
     uint32_t count = mode == EDIT_OPEN ? 1 : edit->images;
     if (slot >= count) return shifted_index(binder, head, index - count);
     TcTerm argument = mode == EDIT_OPEN ? edit->replacement : edit->arguments[count - 1 - slot];
+    if (!argument) return 0;
     return (depth && !node_is_closed(terms, argument)) ? tc_binder_shift(binder, argument, depth) : argument;
 }
 
@@ -1481,6 +1497,9 @@ static inline void remember_shift(TcBinder *binder, LiftEntry entry) {
     uint32_t ridx = entry.result & binder->table_mask;
     stripe_prepare_write(&binder->origins_guard, binder->origins, sizeof *binder->origins, ridx, epoch);
     binder->origins[ridx] = entry;
+    binder->has_origins = true;
+    uint32_t ob = (entry.result * 0x9e3779b9u) >> 20;
+    binder->origin_bloom[ob >> 6] |= UINT64_C(1) << (ob & 63u);
 }
 
 TcTerm tc_binder_shift_origin(const TcBinder *binder, const TcTerms *terms,
@@ -1570,8 +1589,11 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
                         result = e->result;
                 }
             }
-            if (!result && binder->origins)
-                result = previous_shift(binder, term, depth, mode, edit);
+            if (!result && binder->has_origins) {
+                uint32_t ob = (term * 0x9e3779b9u) >> 20;
+                if (binder->origin_bloom[ob >> 6] & (UINT64_C(1) << (ob & 63u)))
+                    result = previous_shift(binder, term, depth, mode, edit);
+            }
             if (!result) {
                 if (!memo_active && ++visited >= 24u) { ensure_edit_walk(work); memo_active = true; }
                 stack[height++] = (NarrowFrame){term, 0, 0, depth};
@@ -1738,8 +1760,12 @@ static TcTerm capture_body(TcTerms *terms, const TcTerm *names, const uint32_t *
     TcTerm term = subject, result = 0, answer = 0;
     uint32_t depth = 0;
     bool compound = false;
-    if (!ranks) for (uint32_t i = 0; names && i < count; ++i)
-        compound |= names[i] && !is_name(terms, names[i]);
+    bool only_binder_names = (names != NULL && spine == NULL && !remaining && !terms->integer_marks);
+    for (uint32_t i = 0; names && i < count; ++i) {
+        if (!ranks) compound |= names[i] && !is_name(terms, names[i]);
+        if (only_binder_names && (!names[i] || tc_binder_tag(terms, names[i]) != TC_BINDER_NAME))
+            only_binder_names = false;
+    }
     for (;;) {
         if (term) {
             uint64_t key = ((uint64_t)term << 32) | depth;
@@ -1750,6 +1776,14 @@ static TcTerm capture_body(TcTerms *terms, const TcTerm *names, const uint32_t *
                 TcNode node = *tc_node_fast(terms, term);
                 if (node.kind == TC_RECYCLED_NODE || node.kind == TC_LOCAL || node.kind == TC_UNKNOWN ||
                     node.kind == TC_BINDING) goto done;
+                /* Exact subtree prune when capturing only TC_BINDER_NAMEs without a work
+                 * budget: a ground, binding-free node contains no TC_LOCAL, TC_UNKNOWN,
+                 * TC_BINDING, TC_BINDER_NAME, TC_BINDER_INDEX, or TC_BINDER_LAMBDA. */
+                if (only_binder_names && (node.ground & TC_NODE_GROUND) &&
+                    !(node.binding & TC_NODE_BINDING)) {
+                    result = term;
+                    goto capture_advance;
+                }
                 const TcTerms *owner = tc_owner(terms, term);
                 bool tagged = node.kind == TC_EXPRESSION && node.length &&
                               tc_node_fast(terms, tc_expression_label(node.value))->kind == TC_BINDING;
@@ -1810,6 +1844,7 @@ static TcTerm capture_body(TcTerms *terms, const TcTerm *names, const uint32_t *
                 }
             }
         }
+    capture_advance:
         if (!used) break;
         EditFrame *f = &work.frames[used - 1];
         TcNode node = *tc_node_fast(terms, f->term);
@@ -2162,27 +2197,38 @@ static bool fixed_view(TcBinder *binder, const TcBinderInstance *image, ImageVie
     return information(binder, view.code, &info) && info.loose <= view.cut;
 }
 
-static bool view_place_variable(TcBinder *binder, const TcBinderPlace *place,
-                                ImageView *view, TcTerm *head, uint64_t *index) {
+static inline __attribute__((always_inline)) bool
+view_place_variable(TcBinder *binder, const TcBinderPlace *place,
+                    ImageView *view, TcTerm *head, uint64_t *index) {
     TcTerms *terms = binder->terms;
+    size_t total = tc_total_nodes(terms);
     *head = 0;
     for (;;) {
         TcTerm code = view->code;
-        if (!code || code >= tc_total_nodes(terms) ||
-            tc_node_fast(terms, code)->kind == TC_RECYCLED_NODE)
-            return false;
+        if (!code || code >= total) return false;
         const TcNode *node = tc_node_fast(terms, code);
-        bool is_index = (node->binder_flags & INFO_KNOWN)
-            ? ((node->binder_flags & EDIT_MASK) == EDIT_INDEX)
-            : (tc_binder_tag(terms, code) == TC_BINDER_INDEX);
-        if (!is_index) return true;
-        if (node->length != 2u) return false;
-        TcTerm cbuf[3];
-        const TcTerm *citems = node_items_ro(terms, code, node, cbuf);
-        TcTerm digit = citems[1];
-        if (tc_node_fast(terms, digit)->kind != TC_INTEGER) return false;
-        uint64_t i = (uint64_t)tc_node_fast(terms, digit)->value;
-        if (i > UINT32_MAX) return false;
+        if (node->kind == TC_RECYCLED_NODE) return false;
+        unsigned fl = node->binder_flags;
+        uint64_t i;
+        TcTerm lbl;
+        if (fl & INFO_KNOWN) {
+            if ((fl & EDIT_MASK) != EDIT_INDEX) return true;
+            if (node->length != 2u) return false;
+            i = ((fl & RANGE_HIGH) ? (UINT64_C(1) << 32) : (uint64_t)node->loose) - 1u;
+            lbl = tc_expression_label(node->value);
+        } else {
+            if (node->kind != TC_EXPRESSION || !node->length) return true;
+            lbl = tc_expression_label(node->value);
+            const TcNode *hn = tc_node_fast(terms, lbl);
+            if (hn->kind != TC_BINDING || hn->value != TC_BINDER_INDEX) return true;
+            if (node->length != 2u) return false;
+            TcTerm digit = (node->head & TC_INLINE_FLAG)
+                ? (node->start & ~TC_INLINE_HEAD_SYM)
+                : tc_read_item(tc_owner(terms, code), (size_t)node->start + 1u);
+            if (tc_node_fast(terms, digit)->kind != TC_INTEGER) return false;
+            i = (uint64_t)tc_node_fast(terms, digit)->value;
+            if (i > UINT32_MAX) return false;
+        }
         if (i >= view->cut) {
             if (view->argument) {
                 i += view->lift;
@@ -2197,7 +2243,7 @@ static bool view_place_variable(TcBinder *binder, const TcBinderPlace *place,
                 i = (i - place->count) + view->lift;
             }
         }
-        *head = citems[0];
+        *head = lbl;
         *index = i;
         return i <= UINT32_MAX;
     }
@@ -2221,36 +2267,58 @@ static inline bool node_is_known_non_index(const TcNode *node) {
            (node->binder_flags & EDIT_MASK) != EDIT_INDEX;
 }
 
-bool tc_binder_places_agree(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) {
-    enum { LIMIT = 64 };
+typedef struct {
+    TcTerm xc, yc;
+    uint32_t xcut, ycut, xlift, ylift;
+    uint8_t flags;
+} PlaceSeenEntry;
+
+static inline bool valid_place_args(const TcTerms *terms, size_t total,
+                                    const TcBinderPlace *a, const TcBinderPlace *b) {
+    for (uint32_t j = 0; j < a->count; ++j)
+        if (!valid_live_node(terms, total, a->arguments[j])) return false;
+    if (b->count && (b->arguments != a->arguments || b->count != a->count)) {
+        for (uint32_t j = 0; j < b->count; ++j)
+            if (!valid_live_node(terms, total, b->arguments[j])) return false;
+    }
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool
+places_agree_core(TcBinder *binder, TcBinderPlace a, TcBinderPlace b, bool validate_args) {
+    enum { STACK_CAP = 64, LIMIT = 256, SEEN_SLOTS = 128, SEEN_MASK = SEEN_SLOTS - 1 };
     if (!binder || !a.body || !b.body ||
         (a.count && !a.arguments) || (b.count && !b.arguments))
         return false;
     TcTerms *terms = binder->terms;
     size_t total = tc_total_nodes(terms);
-    if (!valid_live_node(terms, total, a.body) ||
-        !valid_live_node(terms, total, b.body))
+    if (validate_args &&
+        (!valid_live_node(terms, total, a.body) ||
+         !valid_live_node(terms, total, b.body)))
         return false;
-    for (uint32_t j = 0; j < a.count; ++j)
-        if (!valid_live_node(terms, total, a.arguments[j])) return false;
-    if (b.count && (b.arguments != a.arguments || b.count != a.count)) {
-        for (uint32_t j = 0; j < b.count; ++j)
-            if (!valid_live_node(terms, total, b.arguments[j])) return false;
-    }
     bool same_env = a.count == b.count && (!a.count || a.arguments == b.arguments);
-    /* Fast identical-closure shortcut after upfront root + argument validation. */
+    /* Fast identical-closure shortcut (still verifies all arguments if requested). */
     if (a.body == b.body && a.cut == b.cut && a.lift == b.lift && same_env)
-        return true;
-    ImagePair stack[LIMIT];
+        return !validate_args || valid_place_args(terms, total, &a, &b);
+    ImagePair stack[STACK_CAP];
+    PlaceSeenEntry seen[SEEN_SLOTS];
+    uint64_t seen_mask[2] = {0u, 0u};
     ImageView x = {a.body, a.cut, a.lift, false};
     ImageView y = {b.body, b.cut, b.lift, false};
-    unsigned size = 0, remaining = LIMIT;
+    unsigned size = 0, visited = 0, remaining = LIMIT;
     for (;;) {
         if (!remaining--) return false;
-        if (x.code == y.code && x.cut == y.cut && x.lift == y.lift &&
-            x.argument == y.argument && (x.argument || same_env))
-            goto pop_next;
+        if (x.code == y.code && x.lift == y.lift) {
+            bool x_free = x.argument || !a.count;
+            bool y_free = y.argument || !b.count;
+            if ((x_free && y_free && (!x.lift || x.cut == y.cut)) ||
+                (x.cut == y.cut && x.argument == y.argument && same_env))
+                goto pop_next;
+        }
         const TcNode *u = tc_node_fast(terms, x.code);
+        if (x.code == y.code &&
+            (u->binder_flags & (INFO_KNOWN | RANGE_HIGH)) == INFO_KNOWN && !u->loose)
+            goto pop_next;
         const TcNode *v = tc_node_fast(terms, y.code);
         TcTerm left = 0, right = 0;
         uint64_t i = 0, j = 0;
@@ -2272,44 +2340,98 @@ bool tc_binder_places_agree(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) 
         if (u->kind != TC_EXPRESSION || v->kind != TC_EXPRESSION ||
             u->length != v->length || !u->length)
             return false;
-        if ((u->binder_flags & INFO_KNOWN) && (v->binder_flags & INFO_KNOWN) &&
+        /* Zero-init bitmask-guarded 2-probe DAG memo activates on larger traversals,
+         * preventing exponential re-walks on shared dependent type sub-DAGs without
+         * paying any memset cost on small comparisons. */
+        if (++visited >= 8u) {
+            uint8_t fl = (uint8_t)((x.argument ? 1u : 0u) | (y.argument ? 2u : 0u));
+            uint64_t h = ((uint64_t)x.code * UINT64_C(0x9e3779b97f4a7c15)) ^
+                         ((uint64_t)y.code * UINT64_C(0xbf58476d1ce4e5b9)) ^
+                         ((uint64_t)x.cut << 17) ^ ((uint64_t)y.cut << 9) ^
+                         ((uint64_t)x.lift << 3) ^ (uint64_t)y.lift ^ (uint64_t)fl;
+            unsigned s0 = (unsigned)((h ^ (h >> 32)) & SEEN_MASK);
+            unsigned s1 = (s0 + 1u) & SEEN_MASK;
+            uint64_t m0 = UINT64_C(1) << (s0 & 63u), m1 = UINT64_C(1) << (s1 & 63u);
+            unsigned w0 = s0 >> 6, w1 = s1 >> 6;
+            PlaceSeenEntry *e0 = seen + s0, *e1 = seen + s1;
+            if (((seen_mask[w0] & m0) && e0->flags == fl && e0->xc == x.code && e0->yc == y.code &&
+                 e0->xcut == x.cut && e0->ycut == y.cut &&
+                 e0->xlift == x.lift && e0->ylift == y.lift) ||
+                ((seen_mask[w1] & m1) && e1->flags == fl && e1->xc == x.code && e1->yc == y.code &&
+                 e1->xcut == x.cut && e1->ycut == y.cut &&
+                 e1->xlift == x.lift && e1->ylift == y.lift))
+                goto pop_next;
+            if (!(seen_mask[w0] & m0)) {
+                seen_mask[w0] |= m0;
+                *e0 = (PlaceSeenEntry){x.code, y.code, x.cut, y.cut, x.lift, y.lift, fl};
+            } else if (!(seen_mask[w1] & m1)) {
+                seen_mask[w1] |= m1;
+                *e1 = (PlaceSeenEntry){x.code, y.code, x.cut, y.cut, x.lift, y.lift, fl};
+            } else {
+                *e0 = (PlaceSeenEntry){x.code, y.code, x.cut, y.cut, x.lift, y.lift, fl};
+            }
+        }
+        if ((u->head & TC_INLINE_FLAG) && (v->head & TC_INLINE_FLAG) &&
             !((u->ground | v->ground) & TC_NODE_NUMBER)) {
-            unsigned ush = u->binder_flags & EDIT_MASK;
-            unsigned vsh = v->binder_flags & EDIT_MASK;
-            if (!ush || ush != vsh || ush == EDIT_INDEX) return false;
-            if (ush != EDIT_DYNAMIC &&
-                (u->head & TC_INLINE_FLAG) && (v->head & TC_INLINE_FLAG)) {
-                if (tc_expression_label(u->value) != tc_expression_label(v->value))
-                    return false;
-                if (ush == EDIT_LAMBDA) {
+            bool fast_inline = false;
+            bool is_lam = false;
+            if ((u->binder_flags & INFO_KNOWN) && (v->binder_flags & INFO_KNOWN)) {
+                unsigned ush = u->binder_flags & EDIT_MASK;
+                unsigned vsh = v->binder_flags & EDIT_MASK;
+                if (!ush || ush != vsh || ush == EDIT_INDEX) return false;
+                if (ush != EDIT_DYNAMIC) {
+                    if (tc_expression_label(u->value) != tc_expression_label(v->value))
+                        return false;
+                    is_lam = (ush == EDIT_LAMBDA);
+                    fast_inline = true;
+                }
+            } else {
+                TcTerm ul = tc_expression_label(u->value);
+                TcTerm vl = tc_expression_label(v->value);
+                const TcNode *uh = tc_node_fast(terms, ul);
+                if (uh->kind == TC_BINDING || tc_node_head_sym(u)) {
+                    if (ul != vl) {
+                        if (tc_node_fast(terms, vl)->kind == TC_BINDING || tc_node_head_sym(v))
+                            return false;
+                    } else {
+                        is_lam = (uh->kind == TC_BINDING && uh->value == TC_BINDER_LAMBDA);
+                        fast_inline = true;
+                    }
+                }
+            }
+            if (fast_inline) {
+                if (is_lam) {
                     if (x.cut == UINT32_MAX || y.cut == UINT32_MAX) return false;
                     ++x.cut;
                     ++y.cut;
                 }
+                bool same_view = x.lift == y.lift &&
+                    (((x.argument || !a.count) && (y.argument || !b.count) && (!x.lift || x.cut == y.cut)) ||
+                     (x.cut == y.cut && x.argument == y.argument && same_env));
                 uint32_t len = u->length;
                 if (len == 3u) {
                     TcTerm x2 = u->head & ~TC_INLINE_FLAG;
                     TcTerm y2 = v->head & ~TC_INLINE_FLAG;
                     TcTerm x1 = u->start & ~TC_INLINE_HEAD_SYM;
                     TcTerm y1 = v->start & ~TC_INLINE_HEAD_SYM;
-                    bool need2 = x2 != y2 || !node_is_closed(terms, x2);
-                    bool need1 = x1 != y1 || !node_is_closed(terms, x1);
+                    bool need2 = x2 != y2 || (!same_view && !node_is_closed(terms, x2));
+                    bool need1 = x1 != y1 || (!same_view && !node_is_closed(terms, x1));
                     if (need1 && need2) {
-                        if (size == LIMIT) return false;
+                        if (size == STACK_CAP) return false;
                         ImageView nx = x, ny = y;
                         nx.code = x2; ny.code = y2;
                         stack[size++] = (ImagePair){nx, ny};
                         x.code = x1; y.code = y1;
                         continue;
                     }
-                    if (need1) { x.code = x1; y.code = y1; continue; }
                     if (need2) { x.code = x2; y.code = y2; continue; }
+                    if (need1) { x.code = x1; y.code = y1; continue; }
                     goto pop_next;
                 }
                 if (len == 2u) {
                     TcTerm x1 = u->start & ~TC_INLINE_HEAD_SYM;
                     TcTerm y1 = v->start & ~TC_INLINE_HEAD_SYM;
-                    if (x1 != y1 || !node_is_closed(terms, x1)) {
+                    if (x1 != y1 || (!same_view && !node_is_closed(terms, x1))) {
                         x.code = x1; y.code = y1;
                         continue;
                     }
@@ -2324,7 +2446,7 @@ bool tc_binder_places_agree(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) 
         TcTerm half_x[3], half_y[3];
         const TcTerm *xs = items_of(terms, x.code, half_x), *ys = items_of(terms, y.code, half_y);
         if (head && xs[0] != ys[0]) return false;
-        if (u->length - head > LIMIT - size) return false;
+        if (u->length - head > STACK_CAP - size) return false;
         if (op == TC_BINDER_LAMBDA) {
             if (x.cut == UINT32_MAX || y.cut == UINT32_MAX) return false;
             ++x.cut;
@@ -2336,11 +2458,19 @@ bool tc_binder_places_agree(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) 
             stack[size++] = (ImagePair){nx, ny};
         }
     pop_next:
-        if (!size) return true;
+        if (!size) return !validate_args || valid_place_args(terms, total, &a, &b);
         ImagePair next = stack[--size];
         x = next.left;
         y = next.right;
     }
+}
+
+bool tc_binder_places_agree(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) {
+    return places_agree_core(binder, a, b, true);
+}
+
+bool tc_binder_places_agree_live(TcBinder *binder, TcBinderPlace a, TcBinderPlace b) {
+    return places_agree_core(binder, a, b, false);
 }
 
 static TcTerm readback_row(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count,
@@ -2348,9 +2478,20 @@ static TcTerm readback_row(TcBinder *binder, TcTerm body, const TcTerm *args, ui
 
 TcTerm tc_binder_materialize_place(TcBinder *binder, TcBinderPlace place) {
     if (!binder || !place.body || (place.count && !place.arguments)) return 0;
+    TcTerms *terms = binder->terms;
+    size_t total = tc_total_nodes(terms);
+    if (place.body >= total || tc_node_fast(terms, place.body)->kind == TC_RECYCLED_NODE) return 0;
     TcTerm t = place.body;
     if (place.count) {
         for (uint32_t j = 0; j < place.count; ++j) if (!place.arguments[j]) return 0;
+    }
+    if (!place.count && !place.lift) return t;
+    {
+        const TcNode *n = tc_node_fast(terms, t);
+        if ((n->binder_flags & (INFO_KNOWN | RANGE_HIGH)) == INFO_KNOWN && n->loose <= place.cut)
+            return t;
+    }
+    if (place.count) {
         if (!place.cut) {
             t = readback_row(binder, t, place.arguments, place.count, 0);
         } else {
@@ -2360,7 +2501,7 @@ TcTerm tc_binder_materialize_place(TcBinder *binder, TcBinderPlace place) {
         }
         if (!t) return 0;
     }
-    if (place.lift) {
+    if (place.lift && !node_is_closed(terms, t)) {
         if (!place.cut) {
             t = tc_binder_shift(binder, t, place.lift);
         } else {
@@ -2756,6 +2897,12 @@ static inline TcTerm readback(TcBinder *binder, TcTerm body, const TcTerm *args,
 
 TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count) {
     return readback(binder, body, args, count, 0);
+}
+
+TcTerm tc_binder_instantiate_live(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count) {
+    if (!count) return body;
+    if (!args || !body) return 0;
+    return readback_row(binder, body, args, count, 0);
 }
 
 /* At most 64 earlier bindings can participate. A bit in a term's

@@ -108,10 +108,54 @@ EXCHANGE = """(step one)
 (transform "Exchange" (take (focus "Proc" (scope. ("Start" (@apply $k scope) ("Nu" (x. ("Nu" (y. (@apply $p scope y x))))))) $resume)) (make (* (@ (lookup-row (row "Allowed" (sorts "Proc") (scope. (tuple (@apply $k scope)))) (@apply $resume (scope. ("Result" ("Nu" (y. ("Nu" (x. (@apply $p scope y x)))))))))))))
 (transform "reading.supply" (take (lookup-row (row $j $s $p) $k)) (read (row $j $s $p)) (make (* $k)))
 """
+# The same module as numbered steps of a proof.
+EXCHANGE_PROOF = """(step one)
+(native-binder lam)
+(result-sort "Start" "Proc")
+(congruence "Start" 0 "Proc")
+(congruence "Start" 1 "Proc")
+(result-sort "Key" "Proc")
+(result-sort "Result" "Proc")
+(congruence "Result" 0 "Proc")
+(result-sort "Nu" "Proc")
+(congruence "Nu" 0 (Arrow "Name" "Proc") (body "Name"))
+(result-sort "Out" "Proc")
+(congruence "Out" 0 "Name")
+(congruence "Out" 1 "Name")
+(rewrite "Exchange" (at "Proc" ("Start" $k ("Nu" (x. ("Nu" (y. (@apply $p y x)))))) ~> ("Result" ("Nu" (y. ("Nu" (x. (@apply $p y x)))))) (when (relation "Allowed" (sorts "Proc") $k))))
+(object-signature)
+"""
 COMPILATION = (
+    # Refusals have a preorder. A field in a tuple may itself be the
+    # operator =, even though its suffix would be an ill-formed call.
+    ('(gslt:bad-in (prove S A = B))', 'none'),
+    ('(gslt:bad-in (LCons (prove S A = (gslt:bad first X)) '
+     '(LCons (gslt:bad second Y) LNil)))', '(some (gslt:bad first X))'),
+    ('(gslt:bad-in (gslt:bad outer (gslt:bad inner X)))',
+     '(some (gslt:bad outer (gslt:bad inner X)))'),
+    ('(gslt:bad-in (LCons () (LCons (lambda (some "z") (bvar 0)) LNil)))', 'none'),
+    ('(gslt:bad-in ((gslt:bad head X) (gslt:bad field Y)))', '(some (gslt:bad head X))'),
+    ('(gslt:bad-in (gslt:bad (gslt:bad nested X)))', '(some (gslt:bad nested X))'),
+    ('(gslt:logical-library (LCons "/" LNil))', '(".")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar "F"))', '(apply "F" LNil)'),
+    (f'(gslt:inference-pattern {DECLARATIONS} (LCons ("F" (tbase "T")) LNil) (fvar "F"))',
+     '(fvar "F")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar "unknown"))', '(fvar "unknown")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar (instantiated "F" LNil)))',
+     '(apply (instantiated "F" LNil) LNil)'),
+    # A non-nullary overload can come first. Preserve the binder and
+    # resolve only the free occurrence in its body.
+    ('(gslt:inference-pattern (gslt:index-terms (LCons '
+     '(grule "F" "T" (LCons (psimple "x" (tbase "T")) LNil) none bare) '
+     f'(LCons {PLAIN} LNil))) LNil (lambda (some "z") (apply "Pair" '
+     '(LCons (bvar 0) (LCons (fvar "F") LNil)))))',
+     '(lambda (some "z") (apply "Pair" (LCons (bvar 0) (LCons (apply "F" LNil) LNil))))'),
     ('(let (Compiled 2 0 $program) (gslt:compile-transform '
      '"tests/tcalc/modules/gslt/GuardedPermutingRule.module" "" LNil) '
      f'(== $program {json.dumps(EXCHANGE)}))', 'True'),
+    ('(let (Compiled 1 0 $program) (gslt:compile-inferences '
+     '"tests/tcalc/modules/gslt/GuardedPermutingRule.module" "" LNil) '
+     f'(== $program {json.dumps(EXCHANGE_PROOF)}))', 'True'),
 )
 FRAME = (
     ('(gslt:context-port (LCons (ContextPort (repr "Box") 0 (some (tbase "T"))) LNil) "Box" 0)', 'False'),
@@ -409,7 +453,12 @@ def check_operations(files):
         if isinstance(term, list) and term:
             for pattern in patterns(term):
                 data.update(heads(pattern))
-            if isinstance(term[0], str):
+            if term[0] == "gslt:catalog" and path == ROOT / "lib/gslt/presentation/reader.metta":
+                # The native module reader consumes this data constructor.
+                # Its four fields are the view, root, files and library.
+                if len(term) != 5:
+                    raise AssertionError(("malformed module catalog", term))
+            elif isinstance(term[0], str):
                 used.setdefault(term[0], set()).add(path)
                 kept.extend((path.name, term[0], name) for i in operands.get(term[0], ())
                             for name in heads(term[i] if i < len(term) else None))

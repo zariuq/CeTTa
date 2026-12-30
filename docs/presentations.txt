@@ -6,7 +6,7 @@ S-expressions. Both S-expressions and indented syntax use .metta files.
 CeTTa compiles these presentations from GSLT modules at build time.
 
   cstyle    2.0  C-style statements and calls          (--syntax cstyle, file.cm)
-  indent    1.2  indented syntax                      (--syntax indent)
+  indent    1.4  indented syntax                      (--syntax indent)
   rhostyle  2.0  Rholang / f1r3lang style              (--syntax rhostyle)
   sexpr     1.0  the standard parenthesized text       (--syntax sexpr)
   spoken    1.0  explicitly delimited spoken text     (--syntax spoken)
@@ -21,6 +21,12 @@ CeTTa also keeps the earlier versions cstyle 1.0 and rhostyle 1.0 compiled, froz
   cetta --presentations                                     name, version,
                                                             digest, certificate
   cetta --lang petta --syntax cstyle@1.0 prog.cm            at a version
+
+Relay, PeTTa and HE apply the selected reader to inline input as well
+as files. With indented syntax each -e starts a new line in one document.
+For example, the following program returns 42 in all three languages.
+
+  cetta --lang petta --syntax indent -e 'def twice($x): $x + $x' -e 'twice(21)'
 
 Each presentation is a module (its grammar, BNFC-style) and a forms table (the
 atom each production denotes):
@@ -85,7 +91,7 @@ the earlier one stays compiled, frozen (its module and forms unchanged, its
 tables generated under the key NAME_MAJOR_MINOR), so that its texts stay
 readable: --syntax cstyle@1.0. The checked-in 1.0 texts
 (tests/petta/*.cstyle-1.0.expected, *.rhostyle-1.0.expected) are printed and
-read by the frozen versions in the gate, and indent 1.3 reads its 1.0
+read by the frozen versions in the gate, and indent 1.4 reads its 1.0
 texts (*.indent-1.0.expected) as the same atoms.
 
   cstyle 2.0    data is written f{a, b}; if takes its condition in
@@ -100,6 +106,9 @@ texts (*.indent-1.0.expected) as the same atoms.
                 new p = 0 gives the four atoms (new p = 0). The whole
                 block is data, (Block name (row ...)). Its meaning
                 comes from whichever program reads it.
+  indent  1.4   A theorem statement with named inputs and an equation
+                calls by-refl with the quoted statement. For example,
+                see examples/relay/theorem.indent.metta.
   rhostyle 2.0  the absence clause attaches to the receipt before it;
                 foreach (x of [a, b]).  Major: in 1.0,
                 p <<- s where count(x) == 0 was a guard calling count.

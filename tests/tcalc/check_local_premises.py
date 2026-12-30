@@ -41,7 +41,7 @@ def main():
     commands = [lower_goal(goal, modules, paths[goal.name], module_path=module) for goal in GOALS]
     scoped = work / "congruence.tcalc"
     commands.append(compile_theory(module, "ScopedCongruence", scoped))
-    commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "Escape" LNil)')
+    commands.append(f'!(gslt:compile-inferences {json.dumps(str(module))} "Escape" LNil)')
     leaving = work / "leave-scope.tcalc"
     commands.append(compile_theory(module, "EscapeResult", leaving))
     driver.write_text("\n".join(imports + commands) + "\n")

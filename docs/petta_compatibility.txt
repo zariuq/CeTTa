@@ -103,7 +103,9 @@ the second equation is installed, and again after its removal. It never
 runs f/1. With only f/1 in the document the same flat call raises an
 arity error. A live f/2 whose pattern fails gives no answer. Types alone
 do not register input counts. Equations added by an effect are visible
-from their installation to their removal (DIFF-22). When a replacement
+from their installation to their removal (DIFF-22). Once the last
+equation of f is removed, a call of f is data whatever its number of
+arguments, unless a later one is announced (DIFF-31). When a replacement
 shares no input count with the document, the replacement supplies the
 new interface. Removing the sole unary definition of f and adding a
 binary one therefore makes (f 5) partial. The reference at 25efc33

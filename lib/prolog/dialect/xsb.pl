@@ -4,12 +4,50 @@
                 set_global_compiler_options/1, xsb_import/2,
                 add_lib_dir/1, add_lib_dir/2, load_dyn/1, load_dyn/2, load_dync/1, load_dync/2,
                 fmt_write/2, fmt_write/3, path_sysop/2, path_sysop/3, timed_call/2,
-                debug_ctl/2, abort/1]).
+                debug_ctl/2, abort/1, compile/2,
+                op(1050, fy, import), op(1040, xfx, from), op(1050, fx, export), op(1045, xfx, as),
+                op(1100, fx, mode), op(1100, fy, index), op(1100, fy, ti), op(1100, fx, thread_shared),
+                op(900, fy, tnot), op(900, fy, not)]).
 :- autoload(library(lists), [member/2,memberchk/2]).
-:- autoload(library(error), [must_be/2,domain_error/2]).
+:- autoload(library(error), [must_be/2,domain_error/2,instantiation_error/1,existence_error/2]).
 :- autoload(library(filesex), [directory_file_path/3]).
 :- meta_predicate fail_if(0), sk_not(0), thread_shared(:), xsb_import(:,+),
-                  load_dyn(:), load_dyn(:,+), load_dync(:), load_dync(:,+), timed_call(0,:).
+                  load_dyn(:), load_dyn(:,+), load_dync(:), load_dync(:,+), timed_call(0,:), compile(:,+).
+
+/* The texts of XSB have the extension P. One that exports something is a module with the name of the
+ * file. A header beside it, with the extension H, belongs to the text. Declarations of modes and
+ * indexes say nothing new here. */
+:- multifile user:prolog_file_type/2, system:term_expansion/2, system:goal_expansion/2.
+:- dynamic user:prolog_file_type/2, system:term_expansion/2, system:goal_expansion/2.
+:- ( user:prolog_file_type('P', prolog) -> true ; assertz(user:prolog_file_type('P', prolog)) ).
+
+system:term_expansion(begin_of_file, [begin_of_file|Sentences]) :-
+    prolog_load_context(source, Path), file_name_extension(Base, 'P', Path),
+    file_name_extension(Base, 'H', Header),
+    ( exists_file(Header) -> Rest = [(:- include(Header))] ; Rest = [] ),
+    (   ( xsb:exports_something(Path) ; Rest \== [], xsb:exports_something(Header) )
+    ->  file_base_name(Base, Module), Sentences = [(:- module(Module, [])), (:- expects_dialect(xsb))|Rest]
+    ;   Sentences = [(:- expects_dialect(xsb))|Rest]
+    ).
+system:term_expansion((:- Declaration), Sentences) :-
+    prolog_load_context(dialect, xsb), xsb:declared(Declaration, Sentences).
+system:goal_expansion(set_prolog_flag(Name, Value), xsb_set_prolog_flag(Name, Value)) :-
+    prolog_load_context(dialect, xsb).
+
+exports_something(Path) :-
+    setup_call_cleanup(open(Path, read, Stream), exporting(Stream), close(Stream)).
+exporting(Stream) :-
+    repeat,
+    catch(read_term(Stream, Term, [module(xsb)]), error(syntax_error(_), _), true),
+    (   Term == end_of_file -> !, fail
+    ;   nonvar(Term), Term = (:- export(_)) -> !
+    ;   fail
+    ).
+declared(import(from(Spec, Library)), (:- xsb_import(Module:Spec, Library))) :-
+    prolog_load_context(module, Module).
+declared(mode(_), []).
+declared(index(_), []).
+declared(ti(_), []).
 
 fail_if(Goal) :- \+call(Goal).
 sk_not(Goal) :- not_exists(Goal).
@@ -18,8 +56,15 @@ thread_shared(Spec) :- dynamic(Spec).
 cputime(Seconds) :- statistics(cputime,Seconds).
 walltime(Seconds) :- get_time(T), statistics(epoch,Start), Seconds is T-Start.
 
-xsb_set_prolog_flag(Name,Value) :- set_prolog_flag(Name,Value).
+xsb_set_prolog_flag(Name,Value) :-
+    ( Name == unify_with_occurs_check
+    -> memberchk(Value-Check,[on-true,off-false]), set_prolog_flag(occurs_check,Check)
+    ; set_prolog_flag(Name,Value) ).
 set_global_compiler_options([]).
+
+/* compile(:File, +Options): load the text and leave its quick load file beside it. The options of
+ * XSB's compiler have no meaning here. */
+compile(File, _) :- qcompile(File).
 
 compiler_options(Options) :-
     must_be(list,Options),
@@ -31,13 +76,23 @@ compiler_option(Opt) :-
     ; Opt == optimize -> set_prolog_flag(optimise,true)
     ; true ).
 
-% Import the part of an XSB library that the calling file requests.
+% Import the part of an XSB library that the calling file requests. The module user, which has the
+% name usermod there, can define the predicate later.
+xsb_import(M:Spec,usermod) :- !,
+    indicators(Spec,List),
+    forall(member(PI,List),( user:export(PI), ( M == user -> true ; M:import(user:PI) ) )).
 xsb_import(M:Spec,From) :-
     indicators(Spec,List),
     ( From == basics -> Library = lists ; Library = From ),
-    ( exists_source(library(Library)) -> use_module(M:library(Library),List)
+    ( exists_source(library(dialect/xsb/From)) -> use_module(M:library(dialect/xsb/From),List)
+    ; exists_source(library(Library)) -> use_module(M:library(Library),List)
     ; exists_source(Library) -> use_module(M:Library,List)
+    ; var(From) -> instantiation_error(From)
+    ; member(Name/Arity,List), \+ ( functor(Head,Name,Arity), predicate_property(M:Head,defined) ),
+      \+ '$find_library'(M,Name,Arity,_,_)
+    -> existence_error(xsb_module,From)
     ; require(M:List) ).
+indicators(Spec,_) :- var(Spec), !, instantiation_error(Spec).
 indicators((A,B),List) :- !, indicators(A,As),indicators(B,Bs),append(As,Bs,List).
 indicators(List,List) :- is_list(List), !.
 indicators(PI,[PI]).

@@ -2,28 +2,25 @@
 :- module(prolog_evaluable, [evaluable_property/2]).
 :- autoload(library(error)).
 
-/* evaluable_property(?Function, ?Property): only the name and arity of
- * Function count. */
-evaluable_property(Function, Property) :-
-    var(Function), !,
-    current_arithmetic_function(Function),
-    property_of(Property, Function).
-evaluable_property(Function, Property) :-
-    callable(Function), !,
-    functor(Function, Name, Arity),
-    functor(General, Name, Arity),
-    current_arithmetic_function(General), !,
-    property_of(Property, General).
-evaluable_property(Function, _) :-
-    type_error(callable, Function).
+/* evaluable_property(?Function, ?Property): only the name and arity of a
+ * Function that is given count. */
+evaluable_property(Function, built_in) :-
+    (   var(Function) -> current_arithmetic_function(Function)
+    ;   general(Function, General), ( current_arithmetic_function(General) -> true )
+    ).
+evaluable_property(Function, template(Template, Type)) :-
+    (   var(Function) -> Template = Function
+    ;   general(Function, Template)
+    ),
+    eval_type(Template, Type).
+evaluable_property(Function, iso) :-
+    (   var(Function) -> iso_function(Function)
+    ;   general(Function, General), iso_function(General)
+    ).
 
-property_of(built_in, _).
-property_of(template(Function, Type), General) :-
-    functor(General, Name, Arity),
-    functor(Function, Name, Arity),
-    eval_type(Function, Type).
-property_of(iso, Function) :-
-    iso_function(Function).
+general(Function, General) :-
+    must_be(callable, Function),
+    functor(Function, Name, Arity), functor(General, Name, Arity).
 
 /* The type of a result by those of the arguments: integer, rational or
  * float. Where the result has the type of an argument, that is the same

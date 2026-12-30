@@ -41,7 +41,7 @@ static TcTerm typed_statement(TypedReplay *r, uint32_t mode, tr_term input, tr_t
     const JudgmentMode *j = &r->program->modes[mode];
     if (!judgment_has_ports(r->context, input, "arguments", j->inputs) ||
         !judgment_has_ports(r->context, output, "arguments", j->outputs)) return 0;
-    return typed_parts(r->terms, typed_symbol(r->terms, j->name),
+    return typed_parts(r->terms, typed_judgment_head(r->terms, j),
                        tr_value_written(r->context, input), tr_value_written(r->context, output));
 }
 
@@ -151,7 +151,7 @@ static TcTerm typed_line_claim(TypedReplay *r, const tc_call_evidence *node) {
     if (!opened || !typed_line_premises(r, node, opened)) return 0;
     TcTerm row = tc_item(r->terms, opened, tc_length(r->terms, opened)-1);
     if (tc_length(r->terms, row) != 5 || line->conclusion.mode != node->judgment) return 0;
-    return typed_parts(r->terms, typed_symbol(r->terms, r->program->modes[node->judgment].name),
+    return typed_parts(r->terms, typed_judgment_head(r->terms, &r->program->modes[node->judgment]),
                        tc_item(r->terms, row, 3), tc_item(r->terms, row, 4));
 }
 
@@ -265,7 +265,7 @@ static TcTerm typed_child(TypedReplay *r, const tc_call_evidence *node, const Pr
         if (child->produced)
             return shape == typed_symbol(terms, "equality") ? typed_conversion(r, child) : 0;
         if (child->judgment >= r->program->nmodes ||
-            shape != typed_symbol(terms, r->program->modes[child->judgment].name)) return 0;
+            shape != typed_judgment_head(terms, &r->program->modes[child->judgment])) return 0;
         return typed_grant(r, j, typed_statement(r, child->judgment, child->input, child->output), NULL, 0);
     }
     TcTerm *names = calloc(depth, sizeof *names), *all = calloc(depth, sizeof *all);
@@ -313,7 +313,7 @@ static TcTerm typed_child(TypedReplay *r, const tc_call_evidence *node, const Pr
         if (!all[i]) goto cleanup;
     }
     if (used != more || child->judgment >= r->program->nmodes ||
-        shape != typed_symbol(terms, r->program->modes[child->judgment].name)) goto cleanup;
+        shape != typed_judgment_head(terms, &r->program->modes[child->judgment])) goto cleanup;
     result = typed_grant(r, j, typed_statement(r, child->judgment, child->input, child->output), names, count);
     for (uint32_t k = depth; result && k; --k) {
         TypedOpening open = opens[k-1];

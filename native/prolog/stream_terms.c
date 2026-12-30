@@ -43,6 +43,16 @@ static bool options(Pl *p, Term *list, Term ***items, size_t *n) {
     *n = 0;
     if (!list)
         return true;
+    if (pl_swi(p) && pl_tag(list) == FUNCTOR && !strcmp(pl_name(list), PL_DICT)) {
+        /* A dict has each value before its key. */
+        *items = pl_raw(p->heap, (pl_arity(list) / 2 + 1) * sizeof(Term *));
+        for (unsigned i = 1; i + 1 < pl_arity(list); i += 2) {
+            if (!is_atom(arg(list, i + 1)))
+                return pl_type(p, "atom", arg(list, i + 1));
+            (*items)[(*n)++] = unary(p, pl_name(arg(list, i + 1)), arg(list, i));
+        }
+        return true;
+    }
     if (pl_swi(p) && !pl_list_tail(list, NULL, true) && pl_acyclic(p, list)) {
         while (pl_is_cell(p, list))
             list = arg(list, 1);
@@ -201,6 +211,17 @@ static bool swi_write_options(Pl *p, Term *list, PlStyle *style, Vars *names, bo
                 style->float_format = pl_name(v);
             else if (!strcmp(name, "module"))
                 style->module = has(v, "user", 0) ? NULL : pl_name(v);
+            else if (!strcmp(name, "attributes"))
+                style->attributes = has(v, "ignore", 0) ? NULL : pl_name(v);
+        }
+        if (!strcmp(name, "$attributes"))
+            style->attributed = v;
+        else if (!strcmp(name, "$canonical")) {
+            PlStyle canonical = pl_canonical_style;
+            canonical.literal = style->literal;
+            canonical.unicode = style->unicode;
+            canonical.portrayed = true;
+            *style = canonical;
         }
         if (!strcmp(name, "priority")) {
             if (!small_integer(p, v))
@@ -244,7 +265,7 @@ bool pl_write_with(Pl *p, PlText *out, Term *value, Term *opts, bool *hook) {
     PlStyle style = pl_flagged(p, (PlStyle){.priority = 1200, .unicode = true});
     if (!swi_write_options(p, opts, &style, &names, hook))
         return false;
-    *hook = *hook || (style.portray && pl_portrays(p));
+    *hook = *hook || (style.portray && pl_portrays(p)) || pl_wants_attributes(p, &style);
     return !*hook && pl_write(p, out, NULL, value, &style);
 }
 static bool output_term(Pl *p, Term *ref, Term *value, Term *opts, PlStyle style, Term *told) {
@@ -258,7 +279,8 @@ static bool output_term(Pl *p, Term *ref, Term *value, Term *opts, PlStyle style
         return false;
     if (told)
         style.truncated = told;
-    if (!style.portrayed && (hook || (style.portray && pl_portrays(p)))) {
+    if (!style.portrayed &&
+        (hook || (style.portray && pl_portrays(p)) || pl_wants_attributes(p, &style))) {
         p->handed_on = s->input.at.column + 1;
         return false;
     }
@@ -283,7 +305,7 @@ static bool written_length(Pl *p, Term *value, Term *length, Term *opts) {
     for (size_t i = 0; i < n; i++) {
         Name name;
         Term *v = swi_option(p, items[i], &name);
-        if (strcmp(name, "max_length"))
+        if (strcmp(name, "max_length") || most != INT64_MAX)
             continue;
         if (!small_integer(p, v))
             return false;

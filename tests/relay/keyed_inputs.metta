@@ -1,0 +1,72 @@
+; The extra declaration occurs only in a proposed input.
+!(include "../../examples/relay/observations/list_views.metta")
+!(import! &self family)
+!(import! &self (library receiver))
+(: sample (Definition Numbers (Cons 3 Nil)))
+!(bind! &origin (math:freeze))
+!(bind! &w (math:respects &origin &width-view (quote (Ref double-same)) (Levels 0 0 0)))
+!(bind! &more (quote ((Cons 1 Nil) (Cons 2 Nil) Nil (Cons 1 Nil) (Ref sample))))
+!(bind! &small (family:excerpt &origin &w &more))
+!(let* (((Excerpt $doc $law) &small)
+        ($view &width-view)
+        ($inputs &more)
+        ($rows (receiver:ask mathematics $doc (Batch $view $law $inputs)))
+        ($verdict (receiver:ask mathematics $doc (Replay $view $law $inputs $rows))))
+     (case $rows
+        (((Batch $mode $xs)
+           (Received (< (size-atom $doc) (size-atom (module:inspect &origin))) $mode
+                     (map-atom $xs $r (car-atom $r)) $verdict (math:recheck (module:install $doc) &w)))
+         ($other $other))))
+!(family:excerpt &origin &w (quote ($open)))
+!(let (Judged $s $q $v) &w (car-atom (family:excerpt &origin (quote (Judged stale $q $v)) &more)))
+!(car-atom (family:excerpt &m &width-law &more))
+
+; A family parameter can require a rule outside the three-level
+; fragment. The receiver has to get its level declaration too.
+!(import! &self lists (List nil cons))
+!(bind! &whole (math:freeze))
+!(bind! &higher-view (quote
+   (View (Sigma (List (Sort 0)) Nat) (List (Sort 0)) (fn pair (Fst pair))
+         (List (Sort 0)) (fn pair (cons (Sort 0) Nat (Fst pair))))))
+!(bind! &higher-proof (quote (fn x (fn y (fn path
+    (J (List (Sort 0)) (Fst x)
+       (fn l (fn same (Id (List (Sort 0)) (cons (Sort 0) Nat (Fst x)) (cons (Sort 0) Nat l))))
+       (Refl (cons (Sort 0) Nat (Fst x))) (Fst y) path))))))
+!(bind! &raised-items (quote ((Pair (nil (Sort 0)) 1) (Pair (nil (Sort 0)) 2))))
+!(bind! &limited (math:respects &whole &higher-view &higher-proof (Levels 1 1 1)))
+!(bind! &raised-law (math:respects &whole &higher-view &higher-proof Declared))
+!(let (Judged $s $q $v) &limited (car-atom $v))
+!(let (Judged $s $q $v) &raised-law (car-atom $v))
+!(let* (((Excerpt $source $law) (family:excerpt &whole &raised-law &raised-items))
+        ($view &higher-view)
+        ($xs &raised-items)
+        ($output (receiver:ask mathematics $source (Batch $view $law $xs)))
+        ($without (Source (index-atom $source 1))))
+   (Read (size-atom $source)
+         (receiver:ask mathematics $source (Replay $view $law $xs $output))
+         (receiver:ask mathematics $without (Replay $view $law $xs $output))
+         (case $output (((Batch $mode $rows) (map-atom $rows $r (car-atom $r))) ($other $other)))))
+!(let (Batch $mode $rows) (math:batch &whole &higher-view &limited &raised-items) $mode)
+
+; Even when the law fits, a particular input may need more rules.
+; Discarding a list does not erase the obligation to type that list.
+!(bind! &number-view (quote (View Nat Nat (fn i i) Nat (fn i (succ i)))))
+!(bind! &lift (quote (fn x (fn y (fn p (J Nat x
+               (fn k (fn h (Id Nat (succ x) (succ k))))
+               (Refl (succ x)) y p))))))
+!(bind! &numbers (quote ((App (fn l (List Nat) zero) (nil Nat)) zero)))
+(= (bounded $bounds)
+   (let* (($rec (math:respects &whole &number-view &lift $bounds))
+          ((Judged $_s $_q $verdict) $rec)
+          ($answers (math:batch &whole &number-view $rec &numbers))
+          ((Batch $mode $rows) $answers))
+      (Bounds (car-atom $verdict) $mode (map-atom $rows $r (car-atom $r))
+              (math:replay-batch &whole &number-view $rec &numbers $answers))))
+!(bounded (Levels 0 0 0))
+!(bounded Declared)
+; Declining to share cannot discard the original bounds on each row.
+!(let* (($p &lift)
+        ((Decision $cost $rec $batch)
+           (math:priced-batch &whole &number-view (quote (Try $p (Levels 0 0 0)))
+                              &numbers (Prices 5 1 1 1 1))))
+    (DirectReplay $cost (car-atom $rec) (math:replay-batch &whole &number-view $rec &numbers $batch)))

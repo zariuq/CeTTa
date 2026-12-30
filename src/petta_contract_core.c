@@ -1016,13 +1016,8 @@ static const char *contract_pure_operation(ContractScan *scan, SymbolId head,
                                            CettaExprLen nargs) {
     if (space_equations_may_match_known_head(scan->context->space, head))
         return NULL;
-    if (nargs == 2u &&
-        (head == g_builtin_syms.op_eq || head == g_builtin_syms.op_lt ||
-         head == g_builtin_syms.op_gt || head == g_builtin_syms.op_le ||
-         head == g_builtin_syms.op_ge || head == g_builtin_syms.op_and ||
-         head == g_builtin_syms.op_or))
-        return "Bool";
-    if (nargs == 1u && head == g_builtin_syms.op_not)
+    if ((nargs == 2u && head == g_builtin_syms.op_eq) ||
+        cetta_predicate_domain(head, nargs) != CETTA_PREDICATE_OTHER)
         return "Bool";
     if (nargs == 2u &&
         (head == g_builtin_syms.op_plus || head == g_builtin_syms.op_minus ||

@@ -148,13 +148,16 @@ typedef struct TcProgram TcProgram;
 
 /* A structural permission to visit a constructor port. UINT32_MAX means
  * any member port of this carrier. Body ports enter an abstraction at
- * that port and carry its binder into the focus. */
+ * that port and carry its binder into the focus. With once, a part of a
+ * flattened bag is no place for a rule that gives the same step at the
+ * whole bag. */
 typedef struct {
     TcTerm head;
     uint32_t port;
     bool body;
     TcTerm binder_sort;
     bool equational;
+    bool once;
     TcTerm sort;
 } TcContextPort;
 
@@ -451,6 +454,20 @@ typedef struct {
 typedef struct TcOutcomes TcOutcomes;
 
 TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how);
+/* Keep the ordinary breadth-first runner between expansions. The program,
+ * terms and interpretation resources belong to the caller for the entire
+ * search. A visit returns true while further work remains. The borrowed
+ * observation gives cumulative work, reached states and terminal counts.
+ * Its final verdict is available only after a visit returns false. */
+typedef struct TcExploration TcExploration;
+/* A probe visit advances at most one plan operation. Decisions and the
+ * publication of a completed expansion remain atomic to this observer. */
+TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe);
+bool tc_exploration_visit(TcExploration *search);
+const TcOutcomes *tc_exploration_view(const TcExploration *search);
+/* Release the owned fields. The caller frees the enclosing allocation
+ * before releasing the program and the borrowed term arena. */
+void tc_exploration_release(TcExploration *search);
 /* Whether tc_explore runs the interpretation in one store, by delta (step
  * every over a set store, of a program that propagates, from atoms of fixed
  * terms; tcalc_core.c, section 7), rather than state by state. */
@@ -645,15 +662,10 @@ typedef enum {
     TC_DECIDED_NO_MEMORY      /* before any effect */
 } TcDecision;
 
-/* A resumable shortest=HEAD,record=steps selection. The caller retains
- * the program and lends its term table exclusively until release. An
- * admitted advance with no word has more states to expand. */
-typedef struct TcSelection TcSelection;
-TcSelection *tc_selection_open(TcProgram *program, const TcInterpretation *how);
-TcDecision tc_selection_next(TcSelection *reader, uint64_t *remaining, TcTerm *steps);
-/* Release the exploration and return the borrowed term arena. The
- * caller owns the allocation returned by open and frees it last. */
-void tc_selection_release(TcSelection *reader);
+/* One visit of an exploration opened for a shortest=HEAD,record=steps
+ * selection. It ends with its first answer and the steps to it. An admitted
+ * advance with no word has more states to expand. */
+TcDecision tc_selection_next(TcExploration *search, uint64_t *remaining, TcTerm *steps);
 
 typedef enum {
     TC_PROOF_ENDPOINTS,    /* one proof per value at the requested sort */

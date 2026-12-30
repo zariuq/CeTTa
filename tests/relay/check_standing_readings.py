@@ -845,6 +845,63 @@ def delivery_cuts(binary):
           f"first returned at {phases.index(2)}")
 
 
+def revised_predictions(binary):
+    """Run the same learner in both directions and restore a withdrawn observation."""
+    job = PROBE.with_name("revised_prediction.metta")
+    source = job.read_text()
+    indented = job.with_suffix(".indent.metta")
+    atoms = ["--quiet", "--lang", "relay", "--print-syntax", "atoms"]
+    plain = invoke(binary, [*atoms, job])
+    assert plain and plain == invoke(binary, [*atoms, "--syntax", "indent", indented])
+
+    def proposed(measurement):
+        first, output = {4: ("step", 5), 5: ("twice", 7)}[measurement]
+        return (f"[(From (Map (Then {first} step)) (Predict {output}) "
+                f"(Proposed ((Prediction 3 {output}))))]")
+
+    for original, revised in ((5, 4), (4, 5), (5, 5)):
+        text = source.replace("(Obs &test (5))", "(Obs &test (start))")
+        text = text.replace("(Obs &test (4))", f"(Obs &test ({revised}))")
+        text = text.replace("(Obs &test (start))", f"(Obs &test ({original}))")
+        samples = f"(Samples ((Obs (2) ({revised})) (Obs (1) (3))))"
+        if original == revised:
+            # The restored formula admits the old proof. The first
+            # proposal is stale and the replacement grant is revoked.
+            text = text.replace("!(publish &new)", """
+!(let (Proposal $model $claim $job $g $ticket) &old (commit $g $ticket))
+!(let (Proposal $model $claim $job $g $ticket) &new (world:revoke &lab $g))
+!(publish &new)""")
+            verdict = "Checked"
+            end = ["[stale]", "[revoked]", "[(Page () (interrupted revoked))]", f"[({samples})]"]
+        else:
+            verdict = "NotDerived"
+            output = 7 if revised == 5 else 5
+            end = [f"[(Committed ((Prediction 3 {output})))]", f"[({samples} (Prediction 3 {output}))]"]
+        got = relay(binary, text, cwd=job.parent)
+        if len(got) < 3:
+            raise AssertionError((original, revised, got))
+        [(tag, terminals, ticks, spent, left, reached, met, decided, status)] = forms(got[2][1:-1])
+        assert (tag, terminals, ticks, reached, status) == ("ProbeFrontier", "0", "500", "1", "more")
+        assert int(spent) + int(left) == 250000 and int(met) >= int(decided) >= 1
+        expected = [proposed(original), "[watching]", got[2],
+                    "[(Committed ((Samples ((Obs (1) (3))))))]", "[Underdetermined]",
+                    "[(Page () (interrupted stale))]",
+                    "[(Blocked stale cancelled ((Samples ((Obs (1) (3))))))]",
+                    "[(Historical Checked cancelled)]", f"[(Committed ({samples}))]", proposed(revised),
+                    f"[(OldProof ({verdict} ExplicitPathsProofs))]", "[watching]", *end, "[cancelled]"]
+        if got != expected:
+            raise AssertionError((original, revised, got, expected))
+        if (original, revised) == (5, 4):
+            printed = invoke(binary, ["--quiet", "--lang", "relay", "--syntax", "indent", indented])
+            assert printed.splitlines() == expected, printed[:600]
+    # Changing the answer again can eliminate every candidate.
+    prefix = source.split("!(summary &new)", 1)[0].replace("(Obs &test (4))", "(Obs &test (9))")
+    bad = relay(binary, prefix + "!(let $x &new $x)\n!(world:facts &lab)", cwd=job.parent)
+    if bad[-2:] != ["[Inconsistent]", "[((Samples ((Obs (2) (9)) (Obs (1) (3)))))]"]:
+        raise AssertionError(bad[-3:])
+    print("PASS: revised predictions, original proof, changed claim and restoration under revocation")
+
+
 def waking_probes(binary):
     """Use scheduled pulls after real edits. A change confers no authority."""
     delivery_cuts(binary)
@@ -954,6 +1011,7 @@ def main():
     binary = args.binary.resolve(strict=True)
     probe_lessons(binary)
     waking_probes(binary)
+    revised_predictions(binary)
     n = presentations(binary) + boundaries(binary) + joined_boundaries(binary) + policies(binary)
     print(f"PASS: {projection_cuts(binary)} pauses during export with edits and unchanged controls")
     print(f"PASS: {n} Relay presentations, boundary observations and policy vectors")

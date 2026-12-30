@@ -406,6 +406,26 @@ static size_t indexed_matches_agree_with_scan(Space *space, Arena *a, Atom *patt
     return (size_t)expected;
 }
 
+/* Every occurrence has a number of its own, whichever way it was added. */
+static bool occurrences_numbered_apart(Space *space, Arena *a) {
+    size_t length = (size_t)space_length64(space), read = 0u;
+    uint64_t *numbers = malloc((length + 1u) * sizeof(*numbers));
+    SpaceOccurrenceCursor reader;
+    space_occurrence_cursor_init_empty(&reader);
+    bool apart = numbers && space_occurrence_cursor_init(space, atom_var(a, "any"), &reader);
+    while (apart && read < length) {
+        Atom *row = NULL;
+        (void)space_occurrence_cursor_next(&reader, NULL, &row);
+        if (!row) break;
+        numbers[read] = space_occurrence_cursor_number(&reader);
+        for (size_t i = 0; i < read; i++) apart &= numbers[i] != numbers[read];
+        apart &= numbers[read++] != 0u;
+    }
+    space_occurrence_cursor_release(&reader);
+    free(numbers);
+    return apart && read == length;
+}
+
 static void prepared_head_index_controls(Arena *a) {
     Space space;
     space_init(&space);
@@ -707,6 +727,11 @@ static void prepared_append_controls(Arena *a) {
     CHECK(atom_eq(space_get_at64(&settled, settled_length - 1u), settled_last));
     space_native_bag_append_free(append);
     free(growing);
+    CHECK(occurrences_numbered_apart(&settled, a));
+    CHECK(space_admit_atom(&settled, a, atom_symbol(a, "afterwards")));
+    CHECK(occurrences_numbered_apart(&settled, a));
+    CHECK(space_remove_logical_positions(&settled, &removed, 1u));
+    CHECK(occurrences_numbered_apart(&settled, a));
     space_free(&settled);
 
     Space empty;
@@ -721,6 +746,8 @@ static void prepared_append_controls(Arena *a) {
     CHECK(space_native_bag_append_publish(append));
     CHECK(space_contains_exact(&empty, added));
     space_native_bag_append_free(append);
+    CHECK(space_admit_atom(&empty, a, added));
+    CHECK(occurrences_numbered_apart(&empty, a));
     space_free(&empty);
 
     Space open;

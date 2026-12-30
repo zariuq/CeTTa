@@ -56,7 +56,7 @@ def single(binary, work, kind):
       (gslt:read-module-in {reading} {quote(source)} "" LNil))
     ((language $n $types $terms $laws (LCons (rewrite $label $ctx $ps $left $right $spec) LNil)) $lang)
     ($term (gslt:read-term (gslt:pattern-reader) $lang {quote(SINGLE)}))
-    ((Compiled $rules $frames $text) (gslt:transform-language $lang))
+    ((Compiled $rules $frames $text) (gslt:inference-language $lang))
     ($write (fs:write {quote(destination)} $text)))
     (reading $rules $frames (== $term $left)))''')
     for count, term in enumerate((SINGLE, DOUBLE), 1):
@@ -284,7 +284,7 @@ def growth(binary, work, library):
             dest = work / f"{theory}-{reading}.tcalc"
             calls.append(f'''!(let* (((gslt:language $lang)
       (gslt:read-module-in {reading} {quote(language)} "{theory}" (LCons {quote(library)} LNil)))
-    ((Compiled $rules $frames $text) (gslt:transform-language $lang))
+    ((Compiled $rules $frames $text) (gslt:inference-language $lang))
     ($write (fs:write {quote(dest)} $text)))
     (compiled $rules $frames))''')
     compiled = driver(binary, work, "growth", calls)
@@ -623,7 +623,7 @@ def declaration_scope(binary, work):
     assert nested == (('"Wrap"', ('0', '0', '0', '2'), ('0', '0', '0', '1')),), paths
     for bad in paths[2:4]:
         assert bad.startswith('(some (gslt:bad "a collection choice lost a declared occurrence" '), paths
-    assert paths[4:6] == ['(Refusal declaredBinding "Comm")'] * 2, paths
+    assert paths[4:6] == ['(NoProjection declaredBinding "Comm")'] * 2, paths
     assert paths[6:] == ["true"], paths
 
     for (mode, theory), out in outputs.items():

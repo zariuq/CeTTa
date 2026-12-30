@@ -34,6 +34,7 @@ Module LambdaPrograms {
         \/ MQuoting.QuotingOf(e, r, t)
         \/ MLists.ListsOf(e, r, t, n)
         \/ MLHO.ListUtilOf(e, r, t)
+        \/ MExpr.LoudCallsOf(e)
         \/ MLambda.LambdaAllOf(e, l, ho) }
     )))))))))
   }

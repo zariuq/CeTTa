@@ -34,11 +34,11 @@
 #include <time.h>
 
 enum {
-    LEAN_WAVE_MAX_BATCH = 4096,
+    LEAN_WAVE_MAX_BATCH = 16384,
     LEAN_WAVE_PAR_MIN = 4,
-    LEAN_WAVE_OVERLAY_SOFT_CAP = 196608,
+    LEAN_WAVE_OVERLAY_SOFT_CAP = 393216,
     LEAN_REGION_DEFAULT_BATCH = 64,
-    LEAN_REGION_MAX_BATCH = 8192
+    LEAN_REGION_MAX_BATCH = 16384
 };
 
 typedef struct {
@@ -76,6 +76,7 @@ typedef struct {
     TcTerms   *overlay;
     uint64_t   synced_wave_id;
     uint64_t   synced_master_collections;
+    uint64_t   synced_rollback_gen;
     bool       initialized;
 } LeanWaveWorker;
 
@@ -460,6 +461,8 @@ static void lean_wave_worker_fini(uint32_t worker_id, void *vprefix, void *vwork
     wk->decl_cache = NULL;
     free(wk->inst_rows);
     wk->inst_rows = NULL;
+    free(wk->base_inst);
+    wk->base_inst = NULL;
     tc_binder_free(wk->binder);
     wk->binder = NULL;
     tc_terms_free(w->overlay);
@@ -510,12 +513,14 @@ static void lean_wave_check(void *vworker, const void *vro_prefix, size_t item_i
     bool wave_reset = hard_reset || w->synced_wave_id != drv->wave_id;
     if (wave_reset) {
         bool clear_decl = !w->initialized ||
-            w->synced_master_collections != master->terms->collections;
+            w->synced_master_collections != master->terms->collections ||
+            w->synced_rollback_gen != master->rollback_gen;
         tc_terms_overlay_reset(w->overlay);
         if (hard_reset) lean_release_scratch(wk);
         else lean_reset_wave_scratch(wk, clear_decl);
         w->synced_wave_id = drv->wave_id;
         w->synced_master_collections = master->terms->collections;
+        w->synced_rollback_gen = master->rollback_gen;
         w->initialized = true;
     }
 
@@ -529,6 +534,7 @@ static void lean_wave_check(void *vworker, const void *vro_prefix, size_t item_i
     wk->kind = master->kind;
     wk->kinds = master->kinds;
     wk->version = master->version;
+    wk->rollback_gen = master->rollback_gen;
     wk->quot_seen = master->quot_seen;
     wk->skipped_literals = master->skipped_literals;
     wk->policy = master->policy;
@@ -889,11 +895,13 @@ static bool flush_single_region(LeanWaveDriver *drv, size_t n, size_t saved_line
     bool hard_reset = !w->initialized || w->overlay->failed ||
                       w->overlay->nodes > LEAN_WAVE_OVERLAY_SOFT_CAP;
     bool clear_decl = !w->initialized ||
-                      w->synced_master_collections != master->terms->collections;
+                      w->synced_master_collections != master->terms->collections ||
+                      w->synced_rollback_gen != master->rollback_gen;
     tc_terms_overlay_reset(w->overlay);
     if (hard_reset) lean_release_scratch(wk);
     else lean_reset_wave_scratch(wk, clear_decl);
     w->synced_master_collections = master->terms->collections;
+    w->synced_rollback_gen = master->rollback_gen;
     w->initialized = true;
 
     wk->decls = master->decls;
@@ -901,6 +909,7 @@ static bool flush_single_region(LeanWaveDriver *drv, size_t n, size_t saved_line
     wk->kind = master->kind;
     wk->kinds = master->kinds;
     wk->version = master->version;
+    wk->rollback_gen = master->rollback_gen;
     wk->quot_seen = master->quot_seen;
     wk->skipped_literals = master->skipped_literals;
     wk->policy = master->policy;

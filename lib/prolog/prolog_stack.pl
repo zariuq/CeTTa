@@ -21,8 +21,8 @@
 get_prolog_backtrace(Max, Trace) :- get_prolog_backtrace(Max, Trace, []).
 get_prolog_backtrace(Frame, Max, Trace) :-
     integer(Max), !, get_prolog_backtrace(Max,Trace,[frame(Frame)]).
-get_prolog_backtrace(Max, Trace, Options) :-
-    must_be(integer,Max), must_be(list,Options),
+get_prolog_backtrace(Max, Trace, Options0) :-
+    must_be(integer,Max), '$options'(Options0,Options),
     option(frame(Start),Options,here),
     current_prolog_flag(backtrace_goal_depth,Default),
     option(goal_term_depth(Depth),Options,Default), must_be(integer,Depth),

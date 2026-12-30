@@ -15,6 +15,8 @@ both's.  A run has to end within the timeout, in seconds of processor time.
 A program whose output varies between two default runs (a clock, an address)
 is compared on the lines that do not vary, where both runs have as many
 lines; one whose line count varies is reported as unsteady and not compared.
+The first-demand fixture specifies a single worker. In the map fixture,
+either concurrent writer may report the duplicate key first.
 
 With --corpus, the PeTTa example corpus (scripts/petta_corpus_manifest.py)
 runs too, in both profiles under every setting, as its own targets run it:
@@ -22,7 +24,8 @@ each example must be judged under each setting as under the default, with
 the same output where its oracle does not pass it.
 
 usage: check_petta_match_decision_modes.py --cetta BIN [--jobs N]
-           [--timeout S] [--corpus PETTA_DIR [--corpus-out DIR]] [PROGRAM...]
+           [--timeout S] [--skip PROGRAM]
+           [--corpus PETTA_DIR [--corpus-out DIR]] [PROGRAM...]
 Without programs, every tests/petta program with such a text beside it; a
 named program without one runs in both profiles.
 Exit status 0 when every run ends and every setting agrees with the default,
@@ -72,9 +75,13 @@ def run(cetta, flags, program, setting, timeout):
         return None
     if done.returncode in (-signal.SIGKILL, -signal.SIGXCPU):
         return None
-    return (done.returncode,
-            done.stdout.decode("utf-8", "replace"),
-            done.stderr.decode("utf-8", "replace"))
+    output = done.stdout.decode("utf-8", "replace")
+    if program == ROOT / "tests/petta/map_space.metta":
+        # Both branches must fail with DuplicateKey. Only their order can vary.
+        line = "(one-of (Error (add-atom &settled (pear {})) DuplicateKey))"
+        output = output.replace("\n" + line.format(40) + "\n",
+                                "\n" + line.format(30) + "\n")
+    return done.returncode, output, done.stderr.decode("utf-8", "replace")
 
 
 def same_as_bags(cetta, flags, program, setting, reference, output, timeout):
@@ -117,6 +124,8 @@ def same_outside(reference, output, varying):
 
 def check_program(cetta, program, timeout):
     """(program, profile, verdict, detail) for each profile and setting."""
+    if program == ROOT / "tests/petta/hyperpose_first_demand.metta":
+        cetta = [*cetta, "--num-threads", "1"]
     results = []
     for profile, flags in written_for(program) or PROFILES:
         first = run(cetta, flags, program, "", timeout)
@@ -232,6 +241,7 @@ def main():
     parser.add_argument("--cetta", required=True, nargs="+")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--skip", type=Path, action="append", default=[])
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--corpus-out", type=Path)
     parser.add_argument("programs", nargs="*")
@@ -240,6 +250,10 @@ def main():
     programs = [Path(p).resolve() for p in arguments.programs] or sorted(
         path for path in (ROOT / "tests/petta").glob("*.metta")
         if written_for(path))
+    skipped = {path.resolve() for path in arguments.skip}
+    for program in [path for path in programs if path in skipped]:
+        programs.remove(program)
+        print(f"SKIP: {program.name}")
     counts = {"agrees": 0, "differs": 0, "unsteady": 0, "no end": 0}
     failures = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:

@@ -1,3 +1,33 @@
+# The kernels written in C as programs of their own, without the MeTTa languages. They take the options of
+# cetta --lang lean, mm0, hol-light, megalodon and dedukti and give the same answers and exit status.
+#
+#   make cetta-lean               Lean's kernel, with its proofs for Metamath Zero
+#   make cetta-proofs             the kernels of Lean, MM0, HOL Light, Megalodon and Dedukti
+#   make test-proof-programs      the same answers as cetta on right and wrong files
+#
+# If a kernel comes to need another file, the link fails until the file stands here.
+LEAN_PROGRAM_SRC = native/proof_main.c $(filter-out native/lean/lean_cetta_module.c,$(filter native/lean/%,$(SRC))) \
+	$(patsubst %,native/mm0/mm0_%.c,base holes mmb spec writer) \
+	$(patsubst %,native/tcalc/tcalc_%.c,actions binder collection context core.export derivation digits enumeration \
+		formation memory numbers pool prove scoped) \
+	native/decimal_value_v1.c native/json_direct_v1.c native/rule_module/rc_hole_ledger.c \
+	$(patsubst %,src/%.c,atom binding/frame_identity deep_call native_sha256 scalar_trie string_ops symbol u64_index)
+PROOF_PROGRAM_SRC = $(LEAN_PROGRAM_SRC) native/mm0/mm0_cetta_module.c native/mm0/mm0_semantic.c src/seal.c \
+	$(patsubst %,native/dedukti/dk_%.c,check cli keep read rules) \
+	$(patsubst %,native/hol_light/hol_%.c,api cli core env export gc print qdag stream) \
+	$(patsubst %,native/megalodon/mg_%.c,aby aby_instance cli conv elab front hash library ops pfg profiles proof \
+		reader_instance rules run session sexpr store theory type_megaauto upstream)
+proof_program_objects = $(patsubst %.c,%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(1))
+cetta-lean: $(call proof_program_objects,$(LEAN_PROGRAM_SRC))
+cetta-proofs: $(call proof_program_objects,$(PROOF_PROGRAM_SRC))
+cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
+	$(CC) $(CFLAGS) -o $@ $(filter-out %.a,$^) $(TCALC_ARCHIVE) -lm -pthread $(GMP_LDFLAGS)
+-include $(patsubst %.o,%.d,$(call proof_program_objects,native/proof_main.c))
+.PHONY: test-proof-programs
+test-all: test-proof-programs
+test-proof-programs: cetta-lean cetta-proofs $(BIN)
+	@sh tests/proof_checkers/programs.sh "$(abspath $(BIN))" "$(abspath cetta-lean)" "$(abspath cetta-proofs)"
+
 # The programs that check proofs, compiled from the modules that define five logics (langdef). A program is the text
 # of a module, compiled to the Transform calculus. Questions are appended to it, or a session loads it.
 #
@@ -12,6 +42,11 @@
 # The table names a program, its module and theory, and the Strategy block by which the module computes its judgments.
 # The adjacent signature describes the ports and term constructors used by the file reader.
 PROOF_CHECKER_DIR ?= runtime/checkers
+
+.PHONY: test-relay-shared-tactic
+test-relay-shared-tactic: $(BIN) $(PROOF_CHECKER_DIR)/lean.tcalc
+	@python3 -B tests/relay/check_shared_tactic.py --binary ./$(BIN) --program $(PROOF_CHECKER_DIR)/lean.tcalc
+
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanReduction.module Checking --strategy-from langdef/lean/LeanComputation.module Kernel Answers
 PROOF_CHECKER_lean-reconstruct := langdef/lean/LeanReduction.module Reconstruct --strategy-from langdef/lean/LeanComputation.module Kernel Answers
@@ -102,6 +137,8 @@ test-proof-checker-texts: $(BIN)
 # The grammars of the files that are checked belong to the readers.
 PROOF_CHECKER_MODULES := $(filter-out %Syntax.module,$(wildcard \
 	$(foreach name,$(PROOF_CHECKERS),$(dir $(firstword $(PROOF_CHECKER_$(name))))*.module)))
+# Both Relay proof profiles come from this one authored definition.
+PROOF_CHECKER_MODULES += langdef/relay/Dependent.module
 test-proof-checker-modules:
 	@from="$(METTAPEDIA_LEAN_CHECKOUT)/../../metta/gslt/module"; \
 	test -d "$$from" || { echo 'Set METTAPEDIA_LEAN_ROOT to the MeTTapedia Lean project' >&2; exit 2; }; \
@@ -149,7 +186,7 @@ $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(c
 # These controls require both the native checker and the derived one.
 # Check the verdict, refusal site and assumptions through both readers.
 .PHONY: test-lean-kernel-controls test-lean-arena-report test-lean-projected-controls
-test-all: test-lean-kernel-controls test-lean-arena-report test-lean-projected-controls
+SUITE_CORRECTNESS_GATES += test-lean-kernel-controls test-lean-arena-report test-lean-projected-controls
 test-lean-projected-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean-reconstruct.tcalc $(BIN)
 	@python3 -B tests/lean/test_neutral_and_prop_args.py "$(abspath $(BIN))" --gslt "$<" \
 		--reconstruct "$(PROOF_CHECKER_DIR)/lean-reconstruct.tcalc"
@@ -185,7 +222,7 @@ test-lean-kernel-controls-mm0: $(BIN)
 # The same single-bit changes in the inductive block reader and in an
 # independently replayed proof file. A native comparison is optional.
 .PHONY: test-lean-recursion-flags
-test-all: test-lean-recursion-flags
+SUITE_CORRECTNESS_GATES += test-lean-recursion-flags
 test-lean-recursion-flags: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/check_recursion_flags.py "$(abspath $(BIN))" "$<"
 
@@ -196,12 +233,18 @@ test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" $(PROOF_CHECKER_DIR)/lean.tcalc
 
 .PHONY: test-dedukti-profiles
-test-all: test-dedukti-profiles
+SUITE_CORRECTNESS_GATES += test-dedukti-profiles
 test-dedukti-profiles: dedukti-profiles
 	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
 
+# Dedukti's kernel and the checkers that are computed from the definition, on small theories.
+.PHONY: test-dedukti-kernel
+test-all: test-dedukti-kernel
+test-dedukti-kernel: cetta-proofs dedukti-profiles
+	@python3 -B tests/dedukti/check_kernel.py "$(abspath cetta-proofs)" "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+
 .PHONY: test-dedukti-comparison
-test-all: test-dedukti-comparison
+SUITE_CORRECTNESS_GATES += test-dedukti-comparison
 test-dedukti-comparison:
 	@python3 -B tests/dedukti/test_compare_dk.py
 
@@ -219,3 +262,11 @@ test-dedukti-source: $(BIN)
 SUITE_CORRECTNESS_GATES += test-dedukti-reader-growth
 test-dedukti-reader-growth: $(BIN)
 	@python3 -B tests/dedukti/check_reader_growth.py "$(abspath $(BIN))"
+
+# A Prolog program finds theorems. The kernels of HOL Light, Dedukti and Lean judge its proofs in the same process.
+.PHONY: test-prolog-theorems
+test-all: test-prolog-theorems
+test-prolog-theorems: $(foreach name,dedukti lean,$(PROOF_CHECKER_DIR)/$(name).tcalc $(PROOF_CHECKER_DIR)/$(name).reader)
+	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/prolog/theorems.metta) || \
+		{ printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
+	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of a Prolog program's theorems before three kernels"

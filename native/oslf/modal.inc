@@ -208,19 +208,43 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     return false;
 }
 
-/* A reversed rule can cover its own labelled predecessors even if a
- * different rule erases a variable or consults a relation. */
-static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
+static bool predecessors_covered(Graph *g, Node *n);
+
+/* Whether the reversed program lists every predecessor of n by this
+ * rule. A step inside a field needs all the rules at that field. */
+static bool rule_covered(Graph *g, Rule *r, Node *n) {
     Theory *t=&g->o->guest;
-    Rule *r=label_rule(t,f->label);
-    if (!r || !f->backward || !l->enumerated) return false;
-    if (t->explicit_equations) return false;
     if (!rule_returns(t,r,n->sort)) return true;
     for (QueryView *q=r->queries;q;q=q->next)
         if ((q->table->closed || q->table->negative) && !q->table->count && !q->table->via) return true;
     if (!r->context) return (r->inverse && !t->laws) || incompatible(t,rule_output_at(r,n->sort),n);
     if (r->owner->boundary) return boundary_absent(t,r->owner,n);
-    return !t->nequations && !r->owner->unit && !r->owner->flatten && n->head!=r->owner;
+    if (t->nequations || r->owner->unit || r->owner->flatten) return false;
+    if (n->head!=r->owner) return true;
+    return r->inverse && !t->laws && !r->owner->element && !r->owner->args[r->slot].levels &&
+           predecessors_covered(g,n->parts[r->slot]);
+}
+
+static bool predecessors_covered(Graph *g, Node *n) {
+    Theory *t=&g->o->guest;
+    if (!g->remaining || n->open || n->lambda) return false;
+    --g->remaining;
+    for (size_t i=0;i<t->nrules;++i) {
+        Rule *r=&t->rules[i];
+        if (!r->equation && !r->projected && !rule_covered(g,r,n)) return false;
+    }
+    return true;
+}
+
+/* A reversed rule can cover its own labelled predecessors even if a
+ * different rule erases a variable or consults a relation. Without a
+ * label all the rules have to be covered at this term. */
+static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
+    Theory *t=&g->o->guest;
+    if (!f->backward || !l->enumerated || t->explicit_equations) return false;
+    if (!f->label && !f->context) return predecessors_covered(g,n);
+    Rule *r=label_rule(t,f->label);
+    return r && rule_covered(g,r,n);
 }
 
 /* A binary constructor applied to an identity abstraction and the

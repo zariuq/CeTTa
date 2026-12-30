@@ -32,8 +32,8 @@
       ((LCons (reached (prove "Net" $_ ~>* ("Pool" ("Conflict")) $_2)) $rest) True)
       ((LCons $_ $rest) (v:has-conflict $rest)))))
 
-!(let* (((Compiled $r1 $f1 $honest) (gslt:compile-transform (v:mod) "HonestVoting" LNil))
-        ((Compiled $r2 $f2 $weak) (gslt:compile-transform (v:mod) "WeakQuorum" LNil))
+!(let* (((Compiled $r1 $f1 $honest) (gslt:compile-inferences (v:mod) "HonestVoting" LNil))
+        ((Compiled $r2 $f2 $weak) (gslt:compile-inferences (v:mod) "WeakQuorum" LNil))
         ((proved $agree-check $_aw) (v:prove-path $honest (v:start) (v:agreed) "budget=200000"))
         ($honest-conflict (v:prove-path $honest (v:start) (v:conflict) "budget=300000"))
         ($reach-rev (gslt:reverse (gslt:tuple-list (gslt:run-stage-goal $honest (reachable "Net" (v:start)) "budget=300000"))))

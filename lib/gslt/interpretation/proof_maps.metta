@@ -20,7 +20,96 @@
    (case $p (((judgment $_ $_1) (mapping:flat $ps)) ($other False))))
 (= (mapping:body (dinference $site $ctx $ps $goal))
    (mapping:open LNil $ctx $ps $goal))
-(= (mapping:judge $lang $page (dinference $site $ctx $ps $goal) $profile)
+; A successful comparison on fresh names can fail after substitution.
+; Read the sites of the checked proof, including premises of premises.
+; A formal is an unknown. Only openings below the formals are rigid.
+(= (mapping:obligations $lang $ports LNil) LNil)
+(= (mapping:obligations $lang $ports (LCons (dinference $site $ctx $ps $_) $rest))
+   (let* (($checks (if (== (condition:absences $ps) LNil)
+                      (gslt:read-judgment-premises unique $lang $ports $ctx LNil (gslt:image-apartness $ps))
+                      absence))
+          ($row (Checks (gslt:inference-names $ctx) $checks)))
+     (LCons ($site $row) (mapping:obligations $lang $ports $rest))))
+(= (mapping:unconditional LNil) True)
+(= (mapping:unconditional (LCons ($_ (Checks $_1 $checks)) $rest))
+   (and (== $checks LNil) (mapping:unconditional $rest)))
+
+(= (mapping:needed $base $depth $vars $values $checks)
+   (let* (((Stability $terms $formals $given $profile) $base)
+          ($locals (- $depth (gslt:length $formals))))
+     (if (< $locals 0) False
+         (let* (($names (gslt:equation-indices (gslt:length $formals) $locals))
+                ($required (apart:pairs (gslt:scope-zip $formals $names) 0 $given))
+                ($used (apart:pairs (gslt:scope-zip $vars $values) 0 $checks)))
+           (case (gslt:bad-in ($required $used))
+             ((none
+               (case (gslt:normalize-equation-term (Pairs $required $used) $depth $profile)
+                 (((Ok (Pairs $left $right))
+                   (apart:all (World $terms $names (gslt:equation-indices $locals 0)) $left $right))
+                  ($other False))))
+              ($bad False)))))))
+(= (mapping:visit $base $sites $stem $depth $tree)
+   (case $tree
+     (((lam $body) (mapping:visit $base $sites $stem (+ $depth 1) $body))
+      ($node
+       (if (== (get-metatype $node) Expression)
+           (let* ((($op $args) (decons-atom $node))
+                  ($key (if (str:starts-with $op $stem)
+                            (str:char-slice $op (str:char-length $stem) (str:char-length $op)) none)))
+             (case (gslt:lookup-type $sites $key)
+               (((some (Checks $vars $conditions))
+                 (let ($values $children) (gslt:cut (gslt:length $vars) (gslt:tuple-list $args))
+                   (case $conditions
+                     ((absence absence-image)
+                      ($checks
+                       (if (or (== $checks LNil) (mapping:needed $base $depth $vars $values $checks))
+                           (mapping:visit-all $base $sites $stem $depth $children)
+                           apartness-image))))))
+                (none (mapping:visit-all $base $sites $stem $depth (gslt:tuple-list $args))))))
+           none)))))
+(= (mapping:visit-all $base $sites $stem $depth LNil) none)
+(= (mapping:visit-all $base $sites $stem $depth (LCons $one $rest))
+   (case (mapping:visit $base $sites $stem $depth $one)
+     ((none (mapping:visit-all $base $sites $stem $depth $rest)) ($why $why))))
+
+(= (mapping:guarded $obligations $q $p $site $page $profile)
+   (case $obligations
+     ((none (case (question:check $q $p $profile) (((Found checked $_1 $_2) (Ok)) ($other $other))))
+      ((CheckSites $base $sites)
+       (case (question:read $q $p $site $profile)
+         (((Ok ($_ $trace))
+           (case (mapping:visit $base $sites (mapping:prefix $page) 0 $trace)
+             ((none (Ok)) ($why (TransportPending $why $site)))))
+          ($bad $bad)))))))
+
+; A particular proof can be unstable when the same conclusion has
+; another proof independent of the comparison. Look only on a miss.
+; A cut or an exhausted family cannot turn that miss into evidence.
+(= (mapping:alternative $check $skip LNil) none)
+(= (mapping:alternative $check $skip (LCons $event $events))
+   (let $one (case $event
+          (((outcome (answer $p))
+            (if (== $skip $p) none
+                (let (Candidate $guards $q $site $page $profile) $check
+                  (case (mapping:guarded $guards $q $p $site $page $profile)
+                    (((Ok) (Chosen $p)) ($miss none))))))
+           ($other none)))
+     (if (== $one none) (mapping:alternative $check $skip $events) $one)))
+(= (mapping:select $guards $q $site $page $profile $p)
+   (case (mapping:guarded $guards $q $p $site $page $profile)
+     (((Ok) (Chosen $p))
+      ((TransportPending $why $at)
+       (let* (($miss (TransportPending $why $at))
+              ($test (Candidate $guards $q $site $page $profile)))
+         (case (question:image $q record-proof)
+           (((Ok $text)
+             (let $events (tcalc:outcomes $text (stage:options $profile "outcomes=answer"))
+               (case (mapping:alternative $test $p (gslt:tuple-list $events))
+                 ((none $miss) ($chosen $chosen)))))
+            ($bad $miss)))))
+      ($other $other))))
+
+(= (mapping:judge $lang $page (dinference $site $ctx $ps $goal) $guards $profile)
    (let* (($body (mapping:open LNil $ctx $ps $goal))
           ($q (ScopedQuestion $lang $page $body)))
      (case (gslt:bad-in $body)
@@ -28,10 +117,9 @@
         (none
          (case (question:discover $q $profile)
            (((Found $p $_ $n)
-             (case (question:check $q $p $profile)
-               (((Found checked $_1 $m)
-                 (let ($root $fn) $p
-                   (Ok (RuleFunction (gslt:length $ctx) (gslt:length $ps) $fn))))
+             (case (mapping:select $guards $q $site $page $profile $p)
+               (((Chosen ($root $fn))
+                 (Ok (RuleFunction (gslt:length $ctx) (gslt:length $ps) $fn)))
                 ((Exhausted $_2) (gslt:bad "the target proof fails its source rule instance" $site))
                 ((Pending $_3) (TransportPending image-replay $site))
                 ($bad $bad))))

@@ -1145,7 +1145,14 @@
                          (gslt:relation-environment $target $target-relations))
      (case $premises
        (((Pair (Ok $before) (Ok $after))
-         (gslt:map-result (movement:send $map $laws $rules $before $after $claim $profile)))
+         (case $before
+           (((StageActions $_0 $_1 $_2 $_3)
+             (gslt:map-result (movement:send $map $laws $rules $before $after $claim $profile)))
+            ($program
+             (let $action (TheoryMapWitnesses (MapSource $map $program $inferences $boundary
+                             (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
+                             $after $observer $proofs)
+               (gslt:carry-computation-receipt $kind $map $laws $rules $program $after $action $claim $profile))))))
         ((Pair (Ok $_) $bad) (gslt:map-result $bad))
         ((Pair $bad $_2) (gslt:map-result $bad))))))
 

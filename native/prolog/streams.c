@@ -255,6 +255,22 @@ static Stream *find(Pl *p, Atom *x, bool reads, Name domain) {
 Stream *pl_find_stream(Pl *p, Atom *x, Name domain) {
     return find(p, x, true, domain);
 }
+/* A place in a pair of streams does not tell in which of them it is. */
+static bool ambiguous(Pl *p, Atom *x) {
+    return pl_atom_type(p, "stream", x) || pl_because(p, "operation is ambiguous on a stream pair");
+}
+/* A flag says whether that is an error of the first argument, or a warning, after which
+ * the end that is read is meant. True if the call is to go no further. */
+static bool meets_pair(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0];
+    if (!pair(pl_value(p, x)))
+        return false;
+    if (p->pairs_refused)
+        return !ambiguous(p, x);
+    return !call->goal->asked &&
+           pl_run_before(p, call, pl_term(p, "print_message", pl_symbol_atom(p, "warning"),
+                                          pl_term(p, "ambiguous_stream_pair", x)));
+}
 /* For implicit streams the strict profile uses the target names
  * from 7.10.2.5. Explicit aliases and handles stay as supplied. */
 Atom *pl_stream_culprit(Pl *p, Atom *x, bool input) {
@@ -1318,6 +1334,8 @@ static bool find_end(Stream *s, int64_t *end) {
 }
 /* seek(+Stream, +Offset, +From, -Place) counts the units of the encoding. */
 static bool seek_stream(Pl *p, const PlCall *call) {
+    if (meets_pair(p, call))
+        return !p->error;
     Name from = one_of(p, pl_value(p, call->args[2]), "seek_method", "bof current eof");
     if (!from)
         return false;
@@ -1498,7 +1516,7 @@ static bool set_stream(Pl *p, const PlCall *call) {
         return pl_atom_domain(p, "stream_attribute", call->args[1]);
     const Handle *both = pair(pl_value(p, x));
     if (both && (k == TO_ALIAS || k == TO_COLUMN))
-        return pl_atom_type(p, "stream", x);
+        return ambiguous(p, x);
     Stream *s = both ? NULL : pl_find_stream(p, x, "stream_or_alias");
     if (!both)
         return s && set_attribute(p, s, x, attribute, name, k);
@@ -1533,6 +1551,8 @@ bool pl_set_current_stream(Pl *p, const PlCall *call) {
 /* How far a stream has come. */
 enum { LINES, COLUMN, CHARACTERS, BYTES };
 static bool stream_count(Pl *p, const PlCall *call) {
+    if (meets_pair(p, call))
+        return !p->error;
     Stream *s = pl_find_stream(p, call->args[0], "stream");
     if (!s)
         return false;
@@ -1618,6 +1638,58 @@ static bool set_prolog_io(Pl *p, const PlCall *call) {
     }
     p->in = in;
     p->out = out;
+    return true;
+}
+
+/* set_system_IO(+Input, +Output, +Error): the descriptors 0 to 2 of the process become
+ * theirs, also for libraries and for the processes that it starts. All change or none. */
+static bool set_system_io(Pl *p, const PlCall *call) {
+    Stream *given[PL_USUAL], *typed = p->usual[PL_USER_INPUT];
+    for (unsigned k = 0; k < PL_USUAL; k++) {
+        if (!find(p, call->args[k], k == PL_USER_INPUT, "stream") ||
+            !(given[k] = pl_select_stream(p, call->args[k], k == PL_USER_INPUT, -1)))
+            return false;
+        if (pl_descriptor(given[k]) < 0)
+            return pl_atom_domain(p, "file_stream", call->args[k]);
+    }
+    if (!pl_may_change_process(p, "set_system_IO", "stream", call->args[0]))
+        return false;
+    fflush(NULL);
+    /* Whoever reads next goes on behind what the program has taken. */
+    if (given[PL_USER_INPUT]->reposition)
+        (void)place(given[PL_USER_INPUT], tell(given[PL_USER_INPUT]));
+    /* One of the streams may have one of these descriptors itself. So each is copied first. */
+    int to[PL_USUAL], before[PL_USUAL], why = 0;
+    for (int k = 0; k < PL_USUAL; k++) {
+        to[k] = fcntl(pl_descriptor(given[k]), F_DUPFD_CLOEXEC, PL_USUAL);
+        why = to[k] < 0 && !why ? errno : why;
+        before[k] = fcntl(k, F_DUPFD_CLOEXEC, PL_USUAL);
+    }
+    int done = 0;
+    for (; !why && done < PL_USUAL; done++)
+        why = dup2(to[done], done) < 0 ? errno : 0;
+    for (int k = 0; k < PL_USUAL; k++) {
+        if (why && k < done && before[k] >= 0)
+            (void)dup2(before[k], k);
+        if (to[k] >= 0)
+            close(to[k]);
+        if (before[k] >= 0)
+            close(before[k]);
+    }
+    if (why)
+        return pl_io_error(p, call->args[0], "set_system_IO", why);
+    /* What was read ahead came from the former input. */
+    if (typed != given[PL_USER_INPUT] && pl_descriptor(typed) == PL_USER_INPUT) {
+        typed->input.buffered = typed->input.part = 0;
+        typed->buffer.held = typed->input.taken = 0;
+        go_on(typed);
+    }
+    if (given[PL_USER_ERROR] != given[PL_USER_OUTPUT]) {
+        given[PL_USER_ERROR]->buffering = "false";
+        pl_set_buffering(given[PL_USER_ERROR]);
+    }
+    given[PL_USER_OUTPUT]->buffering = "line";
+    pl_set_buffering(given[PL_USER_OUTPUT]);
     return true;
 }
 
@@ -1726,4 +1798,5 @@ const PlSignature pl_stream_operations[] = {
     {"byte_count", 2, PL_COMMAND, .holds = stream_count, .variant = BYTES},
     {"stream_pair", 3, PL_COMMAND, .holds = stream_pair},
     {"set_prolog_IO", 3, PL_COMMAND, .holds = set_prolog_io},
+    {"set_system_IO", 3, PL_COMMAND, .holds = set_system_io},
     {0}};

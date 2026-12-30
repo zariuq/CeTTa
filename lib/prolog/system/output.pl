@@ -78,12 +78,22 @@ run(format(Format), M, C) :- formatted(none, Format, [], M, C).
 run(format(Format, Args), M, C) :- formatted(none, Format, Args, M, C).
 run(format(Out, Format, Args), M, C) :- formatted(to(Out), Format, Args, M, C).
 run(print(T), M, C) :- current_output(Out), run(print(Out, T), M, C).
-run(print(Out, T), M, _) :- print_options(Os), shown(T, Os, M, S, Stop), put(Stop, Out, S, Os, _).
+run(print(Out, T), M, _) :- print_options(Os), shown(T, Os, M, S, Stop), put(Stop, Out, T, S, Os, _).
+run(write(T), M, C) :- run(write_term(T, [numbervars(true)]), M, C).
+run(write(Out, T), M, C) :- run(write_term(Out, T, [numbervars(true)]), M, C).
+run(writeq(T), M, C) :- run(write_term(T, [quoted(true),numbervars(true)]), M, C).
+run(writeq(Out, T), M, C) :- run(write_term(Out, T, [quoted(true),numbervars(true)]), M, C).
+run(writeln(T), M, C) :- run(write_term(T, [numbervars(true),nl(true)]), M, C).
+run(writeln(Out, T), M, C) :- run(write_term(Out, T, [numbervars(true),nl(true)]), M, C).
+run(write_canonical(T), M, C) :- current_output(Out), run(write_canonical(Out, T), M, C).
+run(write_canonical(Out, T), _, _) :-
+    term_attvars(T, Vs), findall(_-none, member(_, Vs), List), pairs_keys(List, Vs),
+    '$write_term'(Out, T, ['$canonical'(true),character_escapes_unicode(false),'$attributes'(List)], _).
 run(write_term(T, Os), M, C) :- current_output(Out), run(write_term(Out, T, Os), M, C).
 run(write_term(Out, T, Os0), M, _) :-
     ( select(truncated(B), Os0, Os) -> true ; Os = Os0 ),
     ( ( memberchk(portray(true), Os) ; memberchk(portray_goal(_), Os) ) -> shown(T, Os, M, S, Stop) ; S = T ),
-    put(Stop, Out, S, Os, B).
+    put(Stop, Out, T, S, Os, B).
 print_options([portray(true),numbervars(true),quoted(true),character_escapes_unicode(true)]).
 
 /* Materialize only the parts printed by hooks. A layout can measure and
@@ -95,14 +105,15 @@ print_options([portray(true),numbervars(true),quoted(true),character_escapes_uni
           predicate_property(user:portray(_), number_of_clauses(N)), N > 0 )
     ->  shown(Term, Options, user, Shown, Stop),
         ( var(Stop) -> Write = ['$portrayed'(true)|Options]
-        ; put(Stop, Out, Shown, Options, _) )
+        ; put(Stop, Out, Term, Shown, Options, _) )
     ;   Shown = Term, Write = Options
     ).
 
-/* put(+Stop, +Out, +Shown, +Options, -Truncated). If a hook has thrown, the term is written up to the
- * place where that happened: the texts with two different marks there differ first at that place. */
-put(Stop, Out, S, Os, B) :- var(Stop), !, '$write_term'(Out, S, ['$portrayed'(true)|Os], B).
-put(stop(Mark, Text, Ball), Out, S, Os, _) :-
+/* put(+Stop, +Out, +Term, +Shown, +Options, -Truncated). If a hook has thrown, the term is written up to
+ * the place where that happened: the texts with two different marks there differ first at that place. */
+put(Stop, Out, T, S, Os, B) :-
+    var(Stop), !, attributed(T, Os, List), '$write_term'(Out, S, ['$portrayed'(true),'$attributes'(List)|Os], B).
+put(stop(Mark, Text, Ball), Out, _, S, Os, _) :-
     marked(Mark, Text, "+", S, Os, One), marked(Mark, Text, "-", S, Os, Other),
     common(One, Other, Codes), format(Out, '~s', [Codes]), throw(Ball).
 marked(Mark, Text, End, S, Os, Codes) :-
@@ -110,6 +121,33 @@ marked(Mark, Text, End, S, Os, Codes) :-
                    \+ \+ ( string_concat(Text, End, Mark), current_output(Out), '$write_term'(Out, S, ['$portrayed'(true)|Os], _) )).
 common([C|As], [C|Bs], Cs) :- !, Cs = [C|Cs1], common(As, Bs, Cs1).
 common(_, _, []).
+
+/* attributed(+Term, +Options, -List). The writer puts the attributes behind each variable of
+ * List, between braces. The module of an attribute can write its value with attr_portray_hook/2. */
+attributed(T, Os, List) :-
+    (   memberchk(attributes(How), Os) -> true ; current_prolog_flag(write_attributes, How)   ),
+    (   How == ignore -> List = [] ; term_attvars(T, Vs), described(Vs, How, List)   ).
+described([], _, []).
+described([V|Vs], How, [V-As|List]) :-
+    (   How == dots -> As = dots
+    ;   get_attrs(V, Attributes), pairs_of(Attributes, Pairs),
+        (   How == write -> As = Pairs
+        ;   portrayed(Pairs, V, Texts), atomic_list_concat(Texts, ', ', All), atom_string(All, Text),
+            As = ['$portrayed'(Text)]
+        )
+    ),
+    described(Vs, How, List).
+pairs_of([], []).
+pairs_of(att(M, Value, More), [M:Value|Pairs]) :- pairs_of(More, Pairs).
+portrayed([], _, []).
+portrayed([M:Value|Pairs], V, [Text|Texts]) :-
+    (   with_output_to(string(Text), portray_attribute(M, Value, V)) -> true
+    ;   format(string(Text), '~w = ...', [M])
+    ),
+    portrayed(Pairs, V, Texts).
+portray_attribute(freeze, Goal, V) :- !, format('freeze(~w, ~w)', [V, Goal]).
+portray_attribute(M, Value, V) :-
+    current_predicate(attr_portray_hook, M:attr_portray_hook(_, _)), M:attr_portray_hook(Value, V).
 
 % One goal at a time, so that all before it has been checked, and nothing after it.
 formatted(Out, Format, Args0, M0, Column) :-
@@ -128,6 +166,9 @@ formatted(Out, Format, Args0, M0, Column) :-
       append(Before, `a~`, Codes1), append(Used, [Written], Args2), catch(again(Out, Codes1, Args2), _, true), R ).
 goal(0'W, _, [T, Os|As], write_term(T, Os), As).
 goal(0'p, _, [T|As], print(T), As).
+goal(0'w, _, [T|As], write(T), As).
+goal(0'q, _, [T|As], writeq(T), As).
+goal(0'k, _, [T|As], write_canonical(T), As).
 goal(0'@, M, [G|As], M:G, As).
 goal(defined(C, N), _, As0, M:G, As) :-
     writes(C, M, Name, Arity), K is Arity-1,
@@ -152,10 +193,13 @@ directive([C|Cs], N, As, Bs, Us, K, After, Rest) :-
         number_codes(N1, Ds), append(Ds, Bs1, Bs), directive(Cs1, N1, As, Bs1, Us, K, After, Rest)
     ; C = 0'a, As = [A|As1], nonvar(A), A = '$portrayed'(_) ->
         Bs = [C|Bs1], Us = [A|Us1], first_goal(Cs, As1, Bs1, Us1, K, After, Rest)
-    ; ( writes(C, _, _, _) -> K = defined(C, N) ; memberchk(C, `@pW`), K = C ) -> Bs = [], Us = [], After = Cs, Rest = As
+    ; ( writes(C, _, _, _) -> K = defined(C, N) ; runs_goals(C, As), K = C ) -> Bs = [], Us = [], After = Cs, Rest = As
     ; Bs = [C|Bs1],
       ( memberchk(C, `~nNt|+`) -> first_goal(Cs, As, Bs1, Us, K, After, Rest)
       ; As = [A|As1], Us = [A|Us1], first_goal(Cs, As1, Bs1, Us1, K, After, Rest) ) ).
+runs_goals(C, _) :- memberchk(C, `@pW`), !.
+runs_goals(0'k, [T|_]) :- !, term_attvars(T, [_|_]).
+runs_goals(C, _) :- memberchk(C, `wq`), \+ current_prolog_flag(write_attributes, ignore).
 numeral([0'-|Cs], [0'-|Ds], Rest) :- !, digits(Cs, Ds, Rest), Ds = [_|_].
 numeral(Cs, Ds, Rest) :- digits(Cs, Ds, Rest), Ds = [_|_].
 digits([C|Cs], Ds, Rest) :- ( code_type(C, digit) -> Ds = [C|Ds1], digits(Cs, Ds1, Rest) ; Ds = [], Rest = [C|Cs] ).
@@ -206,8 +250,8 @@ operator([_,_], F, [P,R]) :-
 
 % The columns and lines that a term takes when it is written at the start of a line. Output that
 % moves the cursor nowhere takes no line.
-write_size(Term, Width, Height, Options) :-
-    must_be(list, Options),
+write_size(Term, Width, Height, Options0) :-
+    '$options'(Options0, Options),
     limit(max_width, Options, Options1, Widest), limit(max_height, Options1, Options2, Highest),
     with_output_to(string(Text), write_term(Term, Options2)), string_codes(Text, Codes),
     extent(Codes, 0, 0, 1, Columns, Lines0),

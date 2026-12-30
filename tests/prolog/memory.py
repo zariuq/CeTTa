@@ -52,7 +52,7 @@ in_soft_condition below_soft_condition below_sub_string in_ignore in_table below
 below_dropped_table in_nested_tables below_recursive_table table_in_catch globals globals_below
 globals_failing assigned assigned_below assigned_in_catch waits_forgotten waits_below
 waits_in_stream waits_woken waits_in_failure different attribute_replaced
-attribute_replaced_below undo_each snapshots mailbox_turns mailbox_cycles query_cycles query_messages'''.split()
+attribute_replaced_below attributed_parts undo_each snapshots tries mailbox_turns mailbox_cycles query_cycles query_messages'''.split()
 CHANGES = '''
 changed changed_for_good changed_and_failed changed_and_undone changed_once changed_below
 changed_below_two changed_in_catch new_terms older_refers older_refers_below array array_below

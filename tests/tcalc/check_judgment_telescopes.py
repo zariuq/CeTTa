@@ -27,7 +27,7 @@ def main():
     driver.write_text("\n".join([
         f'!(import! &self {json.dumps(str(library))})',
         compile_theory(source, "Data", forward),
-        *(f'''!(case (gslt:compile-transform-observing {json.dumps(str(source))} "{theory}" LNil
+        *(f'''!(case (gslt:compile-inferences-observing {json.dumps(str(source))} "{theory}" LNil
                     (("view" (2 0)) ("copied" (2 0))))
            (((Compiled $rules $frames $text)
               (let $saved (fs:write {json.dumps(str(destination))} $text) (compiled "{label}" $rules $frames)))
@@ -95,7 +95,7 @@ def main():
 
     driver = work / "transport-telescopes.metta"
     driver.write_text(f'''!(import! &self {json.dumps(str(library.with_name("tcalc_gslt_transport.metta")))})
-(= (route) (gslt:compile-transform-route {json.dumps(str(source))} "Data" "Relocate" LNil))
+(= (route) (gslt:compile-inference-route {json.dumps(str(source))} "Data" "Relocate" LNil))
 !(gslt:transport-transform-proof (route) {forward_receipt} "")
 !(gslt:transport-transform-proof (route) {assumed_receipt} "")
 ''')

@@ -4790,9 +4790,8 @@ bool cetta_smt_call(struct CettaLibraryContext *context, Arena *arena,
             args[0]->ground.gkind != GV_SPACE || !args[0]->ground.ptr)
             return false;
         Atom *answer = space_alias_proof_batch(args[0]->ground.ptr, arena, args[1]);
-        *out = (CettaCallOutcome){.kind = CETTA_CALL_VALUE,
-            .term = answer ? answer : atom_symbol(arena, "EqualityResourceFailure"),
-            .result_form = CETTA_CALL_RESULT_EXPRESSION};
+        /* Evidence contains the original terms, including applications. */
+        *out = cetta_call_completed_value(answer ? answer : atom_symbol(arena, "EqualityResourceFailure"));
         return true;
     }
     bool text = atom_symbol_current_id(head) == atom_symbol_literal_id("__cetta_lib_smt_solve_text");

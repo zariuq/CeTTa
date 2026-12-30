@@ -27,6 +27,8 @@
    (case $premise
      (((step $s $x $y) (suppose:transition step $s $x $y $names))
       ((path $s $x $y) (suppose:transition path $s $x $y $names))
+      ((fresh $_ ((Free $_1) $name) $term)
+       (gslt:format "(take (without {} {} $k)) (make (* $k))" (repr $name) (repr $term)))
       ((scope $_ $body) (suppose:condition $names $body))
       ($other (case (gslt:binder-form $premise)
         (((some (Binder $_ (some $x) $body))
@@ -58,13 +60,30 @@
                   (repr $a) (repr $x) (repr $b) (repr $y))))
            (LCons ((gslt:format "use.{}" $n) $line) $tail)))
         ($_ $tail)))))
+; A formal stands for every admissible substitution. Its support is
+; unknown, even when the rigid representatives have different spellings.
+(= (suppose:parameters LNil) "")
+(= (suppose:parameters (LCons $name $rest))
+   (gslt:format "(support-parameter {})\n{}" (repr $name) (suppose:parameters $rest)))
+
+; The selector observes a singleton answer. Discharge the local support
+; assumptions after a proof succeeds, never during its search.
+(= (suppose:scope $program $params $prefix)
+   (if (== $params LNil) ""
+       (case (str:find $program "(support-parameter ")
+         (((TextNotFound $_) "")
+          ($present
+           (gslt:format "{}(transform {} (take (answer $value)) (take (support-parameter $name)) (make (answer $value)))\n"
+             (suppose:parameters $params) (gslt:written (str:concat $prefix "close"))))))))
+
 (= (suppose:program $program (schematic $params $premises))
    (let* (($prefix (image:unused $program "given."))
           ($env (image:unused (repr $premises) "environment"))
           ($given (gslt:receipt-fields premises $premises))
           ($lines (suppose:lines $env 0 $given))
           ($added (gslt:step-lines $prefix $lines LNil))
-          ($code (gslt:format "{}\n{}" $program (gslt:inference-text $added))))
+          ($parameters (suppose:scope $program (gslt:receipt-fields parameters $params) $prefix))
+          ($code (gslt:format "{}\n{}{}" $program $parameters (gslt:inference-text $added))))
      (UnderProgram $code (suppose:paths $given 0))))
 
 ; A written path specifies rule uses, guards and intermediate

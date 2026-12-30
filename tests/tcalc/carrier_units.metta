@@ -16,7 +16,7 @@
 (= (units:theories $questions LNil) LNil)
 (= (units:theories $questions (LCons $theory $rest))
    (gslt:append
-     (case (gslt:compile-transform (units:page) $theory LNil)
+     (case (gslt:compile-inferences (units:page) $theory LNil)
        (((Compiled $rules $frames $text) (units:compare $theory $text $questions))
         ($other (LCons (unexpected $theory $other) LNil))))
      (units:theories $questions $rest)))
@@ -56,7 +56,7 @@
    (refused (units:step ("P" ("C" ("A")) ("B")) ("P" ("A") ("U")))))))
 
 (= (units:map $operators $from $to)
-   (gslt:check-transform-map ((units:page) $from) ((units:page) $to) LNil
+   (gslt:check-inference-map ((units:page) $from) ((units:page) $to) LNil
      (interpret (sorts) $operators (judgments)) "budget=32000"))
 ; The proofs of a claim that the image does not check.
 (= (units:lost $map $source $target LNil) LNil)

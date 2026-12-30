@@ -115,8 +115,11 @@ law(prolog_listen(p/1, a, [name(1)]), x, raises(type_error(atom, 1))).
 law(prolog_listen(p/1, a, [name(_)]), x, raises(instantiation_error)).
 law(prolog_unlisten(_, a), x, raises(instantiation_error)).
 law(prolog_unlisten(no_event, a), x, raises(domain_error(event, no_event))).
-law(prolog_unlisten(p/1, _), x, raises(instantiation_error)).
-law(prolog_unlisten(p/1, 1), x, raises(type_error(callable, 1))).
+refused(Goal, Error) :- prolog_listen(p/1, a), catch(Goal, error(Error0, _), true), clear, Error = Error0.
+law(refused(prolog_unlisten(p/1, _), E), E, [instantiation_error]).
+law(refused(prolog_unlisten(p/1, 1), E), E, [type_error(callable, 1)]).
+% If nobody listens, it does not matter who is not to.
+law(prolog_unlisten(nobody/1, _), x, [x]).
 
 % The clauses that a text adds, also if one of them assigns to terms.
 loaded(Name, Lines) :-

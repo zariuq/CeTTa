@@ -512,14 +512,17 @@
 ; A direct rule keeps declaration identity. A derived rule supplies a
 ; checked proof function. In both cases the concrete receiver repeats
 ; any comparisons which depended on formal arguments.
-(= (mapping:project $lang $page (dinference $site $ctx $ps $goal) $profile)
-   (let* (($asked (gslt:select-premises asked $ps))
+(= (mapping:project $lang $page (dinference $site $ctx $ps $goal) $ports $targets $checks $profile)
+   (let* (($sites (mapping:obligations $lang $ports $targets))
+          ($base (Stability (gslt:language-terms $lang) (gslt:inference-names $ctx) $checks $profile))
+          ($guard (if (mapping:unconditional $sites) none (CheckSites $base $sites)))
+          ($asked (gslt:select-premises asked $ps))
           ($rule (dinference $site $ctx $asked $goal)))
      (if (mapping:flat $asked)
-         (mapping:judge $lang $page $rule $profile)
+         (mapping:judge $lang $page $rule $guard $profile)
          (let* (($leaves (premise:leaves (gslt:context-names $ctx) LNil LNil LNil $asked LNil))
                 ($synthesis (premise:program $lang $page $rule $leaves)))
-           (premise:materialize $site $synthesis $profile)))))
+           (premise:materialize $site $synthesis $guard $profile)))))
 
 (= (mapping:prove $mode $map $language $page $ports $targets $rule $profile)
    (let* (($mapped (gslt:edit-declaration $map $rule))
@@ -536,7 +539,7 @@
                     ($given (gslt:list-to-tuple (gslt:scope-name-list 0 (gslt:length $context)))))
                (case (mapping:test $test $site $given $profile)
                  (((Ok)
-                   (case (mapping:project $language $page $mapped $profile)
+                   (case (mapping:project $language $page $mapped $ports $targets $checks $profile)
                      (((Ok $fn) (Ok ($site (if (== $test none) $fn (Conditional $test $fn)))))
                       ($bad $bad))))
                   ((TransportPending collapsed-apartness $_)
@@ -602,8 +605,10 @@
               (classes:direct-rules $comparison $map $source $language $text $profile $rules))
          False)))
 
-(= (gslt:derive-map-images $mode $declared $map $source-program $source-language $before $language $target $text $readings $profile)
-   (let* (((gvalue $items $exports $origins $collections $bare) $target)
+(= (gslt:derive-map-images $request $declared $map $source-program $source-language $before $language $target $text $readings $profile)
+   (let* (((Reading $format $mode)
+           (case $request (((receipts $grade) (Reading indexed $grade)) ($grade (Reading tree $grade)))))
+          ((gvalue $items $exports $origins $collections $bare) $target)
           ((JudgmentPresentation $source-modes $source-rules $source-families) (gslt:judgment-presentation $before))
           ((JudgmentPresentation $modes $inferences $families) (gslt:judgment-presentation $items))
           ($source-readings (gslt:read-judgment-ports LNil (gslt:declaration-bodies $source-modes)))
@@ -617,7 +622,7 @@
             (gslt:judgment-clauses $language $readings $items $inferences))
           ($targets (gslt:declaration-bodies (gslt:append $target-rules $target-laws)))
           ($comparison (classes:prepare $profile $prefix $map $source-program $structural $source-formations $text $target-lang $target-forms))
-          ($job (MapProblem $map $source-program $source-language $source $source-readings $source-families
+          ($job (MapProblem $format $map $source-program $source-language $source $source-readings $source-families
                     $structural $source-formations $language $target $text $targets $readings $families
                     $target-lang $target-rules $target-laws $prefix $comparison $profile))
           ($strength (gslt:observation-strength $declared $mode))
@@ -636,7 +641,7 @@
                          ($_ $miss))))))))))
 
 (= (gslt:realize-map $strength
-      (MapProblem $map $source-program $source-language $source $source-readings $source-families
+      (MapProblem $format $map $source-program $source-language $source $source-readings $source-families
         $structural $source-formations $language $target $text $targets $readings $families
         $target-lang $target-rules $target-laws $prefix $comparison $profile))
    (let* (($mode (if (== $strength steps) steps paths))
@@ -647,8 +652,11 @@
        (((Ok $laws)
          (case (gslt:rewrite-images $strength $map $source-language $language $text $compared $profile)
            (((Ok $rewrites)
-             (case (gslt:image-observers $env $source)
-               (((Ok $proofs)
+             (case (if (== $format indexed)
+                       (receipt:images $text $env $source $target-lang (gslt:append $target-rules $target-laws) $families $prefix)
+                       (case (gslt:image-observers $env $source)
+                         (((Ok $entries) (Observed (Readings $mode) $entries)) ($bad $bad))))
+               (((Observed $observer $proofs)
                  (let* (($computations (ComputationImages $laws (gslt:interp-judgments $map)
                            (gslt:computation-modes $source-readings 0 (gslt:length $source))
                            (gslt:computation-modes $readings 0 $first) $rewrites))
@@ -661,25 +669,39 @@
                         ($boundary (ScopeBoundary (gslt:length $families) $first $contexts)))
                    (TheoryMapWitnesses (MapSource (gslt:with-bodies $map $language)
                                            $source-program $source $boundary $computations)
-                                       $text $target $proofs)))
+                                       $text $observer $proofs)))
                 ($bad $bad))))
             ($bad $bad))))
         ($bad $bad)))))
 
+; Explicit receipts use the same source and guards. Keep the executable
+; Transform program for checking the actual rule and context positions.
+(= (mapping:page $mode $language $page)
+   (case (gslt:compile-declarations $language $page LNil)
+     (((Compiled $rules $frames $text)
+       (case $mode
+         (((receipts $_)
+           (case (gslt:inference-program $language $page LNil)
+             (((Compiled $_1 $_2 $program) (Ok (IndexedPage $text $program)))
+              ($bad $bad))))
+          ($plain (Ok $text)))))
+      ($bad $bad))))
+(= (mapping:actions-for $text $lang $page)
+   (case $text
+     (((IndexedPage $_ $program) $program)
+      ($raw (StageActions $raw $lang $page "")))))
+
 (= (gslt:check-map-interpretation $mode $map (MapTheory $source $original)
                                  (MapTheory $target $value) $readings $profile)
    (let (gvalue $before $e $o $b $d) $original
-     (case (gslt:compile-declarations $source $original LNil)
-       (((Compiled $rules $frames $text)
-         (case (if (== ($source $original) ($target $value))
-                   (Compiled $rules $frames $text)
-                   (gslt:compile-declarations $target $value LNil))
-           (((Compiled $_ $_2 $after)
+     (case (mapping:page $mode $source $original)
+       (((Ok $text)
+         (case (if (== ($source $original) ($target $value)) (Ok $text) (mapping:page $mode $target $value))
+           (((Ok $after)
              (case (gslt:form-map-images $mode $map $source $text $before $target $value $after $readings $profile)
-               (((TheoryMapWitnesses (MapSource $syntax $from $sites $ctx $images) $to $_ $proofs)
-                 (TheoryMapWitnesses (MapSource $syntax (StageActions $from $source $original "") $sites $ctx $images)
-                    (StageActions $to $target $value "")
-                    (Readings $mode) $proofs))
+               (((TheoryMapWitnesses (MapSource $syntax $from $sites $ctx $images) $to $observer $proofs)
+                 (TheoryMapWitnesses (MapSource $syntax (mapping:actions-for $from $source $original) $sites $ctx $images)
+                    (mapping:actions-for $to $target $value) $observer $proofs))
                 ($problem $problem))))
             ($bad $bad))))
         ($bad $bad)))))
@@ -785,6 +807,11 @@
 (= (gslt:map-sort-names $map LNil) LNil)
 (= (gslt:map-sort-names $map (LCons $sort $rest))
    (LCons (gslt:get-or (gslt:lookup-type $map $sort) $sort) (gslt:map-sort-names $map $rest)))
+
+(= (gslt:check-inference-map $from $to $library $written $profile)
+   (gslt:check-transform-map-in (receipts steps) $from $to $library (gslt:given-data $written) $profile))
+(= (gslt:check-inference-path-map $from $to $library $written $profile)
+   (gslt:check-transform-map-in (receipts paths) $from $to $library (gslt:given-data $written) $profile))
 
 (= (gslt:check-transform-map $from $to $library $written $profile)
    (gslt:check-transform-map-in steps $from $to $library (gslt:given-data $written) $profile))
@@ -1038,6 +1065,11 @@
    (gslt:concrete-image (gslt:proof-image $action (gslt:given-data $derivation) $profile)))
 
 (= (gslt:proof-image (TheoryMapWitnesses (MapSource $map $source $rules $boundary $images)
-                                       $target (Readings $mode) $proofs)
+                                       $target $observer $proofs)
                       $derivation $profile)
-   (gslt:map-result (mapping:send $map $rules $proofs $source $target $derivation $profile)))
+   (case $observer
+     (((Readings $_)
+       (gslt:map-result (mapping:send $map $rules $proofs $source $target $derivation $profile)))
+      ($program
+       (receipt:proof-image (TheoryMapWitnesses (MapSource $map $source $rules $boundary $images)
+                                                  $target $program $proofs) $derivation $profile)))))

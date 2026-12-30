@@ -16,7 +16,7 @@ ht_is_hashtable(HT) :-
     integer(Count), integer(Size), Count >= 0,
     ( Size =:= 0 -> Buckets == buckets ; compound(Buckets), functor(Buckets, buckets, Size) ).
 
-ht_size(HT, Count) :- table(HT, Count, _, _).
+ht_size(ht(Count, _, _), Count).
 
 table(HT, Count, Size, Buckets) :-
     ( var(HT) -> instantiation_error(HT) ; HT = ht(Count, Size, Buckets) ).
@@ -38,27 +38,34 @@ place(Key, Size, I) :-
 
 ht_get(HT, Key, Value) :- found(HT, Key, _-Found), Value = Found.
 
+/* Whatever changes a table first asks for the key. */
+known(Key) :- ( var(Key) -> instantiation_error(Key) ; true ).
+
 ht_put(HT, Key, Value) :-
+    known(Key),
     (   found(HT, Key, Entry) -> Entry = _-_, setarg(2, Entry, Value) ; add(HT, Key, Value)   ).
 
-ht_put_new(HT, Key, Value) :- \+ found(HT, Key, _), add(HT, Key, Value).
+ht_put_new(HT, Key, Value) :- known(Key), \+ found(HT, Key, _), add(HT, Key, Value).
 
 ht_update(HT, Key, Old, New) :-
-    found(HT, Key, Entry), Entry = _-Old, setarg(2, Entry, New).
+    known(Key), found(HT, Key, Entry), Entry = _-Old, setarg(2, Entry, New).
 
 ht_put(HT, Key, Value, IfNew, Old) :-
+    known(Key),
     (   found(HT, Key, Entry) -> Entry = _-Old, setarg(2, Entry, Value)
     ;   Old = IfNew, add(HT, Key, Value)
     ).
 
 add(HT, Key, Value) :-
-    ( var(Key) -> instantiation_error(Key) ; true ),
     table(HT, Count, Size0, _),
-    ( Count < 2*Size0 -> true ; grow(HT, Size0) ),
+    ( Count < 2*Size0 -> true ; most_buckets(Size0) -> true ; grow(HT, Size0) ),
     HT = ht(_, Size, Buckets),
     place(Key, Size, I), arg(I, Buckets, Bucket),
     functor(Buckets, buckets, _), setarg(I, Buckets, [Key-Value|Bucket]),
     Count1 is Count+1, setarg(1, HT, Count1).
+
+/* A term has room for no more. From then on the buckets grow longer. */
+most_buckets(32768).
 
 grow(HT, Size0) :-
     HT = ht(_, _, Buckets0), Size is max(8, 4*Size0),
@@ -79,7 +86,7 @@ move_entries([Entry|Entries], Size, Buckets) :-
     move_entries(Entries, Size, Buckets).
 
 ht_del(HT, Key, Value) :-
-    found(HT, Key, Entry), Entry = _-Value,
+    known(Key), found(HT, Key, Entry), Entry = _-Value,
     HT = ht(Count, Size, Buckets),
     place(Key, Size, I), arg(I, Buckets, Bucket0),
     without(Bucket0, Key, Bucket),
@@ -107,9 +114,8 @@ listed([Key-Value|Rest], Entries0, [Key-Value|Entries]) :- listed(Rest, Entries0
 /* In the standard order of the keys. */
 ht_keys(HT, Keys) :- entries(HT, Entries), pairs_keys(Entries, Keys0), sort(Keys0, Keys).
 ht_pairs(HT, Pairs) :-
-    (   nonvar(HT) -> entries(HT, Entries), sort(1, @<, Entries, Sorted), Pairs = Sorted
-    ;   must_be(list, Pairs), ht_new(HT0), put_pairs(Pairs, HT0), HT = HT0
+    (   ht_is_hashtable(HT) -> entries(HT, Entries), sort(1, @<, Entries, Sorted), Pairs = Sorted
+    ;   must_be(list(pair), Pairs), ht_new(HT0), put_pairs(Pairs, HT0), HT = HT0
     ).
 put_pairs([], _).
-put_pairs([Pair|Pairs], HT) :-
-    must_be(pair, Pair), Pair = Key-Value, ht_put(HT, Key, Value), put_pairs(Pairs, HT).
+put_pairs([Key-Value|Pairs], HT) :- ht_put(HT, Key, Value), put_pairs(Pairs, HT).

@@ -1,0 +1,230 @@
+% What argument_table.py does not call, and where the answers may differ, by the reason. A line gives
+% skip, differ, or order if the first answers may come in another order, and names. library(NAME)
+% stands for all exports of a library, and name/arity:N for exactly N differing calls.
+
+# It ends the process or the test itself
+skip halt/0 halt/1 cancel_halt/1 abort/0 main/0 thread_exit/1 prolog_interrupt/0 initialize/0 set_system_IO/3
+skip debug_reset_from_class/0 thread_signal/2 prolog_alert_signal/2 on_signal/3 prolog_cut_to/1
+
+# It reads from a person or shows something at a terminal
+skip prolog/0 break/0 trace/0 trace/1 trace/2 tracing/2 prolog_skip_level/2 shell/0 shell/1 shell/2 shell_command/1 unix/1
+skip library(tty) library(threadutil) library(prolog_history) library(edit) library(www_browser) library(console_input)
+skip tty_get_capability/3 tty_goto/2 tty_put/2 tty_size/2 with_tty_raw/1 get_single_char/1 attach_console/0
+
+# It waits for another thread or for a time
+skip sleep/1 thread_get_message/1 thread_get_message/2 thread_get_message/3 thread_wait/2 thread_update/2 thread_idle/2
+skip thread_join/1 thread_join/2 thread_create/2 thread_create/3 thread_detach/1 library(rwlocks) wait_for_input/3
+
+# It works on the installation, on the packs of the user or on the home directory
+skip attach_packs/0 attach_packs/1 attach_packs/2 pack_attach/2 make_library_index/1 make_library_index/2
+skip reload_library_index/0 library(make) library(prolog_qlfmake) library(prolog_autoload) save_settings/0 save_settings/1 cd/0
+skip library(prolog_pack) library(check_installation) library(hotfix) library(git) library(prolog_config) library(prolog_deps)
+
+# It reports on the session, which is not the same one
+skip library(check) listing/0 listing/1 listing/2 statistics/0 statistics/1 statistics/2 thread_statistics/2 thread_statistics/3
+skip library(statistics) library(prolog_stack) library(prolog_profile) library(prolog_codewalk) mutex_statistics/0
+skip version/0 license/0 known_licenses/0 eval_license/0 get_time/1 library(prolog_debug) library(prolog_trace)
+skip current_atom/1 current_functor/2 current_blob/2 garbage_collect_atoms/0 prolog_stack_property/2
+skip tmp_file/2 tmp_file_stream/3 tmp_directory/2 thread_affinity/3 thread_setconcurrency/2 term_to_time/2
+skip library(tableutil) library(prolog_xref) prolog_current_frame/1 prolog_current_choice/1 prolog_choice_attribute/3
+skip library(random) library(random_terms) set_random/1 random_property/1
+
+# It closes the stream that the test writes to
+skip told/0
+
+# It runs its goal after the text that has it, here with nothing to run
+skip initialization/1
+
+# What they enumerate has no order, and the two systems do not have the same modules, files, flags and mutexes
+order current_predicate/1 current_predicate/2 current_module/1 module_property/2 source_file/1 source_file/2
+order source_file_property/2 stream_property/2 current_op/3 current_signal/3 current_arithmetic_function/1
+order current_prolog_flag/2 dwim_predicate/2 blob_type_property/2 predicate_property/2
+differ mutex_property/2:1 file_alias_path/2:1
+
+# The number of a term is its place in the hash tables of the engine, its digest is that of its own form, and the number
+# of a view is the next one of the session
+differ variant_hash/2:17 variant_sha1/2:17 db_snapshot_scope/2:4
+
+# The width is that of the name of an unbound variable, which is not the same in two systems
+differ write_size/4:2
+
+# It begins with the predicates of the test program, whose order is not the same
+differ dwim_predicate/2:1
+
+# [] is a constant that names nothing: no flag, module, attribute, file, predicate or queue, and no compound
+differ feature/2:18 set_feature/2:4 current_module/2:16 export_list/2:16 lock_predicate/2:2 unlock_predicate/2:2
+differ expand_file_search_path/2:2
+differ set_prolog_flag/2:4 push_prolog_flag/2:4 create_prolog_flag/3:2 add_import_module/3:2 delete_import_module/2:7
+differ import_module/2:16 module/1:1 nb_current/2:18 del_attr/2:16 put_attr/3:8 assert/1:1 asserta/1:1 assertz/1:1 assert/2:1
+differ asserta/2:1 assertz/2:1 abolish/2:2 abolish_table_subgoals/1:1 redefine_system_predicate/1:1 set_flag/2:13
+differ message_queue_create/1:1 message_queue_create/2:1 functor/3:1 compound_name_arguments/3:3 compound_name_arity/3:1
+differ dwim_match/2:19 dwim_match/3:57 locale_create/3:8 current_prolog_flag/2:18 source_file/2:17
+
+# A list of files as a goal is a built-in without clauses. SWI-Prolog defines it by clauses of its own
+differ clause/2:64 clause/3:16 rule/2:64 rule/3:16 nth_clause/3:24 predicate_property/2:5
+
+# A file that is not known yet is an error. SWI-Prolog takes one of the files that it has loaded, or none
+differ [|]/2:5 use_module/1:1 reexport/1:1 ensure_loaded/1:1 qcompile/1:8 qcompile/2:16 source_file_property/2:1
+
+# Lists of declarations can stand in table/1, untable/1 and meta_predicate/1 as in dynamic/1
+differ table/1:2 untable/1:9 meta_predicate/1:4 import/1:5
+
+# The two predicates have to have the same arity, as the manual says. SWI-Prolog copies nothing or something else
+differ copy_predicate_clauses/2:62
+
+# The goals that a built-in calls itself are counted in another way, so a limit of two inferences or levels is reached elsewhere
+differ call_with_inference_limit/3:31 call_with_depth_limit/3:8
+
+# The context of the error is the goal that fails. SWI-Prolog names catch/3
+differ catch/3:6 catch_with_backtrace/3:6
+
+# The attributes of the first argument are none before it gets a value from the third
+differ copy_term/3:1
+
+# SWI-Prolog takes any term for a directory, a topic, a position or an option, loads a page of the web, or crashes
+differ autoload_path/1:37 prolog_debug/1:1 prolog_nodebug/1:1 stream_position_data/3:4 consult/1:1 call_continuation/1:1
+differ abolish_nonincremental_tables/1:1 gc_file_search_cache/1:1 var_property/2:17 print_message_lines/3:1 ./3:16
+
+# Outside of a text that is loaded autoload/1 works like in one
+differ autoload/1:19 autoload/2:6
+
+# Goals inside the system
+skip start_tabling/3 start_abstract_tabling/3 start_moded_tabling/5 start_subsumptive_tabling/3 '<meta-call>'/1 '[|]'/2
+
+# --- Constraints, tables of data, texts
+
+# How a set of integers is stored is private to the library. Here it is a list of intervals, so that [] is the empty one, there a tree. An unbound set is an error here, and there it becomes parts of trees that are no sets
+differ is_fdset/1:1 empty_fdset/1:2 fdset_parts/4:4 fdset_interval/3:4 fdset_singleton/2:3 fdset_min/2:17 fdset_max/2:17
+differ fdset_size/2:2 list_to_fdset/2:3 fdset_to_list/2:2 range_to_fdset/2:3 fdset_to_range/2:18 fdset_add_element/3:9
+differ fdset_del_element/3:27 fdset_disjoint/2:16 fdset_intersect/2:1 fdset_intersection/3:21 fdset_union/2:21 fdset_union/3:77
+differ fdset_complement/2:18 fdset_subtract/3:77 fdset_subset/2:5 fdset_eq/2:3 fdset_member/2:3 in_set/2:29 fd_set/2:20
+
+# A constraint that waits is shown as the program states it or as several of the same kind. SWI-Prolog adds variables or calls a private predicate, and it finds less: X #\ X does not fail there and X #\/ X does not give 1. Its errors for X #\ Y name X #\/ Y
+differ #\//2:2 #\/2:2 #==>/2:1 #<==/2:1 element/3:1 zcompare/3:5
+
+# The same, and SWI-Prolog takes a start that is no integer
+differ serialized/2:2
+
+# An empty list satisfies an empty list of keys and numbers, but SWI-Prolog fails
+differ global_cardinality/2:1 global_cardinality/3:3
+
+# SWI-Prolog stores a domain in bits, which loses the negative numbers, takes an empty domain for a possible one, and denies that a variable without a domain can be distinct from others
+differ vars_in/2:3 all_distinct/1:3
+
+# The optimum over nothing: an empty sum is 0, and an empty matrix has the empty assignment. SWI-Prolog fails
+differ weighted_maximum/3:1 assignment/2:2
+
+# The state of a linear program and the compiled options of a table are private to the library that reads them
+differ gen_state/1:1 gen_state_clpr/1:1 gen_state_clpr/2:6 csv_options/2:6
+
+# What is no tree is an error that names the predicate of the program. SWI-Prolog names a private one of the library
+differ put_assoc/4:631 del_assoc/4:631 gen_assoc/3:67 map_assoc/2:257 map_assoc/3:515
+
+# An unbound stream is an error. SWI-Prolog takes any stream of the system
+differ csv_read_stream/3:34
+
+# If the last argument is another list than the answer, SWI-Prolog goes on as if the goal were a compound term and reports an error on a goal that is not there, or leaves out a variable
+differ free_variables/4:215
+
+# They give the codes of the name of an unbound variable, which is not the same in two systems
+differ write_to_chars/2:3 write_to_chars/3:11 write_to_codes/2:3 write_to_codes/3:11 write_term_to_codes/3:1 write_term_to_codes/4:5
+
+# The length is that with the options of write_term/2, as in write_size/4. SWI-Prolog 10 forgets the options, and an unbound variable has a longer name there
+differ write_length/3:130
+
+# They enumerate the flags, modules and mutexes of the system. Some exist only in SWI-Prolog
+order feature/2 current_module/2 export_list/2
+differ current_mutex/3:2
+
+# What is no key of a dict is an error, also for a dict without any. SWI-Prolog fails
+differ dict_no_fill/3:16
+
+# At the end of the input the answer is no, or end_of_file with an open prompt. SWI-Prolog goes on reading for ever
+differ read_history/6:62 read_term_with_history/2:60 readln/2:240 readln/5:162
+
+# Something is missing. Here that is an error, or the answer is no. SWI-Prolog does not end
+differ arithmetic_expression_value/2:17 assoc_to_list/2:17 assoc_to_keys/2:17 assoc_to_values/2:17 predicate_sort_key/2:17
+differ base32/3:10 base64/3:10 base64url/3:10 base64_encoded/4:5 lazy_list_length/2:33 lazy_list_materialize/1:2
+differ expand_macros/5:9 ord_memberchk/2:31 format_spec/3:10 neighbors/3:67 neighbours/3:67 reachable/3:67
+differ swritef/2:33 swritef/3:67 writef/1:2 writef/2:33
+
+# A list without an end is an error at once. SWI-Prolog first gives the union of the sets that are known
+differ ord_union/2:2 oset_dunion/2:2
+
+# The attributes of an unbound term are enumerated until something is missing. SWI-Prolog fills its memory
+differ put_attrs/2:2
+
+# The closure has a name that is written with quotes
+differ wrap_predicate/4:3
+
+# It gives the modules that make the calls another base, after which SWI-Prolog crashes
+skip set_base_module/1
+
+# --- Lists, sets, strings and the rest
+
+# How a table, a set or a tree is stored is private to the library
+differ ht_new/1:1 ht_pairs/2:2 empty_nb_set/1:1 rb_new/1:1 rb_empty/1:1 list_to_rbtree/2:2 ord_list_to_rbtree/2:2
+
+# An unbound tree is an error. SWI-Prolog makes a broken tree of it that loses keys
+differ nb_rb_insert/3:67
+
+# The goal that waits for the list is shown as the program called it. SWI-Prolog shows a private predicate of the library
+differ lazy_list/3:67
+
+# SWI-Prolog believes a result that is given: meta_options/3 takes a goal that has not got its module, and select_option/4 gives the default for an option that is there
+differ meta_options/3:16 select_option/4:5
+
+# The manual promises a sorted list, without the old options that the new list has as well. SWI-Prolog does not sort if one of the lists is empty, and it removes only one of several such old options
+differ merge_options/3:4
+
+# An unbound list of arguments is an error. SWI-Prolog takes it for a question for help and ends the process
+differ argv_options/4:1
+
+# The help text is our own. That of SWI-Prolog says that a colon separates topics, which it does not
+differ cli_debug_opt_help/2:1
+
+# An operator without a type or a name is an error. SWI-Prolog changes the first one that it finds
+differ push_op/3:1
+
+# If the list of operators is unbound, SWI-Prolog does not end, or it builds a cyclic term
+differ push_operators/2:16
+
+# The manual says that an unbound request loads, collects and closes. SWI-Prolog only collects
+differ db_sync/1:1
+
+# They go through all clauses of the system. SWI-Prolog fails when it reaches the limit on inferences of this test
+differ check_predicate_options/0:1 derive_predicate_options/0:1
+
+# It shows the directories. SWI-Prolog calls a private predicate that has no rule for them
+differ dirs/0:1
+
+# A size that is no number of threads is an error. SWI-Prolog takes it, and the first thread for such a pool ends the thread that looks after all pools, so that they are gone. A pool without a name cannot be found again
+differ thread_pool_create/3:38
+
+# A term without arguments has no numbered variables, so another maximum than the start is wrong. SWI-Prolog raises a type error for the term
+differ max_var_number/3:210
+
+# The manual says that it gives all flags, as current_prolog_flag/2 does. SWI-Prolog gives only the version for an unbound one. [] is no flag
+differ prolog_flag/2:19
+
+# SWI-Prolog gives the same answer twice if the length in front of the middle part is known, but once if the length behind it is
+differ midstring/4:4 midstring/6:2
+
+# The new module has another name each time
+differ in_temporary_module/3:1
+
+# They go through the open streams, which have no order. Here one of them collects the text that the test writes
+differ current_stream/3:2 stream_position/3:1
+
+# They go through the functions of arithmetic, which have no order
+order evaluable_property/2
+
+# The context of the error is the goal that fails. SWI-Prolog names catch/3
+differ on_exception/3:6
+
+# SWI-Prolog loads a page of the web
+differ compile/1:1 reconsult/1:1
+
+# [] is a constant that names nothing, no clause, no table and no compound
+differ incr_assert/1:1 incr_asserta/1:1 incr_assertz/1:1 abolish_table_call/1:1 abolish_table_call/2:1
+differ abolish_table_subgoals/2:1 head_name_arity/3:1

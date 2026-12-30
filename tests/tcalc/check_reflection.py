@@ -308,9 +308,13 @@ def mobility(r):
       (one x) (two y) (three z)""", "(answer x y z)")
     # The inner x binds only its own occurrence. The free x received
     # at the outer step is still free in the product under a third binder.
-    r.expect("""(await (take (one $a)) (make (await (x. (clauses
+    nested = """(await (take (one $a)) (make (await (x. (clauses
       (take (two x)) (make (answer $a x (x. $a))))))))
-      (one x) (two y)""", "(answer x y (v. x))")
+      (one x) (two y)"""
+    r.expect(nested, "(answer x y (x_1. x))")
+    # Open the returned function on a different name. The free x must survive.
+    r.expect(nested + " (transform open (take (answer $a $b $k)) "
+             "(make (result $a $b (@apply $k probe))))", "(result x y x)")
     # Local scope spans the entire fixed transform, in either order.
     take = "(take (go $x))"
     make = "(make (await (take (msg $x)) (make (ok $x))))"
@@ -409,7 +413,7 @@ def rewrites(r):
     r.expect(go + " (transform decline (take (go)))", "(box (a 7))", f"(box (b 7)) {code}")
     r.expect(go + " (rewrite finish (b 7) ~> (done))", f"(box (done)) {code}")
     r.expect("(await (take (go $v)) (make (x. (~> (a x) (b x $v))))) (go x) (a 7) (a 8)",
-             "(b 7 x) (b 8 x) (v. (~> (a v) (b v x)))")
+             "(b 7 x) (b 8 x) (x_1. (~> (a x_1) (b x_1 x)))")
     # A quoted rewrite travels before it starts to act.
     r.expect(f"(send (@ {code})) (a 7) (await (take (send $x)) (make (* $x)))",
              f"(b 7) {code}")

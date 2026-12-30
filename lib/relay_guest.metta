@@ -1040,6 +1040,30 @@
    (case $packet
      (((Goal $page $text) (guest:receive $image $text $budget Goals))
       ($other $other))))
+; Retain the same receiver-prepared question between state expansions.
+; No outcome is final evidence while another alternative remains open.
+(= (guest:frontier $image $packet $budget)
+   (guest:frontier $image $packet $budget Outcomes))
+
+(= (guest:frontier $image $packet $budget $mode)
+   (case $packet
+     (((Goal $page $text)
+        (if (not (guest:quota $budget)) (Outside budget)
+          (if (== $budget 0) (Pending budget)
+            (if (and (compiler:is "string" $image) (compiler:is "string" $text))
+              (if (or (== $mode Outcomes) (== $mode Probes))
+                (transform:frontier (str:concat $image $text) $budget $mode)
+                (Outside observation))
+              (Outside document)))))
+      ($other $other))))
+
+(= (guest:visit $reader $advances)
+   (if (not (guest:quota $advances)) (Outside advances)
+     (case (take $reader 1 $advances)
+       (((Page ($trace) complete) (guest:reading-report $trace Goals))
+        ((Page ($trace) incomplete) (guest:reading-report $trace Goals))
+        ($other $other)))))
+
 (= (guest:receive $image $job $budget $view)
    (if (not (theory:budget $budget)) (Outside budget)
      (if (== $budget 0) (Pending budget)

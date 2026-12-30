@@ -10,5 +10,7 @@
 ; One that evaluation raises is the answer.
 (= (raising) (Error raised here))
 !(collapse (let $e (raising) (quote $e)))
+; A saved error may be bound again. A later call can still raise its own.
+!(collapse (let* (($e (Error x y)) ($alias $e) ($f (raising))) (quote hidden)))
 !(return (+ 1 2))
 !(function (return (println! "held")))

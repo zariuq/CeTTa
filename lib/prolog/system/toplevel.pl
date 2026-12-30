@@ -42,32 +42,30 @@ break :- level.
 
 /* A prompt within a prompt has a level, which a program sees in the flag
  * break_level. A prompt starts with the streams of the user as the current ones
- * and leaves those that it found. */
+ * and leaves those that it found. The program ends at the prompt where halt/1 was
+ * called, and nothing around a goal that started this prompt is done any more. If a
+ * goal of at_halt/1 cancels the end, only this prompt ends, and fails. */
 level :-
     (   current_prolog_flag(break_level, Outer) -> Level is Outer+1 ; Level = 0   ),
     current_input(In), current_output(Out),
     catch(setup_call_cleanup(enter(Level), \+ \+ queries, leave(Level, In, Out)),
           unwind(halt(Status)), '$unwound'),
-    (   nonvar(Status) -> may_end(Status), '$end'(Status)
+    (   nonvar(Status) -> '$run_at_halt'(Status), '$end'(Status)
     ;   Level > 0 -> print_message(informational, break(end, Level))
     ;   true
     ).
 
-/* The program ends at the prompt where halt/1 was called, and nothing around a goal
- * that started this prompt is done any more. If a goal of at_halt/1 cancels the end,
- * only this prompt ends, and fails. */
-may_end(Status) :- ( current_module(system_halting) -> '$run_at_halt'(Status) ; true ).
-
 enter(Level) :-
     set_input(user_input), set_output(user_output),
     create_prolog_flag(break_level, Level, [type(integer)]),
+    set_prolog_flag(toplevel_thread, true),
     (   current_prolog_flag(signals, false) -> true ; on_signal(int, _, debug)   ),
     (   Level > 0 -> print_message(informational, break(begin, Level)) ; true   ).
 
 leave(Level, In, Out) :-
     if_open(set_input(In)), if_open(set_output(Out)),
     (   Level > 0 -> Outer is Level-1, create_prolog_flag(break_level, Outer, [type(integer)])
-    ;   '$remove_flag'(break_level)
+    ;   '$remove_flag'(break_level), set_prolog_flag(toplevel_thread, false)
     ).
 
 if_open(Goal) :- catch(Goal, error(existence_error(_, _), _), true).

@@ -7,7 +7,7 @@
 /* The formats are tried in this order, and the first that fits counts. */
 parse_time(Text, Stamp) :- parse_time(Text, _, Stamp).
 parse_time(Text, Format, Stamp) :-
-    ( is_list(Text) -> string_codes(Text, Codes) ; atom_codes(Text, Codes) ),
+    ( is_list(Text) -> Codes = Text ; atom_codes(Text, Codes) ),
     time_format(Format), phrase(time(Format, Date), Codes), !,
     date_time_stamp(Date, Stamp).
 
@@ -20,7 +20,7 @@ time_format(asctime).
  * the place where the program runs. */
 time(iso_8601, Date) -->
     iso_day(Day),
-    (   [C], { C =:= 0'T ; C =:= 0'\s }
+    (   [C], { C == 0'T ; C == 0'\s }
     ->  { Day = Year/Month/MDay-whole },
         clock_or_hour(Hour, Minute, Second), zone_if_any(Offset),
         { Date = date(Year, Month, MDay, Hour, Minute, Second, Offset, _, _) }
@@ -106,9 +106,9 @@ month(Month) -->
 
 spaces --> " ", !, spaces.
 spaces --> [].
-digits([D|Ds]) --> [D], { D >= 0'0, D =< 0'9 }, !, digits(Ds).
+digits([C|Cs]) --> digit(D), !, { C is 0'0+D }, digits(Cs).
 digits([]) --> [].
-digit(D) --> [C], { C >= 0'0, C =< 0'9, D is C-0'0 }.
+digit(D) --> [C], { integer(C) -> C >= 0'0, C =< 0'9, D is C-0'0 ; code_type(C, digit(D)) }.
 between(N, Low, High) --> digit(N), { N >= Low, N =< High }.
 two(N, Low, High) --> digit(A), digit(B), { N is 10*A+B, N >= Low, N =< High }.
 three(N, Low, High) --> digit(A), two(B, 0, 99), { N is 100*A+B, N >= Low, N =< High }.
@@ -116,9 +116,11 @@ four(N) --> two(A, 0, 99), two(B, 0, 99), { N is 100*A+B }.
 
 /* Monday is 1, and the 1st of January is 1. */
 day_of_the_week(date(Year, Month, Day), DayOfTheWeek) :-
-    format_time(codes(Codes), '%u', date(Year, Month, Day)), number_codes(DayOfTheWeek, Codes).
+    number(date(Year, Month, Day), '%u', DayOfTheWeek).
 day_of_the_year(date(Year, Month, Day), DayOfTheYear) :-
-    format_time(codes(Codes), '%j', date(Year, Month, Day)), number_codes(DayOfTheYear, Codes).
+    number(date(Year, Month, Day), '%j', DayOfTheYear).
+number(Date, Format, Number) :-
+    format_time(codes(Codes), Format, Date), number_codes(Number0, Codes), Number = Number0.
 
 date_time_value(year,            date(Y,_,_,_,_,_,_,_,_), Y).
 date_time_value(month,           date(_,M,_,_,_,_,_,_,_), M).

@@ -172,7 +172,7 @@
                               ; A name in the question can come to a place where the program applies it.
                               ($counts (gslt:append (host:counts $asking) (host:counts $residuals)))
                               ($data (host:words (host:as $host $functions) (host:function-names (program:only-functions $functions)) $counts $asking)))
-                         (case (file:changed-for (file:reads Named LNil $body) $kept $residuals)
+                         (case (file:changed-for (file:reads Named $body) $kept $residuals)
                            (((some $name5) (gslt:invalid "this reads an equation that the unfolding has changed" $name5)) ($_5 (Question (gslt:transform-text $body) $data))))))
                       ($bad (gslt:diagnostic $bad))))))
                 ($bad2 (gslt:diagnostic $bad2))))))

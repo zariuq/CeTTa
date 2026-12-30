@@ -16,7 +16,8 @@ at_halt(Goal) :-
 cancel_halt(Reason) :- throw(cancel_halt(Reason)).
 
 % '$run_at_halt'(+Status): the engine calls it before it ends. It fails if
-% one of the goals has cancelled the halt; that goal stays registered.
+% one of the goals has cancelled the halt; that goal stays registered. Then
+% the other threads end.
 '$run_at_halt'(Status) :-
     Exit is Status /\ 255,
     create_prolog_flag(exit_status, Exit, [type(integer)]),
@@ -25,7 +26,30 @@ cancel_halt(Reason) :- throw(cancel_halt(Reason)).
          ( End == cancelled -> true ; erase(Reference), End == halted ),
          !,
          End == cancelled
-       ).
+       ),
+    end_threads(Exit).
+
+/* The threads that still run get the ball of halt/1. For what they have to do on their
+ * way out they have as many seconds as the flag halt_grace_time says, together. After
+ * that the program ends without it. */
+end_threads(Status) :-
+    findall(Thread, running(Thread), Threads),
+    (   Threads == [] -> true
+    ;   '$ending',
+        get_time(Now), current_prolog_flag(halt_grace_time, Seconds), Latest is Now+Seconds,
+        forall(member(Thread, Threads),
+               catch(thread_signal(Thread, throw(unwind(halt(Status)))), error(_, _), true)),
+        (   all_ended(Latest) -> true ; '$end'(Status)   )
+    ).
+
+running(Thread) :- thread_property(Thread, status(running)), \+ thread_self(Thread).
+
+all_ended(Latest) :-
+    repeat,
+    (   \+ running(_) -> true
+    ;   get_time(Now), Now >= Latest -> !, fail
+    ;   sleep(0.002), fail
+    ), !.
 
 run(Goal, End) :-
     (   catch(Goal, Ball, true)

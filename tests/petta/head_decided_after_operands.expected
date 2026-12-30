@@ -1,0 +1,16 @@
+(declared here)
+((Data (made 0)))
+((Data (created 1)))
+((Data (created 0)))
+((Data (single 2)))
+((Data (both 3 4)))
+((Data (gone 5)))
+((unknown 6))
+true
+true
+true
+true
+true
+true
+true
+true

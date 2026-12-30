@@ -269,6 +269,8 @@ static Atom *eq_execute(Arena *out, Arena *scratch, EqEnvironment *env, AliasBui
 }
 
 static bool eq_decode(EqCommand *cmd, Atom *term) {
+    /* A live identity has no stable name in the batch's term universe. */
+    if (atom_has_identity_grounded(term)) return false;
     cmd->atom = term;
     if (atom_is_symbol(term, "Push")) cmd->op = EQ_PUSH;
     else if (atom_is_symbol(term, "Pop")) cmd->op = EQ_POP;

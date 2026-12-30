@@ -33,6 +33,46 @@ def main():
     check("!(if (mystery 1) (println! yes) (println! no)) !(if False wrong right)",
           ["[(if (mystery 1) (println! yes) (println! no))]", "[right]"])
     check('!(answers:values (reify (format-args "{} {}" (a b))))', ['[("a b")]'])
+    # Grounded heads can match literal and variable equations. Retain
+    # their interleaving and duplicates even in an indexed program.
+    check("""(= (f $x) named)
+(= (7 $x) seven)
+(= ($head $arg) wildcard)
+(= (7 $x) seven)
+(= ("a" $x) text)
+!(7 a)
+!("a" b)
+!(f z)
+!(False 3)
+!((+ 3 4) a)
+!(8 2)""",
+          ["[seven, wildcard, seven]", "[text, wildcard]", "[wildcard, named]",
+           "[wildcard]", "[seven, wildcard, seven]", "[wildcard]"])
+    check("""(= (f $x) named)
+(= (7 $x) seven)
+(= ("a" $x) text)
+(= (True $x) yes)
+!(7 a)
+!("a" b)
+!(f z)
+!(True 3)
+!((+ 3 4) a)
+!(8 2)
+!(format-args "{}:{}" (quote (7 2)))""",
+          ["[seven]", "[text]", "[named]", "[yes]", "[seven]", "[(8 2)]", '["7:2"]'])
+    check("""(= (f $x) named)
+(= ($h x) ($h z))
+(= (7 z) ok)
+!(7 x)
+!(f x)
+!(7 y)
+!(let $y 7 ($y x))""",
+          ["[ok]", "[named, named]", "[(7 y)]", "[ok]"])
+    check("""(= (f $x) (seen $x))
+(= (7 $v) (shown $v))
+!(let $h (amb 7 f) ($h 2))
+!(7 (fn x x))""",
+          ["[(shown 2), (seen 2)]", "[(shown (Lam (idx 0)))]"])
     check('!(reify (format-args "{}" (&self)))',
           ['[(Error (format-args "{}" (<space 1>)) ReadOnlyEffect)]'])
     check("!(reify (println! bad))", ["[(Error (println! bad) ReadOnlyEffect)]"])

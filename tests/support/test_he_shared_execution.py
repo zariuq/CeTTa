@@ -936,10 +936,22 @@ def main():
                                           canonical, result.returncode,
                                           result.stdout, result.stderr))
                 observations += 1
-        # A Work owns source admission across cache eviction and suspension.
-        # Its native State semantics must not depend on a TLS authority slot
-        # populated by creation still being warm at the next observation.
-        work_cases = (
+        extended_cases = (
+            # An unrelated graded definition must preserve the caller's
+            # let bindings even when the answer nests them inside data.
+            ("graded-space-lexical-arguments", """(=w (coin) heads 2)
+(= (box $x) (($x)))
+(= (put $x $w $s) (if (== $s ()) (($x $w)) other))
+!(let $y 5 (box $y))
+!(let (Pack $m $n) (Pack c 0.5) (put $m $n ()))
+!(let $x 7 (box (Pair $x $x)))
+(=w (one) 1 0.5)
+(= (paired $x) (let $u (one) (($x $u))))
+!(let $y 5 (paired $y))
+""", "[((5))]\n[((c 0.5))]\n[(((Pair 7 7)))]\n[((5 1))]\n", 0),
+            # A Work owns source admission across cache eviction and suspension.
+            # Its native State semantics must not depend on a TLS authority slot
+            # populated by creation still being warm at the next observation.
             ("work-native-state-cold-authority", """(: seed Atom)
 (= (fresh-work-state) (new-state seed))
 (= (pure-noop $n) (if (< $n 1) 42 (+ $n 1)))
@@ -975,7 +987,7 @@ def main():
             (Pair $paused (Pair (get-metatype $s) (get-state $s)))))))))
 """, "[(Pair (taken () paused) (Pair Grounded 7))]\n", 2),
         )
-        for name, source, expected, host_calls in work_cases:
+        for name, source, expected, host_calls in extended_cases:
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             for canonical, shared in (("0", "0"), ("0", "1"),
@@ -999,7 +1011,7 @@ def main():
                 # external mutation distinguishes an actual retained suffix
                 # from replay: rebuilding or rewriting it would return 7.
                 if result.returncode or result.stdout != expected:
-                    raise AssertionError((name, "Work native authority/replay",
+                    raise AssertionError((name, "HE extended",
                                           canonical, shared, result.returncode,
                                           result.stdout, calls, result.stderr))
                 observations += 1

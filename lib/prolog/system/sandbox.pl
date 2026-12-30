@@ -1,92 +1,98 @@
-/* What library(sandbox) has to believe. It looks into the clauses of the
- * predicates that a goal calls, but not into what is written in C, nor into a
- * built-in whose clauses call predicates of their own. */
-:- module(system_sandbox, ['$safe_meta'/2]).
-:- autoload(library(error)).
-:- autoload(library(lists)).
-:- autoload(library(occurs)).
-:- autoload(library(yall)).
+/* What a text can say that is loaded with the option sandboxed(true). The loader asks
+ * about each of its sentences, after the expansions, and about each hook that wants to
+ * rewrite one. The text can define the predicates of its own module, whatever they do.
+ * Its directives and the goals that it starts have to be safe as library(sandbox) says,
+ * or to concern nothing but this text. */
+:- module(system_sandbox, ['$permitted'/2, '$safely'/1, '$safe_hook'/1]).
+:- autoload(library(error), [permission_error/3]).
+:- autoload(library(sandbox), [safe_goal/1]).
+:- meta_predicate '$safely'(0).
 
-/* '$safe_meta'(+Goal, -Called): Goal, with the module that defines it, does no
- * harm if none of the goals Called does. */
-'$safe_meta'(Module:Goal, Called) :- calls(Module, Goal, Called).
+'$safely'(Goal) :- safe_goal(Goal), call(Goal).
 
-calls(system, Goal, Called) :- ( harmless(Goal) -> Called = [] ; runs(Goal, Called) ).
-calls(error, must_be(_, _), []).
-calls(error, is_of_type(_, _), []).
-calls(error, current_type(_, _, _), []).
-calls(solution_sequences, findnsols(_, _, Goal, _), [Goal]).
-calls(solution_sequences, findnsols(_, _, Goal, _, _), [Goal]).
-calls(date, parse_time(_, _), []).
-calls(date, parse_time(_, _, _), []).
-calls(gensym, gensym(_, _), []).
-calls(prolog_clause, predicate_name(_, _), []).
-calls(prolog_versions, cmp_versions(_, _, _), []).
-calls(prolog_versions, require_version(_, _, _), []).
-calls(aggregate, aggregate_all(_, Goal, _), [Goal]).
-calls(aggregate, aggregate_all(_, _, Goal, _), [Goal]).
-calls(aggregate, foreach(Generator, Goal), [Generator, Goal]).
-calls(intercept, intercept(Goal, _, Handler), [Goal, Handler]).
-calls(intercept, intercept(Goal, _, Handler, Argument), [Goal, call(Handler, Argument)]).
-calls(intercept, intercept_all(_, Goal, _, _), [Goal]).
-calls(intercept, nb_intercept_all(_, Goal, _, _), [Goal]).
-calls(intercept, send_signal(_), []).
-calls(intercept, send_silent_signal(_), []).
-calls(prolog_debug, assertion(Goal), [Goal]).
-calls(prolog_debug, debugging(_, _), []).
-calls(prolog_debug, list_debug_topics, []).
-calls(prolog_debug, list_debug_topics(_), []).
-calls(yall, Call, [Goal]) :-
-    Call =.. [Operator, Left, Body|Arguments], memberchk(Operator, [>>, /]),
-    Lambda =.. [Operator, Left, Body],
-    lambda_calls(Lambda, Arguments, Goal).
+/* A hook that is not safe is told, and does not rewrite. Those of the system's own
+ * libraries belong to the system. */
+'$safe_hook'(Module:Hook) :-
+    (   \+ ( nth_clause(Module:Hook, _, Reference), \+ of_system(Reference) ) -> true
+    ;   catch(safe_goal(Module:Hook), Error, true),
+        ( var(Error) -> true ; print_message(error, Error), fail )
+    ).
+of_system(Reference) :-
+    clause_property(Reference, file(File)),
+    '$library_directory'(Library), sub_atom(File, 0, _, _, Library), !.
 
-harmless($).
-harmless('$head_name_arity'(_, _, _)).
-harmless('$pi_head'(_, _)).
-harmless('$text'(_, _, _, _)).
-harmless(copy_term(_, _, _)).
-harmless(dcg_translate_rule(_, _)).
-harmless(default_module(_, _)).
-harmless(dif(_, _)).
-harmless(gc_file_search_cache(_)).
-harmless(predicate_property(Goal, _)) :- callable(Goal), Goal \= _:_.
-harmless(stream_position_data(_, _, _)).
-harmless(strip_module(_, _, _)).
-harmless(term_size(_, _)).
+/* '$permitted'(+Module, +Sentence) */
+'$permitted'(Module, Sentence) :-
+    (   nonvar(Sentence), ( Sentence = (:- Directive) ; Sentence = (?- Directive) )
+    ->  directive(Directive, Module)
+    ;   addition(Sentence, Module)
+    ).
 
-runs($(Goal), [Goal]).
-runs('$suspend'(Goal, _), [Goal]).
-runs(findall(_, Goal, _, _), [Goal]).
-runs(forall(Condition, Action), [Condition, Action]).
-runs(format(Format), [format(Format, [])]).
-runs(freeze(_, Goal), [Goal]).
-runs(ignore(Goal), [Goal]).
-runs(not(Goal), [Goal]).
-runs(once(Goal), [Goal]).
-runs(term_string(_, _, Options), [write_term(_, Options)]).
-runs(apply(Goal, Arguments), [Call]) :- closure(Goal, Arguments, Call).
-runs(Call, [Goal]) :- Call =.. [call, Goal0|Arguments], closure(Goal0, Arguments, Goal).
-runs('.'(Dict, Function, Value), Goals) :- function(Function, Dict, Value, Goals).
-runs(print_message(_, Message), Goals) :-
-    ( var(Message) -> instantiation_error(Message) ; acyclic_term(Message) ),
-    findall(Term, ( sub_term(Term, Message), nonvar(Term), Term = format(_, _) ), Goals).
+addition(Sentence, Module) :-
+    (   nonvar(Sentence), ( Sentence = (_-->_) ; Sentence = (_==>_) )
+    ->  dcg_translate_rule(Sentence, Clause)
+    ;   Clause = Sentence
+    ),
+    (   head(Clause, Left), strip_module(Module:Left, Owner, Head), callable(Head),
+        ( Owner \== Module ; sandbox:asked_by_system(Head, Owner) )
+    ->  permission_error(assert, sandboxed_clause, Clause)
+    ;   true
+    ).
+head(Clause, Head) :-
+    nonvar(Clause),
+    (   Clause = (Left:-_) -> Head = Left
+    ;   Clause = (Left=>_) -> ( nonvar(Left), Left = (Only,_) -> Head = Only ; Head = Left )
+    ;   Head = Clause
+    ).
 
-% Check a closure for all values at the additional argument positions.
-% Positions already supplied inside the closure retain their bindings.
-closure(Goal, Args, Call) :-
-    ( is_list(Args) -> length(Args,N),length(Fresh,N),extended(Goal,Fresh,Call)
-    ; instantiation_error(Args) ).
+directive(Directive, _) :- var(Directive), !.
+directive(Directive, Module) :- sandbox:safe_directive(Module:Directive), !.
+directive(Directive, _) :- Directive = _:_, !,
+    permission_error(execute, sandboxed_directive, (:- Directive)).
+directive(Directive, Module) :- declares(Directive, Names), !,
+    ( own(Names, Module) -> true ; permission_error(directive, sandboxed, (:- Directive)) ).
+directive(Directive, Module) :- asks(Directive, File), !,
+    (   beside(File) -> true
+    ;   permission_error(execute, sandboxed_directive, Module:Directive)
+    ).
+directive(initialization(Goal, When), Module) :- memberchk(When, [main, program, restore, restore_state]), !,
+    permission_error(register, initialization(restore), Module:Goal).
+directive(Directive, _) :- concerns_text(Directive), !.
+directive(Directive, _) :- sandbox:safe_source_directive(Directive), !.
+directive(Directive, Module) :- safe_goal(Module:Directive).
 
-extended(Goal, Arguments, _) :- ( var(Goal) ; \+ is_list(Arguments) ), !, instantiation_error(Goal).
-extended(Module:Goal, Arguments, Module:Call) :- !, extended(Goal, Arguments, Call).
-extended(Goal, Arguments, Call) :-
-    Goal =.. [Name|Front], append(Front, Arguments, All), Call =.. [Name|All].
+declares(dynamic(Names), Names).
+declares(discontiguous(Names), Names).
+declares(multifile(Names), Names).
+declares(public(Names), Names).
+declares(thread_local(Names), Names).
+declares(volatile(Names), Names).
+declares(non_terminal(Names), Names).
+declares(meta_predicate(Heads), Heads).
+declares(table(Names), Names).
 
-/* A key, or a function that every dict has; any other belongs to the module that
- * the tag of the dict names. */
-function(Function, _, _, _) :- var(Function), !, instantiation_error(Function).
-function(Key, _, _, []) :- atomic(Key), !.
-function(Function, _, _, []) :- memberchk(Function, [get(_), get(_, _), put(_), put(_, _)]), !.
-function(Function, Dict, Value, [Tag:Goal]) :-
-    ( is_dict(Dict, Tag), atom(Tag) -> extended(Function, [Dict, Value], Goal) ; instantiation_error(Dict) ).
+own(Names, _) :- var(Names), !.
+own((A,B), Module) :- !, own(A, Module), own(B, Module).
+own([A|B], Module) :- !, own(A, Module), own(B, Module).
+own(A as _, Module) :- !, own(A, Module).
+own(Other:A, Module) :- !, Other == Module, own(A, Module).
+own(_, _).
+
+asks(include(File), File).
+asks(use_module(File), File) :- File \= library(_).
+asks(use_module(File, _), File) :- File \= library(_).
+asks(load_files(File, Options), File) :- File \= library(_), Options == [].
+
+/* A file of the same directory or below it. */
+beside(File) :-
+    atom(File), \+ is_absolute_file_name(File), \+ sandbox:leaves(File),
+    \+ sub_atom(File, _, _, _, $), \+ sub_atom(File, 0, _, _, ~).
+
+/* These end with the text, or are checked again when their goal runs. */
+concerns_text(initialization(_)).
+concerns_text(initialization(_, _)).
+concerns_text(encoding(_)).
+concerns_text(style_check(_)).
+concerns_text(op(_, _, Names)) :-
+    nonvar(Names),
+    ( Names = [_|_] -> is_list(Names), \+ ( member(Name, Names), \+ atom(Name) ) ; atom(Names) ).

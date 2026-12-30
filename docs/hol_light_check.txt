@@ -50,11 +50,12 @@ not beside PROGRAM, the command compiles the grammar itself, and begins later.
   --reader lines       cuts lines at their signs without the grammar. Take it
                        for large records such as the core library
 
-For the records that hol_light_proofs.py writes the verdicts are the same. A
-line with extra spaces is right by the grammar and can be refused by --reader
-lines. On malformed lines the refusal reason can differ, and invalid UTF-8
-gives NotRead (exit 2) under transform and parser but Refused (exit 1) under
-lines.
+For the records that hol_light_proofs.py writes the verdicts are the same.
+All three readers keep vertical bars inside quoted names, including the
+type and both constants of a type definition. Invalid UTF-8 gives NotRead
+(exit 2) with the location of the first invalid sequence. A line with
+extra spaces is right by the grammar and can be refused by --reader lines.
+On malformed lines the refusal reason can differ.
 
 Types, terms and theorems have numbers, and the lines behind mention them by
 these numbers. lib/hol_light_session.metta puts the lines to a session of the
@@ -140,8 +141,7 @@ status is that of the worst line:
      (Undecided LINE WHY)      the program has no answer to this line
      (NotRead LINE WHAT)       the line is not read here: (Arity N) for a type
                                of more than 1000 arguments, or (NoText LINE
-                               COLUMN) for invalid UTF-8 under --reader
-                               transform or parser
+                               COLUMN) for invalid UTF-8
 
   3  There is no verdict:
      (NoProgram WHY)           PROGRAM is no program for this logic

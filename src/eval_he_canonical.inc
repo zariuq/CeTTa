@@ -104,6 +104,14 @@ typedef struct HeCanonicalFrame {
     CettaMamPlaceScope place_scope;
     /* Current binding index when HE_CANONICAL_CONTROL drives let* directly. */
     CettaExprIndex let_star_index;
+    /* Shared MAM Region 2 context-strengthening hoist cache on branching let*
+     * frames: 0=uninitialized, 1=probing, 2=cached (value in live[1]),
+     * 3=disabled. */
+    uint8_t hoist_state;
+    bool hoist_active;
+    uint64_t hoist_epoch;
+    uint64_t hoist_impure_clock;
+    struct HeCanonicalFrame *hoist_parent;
     Atom **types;
     uint32_t type_count;
     EvalGcRootFrame lexical_root;
@@ -297,6 +305,17 @@ static HeCanonicalPlaceStore *he_canonical_place_ensure(
     return st;
 }
 
+static void he_canonical_place_forget_names(HeCanonicalPlaceStore *st) {
+    st->has_epoch = false;
+    st->uniform_epoch = true;
+    st->common_epoch = CETTA_FRAME_IDENTITY_NONE;
+    if (st->var_len != 0u) {
+        cetta_var_index_free(&st->var_index);
+        cetta_var_index_init(&st->var_index);
+        st->var_len = 0u;
+    }
+}
+
 static void he_canonical_place_driver_end(HeCanonicalDriver *driver) {
     if (!driver)
         return;
@@ -312,14 +331,7 @@ static void he_canonical_place_driver_end(HeCanonicalDriver *driver) {
         if (st->env.used != 0u)
             cetta_mam_place_env_reset(&st->env);
         st->count = 0u;
-        st->has_epoch = false;
-        st->uniform_epoch = true;
-        st->common_epoch = CETTA_FRAME_IDENTITY_NONE;
-        if (st->var_len != 0u) {
-            cetta_var_index_free(&st->var_index);
-            cetta_var_index_init(&st->var_index);
-            st->var_len = 0u;
-        }
+        he_canonical_place_forget_names(st);
         st->active = false;
     } else {
         cetta_mam_place_env_free(&st->env);
@@ -451,6 +463,68 @@ static bool he_canonical_place_bind_id(HeCanonicalDriver *driver,
         return false;
     }
     return true;
+}
+
+/* The bindings that no frame of the run can name any more go before its roots are
+ * copied; a program that goes round in lets would keep all that it ever bound.
+ * Between two steps scopes stand in frames only.  Those that stay keep their order,
+ * so each still comes after the one around it, and they have new scopes: a scope is
+ * never given out twice. */
+static void he_canonical_place_forget_unnamed(HeCanonicalDriver *driver) {
+    HeCanonicalPlaceStore *st = driver->places;
+    uint32_t used = st ? st->env.used : 0u;
+    if (used == 0u)
+        return;
+    uint32_t *moved = calloc((size_t)used + 1u, sizeof(*moved));
+    if (!moved)
+        return;
+    uint32_t named = 0u;
+    for (CettaOwnedFrameLink *link = driver->stack.top; link; link = link->next) {
+        uint32_t row = cetta_mam_place_row(
+            &st->env, ((const HeCanonicalFrame *)link)->place_scope);
+        for (; row && !moved[row]; row = st->env.frames[row - 1u].outer) {
+            moved[row] = 1u;
+            named++;
+        }
+    }
+    if (named == used) {
+        free(moved);
+        return;
+    }
+    uint32_t kept = 0u;
+    for (uint32_t row = 1u; row <= used; row++) {
+        if (!moved[row])
+            continue;
+        CettaMamPlaceFrame frame = st->env.frames[row - 1u];
+        frame.outer = frame.outer ? moved[frame.outer] : 0u;
+        frame.value.syntax = kept;
+        st->roots[kept] = st->roots[row - 1u];
+        st->root_vars[kept] = st->root_vars[row - 1u];
+        frame.first = frame.outer && frame.outer == kept
+            ? st->env.frames[kept - 1u].first : kept + 1u;
+        st->env.frames[kept] = frame;
+        moved[row] = ++kept;
+    }
+    for (CettaOwnedFrameLink *link = driver->stack.top; link; link = link->next) {
+        HeCanonicalFrame *frame = (HeCanonicalFrame *)link;
+        uint32_t row = cetta_mam_place_row(&st->env, frame->place_scope);
+        if (row)
+            frame->place_scope = st->env.base + used + moved[row];
+    }
+    free(moved);
+    cetta_mam_place_env_reset(&st->env);
+    st->env.used = kept;
+    st->count = kept;
+    if (kept == 0u) {
+        he_canonical_place_forget_names(st);
+    } else if (st->uniform_epoch) {
+        for (uint32_t row = 1u; row <= kept; row++)
+            cetta_mam_place_link(&st->env, row, st->env.frames[row - 1u].key);
+    } else if (!he_canonical_place_switch_multi_epoch(st)) {
+        fputs("fatal: evaluator place names cannot be kept\n", stderr);
+        abort();
+    }
+    he_canonical_place_sync_gc(driver);
 }
 
 static bool he_canonical_place_bind_one(HeCanonicalDriver *driver,
@@ -913,6 +987,11 @@ static inline void he_release_frontier(OutcomeSet *set) {
 static inline __attribute__((always_inline)) void he_canonical_release(
     HeCanonicalFrame *frame) {
     frame->active = false;
+    if (frame->hoist_active) {
+        frame->hoist_active = false;
+        if (g_he_hoist_active_count > 0u)
+            g_he_hoist_active_count--;
+    }
     he_canonical_match_scan_close(frame);
     if (frame->saved_context) {
         *active_eval_options() = frame->saved_context->options;
@@ -2572,6 +2651,8 @@ static void he_canonical_resume_new_state(HeCanonicalFrame *frame) {
 }
 
 static void he_canonical_resume_state(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (atom_head_symbol_id(frame->atom) == g_builtin_syms.new_state) {
         he_canonical_resume_new_state(frame);
@@ -2717,6 +2798,248 @@ static Atom *he_canonical_undefined_range_demand(const HeCanonicalFrame *frame) 
     return frame->type;
 }
 
+static bool he_hoist_atom_is_ground_value(
+    const Atom *atom, unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 128u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED:
+        switch (atom->ground.gkind) {
+        case GV_INT:
+        case GV_FLOAT:
+        case GV_BOOL:
+        case GV_STRING:
+        case GV_BIGINT:
+        case GV_RATIONAL:
+            return true;
+        default:
+            return false;
+        }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR:
+        for (CettaExprLen i = 0u; i < atom->expr.len; i++) {
+            if (!he_hoist_atom_is_ground_value(
+                    atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool he_hoist_collect_pattern_vars(
+    const Atom *pat, VarId *vars, size_t *len, size_t cap, unsigned depth) {
+    if (!pat || depth > 64u)
+        return false;
+    if (pat->kind == ATOM_VAR) {
+        if (var_id_is_none(pat->var_id))
+            return false;
+        for (size_t i = 0u; i < *len; i++) {
+            if (var_id_eq(vars[i], pat->var_id))
+                return true;
+        }
+        if (*len >= cap)
+            return false;
+        vars[(*len)++] = pat->var_id;
+        return true;
+    }
+    if (pat->kind == ATOM_EXPR) {
+        for (CettaExprLen i = 0u; i < pat->expr.len; i++) {
+            if (!he_hoist_collect_pattern_vars(
+                    pat->expr.elems[i], vars, len, cap, depth + 1u))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool he_hoist_head_is_pure_or_inert(
+    Space *s, Atom *head, uint32_t nargs, bool allow_inert) {
+    if (!head || head->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId hid = atom_symbol_current_id(head);
+    if (grounded_is_plain_scalar_tree_operator(head, nargs)) {
+        bool defined = false;
+        return space_query_effect_for_head(
+                   s, hid, CETTA_RULE_SYNTAX_ORDINARY, &defined) ==
+               CETTA_GSLT_QUERY_EFFECT_PURE;
+    }
+    if (hid == g_builtin_syms.if_text && nargs == 3u)
+        return true;
+    if (petta_semantics_form(hid) != PETTA_FORM_NONE ||
+        is_grounded_op(hid) ||
+        eval_is_reify_head(hid) ||
+        hid == g_builtin_syms.let ||
+        hid == g_builtin_syms.let_star ||
+        hid == g_builtin_syms.case_text ||
+        hid == g_builtin_syms.switch_text ||
+        hid == g_builtin_syms.superpose ||
+        hid == g_builtin_syms.empty ||
+        hid == g_builtin_syms.eval ||
+        hid == g_builtin_syms.chain ||
+        hid == g_builtin_syms.quote ||
+        hid == g_builtin_syms.unquote ||
+        hid == g_builtin_syms.unify ||
+        hid == g_builtin_syms.nop ||
+        hid == g_builtin_syms.bind_bang ||
+        hid == g_builtin_syms.new_state ||
+        hid == g_builtin_syms.get_state ||
+        hid == g_builtin_syms.change_state_bang) {
+        return false;
+    }
+    bool defined = false;
+    CettaGsltQueryEffect eff = space_query_effect_for_head(
+        s, hid, CETTA_RULE_SYNTAX_ORDINARY, &defined);
+    return eff == CETTA_GSLT_QUERY_EFFECT_PURE ||
+           (allow_inert && eff == CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL);
+}
+
+/* An outer variable bound via an Atom-typed parameter or cons-atom can hold
+ * an unevaluated expression such as (read-kb) that is syntactically ground
+ * yet dynamically reads a space or mutable state when re-evaluated. */
+static bool he_hoist_value_is_pure_ground(
+    Space *s, const Atom *atom, unsigned depth, uint32_t *budget) {
+    if (!atom || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (atom->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return he_hoist_atom_is_ground_value(atom, 0u, &vb);
+    }
+    case ATOM_VAR:
+        return false;
+    case ATOM_EXPR: {
+        if (atom->expr.len == 0u)
+            return true;
+        Atom *head = atom->expr.elems[0];
+        CettaExprLen start = 0u;
+        if (head && head->kind == ATOM_SYMBOL) {
+            if (!he_hoist_head_is_pure_or_inert(
+                    s, head, (uint32_t)(atom->expr.len - 1u), true))
+                return false;
+            start = 1u;
+        }
+        for (CettaExprLen i = start; i < atom->expr.len; i++) {
+            if (!he_hoist_value_is_pure_ground(
+                    s, atom->expr.elems[i], depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool he_hoist_expr_is_pure_rec(
+    Space *s, Arena *a, HeCanonicalFrame *frame, const Atom *expr,
+    const VarId *bound_vars, size_t bound_len,
+    unsigned depth, uint32_t *budget) {
+    if (!expr || depth > 64u || !budget || *budget == 0u)
+        return false;
+    (*budget)--;
+    switch (expr->kind) {
+    case ATOM_SYMBOL:
+        return true;
+    case ATOM_GROUNDED: {
+        uint32_t vb = 1u;
+        return he_hoist_atom_is_ground_value(expr, 0u, &vb);
+    }
+    case ATOM_VAR: {
+        if (var_id_is_none(expr->var_id))
+            return false;
+        for (size_t i = 0u; i < bound_len; i++) {
+            if (var_id_eq(bound_vars[i], expr->var_id))
+                return false;
+        }
+        Atom *resolved = NULL;
+        if (frame->place_scope != 0u && g_he_canonical_driver) {
+            resolved = he_canonical_place_lookup(
+                g_he_canonical_driver, frame->place_scope, expr->var_id);
+        }
+        if (!resolved && !he_environment_vacant(&frame->env)) {
+            resolved = bindings_apply_if_vars(&frame->env, a, (Atom *)expr);
+        }
+        uint32_t vb = 512u;
+        return resolved && resolved != expr && !atom_is_error(resolved) &&
+               he_hoist_value_is_pure_ground(s, resolved, 0u, &vb);
+    }
+    case ATOM_EXPR: {
+        if (expr->expr.len == 0u)
+            return true;
+        Atom *head = expr->expr.elems[0];
+        if (!he_hoist_head_is_pure_or_inert(
+                s, head, (uint32_t)(expr->expr.len - 1u), false))
+            return false;
+        for (CettaExprLen i = 1u; i < expr->expr.len; i++) {
+            if (!he_hoist_expr_is_pure_rec(
+                    s, a, frame, expr->expr.elems[i],
+                    bound_vars, bound_len, depth + 1u, budget))
+                return false;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+static bool he_canonical_hoist_admissible(
+    Space *s, Arena *a, HeCanonicalFrame *frame,
+    Atom *blist, CettaExprIndex next_idx, Atom *rhs) {
+    if (!s || !a || !frame || !blist || blist->kind != ATOM_EXPR ||
+        next_idx == 0u || !rhs || rhs->kind != ATOM_EXPR || rhs->expr.len == 0u)
+        return false;
+    VarId bound_vars[64];
+    size_t bound_len = 0u;
+    for (CettaExprIndex j = 0u; j < next_idx; j++) {
+        Atom *p = blist->expr.elems[j];
+        if (!p || p->kind != ATOM_EXPR || p->expr.len != 2u)
+            return false;
+        if (!he_hoist_collect_pattern_vars(
+                p->expr.elems[0], bound_vars, &bound_len, 64u, 0u))
+            return false;
+    }
+    uint32_t budget = 256u;
+    return he_hoist_expr_is_pure_rec(
+        s, a, frame, rhs, bound_vars, bound_len, 0u, &budget);
+}
+
+static HeCanonicalFrame *he_canonical_let_star_schedule_frame(Space *s, Arena *a,
+    Atom *atom, Atom *type, CettaExprIndex index, int fuel, const Bindings *env,
+    bool preserve, bool query_closed, CettaMamPlaceScope place_scope,
+    OutcomeSet *os) {
+    if (!g_he_canonical_driver || !he_canonical_enabled())
+        return NULL;
+    /* In the compatibility library each pair calls the current let.
+     * An earlier operand may have changed its equations. */
+    if (active_eval_session()->profile == cetta_profile_he_compat() &&
+        !he_let_proven_library_snapshot(s))
+        return NULL;
+    Atom *blist = expr_arg(atom, 0u);
+    if (!blist || blist->kind != ATOM_EXPR || index >= blist->expr.len)
+        return NULL;
+    Atom *pair = blist->expr.elems[index];
+    if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u)
+        return NULL;
+    HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_CONTROL,
+        s, a, atom, type, fuel, env, preserve, os);
+    if (frame) {
+        cetta_control_operation_decode(atom_head_symbol_id(atom), expr_nargs(atom),
+            &frame->control, &g_builtin_syms);
+        frame->live[0] = pair->expr.elems[1];
+        frame->let_star_index = index;
+        frame->place_scope = place_scope;
+        frame->query_closed |= query_closed;
+    }
+    return frame;
+}
+
 static bool he_canonical_let_star_schedule(Space *s, Arena *a, Atom *atom,
     Atom *type, CettaExprIndex index, int fuel, const Bindings *env,
     bool preserve, bool query_closed, CettaMamPlaceScope place_scope,
@@ -2734,17 +3057,48 @@ static bool he_canonical_let_star_schedule(Space *s, Arena *a, Atom *atom,
     Atom *pair = blist->expr.elems[index];
     if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u)
         return false;
-    HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_CONTROL,
-        s, a, atom, type, fuel, env, preserve, os);
-    if (frame) {
-        cetta_control_operation_decode(atom_head_symbol_id(atom), expr_nargs(atom),
-            &frame->control, &g_builtin_syms);
-        frame->live[0] = pair->expr.elems[1];
-        frame->let_star_index = index;
-        frame->place_scope = place_scope;
-        frame->query_closed |= query_closed;
-    }
+    (void)he_canonical_let_star_schedule_frame(
+        s, a, atom, type, index, fuel, env, preserve, query_closed,
+        place_scope, os);
     return true;
+}
+
+static void he_canonical_let_star_schedule_next(
+    HeCanonicalFrame *frame, Arena *a, Atom *blist,
+    CettaExprIndex next_idx, CettaMamPlaceScope next_scope) {
+    HeCanonicalFrame *child = he_canonical_let_star_schedule_frame(
+        frame->space, a, frame->atom, frame->type, next_idx,
+        frame->fuel, &frame->env, frame->preserve_bindings,
+        frame->query_closed, next_scope, &frame->paths);
+    if (!child || frame->child.len <= 1u)
+        return;
+    if (frame->hoist_state == 0u) {
+        Atom *next_pair = blist->expr.elems[next_idx];
+        if (he_canonical_hoist_admissible(
+                frame->space, a, frame, blist, next_idx,
+                next_pair->expr.elems[1])) {
+            frame->hoist_state = 1u;
+            frame->hoist_epoch = space_global_program_epoch();
+            frame->hoist_impure_clock = g_he_hoist_impure_clock;
+            if (!frame->hoist_active) {
+                frame->hoist_active = true;
+                g_he_hoist_active_count++;
+            }
+            child->hoist_parent = frame;
+        } else {
+            frame->hoist_state = 3u;
+        }
+    } else if (frame->hoist_state == 2u) {
+        child->hoist_parent = frame;
+    } else if (frame->hoist_state == 1u) {
+        frame->hoist_state = 3u;
+        frame->live[1] = NULL;
+        if (frame->hoist_active) {
+            frame->hoist_active = false;
+            if (g_he_hoist_active_count > 0u)
+                g_he_hoist_active_count--;
+        }
+    }
 }
 
 static void he_canonical_control_body_scoped(HeCanonicalFrame *frame,
@@ -2884,6 +3238,30 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     Arena *a = frame->arena;
     SymbolId head = atom_head_symbol_id(frame->atom);
     if (!frame->phase) {
+        if (head == g_builtin_syms.let_star && frame->hoist_parent) {
+            HeCanonicalFrame *hp = frame->hoist_parent;
+            uint64_t prog_ep = space_global_program_epoch();
+            if (hp->hoist_state == 2u && hp->live[1] &&
+                hp->hoist_epoch == prog_ep) {
+                Bindings empty;
+                bindings_init(&empty);
+                outcome_set_add(&frame->child, hp->live[1], &empty);
+                frame->phase = 2u;
+                frame->has_functions = false;
+                frame->has_non_functions = true;
+                return;
+            }
+            if (hp->hoist_state == 2u) {
+                hp->hoist_state = 1u;
+                hp->live[1] = NULL;
+                hp->hoist_epoch = prog_ep;
+                hp->hoist_impure_clock = g_he_hoist_impure_clock;
+                if (!hp->hoist_active) {
+                    hp->hoist_active = true;
+                    g_he_hoist_active_count++;
+                }
+            }
+        }
         frame->phase = 1u;
         bool observation = eval_is_reify_head(head);
         if (observation)
@@ -3108,9 +3486,15 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     /* While the source runs, no value is known to be its only one. */
     bool single = !source_open && frame->child.len == 1u;
     /* An operand that is an error as written is a value: let binds it, as a
-     * call passes on an argument that evaluates to itself. */
+     * call passes on an argument that evaluates to itself.  A later pair of
+     * let* may name such a value by its variable. */
+    Atom *operand = frame->live[0];
+    if (head == g_builtin_syms.let_star && frame->place_scope != 0u &&
+        operand->kind == ATOM_VAR && atom_is_error(value))
+        operand = he_canonical_place_materialize(
+            g_he_canonical_driver, frame->place_scope, a, operand);
     bool held_error = (head == g_builtin_syms.let || head == g_builtin_syms.let_star) &&
-        atom_is_error(frame->live[0]) && eval_uses_fork_he_laws();
+        atom_is_error(operand) && eval_uses_fork_he_laws();
     if ((frame->control.operation == CETTA_CONTROL_SEQUENCE ||
          head == g_builtin_syms.let_star) && frame->phase == 1u) {
         if (source_open) {
@@ -3120,6 +3504,41 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                 frame->stream_wait_len = frame->child.len;
                 return;
             }
+        }
+        if (head == g_builtin_syms.let_star &&
+            frame->hoist_parent &&
+            frame->hoist_parent->hoist_state == 1u) {
+            HeCanonicalFrame *hp = frame->hoist_parent;
+            CettaMamReadClock before = { hp->hoist_epoch };
+            CettaMamReadClock after = { space_global_program_epoch() };
+            bool has_effect = (g_he_hoist_impure_clock != hp->hoist_impure_clock);
+            bool multiplicity_sensitive = source_open || frame->child.len != 1u;
+            bool cached = false;
+            if (cetta_mam_hoist_admissible(
+                    before, after, has_effect, multiplicity_sensitive)) {
+                Outcome *o = &frame->child.items[0];
+                Atom *v = outcome_atom_materialize(a, o);
+                uint32_t budget = 4096u;
+                if (he_environment_vacant(&o->env) && v &&
+                    !atom_is_legacy_empty_sentinel(v) && !atom_is_error(v) &&
+                    he_hoist_atom_is_ground_value(v, 0u, &budget)) {
+                    hp->live[1] = v;
+                    hp->hoist_epoch = after.reads;
+                    hp->hoist_state = 2u;
+                    cached = true;
+                }
+            }
+            if (!cached) {
+                hp->live[1] = NULL;
+                hp->hoist_state = 3u;
+            }
+            if (hp->hoist_active) {
+                hp->hoist_active = false;
+                if (g_he_hoist_active_count > 0u)
+                    g_he_hoist_active_count--;
+            }
+        }
+        if (source_open) {
             frame->has_functions = false;
             frame->has_non_functions = true;
         } else {
@@ -3133,11 +3552,22 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         }
         frame->phase = 2u;
     }
+    /* A raised failure is the answer of the control that waited for the value;
+     * one that was caught is data, bound as any other value below. */
+    if (eval_failure_values() && ai_outcome_raised(source) &&
+        (frame->control.operation == CETTA_CONTROL_SEQUENCE ||
+         frame->control.operation == CETTA_CONTROL_BRANCH ||
+         head == g_builtin_syms.let_star)) {
+        frame->index++;
+        outcome_set_add_prefixed_outcome(a, &frame->paths, source,
+            &frame->env, frame->preserve_bindings);
+        return;
+    }
     if (head == g_builtin_syms.let_star) {
         frame->index++;
         if (atom_is_legacy_empty_sentinel(value))
             return;
-        if (frame->has_functions) {
+        if (!eval_failure_values() && frame->has_functions) {
             Bindings empty;
             bindings_init(&empty);
             outcome_set_add(&frame->paths, value, &empty);
@@ -3151,7 +3581,12 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             ? he_canonical_place_materialize(
                   g_he_canonical_driver, frame->place_scope, a, raw_pattern)
             : raw_pattern;
-        bool use_places = g_he_canonical_driver &&
+        bool state_read =
+            frame->state_var_reads != g_he_canonical_state_var_reads;
+        /* The table answers for the variables written in the body.  A
+         * binding that an open state cell can see stays in the environment,
+         * here as in case and let. */
+        bool use_places = g_he_canonical_driver && !state_read &&
             g_he_canonical_driver->place_gc_linked &&
             he_environment_vacant(&source->env) &&
             !atom_has_vars(value) &&
@@ -3162,7 +3597,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                atom_is_he_evaluated(body) ||
                (frame->let_star_index + 1u < blist->expr.len &&
                 !he_let_proven_library_snapshot(frame->space))));
-        if (use_places && pattern->kind == ATOM_VAR) {
+        if (use_places && pattern->kind == ATOM_VAR &&
+            !he_cells_use_variable(pattern)) {
             CettaMamPlaceScope next_scope = 0u;
             if (he_canonical_place_bind_one(
                     g_he_canonical_driver, frame->place_scope,
@@ -3197,14 +3633,20 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     frame->index = 0u;
                     frame->has_functions = false;
                     frame->has_non_functions = false;
+                    frame->hoist_parent = NULL;
+                    frame->hoist_state = 0u;
+                    frame->live[1] = NULL;
+                    if (frame->hoist_active) {
+                        frame->hoist_active = false;
+                        if (g_he_hoist_active_count > 0u)
+                            g_he_hoist_active_count--;
+                    }
                     outcome_set_clear(&frame->child);
                     frame->live[0] = next_pair->expr.elems[1];
                     return;
                 }
-                he_canonical_let_star_schedule(
-                    frame->space, a, frame->atom, frame->type, next_idx,
-                    frame->fuel, &frame->env, frame->preserve_bindings,
-                    frame->query_closed, next_scope, &frame->paths);
+                he_canonical_let_star_schedule_next(
+                    frame, a, blist, next_idx, next_scope);
                 return;
             }
         }
@@ -3241,7 +3683,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             const Bindings *bb = bindings_builder_bindings(&matched);
             CettaExprIndex next_idx = frame->let_star_index + 1u;
             CettaMamPlaceScope next_scope = 0u;
-            if (use_places && !witnessed &&
+            if (use_places && !witnessed && !he_cells_use_bindings(bb) &&
                 he_canonical_place_bind_from_bindings(
                     g_he_canonical_driver, frame->place_scope, bb, &next_scope)) {
                 bindings_builder_free(&matched);
@@ -3274,14 +3716,20 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     frame->index = 0u;
                     frame->has_functions = false;
                     frame->has_non_functions = false;
+                    frame->hoist_parent = NULL;
+                    frame->hoist_state = 0u;
+                    frame->live[1] = NULL;
+                    if (frame->hoist_active) {
+                        frame->hoist_active = false;
+                        if (g_he_hoist_active_count > 0u)
+                            g_he_hoist_active_count--;
+                    }
                     outcome_set_clear(&frame->child);
                     frame->live[0] = next_pair->expr.elems[1];
                     return;
                 }
-                he_canonical_let_star_schedule(
-                    frame->space, a, frame->atom, frame->type, next_idx,
-                    frame->fuel, &frame->env, frame->preserve_bindings,
-                    frame->query_closed, next_scope, &frame->paths);
+                he_canonical_let_star_schedule_next(
+                    frame, a, blist, next_idx, next_scope);
                 return;
             }
             Atom *cont = body;
@@ -3311,7 +3759,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     (atom_eval_is_immediate_value(frame->live[0], frame->fuel) ||
                      !he_environment_vacant(&frame->env));
                 bool retained = !single || collapse_retained ||
-                    (frame->preserve_bindings && !frame->query_closed);
+                    (frame->preserve_bindings && !frame->query_closed) ||
+                    state_read || he_cells_use_bindings(bb);
                 he_canonical_control_body(
                     frame, cont, retained ? bb : &empty, single,
                     he_canonical_undefined_range_demand(frame));
@@ -3360,7 +3809,9 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                 return;
             }
             Atom *arm_body = branch->expr.elems[1];
-            bool case_use_places = g_he_canonical_driver &&
+            bool state_read =
+                frame->state_var_reads != g_he_canonical_state_var_reads;
+            bool case_use_places = g_he_canonical_driver && !state_read &&
                 g_he_canonical_driver->place_gc_linked &&
                 he_environment_vacant(&source->env) &&
                 !atom_has_vars(value) &&
@@ -3371,7 +3822,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                   (atom_is_he_evaluated(arm_body) ||
                    (arm_body->structural_facts &
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED) != 0u));
-            if (case_use_places && pattern->kind == ATOM_VAR) {
+            if (case_use_places && pattern->kind == ATOM_VAR &&
+                !he_cells_use_variable(pattern)) {
                 CettaMamPlaceScope arm_scope = 0u;
                 if (he_canonical_place_bind_one(
                         g_he_canonical_driver, frame->place_scope,
@@ -3395,7 +3847,6 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                 const Bindings *env = bindings_builder_bindings(&matched);
                 CettaMamPlaceScope arm_scope = 0u;
                 if (case_use_places && !he_cells_use_bindings(env) &&
-                    frame->state_var_reads == g_he_canonical_state_var_reads &&
                     he_canonical_place_bind_from_bindings(
                         g_he_canonical_driver, frame->place_scope, env, &arm_scope)) {
                     Bindings empty;
@@ -3414,7 +3865,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
                     bool retained = !single ||
                         atom_head_symbol_id(body) == g_builtin_syms.collapse_bind ||
                         (frame->preserve_bindings && !frame->query_closed) ||
-                        frame->state_var_reads != g_he_canonical_state_var_reads || he_cells_use_bindings(env);
+                        state_read || he_cells_use_bindings(env);
                     he_canonical_control_body(frame, body, retained ? env : &empty,
                         single, he_canonical_undefined_range_demand(frame));
                 }
@@ -3423,14 +3874,6 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             if (match)
                 break;
         }
-        return;
-    }
-    if (eval_failure_values() && ai_outcome_raised(source) &&
-        (frame->control.operation == CETTA_CONTROL_SEQUENCE ||
-         frame->control.operation == CETTA_CONTROL_BRANCH)) {
-        frame->index++;
-        outcome_set_add_prefixed_outcome(a, &frame->paths, source,
-            &frame->env, frame->preserve_bindings);
         return;
     }
     if (head == g_builtin_syms.assert_text) {
@@ -3543,7 +3986,9 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
               g_he_canonical_driver, frame->place_scope, a, raw_pattern)
         : raw_pattern;
     Atom *body = expr_arg(frame->atom, frame->control.last);
-    bool let_use_places = g_he_canonical_driver &&
+    bool state_read =
+        frame->state_var_reads != g_he_canonical_state_var_reads;
+    bool let_use_places = g_he_canonical_driver && !state_read &&
         g_he_canonical_driver->place_gc_linked &&
         he_environment_vacant(&source->env) &&
         !atom_has_vars(value) &&
@@ -3552,7 +3997,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         !(active_eval_session()->profile == cetta_profile_he_compat() &&
           (atom_is_he_evaluated(body) ||
            (body->structural_facts & ATOM_STRUCTURAL_HAS_HE_EVALUATED) != 0u));
-    if (let_use_places && pattern->kind == ATOM_VAR) {
+    if (let_use_places && pattern->kind == ATOM_VAR &&
+        !he_cells_use_variable(pattern)) {
         CettaMamPlaceScope next_scope = 0u;
         if (he_canonical_place_bind_one(
                 g_he_canonical_driver, frame->place_scope,
@@ -3603,7 +4049,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     if (admitted) {
         const Bindings *bb = bindings_builder_bindings(&matched);
         CettaMamPlaceScope next_scope = 0u;
-        if (let_use_places && !witnessed &&
+        if (let_use_places && !witnessed && !he_cells_use_bindings(bb) &&
             he_canonical_place_bind_from_bindings(
                 g_he_canonical_driver, frame->place_scope, bb, &next_scope)) {
             Bindings empty;
@@ -3642,7 +4088,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             body = bindings_apply_projected_body_visible(&visible, a, body);
             Bindings empty;
             bindings_init(&empty);
-            bool retained = frame->state_var_reads != g_he_canonical_state_var_reads ||
+            bool retained = state_read ||
                 (frame->selected
                 ? !(pattern->kind == ATOM_VAR &&
                     !atom_contains_vars(expr_arg(frame->atom, frame->control.last)))
@@ -4577,6 +5023,8 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
 /* Resolve an authored space producer through the same continuation driver.
  * Algebra operands are sequenced without nesting the native resolver in C. */
 static void he_canonical_resume_space(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (!g_registry) {
         he_canonical_pop();
@@ -4664,6 +5112,8 @@ static void he_canonical_match_replan(HeCanonicalFrame *frame) {
 
 static inline __attribute__((always_inline)) void he_canonical_resume_match_kernel(
     HeCanonicalFrame *frame, bool diagnostic) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     Arena *a = frame->arena;
     if (!frame->phase) {
         he_canonical_match_initialize(frame);
@@ -5075,10 +5525,19 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
     }
 }
 
+static bool he_canonical_call_compilable(Atom *atom);
+
 static void he_canonical_call_run(HeCanonicalFrame *frame, OutcomeSet *sink) {
-    if ((frame->place_scope && atom_has_vars(frame->atom)) ||
+    /* A direct operand can name a value held by the lexical scope. Offer
+     * only a closed call. Keep the original syntax for the ordinary path. */
+    Atom *call = frame->atom;
+    if (frame->place_scope && atom_has_vars(call) &&
+        he_shared_execution_enabled() && he_canonical_call_compilable(call))
+        call = he_canonical_place_resolve_direct_vars(
+            g_he_canonical_driver, frame->place_scope, frame->arena, call);
+    if ((frame->place_scope && atom_has_vars(call)) ||
         !he_shared_execution_try(frame->space, frame->arena,
-            frame->atom, frame->type, frame->fuel, &frame->env,
+            call, frame->type, frame->fuel, &frame->env,
             frame->preserve_bindings, sink))
         metta_call_impl(frame->space, frame->arena, frame->atom,
             frame->type, frame->fuel, frame->preserve_bindings,
@@ -5169,6 +5628,8 @@ static void he_canonical_resume_match_diagnostic(HeCanonicalFrame *frame) {
 
 
 static void he_canonical_resume_provider(HeCanonicalFrame *frame) {
+    if (__builtin_expect(g_he_hoist_active_count != 0u, 0))
+        g_he_hoist_impure_clock++;
     CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
     if (!frame->phase) {
         frame->provider = malloc(sizeof(*frame->provider));
@@ -5518,6 +5979,7 @@ static void he_canonical_end_spaces(const HeCanonicalDriver *driver) {
 
 static void he_canonical_collect(HeCanonicalDriver *driver) {
     uint64_t before = g_eval_gc.collections;
+    he_canonical_place_forget_unnamed(driver);
     /* New observation guards save these current roots. Keep their
      * addresses current when a collection moves the observed terms,
      * as well as the older roots already owned by saved guards. */

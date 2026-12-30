@@ -137,6 +137,33 @@ def branch_test(binary, work, mode):
     print(f"PASS: {mode} {len(results)} scoped queries, {checked} independent derivations")
 
 
+def held_terms(binary, work, mode):
+    source = r"""
+!(bind! &s (new-space))
+!(let (Answers ($p)) (eq:batch &s ((Explain (+ 3 4) (+ 3 4))))
+    (Report (eq:batch &s ((Check (+ 3 4) (+ 3 4) $p) (Check 7 7 $p)))))
+!(let $p (eq:explain &s (+ 3 4) (+ 3 4))
+    (Report (eq:check &s (+ 3 4) (+ 3 4) $p) (eq:check &s 7 7 $p)))
+!(let $p (eq:core &s (+ 3 4) (+ 3 4))
+    (Report (eq:check &s (+ 3 4) (+ 3 4) $p) (eq:check &s 7 7 $p)))
+!(Report (eq:same &s (+ 3 4) 7) (eq:explain &s (+ 3 4) 7))
+!(let $live (new-space)
+    (Report (eq:batch &s ((Explain $live $live)))
+            (eq:batch &s ((Explain (box $live) (box $live))))))
+"""
+    (batch,), explain, core, comparison, live = execute(binary, work, mode, source)
+    if batch != ("Answers", ("EqVerified", "EqRejected")):
+        raise AssertionError(batch)
+    for pair in (explain, core):
+        if [v.lower() for v in pair] != ["true", "false"]:
+            raise AssertionError(pair)
+    if comparison[0].lower() != "true" or comparison[1] != "NoEquality":
+        raise AssertionError(comparison)
+    if live != ("InvalidCommand", "InvalidCommand"):
+        raise AssertionError(live)
+    print(f"PASS: {mode} proofs retain the written application through replay")
+
+
 def mutations(binary, work, mode):
     source = r"""
 !(bind! &s (new-space))
@@ -272,6 +299,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="cetta-equality-") as directory:
         for lane in ("petta", "he"):
-            for test in (branch_test, mutations, order_and_numbers):
+            for test in (branch_test, held_terms, mutations, order_and_numbers):
                 test(args.binary.resolve(), Path(directory), lane)
             units(args.binary.resolve(), Path(directory), lane, args.tptp.resolve() if args.tptp else None)

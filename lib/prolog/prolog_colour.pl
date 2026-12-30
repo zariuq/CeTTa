@@ -8,6 +8,7 @@
 :- autoload(library(lists), [memberchk/2]).
 :- autoload(library(assoc), [empty_assoc/1, put_assoc/4, get_assoc/3]).
 :- autoload(library(option), [option/2, option/3]).
+:- autoload(library(error), [instantiation_error/1]).
 :- autoload(library(modules), [in_temporary_module/3]).
 :- autoload(library(prolog_code), [extend_goal/3, pi_head/2]).
 :- autoload(library(prolog_xref), [xref_module/2, xref_defined/3, xref_exported/2,
@@ -20,8 +21,10 @@ context(Source, Module) :-
     ;   Module = user
     ).
 
-prolog_colourise_query(Text, Source, Callback) :-
-    context(Source, M),
+% A query belongs to a source that is known. Of a list it is the first one.
+prolog_colourise_query(Text, Source0, Callback) :-
+    ( Source0 = [Source|_] -> true ; Source = Source0 ),
+    ( ( var(Source) ; Source == [] ) -> instantiation_error(Source) ; context(Source, M) ),
     C = colours(Callback, Source, M, _, _),
     catch(read_term_from_atom(Text, Goal, [module(M), subterm_positions(P),
           singletons(S), variable_names(Names), comments(Comments)]),
@@ -33,12 +36,14 @@ prolog_colourise_query(Text, Source, Callback) :-
     ).
 
 prolog_colourise_term(In, Source, Callback, Options) :-
-    context(Source, M), one(In, Callback, Source, M, M, single, Options, _).
+    option(subterm_positions(P), Options, _),
+    context(Source, M), one(In, Callback, Source, M, M, single(P), Options, _).
 
 prolog_colourise_stream(In, Source, Callback) :-
     prolog_colourise_stream(In, Source, Callback, []).
 prolog_colourise_stream(In, Source, Callback, Options) :-
-    context(Source, M), option(operators(Ops), Options, []),
+    option(operators(Ops), Options, []), context(Source, M),
+    ( nonvar(In), is_stream(In) -> true ; at_end_of_stream(In) ),    % the error for what is no stream
     (   Ops == []
     ->  scan(In,Callback,Source,M,M)
     ;   scoped(In,Callback,Source,M,Ops)
@@ -85,15 +90,15 @@ one(In, Callback, Source, M, Reader, Kind, Options, Term) :-
           error(syntax_error(Reason), Where), Error=problem(Reason, Where)),
     (   nonvar(Error)
     ->  character_count(In, End),
-        ( Kind == single -> emit(C,range,Start,End) ; true ),
+        ( Kind = single(_) -> emit(C,range,Start,End) ; true ),
         problem(C, Error, Start, End, P), ( End =< Start -> Term = end_of_file ; true )
     ;   variables(C, S, Names, Options),
-        ( Kind == single -> span(C,range,P) ; true ),
+        ( Kind = single(_) -> span(C,range,P) ; true ),
         comments(Comments, C),
         ( Term == end_of_file -> true
         ; sentence(Term, P, C), arg(2, P, Stop), call(Callback, fullstop, Stop, 1) )
     ),
-    ( Kind == single -> option(subterm_positions(P), Options, P) ; true ).
+    ( Kind = single(P1) -> P1 = P ; true ).
 
 problem(colours(F,_,_,_,_), problem(Reason,Where), Start, End, error_position(Start,End,At)) :-
     ( Where = string(_,I) -> At = I ; Where = stream(_,_,_,I) -> At = I ; At = Start ),
@@ -325,33 +330,136 @@ children([P|Ps], I, T, Mode, C) :-
     ),
     walk(Role,X,P,C), J is I+1, children(Ps,J,T,Mode,C).
 
+% A program can add to both with style/2 and message//1.
 syntax_colour(Class, Attributes) :- style(Class, Attributes).
-syntax_colour(function, [colour(blue)]).
-syntax_colour(no_function, [colour(red)]).
-syntax_colour(var, [colour(red4)]).
-syntax_colour(singleton, [bold(true),colour(red4)]).
-syntax_colour(comment(_), [colour(dark_green)]).
-syntax_colour(goal(built_in,_), [colour(blue)]).
-syntax_colour(goal(undefined,_), [colour(red)]).
-syntax_colour(goal(autoload(_),_), [colour(navy_blue)]).
-syntax_colour(goal(global(_,_),_), [colour(navy_blue)]).
-syntax_colour(goal(meta,_), [colour(red4)]).
-syntax_colour(goal(not_callable,_), [background(orange)]).
-syntax_colour(goal(extern(_,private),_), [colour(red)]).
-syntax_colour(goal(extern(_,public),_), [colour(blue)]).
-syntax_colour(head(unreferenced,_), [colour(red),bold(true)]).
-syntax_colour(head(exported,_), [colour(blue),bold(true)]).
-syntax_colour(head(_,_), [bold(true)]).
-syntax_colour(module(_), [colour(dark_slate_blue)]).
-syntax_colour(neck(_), [bold(true)]).
-syntax_colour(directive, [background(grey90)]).
-syntax_colour(syntax_error(_,_), [background(orange)]).
-syntax_colour(error, [background(orange)]).
-syntax_colour(dict_tag, [bold(true)]).
-syntax_colour(dict_key, [bold(true)]).
-syntax_colour(string, [colour(navy_blue)]).
+syntax_colour(Class, Attributes) :- colours(Class, Attributes).
+
+colours(goal(built_in,_), [colour(blue)]).
+colours(goal(imported(_),_), [colour(blue)]).
+colours(goal(autoload(_),_), [colour(navy_blue)]).
+colours(goal(global,_), [colour(navy_blue)]).
+colours(goal(global(dynamic,_),_), [colour(magenta)]).
+colours(goal(global(_,_),_), [colour(navy_blue)]).
+colours(goal(undefined,_), [colour(red)]).
+colours(goal(thread_local(_),_), [colour(magenta),underline(true)]).
+colours(goal(dynamic(_),_), [colour(magenta)]).
+colours(goal(multifile(_),_), [colour(navy_blue)]).
+colours(goal(expanded,_), [colour(blue),underline(true)]).
+colours(goal(extern(_),_), [colour(blue),underline(true)]).
+colours(goal(extern(_,private),_), [colour(red)]).
+colours(goal(extern(_,public),_), [colour(blue)]).
+colours(goal(recursion,_), [underline(true)]).
+colours(goal(meta,_), [colour(red4)]).
+colours(goal(foreign(_),_), [colour(darkturquoise)]).
+colours(goal(local(_),_), []).
+colours(goal(constraint(_),_), [colour(darkcyan)]).
+colours(goal(not_callable,_), [background(orange)]).
+colours(function, [colour(blue)]).
+colours(no_function, [colour(red)]).
+colours(option_name, [colour('#3434ba')]).
+colours(no_option_name, [colour(red)]).
+colours(neck(_), [bold(true)]).
+colours(head(exported,_), [colour(blue),bold(true)]).
+colours(head(public(_),_), [colour('#016300'),bold(true)]).
+colours(head(extern(_),_), [colour(blue),bold(true)]).
+colours(head(dynamic,_), [colour(magenta),bold(true)]).
+colours(head(multifile(_),_), [colour(navy_blue),bold(true)]).
+colours(head(unreferenced,_), [colour(red),bold(true)]).
+colours(head(hook,_), [colour(blue),underline(true)]).
+colours(head(meta,_), []).
+colours(head(constraint(_),_), [colour(darkcyan),bold(true)]).
+colours(head(imported(_),_), [colour(darkgoldenrod4),bold(true)]).
+colours(head(built_in,_), [background(orange),bold(true)]).
+colours(head(iso,_), [background(orange),bold(true)]).
+colours(head(def_iso,_), [colour(blue),bold(true)]).
+colours(head(def_swi,_), [colour(blue),bold(true)]).
+colours(head(test,_), [colour('#01bdbd'),bold(true)]).
+colours(head(_,_), [bold(true)]).
+colours(rule_condition, [background('#d4ffe3')]).
+colours(module(_), [colour(dark_slate_blue)]).
+colours(comment(_), [colour(dark_green)]).
+colours(directive, [background(grey90)]).
+colours(method(_), [bold(true)]).
+colours(var, [colour(red4)]).
+colours(singleton, [bold(true),colour(red4)]).
+colours(unbound, [colour(red),bold(true)]).
+colours(quoted_atom, [colour(navy_blue)]).
+colours(string, [colour(navy_blue)]).
+colours(rational(_), [colour(steel_blue)]).
+colours(codes, [colour(navy_blue)]).
+colours(chars, [colour(navy_blue)]).
+colours(nofile, [colour(red)]).
+colours(file(_), [colour(blue),underline(true)]).
+colours(file_no_depend(_), [colour(blue),underline(true),background(pink)]).
+colours(directory(_), [colour(blue)]).
+colours(class(built_in,_), [colour(blue),underline(true)]).
+colours(class(library(_),_), [colour(navy_blue),underline(true)]).
+colours(class(local(_,_,_),_), [underline(true)]).
+colours(class(user(_),_), [underline(true)]).
+colours(class(user,_), [underline(true)]).
+colours(class(undefined,_), [colour(red),underline(true)]).
+colours(prolog_data, [colour(blue),underline(true)]).
+colours(flag_name(_), [colour(blue)]).
+colours(known_flag_name(_), [colour(blue),background(pink)]).
+colours(no_flag_name(_), [colour(red)]).
+colours(unused_import, [colour(blue),background(pink)]).
+colours(undefined_import, [colour(red)]).
+colours(constraint(_), [colour(darkcyan)]).
+colours(keyword(_), [colour(blue)]).
+colours(identifier, [bold(true)]).
+colours(delimiter, [bold(true)]).
+colours(expanded, [colour(blue),underline(true)]).
+colours(hook(_), [colour(blue),underline(true)]).
+colours(op_type(_), [colour(blue)]).
+colours(qq_type, [bold(true)]).
+colours(qq(_), [colour(blue),bold(true)]).
+colours(qq_content(_), [colour(red4)]).
+colours(dict_tag, [bold(true)]).
+colours(dict_key, [bold(true)]).
+colours(dict_function(_), [colour(navy_blue)]).
+colours(dict_return_op, [colour(blue)]).
+colours(hook, [colour(blue),underline(true)]).
+colours(dcg_right_hand_ctx, [background('#d4ffe3')]).
+colours(error, [background(orange)]).
+colours(type_error(_), [background(orange)]).
+colours(domain_error(_), [background(orange)]).
+colours(syntax_error(_,_), [background(orange)]).
+colours(instantiation_error, [background(orange)]).
+colours(decl_option(_), [bold(true)]).
+colours(table_mode(_), [bold(true)]).
+colours(macro(_), [colour(blue),underline(true)]).
 
 syntax_message(Class) --> message(Class).
+syntax_message(Class) --> { about(Class, Message) }, [Message].
 syntax_message(goal(Kind,G)) -->
-    { nonvar(G), pi_head(PI,G), term_string(PI,Name) },
-    ['Call to ~q'-Name,' (~p)'-[Kind]].
+    { pi_head(PI,G), term_string(PI,Name) },
+    ['Call to ~q'-Name], call_of_kind(Kind).
+
+about(qq(_), 'Quasi quote delimiter').
+about(qq_type, 'Quasi quote type term').
+about(qq_content(Syntax), 'Quasi quote content (~w syntax)'-[Syntax]).
+about(goal(meta,_), 'Meta call').
+about(goal(not_callable,_), 'Goal is not callable (type error)').
+about(goal(expanded,_), 'Expanded goal').
+about(ext_quant, 'Existential quantification operator').
+about(neck(-->), 'Grammar rule').
+about(rule_condition, 'Guard').
+about(module(Module), 'Module ~w'-[Module]).
+about(rational(Number), 'Rational number ~w'-[Number]).
+about(class(Kind,Class), 'XPCE ~w class ~q'-[Kind,Class]).
+about(flag_name(Flag), 'Prolog flag ~w'-[Flag]).
+about(known_flag_name(Flag), 'Prolog flag ~w (not set; known)'-[Flag]).
+about(no_flag_name(Flag), 'Prolog flag ~w (not set)'-[Flag]).
+about(dict_return_op, ':= separates function from return value').
+about(decl_option(_), 'Predicate property').
+about(macro(Text), 'Macro indicator (expands to ~s)'-[Text]).
+
+call_of_kind(undefined) --> [' (undefined)'].
+call_of_kind(imported(From)) --> [' (imported from ~q)'-[From]].
+call_of_kind(global) --> [' (Auto-imported from module user)'].
+call_of_kind(global(Type,File:Line)) --> [' (~w in user module from '-[Type], url(File:Line), ')'].
+call_of_kind(recursion) --> [' (recursive call)'].
+call_of_kind(extern(_)) --> [' (cross-module call)'].
+call_of_kind(extern(_,private)) --> [' (WARNING: private predicate)'].
+call_of_kind(extern(_,public)) --> [' (public predicate)'].
+call_of_kind(Kind) --> [' (~p)'-[Kind]].

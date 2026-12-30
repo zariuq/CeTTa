@@ -43,13 +43,13 @@ Module Errors {
   -- Ends.module. A call through a variable, or through an `if` that yields a function,
   -- has no answer instead: `(let $f boom (catch ($f 0)))`.
   --
-  -- `quietly(f, us, v)` goes to the outside: the answers of f applied to us, up to
-  -- an error. Only the one for too many operands comes out.
+  -- `quietly(f, us, v)` goes to the outside: the answers of f applied to us. An error
+  -- inside takes away the answer that it happens in, and no other one. Only the error
+  -- for too many operands of f itself comes out.
   Theory QuietCallsOf(n: MEnds.EndsOf) {
     n
     Judgments {
       direct(Term);
-      quietly(Term, TermList) -> (Term);
     }
     Inferences {
       DirectWord . w:Val |- direct((Lit w));

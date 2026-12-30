@@ -1,12 +1,13 @@
 ; Compiles a theory of a module to a program of the Transform calculus:
 ;
-;   cetta --no-results --lang petta tools/compile_module.metta [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --strategy-from BASE OWNER STRATEGY | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]
+;   cetta --no-results --lang petta tools/compile_module.metta [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --strategy-from BASE OWNER STRATEGY | --inferences | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]
 ;
 ; PROGRAM is the file that is written. With a STRATEGY, the name of a block of the theory, the judgments
 ; are asked as this block says, and a premise is answered by what the module computes for it.
 ; With --signature, the reader gets separate constructor and judgment ports.
 ; A strategy exposes computation. Without one the program checks supplied
 ; proofs. A session layer extends its argument using the same module reader.
+; --inferences writes the declarations used by query, derive and prove.
 ; --checked validates request ports. --proofs checks supplied derivations and
 ; --recording produces them. --outcomes schedules a closed initial bag.
 ; An open request or invalid declaration writes no program.
@@ -21,6 +22,9 @@
      (((cons $program (cons $module (cons $theory ())))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-transform (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --inferences ()))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-inferences (compile-module:text $module) (compile-module:text $theory) LNil)))
       ((cons $program (cons $module (cons $theory (cons --checked ()))))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-checked (compile-module:text $module) (compile-module:text $theory) LNil)))
@@ -70,7 +74,7 @@
 (= (compile-module:with-layer none $strategy) (some $strategy))
 (= (compile-module:with-layer (some $layer) $strategy) (Session $layer $strategy))
 (= (compile-module:usage)
-   (let $_said (println! "arguments: [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --strategy-from BASE OWNER STRATEGY | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]") 3))
+   (let $_said (println! "arguments: [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --strategy-from BASE OWNER STRATEGY | --inferences | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]") 3))
 (= (compile-module:checked $table $program $module $theory $strategy)
    (let* (($file (compile-module:text $program)) ($types (compile-module:text $table)))
      (if (== $file $types) (compile-module:usage)

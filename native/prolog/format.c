@@ -382,17 +382,21 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
         *handed_on = here(f).column + 1;
         return false;
     case 'p':
-        if (handed_on && pl_portrays(p)) {
+    case 'q':
+    case 'w': {
+        PlStyle style = pl_flagged(p, c == 'p' ? printed : c == 'q' ? readable : plain);
+        if (handed_on && ((c == 'p' && pl_portrays(p)) || pl_wants_attributes(p, &style))) {
             *handed_on = here(f).column + 1;
             return false;
         }
-        /* fallthrough */
-    case 'q': {
-        PlStyle style = pl_flagged(p, c == 'p' ? printed : readable);
         return pl_write(p, out, NULL, t, &style);
     }
-    case 'w': return pl_write(p, out, NULL, t, &plain);
-    case 'k': return pl_write(p, out, NULL, t, &pl_canonical_style);
+    case 'k':
+        if (handed_on && pl_wants_attributes(p, &pl_canonical_style)) {
+            *handed_on = here(f).column + 1;
+            return false;
+        }
+        return pl_write(p, out, NULL, t, &pl_canonical_style);
     case 'W': {
         if (f->used == f->n_args)
             return pl_error(p, "format", "not enough arguments", NULL);
@@ -542,18 +546,26 @@ static bool system_locale(Pl *p, Name name, PlLocale *found) {
     freelocale(given);
     return true;
 }
-static void name_locale(Pl *p, PlLocale value) {
+/* A new locale, which can lose its alias, but keeps its number. */
+static void add_locale(Pl *p, PlLocale *value) {
     PlLocale **last = &p->locales;
-    while (*last && (*last)->alias)
-        last = &(*last)->next;
-    if (!*last)
-        *last = memset(pl_alloc(&p->db, sizeof(value)), 0, sizeof(value));
-    value.next = (*last)->next;
-    **last = value;
+    value->number = 1;
+    for (; *last; last = &(*last)->next)
+        value->number = (*last)->number + 1;
+    *last = pl_alloc(&p->db, sizeof(**last));
+    value->next = NULL;
+    **last = *value;
 }
 static PlLocale *named_locale(Pl *p, Name alias) {
     PlLocale *l = p->locales;
     while (l && l->alias != alias)
+        l = l->next;
+    return l;
+}
+static const PlLocale *numbered_locale(Pl *p, const Atom *handle) {
+    uint64_t number;
+    const PlLocale *l = pl_locale_number(p, handle, &number) ? p->locales : NULL;
+    while (l && l->number != number)
         l = l->next;
     return l;
 }
@@ -563,7 +575,7 @@ const PlLocale *pl_locale(Pl *p) {
         if (!system_locale(p, "", &p->locale) && !system_locale(p, "C", &p->locale))
             p->locale = ungrouped;
         p->locale.alias = intern(p, "default");
-        name_locale(p, p->locale);
+        add_locale(p, &p->locale);
     }
     return &p->locale;
 }
@@ -611,22 +623,25 @@ static Atom *parts(Pl *p, const PlLocale *l) {
 /* A locale is known by its name as long as it has one. */
 Atom *pl_locale_atom(Pl *p, const PlLocale *l) {
     const PlLocale *named = l->alias ? named_locale(p, l->alias) : NULL;
-    return named && named->point == l->point && named->separator == l->separator &&
-                   named->grouping == l->grouping
-               ? pl_symbol_atom(p, l->alias) : parts(p, l);
+    return named && named->number == l->number ? pl_symbol_atom(p, l->alias)
+                                               : pl_locale_handle(p, l->number);
 }
 bool pl_read_locale(Pl *p, Atom *x, PlLocale *found) {
     const Atom *v = pl_value(p, x);
-    const PlLocale *current = pl_locale(p), *l;
-    if (v->kind == ATOM_SYMBOL) {
+    const PlLocale *current = pl_locale(p), *l = numbered_locale(p, v);
+    if (!l && v->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "locale", x);
+    if (!l)
         l = named_locale(p, pl_symbol_spelling(p, atom_symbol_current_id(v)));
-        if (!l && pl_has(v, "current_locale", 0))
-            l = current;
-        if (!l)
-            return pl_atom_existence(p, "locale", x);
-        *found = *l;
-        return true;
-    }
+    if (!l && pl_has(v, "current_locale", 0))
+        l = current;
+    if (!l)
+        return pl_atom_existence(p, "locale", x);
+    *found = *l;
+    return true;
+}
+static bool read_parts(Pl *p, Atom *x, PlLocale *found) {
+    const Atom *v = pl_value(p, x);
     if (!pl_has(v, "$locale", 3))
         return pl_atom_type(p, "locale", x);
     const Atom *point = pl_part(p, v, 0), *separator = pl_part(p, v, 1);
@@ -658,14 +673,14 @@ static bool locale_destroy(Pl *p, const PlCall *call) {
         named->alias = NULL;
     return true;
 }
-/* '$locale_names'(-Names) */
+/* '$locale_names'(-Names), and '$locale_handles'(-Handles) of those without one */
 static bool locale_names(Pl *p, const PlCall *call) {
     Atom **names = NULL;
     size_t n = 0, room = 0;
     pl_locale(p);
     for (const PlLocale *l = p->locales; l; l = l->next)
-        if (l->alias)
-            PUSH_TEMP(names, n, room, pl_symbol_atom(p, l->alias));
+        if ((l->alias == NULL) == (bool)call->signature->variant)
+            PUSH_TEMP(names, n, room, pl_locale_atom(p, l));
     Atom *list = pl_atom_list(p, names, n, NULL);
     pl_drop(names);
     return meet(p, call->args[0], list);
@@ -692,15 +707,16 @@ static bool locale_parts(Pl *p, const PlCall *call) {
 /* '$locale_create'(+Parts, ?Alias, -Locale) */
 static bool locale_create(Pl *p, const PlCall *call) {
     PlLocale locale;
-    if (!pl_read_locale(p, call->args[0], &locale))
+    pl_locale(p);
+    if (!read_parts(p, call->args[0], &locale))
         return false;
     const Atom *alias = pl_value(p, call->args[1]);
     if (alias->kind == ATOM_SYMBOL) {
         locale.alias = pl_symbol_spelling(p, atom_symbol_current_id(alias));
         if (named_locale(p, locale.alias))
             return pl_atom_permission(p, "create", "locale", call->args[1]);
-        name_locale(p, locale);
     }
+    add_locale(p, &locale);
     return meet(p, call->args[2], pl_locale_atom(p, &locale));
 }
 const PlSignature pl_locale_operations[] = {
@@ -709,6 +725,7 @@ const PlSignature pl_locale_operations[] = {
     {"set_locale", 1, PL_COMMAND, .holds = set_locale},
     {"locale_destroy", 1, PL_COMMAND, .holds = locale_destroy},
     {"$locale_names", 1, PL_COMMAND, .holds = locale_names},
+    {"$locale_handles", 1, PL_COMMAND, .holds = locale_names, .variant = 1},
     {"$locale_parts", 2, PL_COMMAND, .holds = locale_parts},
     {"$locale_create", 3, PL_COMMAND, .holds = locale_create},
     {0}};

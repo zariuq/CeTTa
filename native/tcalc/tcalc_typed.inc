@@ -91,6 +91,13 @@ static bool typed_proof_port(Reader *r, TcJudgments *program, const Form *f) {
     return ok;
 }
 
+/* A quoted judgment is a string in the generated program. Reconstruct
+ * the same term for a question, its proof and a stored line. */
+static TcTerm typed_judgment_head(TcTerms *terms, const JudgmentMode *port) {
+    size_t n = strlen(port->name);
+    return port->quoted ? tc_string(terms, port->name, n) : tc_symbol(terms, port->name, n);
+}
+
 /* The checked caller supplies the input arguments in port order.
  * Each requested output and its occurrence in the continuation are
  * the same state unknown. No user-authored string is evaluated here. */
@@ -101,8 +108,7 @@ static TcTerm typed_goal(TcTerms *terms, const JudgmentMode *port, const TcTerm 
     TcTerm *goal = calloc((size_t)count + port->outputs + 2, sizeof *goal);
     if (!goal) return 0;
     TcTerm *result = goal + count + 1;
-    goal[0] = port->quoted ? tc_string(terms, port->name, strlen(port->name))
-                           : tc_symbol(terms, port->name, strlen(port->name));
+    goal[0] = typed_judgment_head(terms, port);
     for (uint32_t i = 0; i < port->inputs; ++i) goal[1+i] = fields[i];
     result[0] = result_head;
     for (uint32_t i = 0; i < port->outputs; ++i)

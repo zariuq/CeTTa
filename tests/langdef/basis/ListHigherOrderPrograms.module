@@ -28,7 +28,8 @@ Module ListHigherOrderPrograms {
         \/ MSequence.SequenceOf(q)
         \/ MLists.ListsOf(e, r, t, n)
         \/ MArithExt.ArithmeticExtOf(n)
-        \/ MLHO.ListHigherOrderAllOf(q, e, r, t) }
+        \/ MLHO.ListHigherOrderAllOf(q, e, r, t)
+        \/ MExpr.LoudCallsOf(e) }
     )))))))
   }
 

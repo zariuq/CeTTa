@@ -10,7 +10,8 @@ import "ReturnValue.module" as MRetVal
 -- - `ListHigherOrderOf`: `map-atom` (2-arg), `filter-atom` (2-arg),
 --   `foldl-atom` (3-arg), `maplist` (2-arg, function-first), and `foldl`
 --   (3-arg, function-first with `(fn elem acc)` order), applying function values
---   (including partial calls) directly through `Expressions.apply`:
+--   (including partial calls) through `Expressions.apply`. The function that such a
+--   word is handed, `(handed f)`, is called quietly, see QuietCallsOf in Errors.module:
 --   * `map-atom` computes the Cartesian product across nondeterministic calls
 --     and returns empty if any element call produces no answers.
 --   * `filter-atom` uses `predHit(f, x)` (`once predTrue(f, x)`) with plain
@@ -89,6 +90,7 @@ Module ListHigherOrder {
       FoldlAtom  . |- "foldl-atom"  : Val;
       MapListOp  . |- "maplist"     : Val;
       FoldlOp    . |- "foldl"       : Val;
+      Handed     . f:Term |- "handed" f : Term;
     }
     Judgments {
       mapList(Term, TermList) -> (TermList);
@@ -104,6 +106,9 @@ Module ListHigherOrder {
       IsFoldlAtom  . |- arity((Lit (FoldlAtom)),  (Operand (Operand (Operand (NoMore)))));
       IsMapList    . |- arity((Lit (MapListOp)),  (Operand (Operand (NoMore))));
       IsFoldl      . |- arity((Lit (FoldlOp)),    (Operand (Operand (Operand (NoMore)))));
+
+      IsHanded . f:Term |- function((Handed f));
+      ApplyHanded . f:Term, us:TermList, v:Term | quietly(f, us, v) |- apply((Handed f), us, v);
 
       MapNil  . f:Term |- mapList(f, (Nil), (Nil));
       MapCons . f:Term, x:Term, xs:TermList, y:Term, ys:TermList |
@@ -136,19 +141,19 @@ Module ListHigherOrder {
         |- foldlElemAcc(f, acc, (Cons x xs), out);
 
       CallMapAtom . xs:TermList, f:Term, ys:TermList |
-        mapList(f, xs, ys)
+        mapList((Handed f), xs, ys)
         |- call((Lit (MapAtom)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
       CallFilterAtom . xs:TermList, f:Term, ys:TermList |
-        filterList(f, xs, ys)
+        filterList((Handed f), xs, ys)
         |- call((Lit (FilterAtom)), (Cons (Quote (Expr xs)) (Cons (Quote f) (Nil))), (Expr ys));
       CallFoldlAtom . xs:TermList, init:Term, f:Term, out:Term |
-        foldlList(f, init, xs, out)
+        foldlList((Handed f), init, xs, out)
         |- call((Lit (FoldlAtom)), (Cons (Quote (Expr xs)) (Cons (Quote init) (Cons (Quote f) (Nil)))), out);
       CallMapList . f:Term, xs:TermList, ys:TermList |
-        mapList(f, xs, ys)
+        mapList((Handed f), xs, ys)
         |- call((Lit (MapListOp)), (Cons (Quote f) (Cons (Quote (Expr xs)) (Nil))), (Expr ys));
       CallFoldl . f:Term, xs:TermList, init:Term, out:Term |
-        foldlElemAcc(f, init, xs, out)
+        foldlElemAcc((Handed f), init, xs, out)
         |- call((Lit (FoldlOp)), (Cons (Quote f) (Cons (Quote (Expr xs)) (Cons (Quote init) (Nil)))), out);
     }
   }

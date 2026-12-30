@@ -64,7 +64,7 @@
        (let* (($_reads (change-state! &hol-session:reads hol-session:by-grammar))
               ($_parser (change-state! &hol-session:parser none)))
          (checker:use-reader $name))))
-(= (hol-session:by-signs $text $_line) (hol-record:line $text))
+(= (hol-session:by-signs $text $line) (hol-record:line-at $text $line))
 (= (hol-session:by-grammar $text $line)
    (let* (($kept (get-state &hol-session:parser)) ($parser (if (== $kept none) (hol-record:source-parser) $kept))
           ($_kept (change-state! &hol-session:parser $parser)))

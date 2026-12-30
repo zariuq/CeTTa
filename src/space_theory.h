@@ -515,6 +515,45 @@ void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head);
 void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceView view);
 bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *space);
 
+/* The owner pins the rule table and both closed applications. A
+ * language that can compare the ordered matches may keep these finer
+ * observations. All other reads require an unchanged posting. Forks
+ * share an immutable prefix. Joining a failed arm keeps its reads too. */
+typedef struct SpaceRuleUse {
+    const void *table;
+    Atom *written, *effective;
+    const struct SpaceRuleUse *previous;
+} SpaceRuleUse;
+
+typedef struct {
+    SpaceTheoryReads fixed;
+    const SpaceRuleUse *uses;
+    uint32_t count;
+} SpaceRuleHistory;
+
+void space_rule_history_add(Arena *owner, SpaceRuleHistory *history,
+    const void *table, Atom *written, Atom *effective);
+void space_rule_history_merge(Arena *owner, SpaceRuleHistory *history,
+    const SpaceRuleHistory *other);
+void space_rule_history_names(const SpaceRuleHistory *history, SpaceTheoryReads *reads);
+void space_rule_history_forget_inputs(SpaceRuleHistory *history);
+
+/* Preserve the equation reads of a closed decision independently of
+ * declarations. A caller may require the original declaration context
+ * or recheck its question in an extension. Includes negative lookups,
+ * open heads and aliases. The saved head list belongs to the owner. */
+typedef struct {
+    SpaceTheoryToken token;
+    uint64_t modules;
+    SpaceHeadSetStamp stamp;
+    bool equations;
+    SymbolId heads[];
+} SpaceRuleGuard;
+
+SpaceRuleGuard *space_rule_guard_capture(Arena *owner, Space *space,
+    SpaceTheoryToken token, const SpaceTheoryReads *reads);
+bool space_rule_guard_current(const SpaceRuleGuard *guard, const Space *space);
+
 /* True iff `importer` imports `module`, `module` seals `head` for all
  * requested `roles`, and neither `importer`'s own atoms nor any sibling import
  * extends/shadows `(head, roles)` (including open atoms and, when

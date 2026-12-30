@@ -106,7 +106,7 @@ void pl_prune(Pl *p, size_t depth) {
     /* A cancellation can cross a suspended depth observation without
      * running either its success continuation or its last alternative. */
     while (p->run.nesting.observer > depth)
-        p->run.nesting = p->run.choices[p->run.nesting.observer - 1].mark.nesting;
+        pl_leave_observer(p, p->run.nesting.observer);
     if (p->run.work)
         pl_work_prune(p, depth);
     if (p->run.producer)
@@ -184,6 +184,7 @@ typedef struct {
     struct PlVariableOrder *ages;
     const Collector *answers; /* that the terms are records of */
     bool active, ranked;
+    bool demanded; /* the program asks for this order, so there must be one */
     Atom *earlier, *later;
 } TermOrder;
 /* The answers of a collection come into being from the last to the first. So
@@ -244,6 +245,21 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
         return symbol_compare(p->symbols, x ? atom_symbol_current_id(x) : a.name, y ? atom_symbol_current_id(y) : b.name);
     }
 }
+/* With the flag incomparable at error, two cyclic terms must have an order. */
+static void demand_order(const TermOrder *order, Atom *a, Atom *b) {
+    Pl *p = order->p;
+    TermOrder labels = *order;
+    Atom *cycle[2];
+    CettaTermOrder r = term_graph_order_under(a, b, p->lists, compare_labels,
+                                              order->active ? order_input : NULL, &labels,
+                                              &p->run.scan->terms, cycle);
+    if (r == CETTA_TERM_ORDER_NO_MEMORY)
+        pl_exhausted();
+    if (r == CETTA_TERM_ORDER_INCOMPARABLE)
+        pl_fault(p, unary(p, "representation_error",
+                          binary(p, "standard_order", pl_fault_culprit(p, cycle[0]),
+                                 pl_fault_culprit(p, cycle[1]))));
+}
 static int compare_structure(TermOrder *order, Atom *a, Atom *b) {
     if (a == b)
         return 0;
@@ -256,6 +272,8 @@ static int compare_structure(TermOrder *order, Atom *a, Atom *b) {
     if (r < CETTA_TERM_ORDER_LESS || r > CETTA_TERM_ORDER_GREATER) {
         pl_exhausted();
     }
+    if (r && order->demanded && order->p->needs_order && !order->p->error)
+        demand_order(order, a, b);
     return r;
 }
 static int compare_images(TermOrder *order, Atom *a, Atom *b) {
@@ -272,9 +290,8 @@ int pl_compare_images(Pl *p, Atom *a, Atom *b) {
 int pl_compare_active(Pl *p, Atom *a, Atom *b) {
     a = pl_scan_resolve(p, a);
     b = pl_scan_resolve(p, b);
-    if (a == b || (!atom_has_vars(a) && !atom_has_vars(b)))
-        return pl_compare_images(p, a, b);
-    return compare_images(&(TermOrder){.p = p, .active = true}, a, b);
+    bool open = a != b && (atom_has_vars(a) || atom_has_vars(b));
+    return compare_images(&(TermOrder){.p = p, .active = open, .demanded = true}, a, b);
 }
 static int compare_cells(TermOrder *ctx, const void *left, const void *right, bool key) {
     Term *a = *(Term *const *)left, *b = *(Term *const *)right;
@@ -323,7 +340,7 @@ size_t pl_sort(Pl *p, Term **a, size_t n, bool key, bool unique) {
 size_t pl_sort_active(Pl *p, Atom **a, size_t n, size_t width, bool key, bool unique) {
     /* A sort compares images of one substitution. Share the age index
      * across the merge if any comparison asks for an earlier name. */
-    TermOrder ctx = {.p = p, .ranked = true};
+    TermOrder ctx = {.p = p, .ranked = true, .demanded = true};
     return order(&ctx, a, n, width, compare_records, key, unique);
 }
 
@@ -925,10 +942,12 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
         return false;
     size_t end = n;
     Atom *key = NULL;
-    TermOrder ctx = {.p = p, .answers = c};
+    TermOrder ctx = {.p = p, .answers = c, .demanded = true};
     if (c->key) {
         if (g->op == FINISH_BAG)
             order(&ctx, a, n, sizeof(*a), compare_records, true, false);
+        if (p->error)
+            return false;
         key = a[first]->expr.elems[1];
         end = first + 1;
         while (end < n && !pl_compare_images(p, key, a[end]->expr.elems[1]))
@@ -978,6 +997,8 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     }
     if (c->set)
         used = order(&ctx, items, count, sizeof(*items), compare_records, false, true);
+    if (p->error)
+        return false;
     for (size_t i = 0; c->lists && i < count; i++)
         waiting[count - 1 - i] = c->lists[first + i];
     if (!pl_assigns(p)) {

@@ -196,6 +196,20 @@
             (App f y)
             (Ref apd Q B g (App project x) (App project y) same)
             (App law y)))))))))))))))
+; A constant result family needs only ordinary equality. Remove the
+; transport introduced by dependent descent using its path law.
+(: factors-respects (Definition
+   (Pi X (Sort 0) (Pi Q (Sort 0) (Pi project (Pi x X Q)
+      (Pi Y (Sort 0) (Pi f (Pi x X Y) (Pi g (Pi y Q Y)
+         (Pi law (Ref Factors X Q project Y f g) (Ref Respects X Q project Y f))))))))
+   (fn X (fn Q (fn project (fn Y (fn f (fn g (fn law (fn x (fn y (fn same
+     (Ref trans Y (App f x)
+        (Ref transport Q (fn i Y) (App project x) (App project y) same (App f x))
+        (App f y)
+        (Ref sym Y (Ref transport Q (fn i Y) (App project x) (App project y) same (App f x))
+           (App f x) (Ref transport-const Q Y (App project x) (App project y) same (App f x)))
+        (Ref dependent-factors-respects X Q project (fn i Y) f g law x y same))))))))))))))
+
 (: quotient-from-dependent (Definition
    (Pi X (Sort 0) (Pi Q (Sort 0) (Pi project (Pi x X Q)
       (Pi dq (Ref DependentQuotient X Q project) (Ref Quotient X Q project)))))

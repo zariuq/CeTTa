@@ -1,5 +1,5 @@
 /* Texts that are written for another Prolog. */
-:- module(prolog_dialect, [source_exports/2, expects_dialect/1]).
+:- module(prolog_dialect, [exists_source/1, source_exports/2, expects_dialect/1]).
 :- autoload(library(error), [must_be/2]).
 :- autoload(library(lists), [member/2]).
 

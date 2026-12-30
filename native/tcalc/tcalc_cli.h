@@ -52,10 +52,23 @@ typedef enum {
 typedef struct {
     TcalcStreamState state;
     uint64_t advances, claims, spent, remaining;
+    bool outcomes;
+    uint64_t reached, terminals;
+    bool probes;
+    uint64_t met, decided;
 } TcalcStreamView;
 TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status);
+/* One selected outcome interpretation. A visit expands at most one
+ * reached state. Only the final visit emits the whole sorted report,
+ * including the completion and cycle flags. */
+TcalcProofStream *tcalc_outcomes_open(const char *text, size_t length, uint64_t budget,
+                                    FILE *err, int *status);
+TcalcProofStream *tcalc_probes_open(const char *text, size_t length, uint64_t budget,
+                                  FILE *err, int *status);
+bool tcalc_stream_visit(TcalcProofStream *reader, FILE *out, bool *emitted);
 TcalcProofStream *tcalc_stream_copy(const TcalcProofStream *reader);
 TcalcStreamView tcalc_stream_view(const TcalcProofStream *reader);
+/* Contextual proof readers additionally support direct access to terms. */
 bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim);
 bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out);
 void tcalc_stream_close(TcalcProofStream *reader);

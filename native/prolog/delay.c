@@ -601,9 +601,14 @@ size_t pl_delay_bytes(const Delays *d) {
     return d->capacity * (sizeof(*d->atoms) + sizeof(*d->waits)) +
            cetta_delay_service_bytes(d->service);
 }
-/* Prepend the waits of TERM to REST. The part KNOWN of the term is
- * not looked at. A null tail gives NULL for an empty result. */
-static Atom *waiting_for(Pl *p, Atom *term, Atom *known, Atom *rest) {
+static int by_age(const void *left, const void *right) {
+    int64_t a = (*(const CettaDelayGoal *const *)left)->goal->ground.ival;
+    int64_t b = (*(const CettaDelayGoal *const *)right)->goal->ground.ival;
+    return (a > b) - (a < b);
+}
+/* Prepend the waits of TERM to REST, the oldest first if they are AGED. The part KNOWN of the
+ * term is not looked at. A null tail gives NULL for an empty result. */
+static Atom *waiting_for(Pl *p, Atom *term, Atom *known, bool aged, Atom *rest) {
     if (!cetta_delay_watching(p->run.delays.service))
         return rest;
     Scan *s = p->run.scan;
@@ -611,6 +616,8 @@ static Atom *waiting_for(Pl *p, Atom *term, Atom *known, Atom *rest) {
     size_t n, count = 0;
     Atom **vars = waiting(p, term, known, &n, NULL);
     const CettaDelayGoal **items = suspensions(p, vars, n, &count);
+    if (aged && count)
+        qsort(items, count, sizeof(*items), by_age);
     Atom **values = pl_raw(&p->scratch, count * sizeof(*values));
     for (size_t i = 0; i < count; ++i)
         if (!attribution(values[i] = held(p, items[i]))) {
@@ -629,10 +636,10 @@ static Atom *waiting_for(Pl *p, Atom *term, Atom *known, Atom *rest) {
     return list;
 }
 Atom *pl_waiting_for(Pl *p, Atom *term) {
-    return waiting_for(p, term, NULL, NULL);
+    return waiting_for(p, term, NULL, false, NULL);
 }
 Atom *pl_prepend_waits(Pl *p, Atom *term, Atom *rest) {
-    return waiting_for(p, term, NULL, rest);
+    return waiting_for(p, term, NULL, false, rest);
 }
 static Atom *part(Pl *p, const Atom *t, unsigned i, bool live) {
     Atom *a = field(t, i);
@@ -676,6 +683,11 @@ static void wait_for_good(Pl *p, Lasting w) {
     d->waits[w.slot].vars = w.vars;
     d->lasts = true;
 }
+/* The variable that ON has for V, or V itself. */
+static Atom *waiting_as(const CettaVarMap *on, Atom *v) {
+    Atom *own = cetta_var_map_lookup(on, v->var_id);
+    return own ? own : v;
+}
 /* What LIST holds waits for the variables that ON has for those of the list,
  * for good if it LASTS. */
 static void wait_on(Pl *p, Atom *list, const CettaVarMap *on, bool lasts) {
@@ -685,7 +697,7 @@ static void wait_on(Pl *p, Atom *list, const CettaVarMap *on, bool lasts) {
         uint32_t n = 1;
         if (attribution(t)) {
             v = pl_scan_resolve(p, field(t, 0));
-            Atom *own = cetta_var_map_lookup(on, v->var_id);
+            Atom *own = waiting_as(on, v);
             if (own != v)
                 t = make(p, "$attribute", own, field(t, 1), field(t, 2));
         } else {
@@ -697,7 +709,7 @@ static void wait_on(Pl *p, Atom *list, const CettaVarMap *on, bool lasts) {
         ArenaMark before = arena_mark(&p->scratch);
         VarId *ids = pl_raw(&p->scratch, n * sizeof(*ids));
         for (uint32_t i = 0; i < n; ++i)
-            ids[i] = cetta_var_map_lookup(on, vars[i]->var_id)->var_id;
+            ids[i] = waiting_as(on, vars[i])->var_id;
         record_delay(p, lasts ? pl_lasting_term(p, t) : t, ids, n, NULL);
         if (lasts)
             wait_for_good(p, lasting_wait(p, p->run.delays.mark.count - 1, ids, n));
@@ -881,8 +893,13 @@ void pl_keep_waiting(Pl *p, Atom *term) {
 /* TERM and the list of what waits for its variables, or NULL for no such list.
  * A copy of this pair is taken apart again. */
 Atom *pl_with_waiting(Pl *p, Atom *term, Atom *known) {
-    Atom *list = waiting_for(p, term, known, NULL);
+    Atom *list = waiting_for(p, term, known, false, NULL);
     return list ? make(p, "-", term, list, NULL) : NULL;
+}
+/* What waits for the rest TERM of a branch that goes on elsewhere. call_residue_vars/2 tells by
+ * the age what is new. */
+Atom *pl_waits_of_branch(Pl *p, Atom *term) {
+    return waiting_for(p, term, NULL, true, NULL);
 }
 Atom *pl_without_waiting(Pl *p, Atom *pair, Atom **list) {
     Scan *s = p->run.scan;
@@ -898,6 +915,114 @@ Atom *pl_copy_waiting(Pl *p, Atom *from, bool duplicate) {
         pl_wait_again(p, list, false);
     }
     return copy;
+}
+
+/* GOAL waits for the variables of ON. */
+static void suspend_on(Pl *p, Atom *goal, Atom *on) {
+    PlFrame *vars = pl_variable_frame(p->run.scan, pl_ordered_image(p, on));
+    for (uint32_t i = 0; i < vars->count; ++i)
+        if (!pl_is_awaited(p, vars->slots[i]))
+            vars->slots[i] = attribute_place(p, vars->slots[i]);
+    suspend_atom(p, goal, vars->slots, vars->count, NULL);
+}
+
+/* ---- an earlier state ---- */
+static int by_variable(const void *left, const void *right) {
+    const PlPastWait *a = left, *b = right;
+    int order = var_id_cmp(a->var, b->var);
+    return order ? order : (a->goal > b->goal) - (a->goal < b->goal);
+}
+typedef struct {
+    Pl *p;
+    PlPast *past;
+} LookBack;
+static bool note_past(void *context, const CettaDelayGoal *now, const CettaDelayGoal *then) {
+    LookBack *l = context;
+    Pl *p = l->p;
+    pl_first_visit(p, &l->past->taken, now, NULL);
+    if (!then)
+        return true;
+    VarId *vars = pl_raw(&p->scratch, then->var_len * sizeof(*vars));
+    memcpy(vars, then->vars, then->var_len * sizeof(*vars));
+    size_t goal = then->goal->ground.ival;
+    for (uint32_t i = 0; i < then->var_len; ++i)
+        PUSH_TEMP(l->past->changed, l->past->count, l->past->room,
+                  ((PlPastWait){.var = vars[i], .goal = goal, .value = held(p, then), .vars = vars,
+                                .count = then->var_len}));
+    return true;
+}
+/* What waited in the state of the query at MARK, which it can still return to. */
+void pl_look_back(Pl *p, PlPast *past, WakeMark mark) {
+    *past = (PlPast){.mark = mark};
+    if (!cetta_delay_visit_changes(p->run.delays.service, mark.events, note_past,
+                                   &(LookBack){p, past}))
+        pl_exhausted();
+    if (past->count)
+        qsort(past->changed, past->count, sizeof(*past->changed), by_variable);
+}
+static size_t past_waits(const PlPast *past, VarId v) {
+    size_t low = 0, high = past->count;
+    while (low < high) {
+        size_t i = low + (high - low) / 2;
+        if (var_id_cmp(past->changed[i].var, v) < 0)
+            low = i + 1;
+        else
+            high = i;
+    }
+    return low;
+}
+/* Whether something waits for V, or did so then. */
+bool pl_ever_awaited(const Pl *p, const PlPast *past, const Atom *v) {
+    size_t i = past_waits(past, v->var_id);
+    return pl_is_awaited(p, v) || (i < past->count && var_id_eq(past->changed[i].var, v->var_id));
+}
+/* A goal that waited for V then, or an attribute that it had. Each one is told once. */
+bool pl_next_past_wait(Pl *p, PlPast *past, const Atom *v, PlPastWait *wait) {
+    for (size_t i = past_waits(past, v->var_id);
+         i < past->count && var_id_eq(past->changed[i].var, v->var_id); ++i) {
+        *wait = past->changed[i];
+        if (pl_first_visit(p, &past->taken, (const char *)wait->vars, NULL))
+            return true;
+    }
+    if (!pl_is_awaited(p, v))
+        return false;
+    ArenaMark before = arena_mark(&p->scratch);
+    Attributes on;
+    attributes(p, v->var_id, &on);
+    bool found = false;
+    for (uint32_t i = on.count; i-- && !found;) {
+        const CettaDelayGoal *item = on.items[i];
+        size_t slot = item->goal->ground.ival;
+        found = slot < past->mark.count && pl_first_visit(p, &past->taken, item, NULL);
+        if (found)
+            *wait = (PlPastWait){.var = v->var_id, .goal = slot, .value = held(p, item),
+                                 .vars = item->vars, .count = item->var_len};
+    }
+    if (!found)
+        arena_reset(&p->scratch, before);
+    return found;
+}
+bool pl_is_attribution(const Atom *a) {
+    return attribution(a);
+}
+/* '$wait_again'(List) lets what such a list has wait for its variables, and
+ * '$wait_no_more'(Vars) takes everything from these variables. */
+bool pl_change_waits(Pl *p, const PlCall *call) {
+    Delays *d = &p->run.delays;
+    PlListWalk items = pl_walk_list(call->args[0]);
+    Atom *item;
+    while (pl_next_item(p, &items, &item) == PL_ITEM) {
+        Atom *t = pl_value(p, item);
+        if (call->signature->variant) {
+            if (t->kind == ATOM_VAR && pl_is_awaited(p, t) &&
+                !cetta_delay_withdraw(d->service, event(d), t->var_id))
+                pl_exhausted();
+        } else if (attribution(t))
+            give_attribute(p, pl_value(p, field(t, 0)), pl_value(p, field(t, 1)), field(t, 2), false);
+        else
+            suspend_on(p, pl_scan_resolve(p, field(t, 0)), field(t, 1));
+    }
+    return true;
 }
 
 /* The goals that freeze BODY on V again. A cyclic conjunction, installed by
@@ -1354,7 +1479,6 @@ Atom *pl_proof_root(Pl *p, Atom *visible) {
 }
 
 static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
-    Scan *s = p->run.scan;
     Atom *v = (Atom *)pl_scan_resolve(p, args[0]);
     if (!strcmp(name, "attvar"))
         return pl_is_awaited(p, v);
@@ -1366,9 +1490,11 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
     }
     if (!strcmp(name, "term_attvars")) {
         size_t n;
+        ArenaMark before = arena_mark(&p->scratch);
         Atom **vars = waiting(p, args[0], NULL, &n, NULL);
         Atom *list = pl_atom_list(p, vars, n, NULL);
         pl_drop(vars);
+        arena_reset(&p->scratch, before);
         return meet(p, args[1], list);
     }
     if (!strcmp(name, "$waiting"))
@@ -1393,19 +1519,15 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
         return meet(p, args[1], residue_variables(p, since, false));
     }
     if (!strcmp(name, "$suspend")) {
-        PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, args[1]));
-        for (uint32_t i = 0; i < vars->count; ++i)
-            if (!pl_is_awaited(p, vars->slots[i]))
-                vars->slots[i] = attribute_place(p, vars->slots[i]);
-        suspend_atom(p, args[0], vars->slots, vars->count, NULL);
+        suspend_on(p, args[0], args[1]);
         return true;
     }
     if (!strcmp(name, "copy_term_nat"))
         return meet(p, args[1], pl_copied_term(p, args[0], false, false));
     bool put = !strcmp(name, "put_attr"), get = !strcmp(name, "get_attr");
-    if (v->kind != ATOM_VAR)
-        return put ? pl_uninstantiation(p, culprit(p, v)) : !get;
     Atom *module = (Atom *)pl_scan_resolve(p, args[1]);
+    if (v->kind != ATOM_VAR && (put || get || module->kind == ATOM_SYMBOL))
+        return put ? pl_uninstantiation(p, culprit(p, v)) : !get;
     if (module->kind != ATOM_SYMBOL)
         return get && !pl_is_awaited(p, v) ? false : pl_type(p, "atom", culprit(p, module));
     if (put)

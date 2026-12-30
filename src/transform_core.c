@@ -1036,6 +1036,7 @@ typedef struct {
     size_t witness_len, witness_cap;
     struct TfReadyReceipt *ready;
     TfDestination *destination;
+    struct TfSection *selection;
     CettaGuardSection *publication; /* held through writes or their undo */
     struct TfAnswers *reads_answers; /* reads only: each kernel match's instance */
     CettaTransformCandidateCursor **reader; /* let go before the first write */
@@ -2612,10 +2613,10 @@ static bool tf_hold_space(TfHold *hold, Space *space, bool writes) {
 /* ── A firing among other branches ─────────────────────────────────────── */
 
 /* Where branches run at once, each firing is one step among theirs.  From the
- * check that its atoms are there to its last make it holds every space it
- * names, those it takes from and the one it makes into for writing: no other
- * branch writes between the two, or sees some of its writes without the rest.
- * On one thread nothing is held.
+ * last check of its reads to its last make it holds every space it names,
+ * those it takes from and the one it makes into for writing. A host whose
+ * checks can wait gets owned terms before this last check. On one thread
+ * nothing is held.
  *
  * A plan that names its spaces outright and runs none of the program's code
  * is held from the look on, so what the look finds is there when it fires.  A
@@ -2643,9 +2644,10 @@ static bool tf_plan_holds(const TfPlan *plan, bool proposes) {
 }
 
 /* NAMES: the host whose names are held with the spaces. */
-typedef struct {
+typedef struct TfSection {
     CettaGuardSection section;
     const CettaTransformHost *names;
+    TfHold guards;
 } TfSection;
 
 static void tf_step_close(TfSection *step) {
@@ -2653,6 +2655,7 @@ static void tf_step_close(TfSection *step) {
     if (step->names)
         step->names->hold_names(step->names->context, false);
     step->names = NULL;
+    step->guards = (TfHold){0};
 }
 
 /* The space that the program names, where SPACE is a step's copy of it. */
@@ -2750,6 +2753,7 @@ static TfHoldFate tf_step_hold(TfSection *step, const CettaTransformHost *host,
         space_guard_section_enter_spaces(&step->section, hold.spaces,
                                          hold.modes, hold.len);
     }
+    step->guards = hold;
     if (step->names || !host->hold_names)
         return TF_HELD;
     host->hold_names(host->context, true);
@@ -7093,12 +7097,83 @@ static bool tf_edit_occurrence(TfFire *f, Space *target, Atom *atom,
     return found;
 }
 
+/* Only concurrent publication needs to assemble a guard set. Capture
+ * every dependency before validation, including a region with no rows
+ * and a destination which is not an input. Acquire the guards in key
+ * order after the last callback, validate the versions under the guards
+ * and hold them across both consumption and publication. */
+typedef struct {
+    const Space **spaces;
+    CettaGuardMode *modes;
+    SpaceReadToken *views;
+    size_t count;
+    bool unnoted;
+    Space *destination;
+} TfPublication;
+
+/* Admission may wait on another writer. Only release the guards this firing
+ * acquired itself, and restore them on every return, even after a refusal.
+ * A name hold remains in force across the callback. */
+typedef struct {
+    TfSection *step;
+    bool world;
+} TfAdmission;
+
+static TfAdmission tf_admission_begin(TfFire *f, const TfPublication *cut) {
+    TfSection *step = f->selection;
+    if (!cut || !step || !step->section.spaces ||
+        !cetta_guard_section_alone(&step->section))
+        return (TfAdmission){0};
+    TfAdmission saved = {step, step->section.world};
+    cetta_guard_section_end(&step->section);
+    return saved;
+}
+
+static void tf_admission_end(TfAdmission *pause) {
+    TfSection *step = pause->step;
+    if (!step) return;
+    CETTA_LOOK_COVER(taking);
+    if (pause->world) cetta_world_section_enter(&step->section);
+    space_guard_section_enter_spaces(&step->section, step->guards.spaces,
+                                    step->guards.modes, step->guards.len);
+    pause->step = NULL;
+}
+
+static bool tf_admission_current(TfFire *f, const TfFootprint *fp,
+                                 const TfPublication *cut) {
+    /* A callback can change the name without changing the old space. */
+    if (!f->host->hold_names) {
+        if (f->destination &&
+            !tf_name_stands(f->host, f->destination->space_ref, cut->destination))
+            return false;
+        for (size_t p = 0u; p <= fp->firing_len; ++p) {
+            const TfEntries *part = p ? &fp->firings[p-1].entries : fp->kernel;
+            for (size_t i = 0u; i < part->len; ++i) {
+                const TfEntry *e = &part->items[i];
+                if (!tf_is_read(e) && e->access != TF_LET && e->access != TF_CALL &&
+                    e->space_ref && !tf_name_stands(f->host, e->space_ref, e->space))
+                    return false;
+            }
+        }
+    }
+    for (size_t i = 0; i < cut->count; ++i)
+        if (!space_read_token_unmoved(cut->views[i], cut->spaces[i]))
+            return false;
+    return true;
+}
+
+static TfStatus tf_admission_changed(TfFire *f) {
+    f->error = atom_error(f->answer_arena, f->template_atom,
+                          atom_symbol(f->answer_arena, "TransformReadViewInvalidated"));
+    return TF_ERROR;
+}
+
 /* The firing's edits, their versions built and every write they make
  * admitted, with TAKEN, the copies of its take groups G, as the takes the
  * makes are foreseen after.  FIRED holds its instances. */
 static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
                                  const TfGroups *g, Atom **taken, Atom *fired,
-                                 TfEdits *out) {
+                                 TfEdits *out, const TfPublication *cut) {
     *out = (TfEdits){NULL, 0u};
     Arena *a = f->answer_arena;
     size_t n = 0u;
@@ -7202,6 +7277,14 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
         if (!edit->version)
             return tf_edit_refused(f, "storage");
     }
+    TfAdmission pause __attribute__((cleanup(tf_admission_end))) = {0};
+    if (cut && f->selection) {
+        for (size_t e = 0u; e < len; ++e) {
+            edits[e].atom = atom_deep_copy(a, edits[e].atom);
+            if (!edits[e].atom) return TF_ERROR;
+        }
+        pause = tf_admission_begin(f, cut);
+    }
     /* Every write admitted before the first: the take of each occurrence's
      * atom and the make of its version, then the versions made into each
      * space together, after the firing's takes.  What each write then does
@@ -7250,6 +7333,9 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
             return TF_ERROR;
         }
     }
+    tf_admission_end(&pause);
+    if (cut && f->selection && !tf_admission_current(f, fp, cut))
+        return tf_admission_changed(f);
     /* And each has an occurrence of its own space to be written in: an
      * occurrence read from a module the space imports is not its own. */
     for (size_t e = 0u; e < len; e++) {
@@ -7399,21 +7485,14 @@ static void tf_report_firing(TfFire *f, const TfFootprint *fp, TfGroups *g) {
     }
 }
 
-/* Only concurrent publication needs to assemble a guard set. Capture
- * every dependency before validation, including a region with no rows
- * and a destination which is not an input. Acquire the guards in key
- * order after the last callback, validate the versions under the guards
- * and hold them across both consumption and publication. */
-typedef struct {
-    const Space **spaces;
-    CettaGuardMode *modes;
-    SpaceReadToken *views;
-    size_t count;
-    bool unnoted;
-} TfPublication;
-
 static bool tf_prepare_publication(TfFire *f, const TfFootprint *fp, TfPublication *cut) {
     size_t capacity = tf_footprint_len(fp);
+    /* A step can also guard an indirect write target, the program or
+     * an earlier observation. Save those reads across admission too. */
+    TfHold *held = f->selection && f->selection->section.spaces
+        ? &f->selection->guards : NULL;
+    if (held && held->len > SIZE_MAX - capacity) return false;
+    if (held) capacity += held->len;
     if (!f->publication || capacity >= SIZE_MAX / sizeof(*cut->views)) return false;
     ++capacity;
     cut->spaces = arena_alloc(f->scratch, capacity * sizeof(*cut->spaces));
@@ -7423,6 +7502,7 @@ static bool tf_prepare_publication(TfFire *f, const TfFootprint *fp, TfPublicati
     if (f->destination) {
         Space *target = NULL;
         if (!f->host->resolve_space(f->host->context, f->destination->space_ref, &target)) return false;
+        cut->destination = target;
         if (target) {
             cut->spaces[cut->count] = target;
             cut->modes[cut->count++] = CETTA_GUARD_WRITE;
@@ -7441,6 +7521,10 @@ static bool tf_prepare_publication(TfFire *f, const TfFootprint *fp, TfPublicati
             cut->modes[cut->count++] = e->access == TF_TAKE || e->access == TF_EDIT
                 ? CETTA_GUARD_WRITE : space_observation_mode(e->space);
         }
+    }
+    for (size_t i = 0; held && i < held->len; ++i) {
+        cut->spaces[cut->count] = held->spaces[i];
+        cut->modes[cut->count++] = held->modes[i];
     }
     for (size_t i = 0; i < cut->count; ++i)
         cut->views[i] = space_read_token(cut->spaces[i]);
@@ -7585,9 +7669,13 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g,
      * and every write they make admitted before anything is written. */
     TfEdits edits = {NULL, 0u};
     TfStatus edits_prepared = f->plan.has_parts
-        ? tf_edits_prepare(f, fp, g, taken, fired, &edits) : TF_CONTINUE;
+        ? tf_edits_prepare(f, fp, g, taken, fired, &edits, prepared) : TF_CONTINUE;
     if (edits_prepared != TF_CONTINUE)
         return edits_prepared;
+    TfAdmission pause __attribute__((cleanup(tf_admission_end))) = {0};
+    if (f->selection && prepared && ((f->destination && (f->host->admit_add || f->host->admit_makes)) ||
+                     (g->len && f->host->admit_take)))
+        pause = tf_admission_begin(f, prepared);
     /* An into firing needs its final count even if the host stops after the
      * very first answer. Prepare it with the other publication roots before
      * taking or making any atoms: tf:split, the atoms it makes (a comma
@@ -7677,6 +7765,9 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g,
             return TF_ERROR;
         }
     }
+    tf_admission_end(&pause);
+    if (f->selection && prepared && f->host->logic && f->host->logic->selected_occurrence &&
+        !tf_admission_current(f, fp, prepared)) return tf_admission_changed(f);
     if (!tf_note_selected(f, fp)) return TF_ERROR;
     /* Nothing since the validation may have written a space the firing
      * reads or takes from: an admission that did (code run to find a space,
@@ -7686,9 +7777,13 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g,
         CETTA_LOOK_COVER(publishing);  /* the reads were reported at selection */
         space_guard_section_enter_spaces(f->publication, prepared->spaces,
                                          prepared->modes, prepared->count);
-        noted = prepared->views;
-        used = prepared->count;
+        if (!f->selection) {
+            noted = prepared->views;
+            used = prepared->count;
+        }
     }
+    if (f->selection && prepared && !tf_admission_current(f, fp, prepared))
+        return tf_admission_changed(f);
     for (size_t i = 0u; i < used; i++) {
         if (!space_read_token_unmoved(noted[i], noted[i].space)) {
             f->error = atom_error(
@@ -8893,6 +8988,9 @@ static CettaTransformOutcome tf_fire_attempt(
         ? tf_plan_select(&planner, &f.plan, prepared, selected, f.scratch)
         : tf_plan_use(&planner, &f.plan, sources, prepared));
     bool held = shared && !resuming && planned && tf_plan_holds(&f.plan, false);
+    if (shared && !host->admit_in_step &&
+        (host->admit_take || host->admit_add || host->admit_makes))
+        f.selection = held ? step : &own_step;
     bool looks = false;
     if (held) {
         /* A run that holds them since its look has waited then. */

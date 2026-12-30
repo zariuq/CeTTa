@@ -42,6 +42,7 @@ enum {
     OPTIMISE,
     DEBUG_INFO,
     XREF,
+    SANDBOXED_LOAD,
     AUTOLOAD,
     ISO,
     PREFER_RATIONALS,
@@ -68,6 +69,21 @@ enum {
     STACK_LIMIT,
     PROTECT_STATIC_CODE,
     QUASI_QUOTATIONS,
+    DOTTED_ATOMS,
+    VARIABLE_FUNCTORS,
+    WRITE_ATTRIBUTES,
+    UNKNOWN_OPTION,
+    TABLE_INCREMENTAL,
+    TABLE_SHARED,
+    TABLE_SUBSUMPTIVE,
+    TABLE_MONOTONIC,
+    INCOMPARABLE,
+    MAX_RATIONAL_SIZE,
+    LARGE_RATIONAL,
+    HEARTBEAT,
+    AMBIGUOUS_PAIR,
+    TOPLEVEL_THREAD,
+    DEBUG_ON_INTERRUPT,
     ENGINE_FLAGS
 };
 _Static_assert(ENGINE_FLAGS <= 64, "enumeration of private settings");
@@ -91,6 +107,7 @@ static const struct {
     [OPTIMISE] = {"optimise", truth_values},
     [DEBUG_INFO] = {"generate_debug_info", truth_values},
     [XREF] = {"xref", truth_values},
+    [SANDBOXED_LOAD] = {"sandboxed_load", truth_values},
     [AUTOLOAD] = {"autoload", "true false explicit user user_or_explicit"},
     [ISO] = {"iso", truth_values},
     [PREFER_RATIONALS] = {"prefer_rationals", truth_values},
@@ -117,6 +134,28 @@ static const struct {
     [STACK_LIMIT] = {"stack_limit", "integer"},
     [PROTECT_STATIC_CODE] = {"protect_static_code", truth_values},
     [QUASI_QUOTATIONS] = {"quasi_quotations", truth_values},
+    [DOTTED_ATOMS] = {"allow_dot_in_atom", truth_values},
+    [VARIABLE_FUNCTORS] = {"allow_variable_name_as_functor", truth_values},
+    [WRITE_ATTRIBUTES] = {"write_attributes", "ignore dots write portray"},
+    [UNKNOWN_OPTION] = {"unknown_option", "ignore warning error"},
+    [TABLE_INCREMENTAL] = {"table_incremental", truth_values},
+    [TABLE_SHARED] = {"table_shared", truth_values},
+    [TABLE_SUBSUMPTIVE] = {"table_subsumptive", truth_values},
+    [TABLE_MONOTONIC] = {"table_monotonic", "eager lazy"},
+    [INCOMPARABLE] = {"incomparable", "arbitrary error"},
+    [MAX_RATIONAL_SIZE] = {"max_rational_size", "integer"},
+    [LARGE_RATIONAL] = {"max_rational_size_action", "error float"},
+    [HEARTBEAT] = {"heartbeat", "integer"},
+    [AMBIGUOUS_PAIR] = {"error_ambiguous_stream_pair", "true false"},
+    [TOPLEVEL_THREAD] = {"toplevel_thread", truth_values},
+    [DEBUG_ON_INTERRUPT] = {"debug_on_interrupt", truth_values},
+};
+/* What these flags say about tables whose declaration does not. */
+static const unsigned char table_defaults[ENGINE_FLAGS] = {
+    [TABLE_INCREMENTAL] = PL_INCREMENTAL,
+    [TABLE_SHARED] = PL_SHARED,
+    [TABLE_SUBSUMPTIVE] = PL_SUBSUMPTIVE,
+    [TABLE_MONOTONIC] = PL_LAZY,
 };
 static const Name autoload_values[] = {
     [0] = "false",
@@ -204,7 +243,6 @@ static const struct {
     {"prompt_alternatives_on", "determinism"},
     {"rationals", "true", true},
     {"report_error", "true", .truth = true},
-    {"sandboxed_load", "false"},
 #if defined(__APPLE__)
     {"shared_object_extension", "dylib", true},
     {"shared_object_search_path", "DYLD_LIBRARY_PATH", true},
@@ -213,11 +251,14 @@ static const struct {
     {"shared_object_search_path", "LD_LIBRARY_PATH", true},
 #endif
     {"shared_table_space", .integer = PL_STACK_LIMIT},
+    {"source", "false"},
+    {"halt_grace_time", .real = 1.0},
     {"signals", "true", true, true},
     {"source_search_working_directory", "true"},
     {"table_space", .integer = PL_STACK_LIMIT},
     {"theme", "default"},
     {"toplevel_extra_white_line", "true"},
+    {"toplevel_list_wfs_residual_program", "true"},
     {"toplevel_mode", "backtracking"},
     {"toplevel_name_variables", "true"},
     {"toplevel_print_anon", "false"},
@@ -310,9 +351,14 @@ static struct PlFlag *program_flags(Pl *p) {
                      pl_require_atom(atom_expr3(pool, dot, pl_symbol_atom(p, "thread"), none)));
     static const WriteOption answers[] = {{"quoted", "true"}, {"portray", "true"},
                                           {"max_depth", .integer = 10}, {"spacing", "next_argument"}},
-                             printed[] = {{"portray", "true"}, {"quoted", "true"}, {"numbervars", "true"}};
+                             printed[] = {{"portray", "true"}, {"quoted", "true"}, {"numbervars", "true"}},
+                             traced[] = {{"quoted", "true"}, {"portray", "true"},
+                                         {"max_depth", .integer = 10}, {"attributes", "portray"},
+                                         {"spacing", "next_argument"}};
     flags = term_flag(p, flags, "answer_write_options", write_options(p, answers, 4), false);
     flags = term_flag(p, flags, "print_write_options", write_options(p, printed, 3), false);
+    flags = term_flag(p, flags, "debugger_write_options", write_options(p, traced, 5), false);
+    flags = new_flag(p, flags, intern(p, "message_language"), pl_message_language(p));
     flags = term_flag(p, flags, "toplevel_goal", pl_symbol_atom(p, p->prompts ? "default" : "halt"), false);
     flags = term_flag(p, flags, "qcompile", pl_symbol_atom(p, "false"), false);
     flags = term_flag(p, flags, "argv", arguments(p, p->first_arg), false);
@@ -498,8 +544,8 @@ uint64_t pl_table_limit(Pl *p, const char *name) {
                ? (uint64_t)f->value->ground.ival + 1 : 0;
 }
 
-/* Numeric tripwires are absent until first set. The corresponding
- * action exists even when there is no bound. */
+/* Numeric tripwires are absent until first set, and while they are infinite. The
+ * corresponding action exists even when there is no bound. */
 static Atom *restraint_value(Pl *p, Name name, Atom *arg) {
     static const char *const keys[] = {"max_answers_for_subgoal", "max_table_answer_size",
         "max_table_subgoal_size", "max_incomplete_subgoals", "max_scc_subgoals"};
@@ -510,6 +556,8 @@ static Atom *restraint_value(Pl *p, Name name, Atom *arg) {
         Atom *v = pl_value(p, arg);
         if (!name[n]) {
             size_t limit;
+            if (pl_has(v, "infinite", 0))
+                return v;
             if (!pl_natural(p, v, &limit))
                 return NULL;
             p->table_limits_set = true;
@@ -734,20 +782,10 @@ bool pl_create_flag(Pl *p, const PlCall *call) {
     save_flag(p, next, how);
     return true;
 }
-/* '$remove_flag'(+Name): the end of a flag that a program has made. */
-bool pl_remove_flag(Pl *p, const PlCall *call) {
-    Name module;
-    Atom *flag = flag_name(p, call->args[0], false, &module);
-    if (!flag)
-        return false;
-    Name name = pl_symbol_spelling(p, atom_symbol_current_id(flag));
-    struct PlFlag **at = &p->flags_of_program, *f = program_flag(p, name);
-    if (engine_flag(p, name) < ENGINE_FLAGS || (f && f->fixed))
-        return pl_atom_permission(p, "modify", "flag", flag);
-    if (!f)
-        return true;
+static void drop_flag(Pl *p, struct PlFlag *f) {
+    struct PlFlag **at = &p->flags_of_program;
     if (f->shares) {
-        at = own_binding(p, name);
+        at = own_binding(p, f->name);
         f = *at;
     } else {
         while (*at != f)
@@ -757,6 +795,19 @@ bool pl_remove_flag(Pl *p, const PlCall *call) {
     release_value(f);
     if (f->shares)
         free(f);
+}
+/* '$remove_flag'(+Name): the end of a flag that a program has made. */
+bool pl_remove_flag(Pl *p, const PlCall *call) {
+    Name module;
+    Atom *flag = flag_name(p, call->args[0], false, &module);
+    if (!flag)
+        return false;
+    Name name = pl_symbol_spelling(p, atom_symbol_current_id(flag));
+    struct PlFlag *f = program_flag(p, name);
+    if (engine_flag(p, name) < ENGINE_FLAGS || (f && f->fixed))
+        return pl_atom_permission(p, "modify", "flag", flag);
+    if (f)
+        drop_flag(p, f);
     return true;
 }
 static Atom *engine_value(Pl *p, unsigned k, Name module) {
@@ -768,7 +819,7 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case ROUNDING_FUNCTION: name = "toward_zero"; break;
     case MAX_ARITY: return pl_integer_atom(p, PL_MAX_ARITY);
     case CHAR_CONVERSION: return truth_value(p, p->conversion);
-    case DEBUG: return truth_value(p, p->debug);
+    case DEBUG: return truth_value(p, p->run.profiled ? p->run.debugged : p->debug);
     case UNKNOWN: name = pl_unknown_flag(p, module); break;
     case DOUBLE_QUOTES: name = pl_module_syntax(p, module)->double_quotes; break;
     case BACK_QUOTES: name = pl_module_syntax(p, module)->back_quotes; break;
@@ -778,6 +829,7 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case OPTIMISE: return truth_value(p, p->text_flags.optimise);
     case DEBUG_INFO: return truth_value(p, !p->text_flags.no_debug_info);
     case XREF: return truth_value(p, p->text_flags.xref);
+    case SANDBOXED_LOAD: return truth_value(p, p->text_flags.sandboxed);
     case AUTOLOAD: name = autoload_values[p->autoloads]; break;
     case ISO: return truth_value(p, p->iso);
     case PREFER_RATIONALS: return truth_value(p, p->prefer_rationals);
@@ -793,6 +845,21 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case UNICODE_SYNTAX: name = unicode_v1_version(); break;
     case NORMALIZE_HOOK: return truth_value(p, p->normalize_hook);
     case QUASI_QUOTATIONS: return truth_value(p, !p->no_quasi_quotations);
+    case DOTTED_ATOMS: return truth_value(p, p->dotted_atoms);
+    case VARIABLE_FUNCTORS: return truth_value(p, p->variable_functors);
+    case WRITE_ATTRIBUTES: name = p->write_attributes ? p->write_attributes : "ignore"; break;
+    case UNKNOWN_OPTION: name = p->unknown_option; break;
+    case TABLE_INCREMENTAL:
+    case TABLE_SHARED:
+    case TABLE_SUBSUMPTIVE: return truth_value(p, p->table_defaults & table_defaults[k]);
+    case TABLE_MONOTONIC: name = p->table_defaults & PL_LAZY ? "lazy" : "eager"; break;
+    case INCOMPARABLE: name = p->needs_order ? "error" : "arbitrary"; break;
+    case MAX_RATIONAL_SIZE: return pl_size_atom(p, p->ratio_room - 1);
+    case LARGE_RATIONAL: name = p->large_ratios_float ? "float" : "error"; break;
+    case HEARTBEAT: return pl_size_atom(p, p->heartbeat);
+    case AMBIGUOUS_PAIR: name = p->pairs_refused ? "true" : "false"; break;
+    case TOPLEVEL_THREAD: name = p->prompts_here ? "true" : "false"; break;
+    case DEBUG_ON_INTERRUPT: name = pl_debugs_interrupt(p) ? "true" : "false"; break;
     case SYSTEM_THREAD_ID: return pl_integer_atom(p, pl_system_thread_id());
     case THREADS: return truth_value(p, p->threading == PL_THREAD_ENABLED);
     case GC_THREAD: return truth_value(p, p->gc_thread);
@@ -863,6 +930,20 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
         p->max_integer_size = n == SIZE_MAX ? 0 : n < 1000 ? 1000 : n;
         return true;
     }
+    if (k == HEARTBEAT) {
+        size_t n;
+        if (!pl_size_argument(p, v, &n))
+            return false;
+        p->heartbeat = n;
+        return true;
+    }
+    if (k == MAX_RATIONAL_SIZE) {
+        size_t n = SIZE_MAX;
+        if (!pl_has(v, "infinite", 0) && !pl_size_argument(p, v, &n))
+            return false;
+        p->ratio_room = n + 1;
+        return true;
+    }
     bool boolean = values == truth_values, symbol = v->kind == ATOM_SYMBOL, on;
     if (pl_swi(p) && (boolean ? !pl_switch(p, x, &on) : !symbol))
         return !p->error && pl_atom_type(p, "atom", x);
@@ -901,12 +982,12 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
         break;
     case CHAR_CONVERSION: p->conversion = on; break;
     case DEBUG:
-        pl_debug_mode(&p->debug, &p->trace, on);
+        pl_debug_mode(p->run.profiled ? &p->run.debugged : &p->debug, &p->trace, on);
         if (!on)
-            p->run.tracing = false;
+            *(p->run.profiled ? &p->run.traced : &p->run.tracing) = false;
         break;
     case UNKNOWN:
-        if (module && module == p->system)
+        if (module && module == p->system && strcmp(name, "error"))
             return pl_atom_permission(p, "modify", "flag", flag);
         pl_set_unknown_flag(p, module, name);
         break;
@@ -916,6 +997,7 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
     case OPTIMISE: p->text_flags.optimise = on; break;
     case DEBUG_INFO: p->text_flags.no_debug_info = !on; break;
     case XREF: p->text_flags.xref = on; break;
+    case SANDBOXED_LOAD: p->text_flags.sandboxed = on; break;
     case AUTOLOAD:
         for (uint8_t i = 0; i < sizeof(autoload_values) / sizeof(*autoload_values); i++)
             if (autoload_values[i] && !strcmp(autoload_values[i], name))
@@ -934,6 +1016,23 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
         break;
     case NORMALIZE_HOOK: p->normalize_hook = on; break;
     case QUASI_QUOTATIONS: p->no_quasi_quotations = !on; break;
+    case DOTTED_ATOMS: p->dotted_atoms = on; break;
+    case VARIABLE_FUNCTORS: p->variable_functors = on; break;
+    case WRITE_ATTRIBUTES: p->write_attributes = pl_has(v, "ignore", 0) ? NULL : name; break;
+    case UNKNOWN_OPTION: p->unknown_option = name; break;
+    case INCOMPARABLE: p->needs_order = pl_has(v, "error", 0); break;
+    case LARGE_RATIONAL: p->large_ratios_float = pl_has(v, "float", 0); break;
+    case AMBIGUOUS_PAIR: p->pairs_refused = pl_has(v, "true", 0); break;
+    case TOPLEVEL_THREAD: p->prompts_here = pl_has(v, "true", 0); break;
+    case DEBUG_ON_INTERRUPT: pl_debug_interrupt(p, pl_has(v, "true", 0)); break;
+    case TABLE_MONOTONIC: on = pl_has(v, "lazy", 0); /* fallthrough */
+    case TABLE_INCREMENTAL:
+    case TABLE_SHARED:
+    case TABLE_SUBSUMPTIVE:
+        p->table_defaults &= ~table_defaults[k];
+        if (on)
+            p->table_defaults |= table_defaults[k];
+        break;
     case TYPE_CHECK: p->type_check = name; break;
     case OCCURS_CHECK:
         p->cycles = pl_has(v, "error", 0) ? CETTA_CYCLE_REPORT
@@ -968,8 +1067,14 @@ static bool assign_flag(Pl *p, const PlCall *call, FlagWrite how) {
         if (pl_has(v, "false", 0) || pl_has(v, "user", 0))
             return pl_run_first(p, call, "$load_declared");
     }
-    if (k < ENGINE_FLAGS)
-        return set_option(p, k, module, flag, x, how);
+    if (k < ENGINE_FLAGS) {
+        if (!set_option(p, k, module, flag, x, how))
+            return false;
+        /* Whatever is loaded into the module user counts on the error. */
+        return k != UNKNOWN || !pl_swi(p) || module || !strcmp(pl_unknown_flag(p, NULL), "error") ||
+               pl_replace_call(p, call, pl_term(p, "print_message", pl_symbol_atom(p, "warning"),
+                                                pl_symbol_atom(p, "unknown_in_module_user")));
+    }
     if (!pl_swi(p))
         return pl_atom_domain(p, "prolog_flag", flag);
     PlCall normalized;
@@ -978,6 +1083,11 @@ static bool assign_flag(Pl *p, const PlCall *call, FlagWrite how) {
         x = restraint_value(p, name, x);
         if (!x)
             return false;
+        if (pl_has(x, "infinite", 0)) {
+            for (struct PlFlag *f; (f = program_flag(p, name));)
+                drop_flag(p, f);
+            return true;
+        }
         args[0] = call->args[0];
         args[1] = x;
         normalized = *call;
@@ -1006,7 +1116,8 @@ static bool has_flag(const Pl *p, unsigned k) {
     return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) &&
            !(pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER)) &&
            (k != SYSTEM_THREAD_ID || pl_system_thread_id()) &&
-           (k != MAX_INTEGER_SIZE || p->max_integer_size);
+           (k != MAX_INTEGER_SIZE || p->max_integer_size) &&
+           (k != MAX_RATIONAL_SIZE || p->ratio_room);
 }
 /* Whether FLAG IS what VALUE says, which is not a variable. */
 static bool says(Pl *p, Atom *value, const Atom *is) {
@@ -1021,7 +1132,8 @@ static bool truth_flag(unsigned k) {
 static Atom *flag_type_term(Pl *p, unsigned k, const struct PlFlag *f) {
     if (f)
         return type_term(p, f->type, f->choices);
-    if (k == MAX_INTEGER_SIZE || k == SYSTEM_THREAD_ID || k == STACK_LIMIT || k == AGC_MARGIN)
+    if (k == MAX_INTEGER_SIZE || k == MAX_RATIONAL_SIZE || k == SYSTEM_THREAD_ID ||
+        k == STACK_LIMIT || k == AGC_MARGIN || k == HEARTBEAT)
         return type_term(p, INTEGRAL, NULL);
     bool boolean = k == BOUNDED || engine_flags[k].values == truth_values;
     return type_term(p, boolean ? BOOLEAN : ATOM, NULL);
@@ -1249,8 +1361,12 @@ bool pl_current_conversions(Pl *p, const PlCall *call) {
     uint32_t given[] = {UINT32_MAX, UINT32_MAX};
     for (int i = 0; i < 2; i++)
         if (pl_scan_resolve(p, call->args[i])->kind != ATOM_VAR &&
-            !pl_given_character(p, call->args[i], &given[i]))
+            !pl_given_character(p, call->args[i], &given[i])) {
+            /* There a number that is no code is the picture of no character. */
+            if (pl_swi(p) && i && pl_is_int64(pl_value(p, call->args[i])))
+                p->error = NULL;
             return false;
+        }
     PlAnswers found = {0};
     for (const Conversion *c = p->conversions; c; c = c->next)
         if (pl_swi(p) || c->from != c->to)

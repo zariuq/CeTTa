@@ -8,7 +8,8 @@
 
 typedef enum {
     RELAY_SYNTHESIZE, RELAY_NORMALIZE, RELAY_SPECIALIZE, RELAY_ELABORATE, RELAY_INDUCTION,
-    RELAY_CONTRACT, RELAY_EXECUTE, RELAY_USES, RELAY_SPINE, RELAY_LEVELS, RELAY_SOURCE
+    RELAY_CONTRACT, RELAY_EXECUTE, RELAY_USES, RELAY_SPINE, RELAY_LEVELS, RELAY_SOURCE,
+    RELAY_DEFINITION
 } RelayRequest;
 
 /* An omitted parameter has no position in the original call. A retry
@@ -48,9 +49,20 @@ struct TmProgram;
 struct RelayAdmission;
 void relay_admission_release(struct RelayAdmission *admission);
 
+/* The caller can supply evidence that a ground application has no
+ * applicable clause. Omit it for proof-bearing arguments. */
+typedef CettaNikOutcomeV1 (*RelayUnmatched)(void *context, Atom *term);
+CettaNikOutcomeV1 relay_data_contract(struct TmProgram *program, Space *space, Arena *arena,
+    CettaEvalEpisode *episode, Atom *value, Atom *expected, RelayUnmatched unmatched, void *context,
+    SpaceTheoryReads *reads);
+
 /* Choose a matching view of an already checked Nat argument. */
 Atom *relay_natural_argument(const struct TmProgram *program, Arena *arena, Atom *call,
                             unsigned position, Atom *number, Atom *witness);
+
+/* Reread already evaluated arguments of a fixed arrow. No expression
+ * is evaluated and no answer or substitution is published. */
+Atom *relay_contract_inputs(struct TmProgram *, Space *, Arena *, CettaEvalEpisode *, Atom *);
 
 /* Check syntax without executing it. A NULL expected type requests synthesis.
  * For conversion supply two terms and their common type. For RELAY_USES
@@ -59,10 +71,17 @@ Atom *relay_natural_argument(const struct TmProgram *program, Arena *arena, Atom
  * RELAY_SPINE takes a synthesizing subject and separate operands in other.
  * RELAY_SOURCE reads an ordinary application from this program revision.
  * Its elaboration has to check independently of the live equations.
+ * RELAY_DEFINITION also returns the checked declaration for publication.
  * RELAY_LEVELS reports the eliminator requirements of a written judgment.
  * A non-NULL limit restricts checking or conversion to that part of the tower. */
 RelayJudgment relay_judge(struct TmProgram *, Arena *, CettaEvalEpisode *,
                           Atom *term, Atom *expected, Atom *other, RelayRequest request,
                           Atom *limit);
+
+/* Include the source lookups, even the unsuccessful ones, when the
+ * judgment can influence a later decision in a revised theory. */
+RelayJudgment relay_judge_record(struct TmProgram *, Arena *, CettaEvalEpisode *,
+                                 Atom *term, Atom *expected, Atom *other, RelayRequest request,
+                                 Atom *limit, SpaceTheoryReads *reads);
 
 #endif

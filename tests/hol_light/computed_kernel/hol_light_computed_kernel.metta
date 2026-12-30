@@ -334,6 +334,20 @@
 !(test (let $table (right-changes) (tally (collapse (each-change "small.txt" $table)))) (11 ()))
 !(test (let $table (wrong-changes) (tally (collapse (each-change "small.txt" $table)))) (107 ()))
 !(test (let $table (wrong-axioms) (tally (collapse (each-change "axioms.txt" $table)))) (14 ()))
+; A type definition has three names. Bars belong to a quoted name,
+; including after an escaped quote and in the one-character name "|".
+(= (quoted-copy $text)
+   (let* (($type (str:join "\"|\"" (str:split "\"copy\"" $text)))
+          ($abs (str:join "\"a\\\"|b\"" (str:split "\"copy_ABS\"" $type))))
+     (str:join "\"r\\\\\"" (str:split "\"copy_REP\"" $abs))))
+!(test (said (quoted-copy (fs:read-text "small.txt"))) (Accepted 115))
+!(test (said (replaced (fs:read-text "small.txt") "w|23|22|\"copy\"|\"copy_ABS\"|\"copy_REP\""
+                       "w|23|22|\"copy\"|\"a|b\"|\"a|b\"")) (Refused 81 NotInOrder))
+!(test (said (replaced (fs:read-text "small.txt") "w|23|22|\"copy\"|\"copy_ABS\"|\"copy_REP\""
+                       "w|23|22|\"copy\"|\"a|b\"")) (Refused 81 NoLine))
+!(test (let $bad (str:from-bytes (34 65 255 66 34))
+         (said (replaced (fs:read-text "small.txt") "\"TRUTH\"" $bad)))
+       (NotRead 14 (NoText 14 7)))
 ; INFINITY_AX speaks of a type of which nothing else is known. About a type that is defined it can be false.
 !(test (let* (($text (fs:read-text "axioms.txt"))
               ($defined (replaced $text "y|0|\"ind\""
@@ -399,6 +413,8 @@
 !(test (let $files ("small.txt" "parts.txt" "axioms.txt")
          (tally (collapse (read-in-each-way (lines-of (superpose $files))))))
        (392 ()))
+!(test (read-in-each-way (quoted-copy "w|23|22|\"copy\"|\"copy_ABS\"|\"copy_REP\"")) right)
+!(test (read-in-each-way (str:from-bytes (110 124 50 124 34 65 255 66 34))) right)
 ; The lines that a change of the tables brings.
 (= (new-lines $file $table)
    (let* ((($_what $_verdict $old $new) (superpose $table)) ($text (fs:read-text $file))

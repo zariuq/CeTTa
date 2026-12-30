@@ -743,4 +743,126 @@
    (collapse (kernel:inductive-head (known (App (c "IxRec") (Const ("Other" "mk") ()))))) true)
 !(answers "an index may still be missing" (collapse (kernel:inductive-head (known (c "IxRec")))) false)
 
+; Application fails only on a witnessed non-product. A leading type
+; argument can create a product, and locals must already be opened.
+(= (type-head $u)
+   (let* (($a (known (c "Other"))) ($k (known (type)))
+          ($f (kernel:node (Local 1 (kernel:node (Pi $a $k))))))
+     (kernel:node (App $f $u))))
+!(holds "a saturated local type family is not a product"
+   (collapse (kernel:nonfunction (type-head (receiver "Other" ())))))
+!(refused "the binder has not been opened"
+   (collapse (kernel:nonfunction (type-head (kernel:node (Bound 0))))))
+!(refused "a value at the family has no known type obstruction"
+   (collapse (kernel:nonfunction (receiver "Other" ()))))
+!(refused "a product after substitution"
+   (collapse (kernel:nonfunction (known (Pi (c "A") (c "A"))))))
+!(refused "a reducible name has no rigid obstruction"
+   (collapse (kernel:nonfunction (known (c "Alias")))))
+
+(= (other-value $s) (kernel:node (Local 1 (known (c $s)))))
+(= (open-field $s) (kernel:do (FieldOf (kernel:name ($s)) (receiver $s ())) 0))
+!(answers "a local carries a visible data field"
+   (collapse (kernel:local-projection (open-field "Pack"))) (known (c "Other")))
+!(refused "the receiver is a constructor"
+   (collapse (kernel:local-projection (project "Pack" 0 "Pack" ()))))
+!(refused "a proof receiver cannot supply this observation"
+   (collapse (kernel:local-projection (open-field "HiddenData"))))
+!(record-type "NoProj" (type) "Other" (Features false false false false true))
+!(refused "the declaration bars projections"
+   (collapse (kernel:local-projection (open-field "NoProj"))))
+!(holds "a projected field against an independent value"
+   (collapse (kernel:eliminator-apart (known (c "Other")) (open-field "Pack")
+                                     (kernel:node (Local 1 (known (c "Other")))))))
+!(kernel:do Add (Constant (kernel:name ("pendingField")) () (known (c "Other"))))
+(= (projected-against-name)
+   (kernel:eliminator-apart (known (c "Other")) (open-field "Pack") (known (c "pendingField"))))
+!(refused "a fixed name alone cannot supply an independent postulate"
+   (collapse (projected-against-name)))
+!(kernel:do Add (Assumption (kernel:name ("pendingField"))))
+!(holds "a typed postulate against a projected variable"
+   (collapse (projected-against-name)))
+!(refused "a projection at a different result type"
+   (collapse (kernel:eliminator-apart (known (c "A")) (open-field "Pack") (other-value "A"))))
+!(refused "the independent value needs the same type"
+   (collapse (kernel:eliminator-apart (known (c "Other")) (open-field "Pack") (other-value "A"))))
+!(refused "a projection into a unit can agree with any local"
+   (collapse (kernel:eliminator-apart (known (c "One")) (open-field "Blank") (other-value "One"))))
+!(refused "a proof field cannot disagree with a second proof"
+   (collapse (kernel:eliminator-apart (known (c "P")) (open-field "Evidence") (other-value "P"))))
+!(answers "a proposition can be observed through a predicate"
+   (collapse (kernel:exposes-data () (known (Pi (c "A") (prop))))) true)
+!(refused "a value at a proposition is a proof"
+   (collapse (kernel:exposes-data () (known (Pi (c "A") (c "P"))))))
+
+(= (calls-at $owner $first $second)
+   (let* (($d (known (c "Other"))) ($x (kernel:node (Local 0 $d))) ($y (kernel:node (Local 1 $d)))
+          ($f (kernel:node (Local 2 (kernel:node (Pi $d (known (c $first)))))))
+          ($g (kernel:node (Local 3 (kernel:node (Pi $d (known (c $second))))))))
+     (kernel:observe-field (known (c $owner)) (Variable 2) $f ($x)
+                              (if (== $first $second) (Variable 2) (Variable 3))
+                              (if (== $first $second) $f $g) ($y))))
+!(holds "the same neutral call has an observable field"
+   (collapse (calls-at "Pack" "Pack" "Pack")))
+!(answers "the call can return a record of proofs"
+   (collapse (calls-at "Evidence" "Evidence" "Evidence")) false)
+!(refused "the left call has the wrong result" (collapse (calls-at "Pack" "Blank" "Pack")))
+!(refused "the right call has the wrong result" (collapse (calls-at "Pack" "Pack" "Blank")))
+!(refused "a field at another domain"
+   (collapse (kernel:visible-field (known (c "Other")) ((receiver "A" ())) 1)))
+
+; The parameter is the last entry in the reversed constructor spine.
+(= (typed-pack)
+   (let* (($s (kernel:name ("TypedPack"))) ($k (kernel:name ("TypedPack" "mk")))
+          ($u (known (Pi (type) (type)))) ($t (known (Pi (type) (Pi 0 (App (c "TypedPack") 1))))))
+     (kernel:declare ((Constant $s () $u) (Constant $k () $t)
+                      (Inductive $s (Says ($s) 1 0 0 false (record-eta)) ($k))))))
+!(typed-pack)
+(= (constructor-observation $name $param)
+   (let* (($a (known (App (c "TypedPack") (c "Other")))) ($p (known (c "Other")))
+          ($mk (Const (kernel:name ("TypedPack" "mk")) ())) ($x (receiver "Other" ())))
+     (kernel:observe-constructor $a $mk ($p) 1 1 (known (Const ($name "mk") ())) ($x (known (c $param))))))
+!(holds "the selected field has the instantiated domain"
+   (collapse (constructor-observation "TypedPack" "Other")))
+!(refused "another constructor with the same argument"
+   (collapse (constructor-observation "Pack" "Other")))
+!(refused "the constructor parameter changed"
+   (collapse (constructor-observation "TypedPack" "A")))
+
+; Inverting a family application recovers a sort without typing
+; its argument. Both calls below have that sort. Only the first
+; binder's actual domain can make it a function of the next one.
+!(answers "a proposition indexed by data"
+   (collapse (assume ("AtData") 0 (Pi (c "Other") (prop)))) Accepted)
+(= (dependent-call $fn $in-domain)
+   (let* (($target (App (c "AtData") (App 1 0)))
+          ($tail (if $in-domain (Pi $target (c "P")) $target)))
+     (known (Pi (type) (Pi $fn (Pi 1 $tail))))))
+(= (call-sort $fn)
+   (let (Sort $l) (kernel:form (kernel:required (dependent-call $fn false)))
+     (kernel:same-level $l Zero)))
+!(holds "a valid dependent statement has a known sort"
+   (collapse (call-sort (Pi 0 (c "Other")))))
+!(holds "the bad argument also has a known outer sort" (collapse (call-sort 0)))
+!(holds "the conclusion calls a value of arbitrary type"
+   (collapse (kernel:bad-type "thm" (dependent-call 0 false))))
+!(holds "an inner binder domain calls a value of arbitrary type"
+   (collapse (kernel:bad-type "thm" (dependent-call 0 true))))
+!(answers "the function consumes the preceding type parameter"
+   (collapse (kernel:bad-type "thm" (dependent-call (Pi 0 (c "Other")) false))) false)
+!(answers "an application in an inner domain is well typed"
+   (collapse (kernel:bad-type "thm" (dependent-call (Pi 0 (c "Other")) true))) false)
+!(answers "a transparent alias of a function"
+   (collapse (give "def" ("DataEndo") 0 (Sort (IMax (Succ Zero) (Succ Zero)))
+                   (Pi (c "Other") (c "Other")))) Accepted)
+!(answers "a reducible domain can expose a function"
+   (collapse (kernel:bad-type "thm" (known (Pi (c "DataEndo")
+                (Pi (c "Other") (App (c "AtData") (App 1 0))))))) false)
+; The product walk only opens an actual closed, let-free body.
+(= (raw-call $tail)
+   (kernel:bad-argument (known (Pi (App (c "Other") (c "Other")) $tail))))
+!(refused "the enclosing binder has not been opened" (collapse (raw-call 1)))
+!(refused "a valued let still needs substitution"
+   (collapse (raw-call (Let (type) (c "Other") 0))))
+
 !(summary refutations)

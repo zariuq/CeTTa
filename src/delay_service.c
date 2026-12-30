@@ -753,6 +753,35 @@ static int by_goal_and_state(const void *left, const void *right) {
     return a->index != b->index ? (a->index > b->index) - (a->index < b->index)
                                 : (a->first > b->first) - (a->first < b->first);
 }
+/* O was changed by UNDO. Make it what it was before. EDIT is the latest one
+ * that has not been read. */
+static bool version_before(const CettaDelayService *s, DelayUndo undo, const DelayEdit **edit,
+                           CettaDelayGoal *goal, Arena *lists) {
+    switch (undo.kind) {
+    case DELAY_UNDO_TAKE: break;
+    case DELAY_UNDO_WAKE:
+    case DELAY_UNDO_WITHDRAW: goal->suspended = true; break;
+    case DELAY_UNDO_SUSPEND: goal->suspended = false; break;
+    case DELAY_UNDO_REVISE:
+        goal->goal = (*edit)->payload;
+        goal->inherited = (*edit)->inherited;
+        *edit = (*edit)->previous;
+        break;
+    case DELAY_UNDO_UNWATCH: {
+        size_t bytes = ((size_t)goal->var_len + (*edit)->count) * sizeof(VarId);
+        if (!arena_try_reserve(lists, bytes))
+            return false;
+        VarId *longer = arena_alloc(lists, bytes);
+        memcpy(longer, goal->vars, goal->var_len * sizeof(VarId));
+        goal->vars = longer;
+        watch_again(s, *edit, goal);
+        goal->inherited = (*edit)->inherited;
+        *edit = (*edit)->previous;
+        break;
+    }
+    }
+    return true;
+}
 /* Read the history backward. OPEN has each goal as it was then, and the state
  * in which it was no longer so. */
 static bool versions_read(const CettaDelayService *s, const uint32_t *marks, uint32_t count,
@@ -771,35 +800,11 @@ static bool versions_read(const CettaDelayService *s, const uint32_t *marks, uin
     for (uint32_t i = s->log_len; i-- > 0u && ok;) {
         DelayUndo undo = s->log[i];
         DelayVersion *o = &open[undo.goal];
+        if (undo.kind == DELAY_UNDO_TAKE)
+            continue;
         uint32_t state = state_with(marks, count, undo.trail_mark);
-        switch (undo.kind) {
-        case DELAY_UNDO_TAKE: continue;
-        case DELAY_UNDO_WAKE:
-        case DELAY_UNDO_WITHDRAW: o->goal.suspended = true; break;
-        case DELAY_UNDO_SUSPEND:
-            ok = !o->goal.suspended || version_seen(v, o, state);
-            o->goal.suspended = false;
-            break;
-        case DELAY_UNDO_REVISE:
-            ok = version_seen(v, o, state);
-            o->goal.goal = edit->payload;
-            o->goal.inherited = edit->inherited;
-            edit = edit->previous;
-            break;
-        case DELAY_UNDO_UNWATCH: {
-            size_t bytes = ((size_t)o->goal.var_len + edit->count) * sizeof(VarId);
-            ok = version_seen(v, o, state) && arena_try_reserve(&v->lists, bytes);
-            if (!ok)
-                break;
-            VarId *longer = arena_alloc(&v->lists, bytes);
-            memcpy(longer, o->goal.vars, o->goal.var_len * sizeof(VarId));
-            o->goal.vars = longer;
-            watch_again(s, edit, &o->goal);
-            o->goal.inherited = edit->inherited;
-            edit = edit->previous;
-            break;
-        }
-        }
+        ok = (!o->goal.suspended || version_seen(v, o, state)) &&
+             version_before(s, undo, &edit, &o->goal, &v->lists);
         o->end = state;
     }
     /* What was suspended before the first change that can be undone. */
@@ -819,6 +824,47 @@ bool cetta_delay_visit_versions(const CettaDelayService *service, const uint32_t
         ok = visit(context, v.items[i].index, &v.items[i].goal, v.items[i].first,
                    v.items[i].end - 1u);
     versions_free(&v);
+    return ok;
+}
+
+static int by_goal(const void *left, const void *right) {
+    const DelayVersion *a = left, *b = right;
+    return (a->index > b->index) - (a->index < b->index);
+}
+bool cetta_delay_visit_changes(const CettaDelayService *s, uint32_t mark,
+                               CettaDelayChangeVisit visit, void *context) {
+    uint32_t from = s ? s->log_len : 0u;
+    while (from > 0u && s->log[from - 1u].trail_mark > mark)
+        --from;
+    uint32_t len = s ? s->log_len - from : 0u, count = 0u;
+    if (!len)
+        return true;
+    DelayVersion *then = cetta_malloc(len * sizeof(*then));
+    if (!then)
+        return false;
+    for (uint32_t i = 0u; i < len; ++i)
+        then[i].index = s->log[from + i].goal;
+    qsort(then, len, sizeof(*then), by_goal);
+    for (uint32_t i = 0u; i < len; ++i)
+        if (!count || then[count - 1u].index != then[i].index) {
+            then[count] = then[i];
+            then[count].goal = s->goals[then[count].index].goal;
+            ++count;
+        }
+    Arena lists;
+    arena_init_detached(&lists);
+    const DelayEdit *edit = s->edits;
+    bool ok = true;
+    for (uint32_t i = s->log_len; i-- > from && ok;) {
+        DelayVersion key = {.index = s->log[i].goal};
+        DelayVersion *of = bsearch(&key, then, count, sizeof(*then), by_goal);
+        ok = version_before(s, s->log[i], &edit, &of->goal, &lists);
+    }
+    for (uint32_t i = 0u; i < count && ok; ++i)
+        ok = visit(context, &s->goals[then[i].index].goal,
+                   then[i].goal.suspended ? &then[i].goal : NULL);
+    arena_free(&lists);
+    free(then);
     return ok;
 }
 

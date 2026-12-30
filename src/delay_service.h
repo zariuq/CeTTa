@@ -200,6 +200,13 @@ void cetta_delay_commit(CettaDelayService *service);
  * longer be undone. */
 void cetta_delay_rebase(CettaDelayService *service, const uint32_t *kept,
                         uint32_t kept_len);
+/* Visit each goal that has a change recorded after MARK, in the order in which
+ * they were suspended: as it is now, and as it was THEN, or NULL if it did not
+ * wait at that time. */
+typedef bool (*CettaDelayChangeVisit)(void *context, const CettaDelayGoal *now,
+                                      const CettaDelayGoal *then);
+bool cetta_delay_visit_changes(const CettaDelayService *service, uint32_t mark,
+                               CettaDelayChangeVisit visit, void *context);
 /* The states at MARKS, which do not descend, are numbered from 0 on, and the
  * last one has every change so far. A goal can be another VERSION in a later
  * state, with another payload or fewer variables. Visit each version that

@@ -33,7 +33,7 @@ law(( prepare, get_call(pair(_,_),T,_), '$tbl_table_status'(T,complete,user:pair
       trie_lookup(T,ret(b,2),_), \+trie_lookup(T,ret(b,1),_),
       findall(A-B,trie_gen(T,ret(A,B),_),Pairs),msort(Pairs,Ordered) ),
     Ordered,[[a-1,a-2,b-2]]).
-law(( prepare, get_call(pair(a,_),T,_),once(get_returns(T,K,Node)),integer(Node),
+law(( prepare, get_call(pair(a,_),T,_),once(get_returns(T,K,Node)), is_address(Node),
       garbage_collect,trie_term(Node,Value),K==Value ),x,[x]).
 law(( prepare, get_call(price(_,_),T,_),
       findall(K-V,get_returns_and_tvs(T,K,V),TVs),sort(TVs,Sorted) ),
@@ -50,6 +50,31 @@ law(( prepare,tfindall(X,(member(X,[a,a]),maybe),L) ),L,[[a,a]]).
 law(get_returns(wrong,_), x,raises(type_error(trie,wrong))).
 law(( open(_), get_call(open(_),T,S), get_returns(T,S), S=ret(V),
       garbage_collect, attvar(V), \+(V=forbidden), V=ok ), x,[x]).
+
+% Constraints belong to a question. The variables in those of a variable come right after it, and
+% the constraints of an answer replace those that its place in the template has.
+:- table same/2, narrowed/1, seen/3.
+:- dynamic met/2.
+same(X,X).
+same(_,b).
+narrowed(X) :- put_attr(X,among,[2,3,4]).
+seen(_,_,_).
+among:attr_unify_hook(D,Y) :-
+    ( attvar(Y), get_attr(Y,among,E) -> true ; E = value(Y) ), assertz(user:met(D,E)).
+among(X,D) :- put_attr(X,among,D).
+asked(G) :- abolish_all_tables, \+ (G, fail), retractall(met(_,_)).
+law(( among(A,f(B,C)), among(E,g(B,D)), asked(seen(A,x,E)),
+      get_calls(seen(X,_,Z),_,S), S=..[ret|Vs], get_attr(X,among,f(P,Q)), get_attr(Z,among,g(P1,R)),
+      P1==P, Vs==[X,P,Q,Z,R], C\==D ), x,[x]).
+law(( among(A,[7]), asked(narrowed(A)), get_calls(narrowed(X),T,S), get_attr(X,among,Before),
+      get_returns(T,S), get_attr(X,among,After), findall(D-E,met(D,E),Met) ),
+    Before-After-Met,[[7]-[2,3,4]-[]]).
+law(( among(A,[7]), asked(same(A,_)), get_calls(same(X,Y),T,S), among(Y,[8]),
+      get_returns_and_tvs(T,S,t), ( X==Y -> V=same ; V=Y ), findall(D-E,met(D,E),Met) ),
+    V-Met,[same-[[7]-[8]],b-[[7]-[8],[8]-value(b)]]).
+law(( among(A,f(B,B)), asked(same(A,_)), get_calls(same(X,Y),T,S), S=ret(X1,P,Y1),
+      X1==X, Y1==Y, get_returns(T,S), get_attr(X,among,f(Q,R)), Q==R, P==Q ),
+    x,[x,x]).
 
 % Identity-based operations leave distinct open variables distinct.
 law(( list_difference_eq([X,Y,X],[X],Rest), Rest==[Y], X\==Y ),x,[x]).

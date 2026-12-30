@@ -127,7 +127,7 @@ def algebras(binary, work, lib):
     for name in names:
         commands.append(compile_theory(source, name, work / f"carrier-{name}.tcalc"))
     commands.append(f'''!(let* (((CompiledRoute $actual $begin $end)
-             (gslt:compile-transform-route {json.dumps(str(source))} "Data" "Change" LNil))
+             (gslt:compile-inference-route {json.dumps(str(source))} "Data" "Change" LNil))
           ($declared (gslt:interp-with-judgments
              (gslt:interp-stage LNil
                (LCons ("Together" (Ctor "Rows" (members bare)))
@@ -200,7 +200,7 @@ def under_binders(binary, work, lib):
         (gslt:run-stage-goal $after (prove $t ("Offer" (lam (lam ^1)) {bag}) ~> $to $expanded) "")
         (gslt:run-stage-goal $after (prove $t ("Offer" (lam (lam ^0)) ((HashBag "T") ("A") ("B")))
                                       ~> $to $expanded) ""))))
-!(carry (gslt:compile-transform-route {json.dumps(str(source))} "" "Changed" LNil))
+!(carry (gslt:compile-inference-route {json.dumps(str(source))} "" "Changed" LNil))
 ''')
     answers = run(binary, script).splitlines()
     assert len(answers) == 2 and answers[1].startswith("(applied "), answers
@@ -436,10 +436,10 @@ def nested_inclusions(binary, work, lib):
     script = work / "nested-stages.metta"
     lines = [f"!(import! &self {json.dumps(str(lib))})"]
     lines.append(f'(= (back (Transported $c)) (gslt:transport-transform-proof '
-                 f'(gslt:compile-transform-route {json.dumps(str(route))} "Changed" "Back" LNil) $c ""))')
+                 f'(gslt:compile-inference-route {json.dumps(str(route))} "Changed" "Back" LNil) $c ""))')
     for stage in ("Keep", "Grow", "Renamed"):
         lines.append(f'(= (through-{stage} $claim) (gslt:transport-transform-proof '
-                     f'(gslt:compile-transform-route {json.dumps(str(route))} "" "{stage}" LNil) $claim ""))')
+                     f'(gslt:compile-inference-route {json.dumps(str(route))} "" "{stage}" LNil) $claim ""))')
     checks = []
     for last in ("A", "B"):
         subject = f'("Wrap" (z. ("C" ("D" z ("L")) ("A") ("{last}"))))'
@@ -592,7 +592,7 @@ def carry_claims(binary, work, route, start, stage, claims):
     driver = work / "move-selections.metta"
     values = " ".join(display(c) for c in claims)
     driver.write_text(f"""!(import! &self {json.dumps(str(library))})
-!(let $route (gslt:compile-transform-route {json.dumps(str(route))} "{start}" "{stage}" LNil)
+!(let $route (gslt:compile-inference-route {json.dumps(str(route))} "{start}" "{stage}" LNil)
    (map-atom ({values}) $claim (collapse (gslt:transport-transform-proof $route $claim ""))))
 """)
     loaded, batch = run(binary, driver).splitlines()
@@ -804,7 +804,7 @@ def supplied_sets(binary, work):
 (= (drop-a $u) (interpret (sorts) (operators ("A" $u)) (judgments)))
 (= (direct) (interpret (sorts) (operators ("A" "\"Z\"()") ("B" "\"Z\"()") ("Set" "\"Union\"(xs)") ("Tag" "\"Label\"(x)") ("Pair" "\"View\"(y,x)")) (judgments)))
 (= (send $next $change $cs)
-   (case (ind:hop-action (main) $next $change LNil "budget=500000")
+   (case (ind:receipt-action (main) $next $change LNil "budget=500000")
      (((Action $act $src $dst)
        (map-atom $cs $c (collapse (ind:proof-image path $act $src $dst $c "budget=500000"))))
       ($bad $bad))))
@@ -941,7 +941,7 @@ def scoped_selections(binary, work):
     text = f'''!(import! &self {json.dumps(str(lib))})
 (= (main) (stage {json.dumps(str(src))} "Main"))
 (= (send $change $cs)
-   (case (ind:hop-action (main) (main) $change LNil "budget=500000")
+   (case (ind:receipt-action (main) (main) $change LNil "budget=500000")
      (((Action $act $src $dst)
        (map-atom $cs $c (collapse (ind:proof-image path $act $src $dst $c "budget=500000"))))
       ($bad $bad))))
@@ -1317,7 +1317,7 @@ def binder_in_bag(binary, work, lib):
     driver = work / "two-binders.metta"
     driver.write_text(f'''!(import! &self {json.dumps(str(lib))})
 !(let* (((gslt:language $lang) (gslt:read-module-in by-sort {json.dumps(str(source))} "" LNil))
-         ((Compiled 1 0 $text) (gslt:transform-language $lang))
+         ((Compiled 1 0 $text) (gslt:inference-language $lang))
          ($_ (fs:write {json.dumps(str(program))} $text))
          ($reader (gslt:pattern-reader))
          ($term (gslt:read-term $reader $lang {json.dumps(subject)}))
@@ -1403,7 +1403,7 @@ def main():
     script = work / "replacement.metta"
     script.write_text(f'''!(import! &self {json.dumps(str(lib))})
 (= (replacement-route $source $target)
-   (gslt:compile-transform-route {json.dumps(str(module))} $source $target LNil))
+   (gslt:compile-inference-route {json.dumps(str(module))} $source $target LNil))
 (= (source-value) ("Box" (lam ("P" ("P" ("Request" ^0) ("Empty")) ("Request" ^0)))))
 (= (target-value) ("Box" (lam ("P" ("P" ("Reply" ^0) ("Empty")) ("Request" ^0)))))
 (= (written-value $rest) ("Box" (lam ("Pool" ("Pool" ("Request" ^0) ("Empty")) $rest))))
@@ -1467,7 +1467,7 @@ def main():
      (witness (rewrite "Advance" (at (in $left) (cut 0 1)) $right))) "")
       (gslt:run-stage-goal $after (prove "Proc" $left ~> $right
      (witness (rewrite "Advance" (at (in $left) (cut 1 2)) $right))) "")))
-!(let* (($route (gslt:compile-transform-route {json.dumps(str(monoids))} "Operations" "Collections" LNil))
+!(let* (($route (gslt:compile-inference-route {json.dumps(str(monoids))} "Operations" "Collections" LNil))
          ($left ("Add" ("Zero") ("One"))) ($right ("Mul" ("Zero") ("One"))))
    (monoids (gslt:transport-transform-proof $route
       (prove "Number" $left ~> $right (witness (rewrite "Compute" (at) $right))) "")))

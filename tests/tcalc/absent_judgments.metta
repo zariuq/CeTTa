@@ -27,7 +27,7 @@
    (let $_ (absent:answered $text $question) (absent:each $text $questions)))
 (= (absent:ask $theory $questions) (absent:ask-in (absent:module) $theory $questions))
 (= (absent:ask-in $module $theory $questions)
-   (case (gslt:compile-transform $module $theory LNil)
+   (case (gslt:compile-inferences $module $theory LNil)
      (((Compiled $rules $frames $text)
        (let $_ (println! (theory $theory)) (absent:each $text (gslt:tuple-list $questions))))
       ($other (println! (theory $theory $other))))))
@@ -167,12 +167,27 @@
    (((ComputingPlan (Compiled $rules $frames $text) $left) (absent:left $left))
     ($other (println! $other))))
 !(println! (gslt:compile-computing (absent:module) "Kernel" LNil "Answers"))
-!(println! (with-proofs (gslt:compile-with-proofs (absent:module) "Free" LNil)))
-!(println! (with-recorded-equality (gslt:compile-with-recorded-equality (absent:module) "Free" LNil)))
-; Where conditions only compare terms, a theory has a checker of proofs.
+
+; The proof checker rechecks its negative guards on the supplied operands.
+; An exhausted search is distinct from a suspended search.
+(= (absent:decision $text $job)
+   (case (stage:answer (str:join "\n" ($text $job)) "budget=32000")
+     (((Found $value $_ $_1) (answer $value))
+      ((Exhausted $_2) refused)
+      ($other $other))))
+(= (absent:free $program)
+   (let (Compiled $_ $_1 $text) $program
+     (map-atom ("A" "B" "C") $name
+       (absent:decision $text (gslt:format "(goal (free (\"proof:Free\" ({})) $x) (@ (answer $x)))" (repr $name))))))
+!(println! (with-proofs (absent:free (gslt:compile-with-proofs (absent:module) "Free" LNil))))
+!(println! (with-proofs (absent:free (gslt:compile-with-proofs (absent:module) "FreeAndMore" LNil))))
+!(println! (with-recorded-equality (absent:free (gslt:compile-with-recorded-equality (absent:module) "Free" LNil))))
 (= (absent:proofs $theory)
-   (case (gslt:compile-with-proofs (absent:module) $theory LNil)
-     (((gslt:invalid $why $where) (println! (with-proofs $theory $why $where))) ($program (println! (with-proofs $theory))))))
+   (let (Compiled $_ $_1 $text) (gslt:compile-with-proofs (absent:module) $theory LNil)
+     (println! (with-proofs $theory
+       (map-atom ("B" "C") $name
+         (absent:decision $text
+           (gslt:format "(focus \"Answer\" (x. (\"Same\" (\"A\") ({}))) (r. (@ (answer (@apply r unit)))))" (repr $name))))))))
 !(absent:proofs "Equal")
 !(absent:proofs "EqualByJudgments")
 

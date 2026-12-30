@@ -33,6 +33,11 @@ void cetta_host_scope_enter(CettaHostScope *scope, const CettaHostServices *serv
     current = scope;
 }
 void cetta_host_scope_leave(CettaHostScope *scope) { current = scope->previous; }
+bool cetta_host_keeps_process(void) {
+    const CettaHostScope *scope = current;
+    while (scope && !scope->services.keeps_process) scope = scope->previous;
+    return scope;
+}
 void cetta_host_fail(CettaHostFailure failure) {
     if (current && current->failure == CETTA_HOST_OK) current->failure = failure;
 }

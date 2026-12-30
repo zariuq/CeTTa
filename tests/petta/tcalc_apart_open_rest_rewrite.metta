@@ -11,7 +11,7 @@
       (($_w (proof $v $_)) $v)
       ($other $other))))
 
-!(let* (((Compiled $_r $_f $prog) (gslt:compile-transform "tests/tcalc/apart_open_rest_rewrite.module" "T" LNil))
+!(let* (((Compiled $_r $_f $prog) (gslt:compile-inferences "tests/tcalc/apart_open_rest_rewrite.module" "T" LNil))
         ($gs (lang:parse apr "go-swap {a, b}"))
         ($gu (lang:parse apr "go-unit {a, b}"))
         ($gd (lang:parse apr "go-diff {a, b}"))

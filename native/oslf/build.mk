@@ -28,7 +28,7 @@ $(OSLF_LIB) runtime/liboslf.a:
 # bridge prerequisites. The ordinary host link takes each input once.
 OBJ += $(OSLF_LIB) $(GSLT_MODULE_LIB)
 BRIDGE_DEPS += $(OSLF_LIB) $(GSLT_MODULE_LIB)
-test-all: test-oslf
+SUITE_CORRECTNESS_GATES += test-oslf
 .PHONY: oslf bench-oslf bench-oslf-reader test-oslf test-oslf-client test-oslf-corpus test-oslf-host test-oslf-sanitized
 oslf: runtime/oslf
 bench-oslf: $(BIN) runtime/oslf benchmarks/oslf/evidence_scale.metta
@@ -91,6 +91,7 @@ include examples/oslf/Callers.mk
 test-oslf: runtime/oslf $(CESTA) test-oslf-client test-gslt-syntax check-oslf-callers
 	python3 -B tests/oslf/check.py $< $(CESTA)
 	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
 	python3 -B tests/oslf/interpretations.py $<
 	python3 -B tests/oslf/indexed.py $<
 	python3 -B tests/oslf/layers.py $<
@@ -126,6 +127,7 @@ test-oslf-compiler: $(BIN) tests/oslf/compiled.metta
 test-oslf-host: $(BIN) $(CESTA) test-oslf-compiler check-oslf-policy test-gslt-reader test-gslt-observations
 	python3 -B tests/oslf/check.py $< $(CESTA) --host
 	python3 -B tests/oslf/laws.py $< --host
+	python3 -B tests/oslf/small_languages.py $< --host
 	python3 -B tests/oslf/interpretations.py $< --host
 	python3 -B tests/oslf/indexed.py $< --host
 	python3 -B tests/oslf/layers.py $< --host
@@ -170,6 +172,7 @@ runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES
 test-oslf-sanitized: runtime/oslf-sanitized $(CESTA)
 	python3 -B tests/oslf/check.py $< $(CESTA)
 	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
 	python3 -B tests/oslf/interpretations.py $<
 	python3 -B tests/oslf/indexed.py $<
 	python3 -B tests/oslf/layers.py $<

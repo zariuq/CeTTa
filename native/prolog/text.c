@@ -255,9 +255,10 @@ Atom *pl_text_atom(Pl *p, bool string, const char *bytes, size_t n) {
     bool count = !string && !kept && p->agc_margin && p->owns_domain && !p->names.swept;
     SymbolId before = count ? atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire) : 0;
     SymbolId id = string ? 0 : symbol_try_intern_bytes(p->symbols, (const uint8_t *)bytes, n);
-    if (count && id >= before && ++p->names.candidates >= p->agc_margin) {
-        p->names.swept = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
-        pl_ask_collection(p);
+    if (count && id >= before) {
+        pl_count_blob(p, PL_TEXT_BLOB, n);
+        if (++p->names.candidates >= p->agc_margin)
+            pl_ask_sweep(p);
     }
     Atom *a = string ? atom_string_n(pool, bytes, n)
               : !id  ? NULL

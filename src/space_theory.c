@@ -1048,6 +1048,95 @@ void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head) {
         reads->heads[reads->count++] = head;
 }
 
+void space_rule_history_add(Arena *owner, SpaceRuleHistory *history,
+        const void *table, Atom *written, Atom *effective) {
+    SpaceTheoryReads *fixed = &history->fixed;
+    if (fixed->broad) return;
+    SymbolId head = atom_head_symbol_id(written);
+    if (!table || head == SYMBOL_ID_NONE || head != atom_head_symbol_id(effective)) {
+        fixed->broad = true;
+        return;
+    }
+    /* Seal the older group before losing any application. A new
+     * name may still start a precise group after many unrelated calls. */
+    if (history->count == sizeof fixed->heads / sizeof *fixed->heads) {
+        space_rule_history_forget_inputs(history);
+        if (fixed->broad) return;
+    }
+    for (uint32_t i = 0; i < fixed->count; ++i)
+        if (fixed->heads[i] == head) return;
+    for (const SpaceRuleUse *it = history->uses; it; it = it->previous)
+        if (it->table == table && it->written == written && it->effective == effective) return;
+    /* A lost detail makes its name compulsory. In particular the
+     * first saved calls must never represent a longer unseen suffix. */
+    SpaceRuleUse *item = arena_alloc(owner, sizeof *item);
+    if (!item) {
+        space_theory_reads_note(fixed, head);
+        return;
+    }
+    *item = (SpaceRuleUse){table, written, effective, history->uses};
+    history->uses = item;
+    ++history->count;
+}
+
+void space_rule_history_merge(Arena *owner, SpaceRuleHistory *history,
+        const SpaceRuleHistory *other) {
+    if (other->fixed.broad) history->fixed.broad = true;
+    if (history->fixed.broad) return;
+    for (uint32_t i = 0; i < other->fixed.count; ++i)
+        space_theory_reads_note(&history->fixed, other->fixed.heads[i]);
+    for (const SpaceRuleUse *it = other->uses; it && it != history->uses; it = it->previous)
+        space_rule_history_add(owner, history, it->table, it->written, it->effective);
+}
+
+void space_rule_history_names(const SpaceRuleHistory *history, SpaceTheoryReads *reads) {
+    *reads = history->fixed;
+    for (const SpaceRuleUse *it = history->uses; it; it = it->previous)
+        space_theory_reads_note(reads, atom_head_symbol_id(it->written));
+}
+
+void space_rule_history_forget_inputs(SpaceRuleHistory *history) {
+    space_rule_history_names(history, &history->fixed);
+    history->uses = NULL;
+    history->count = 0;
+}
+
+SpaceRuleGuard *space_rule_guard_capture(Arena *owner, Space *s,
+        SpaceTheoryToken token, const SpaceTheoryReads *reads) {
+    if (!owner || !s || !reads || token.space != s) return NULL;
+    SpaceHeadSetStamp stamp = {0};
+    uint64_t modules = 0;
+    if (!reads->broad && reads->count) {
+        CETTA_SCOPED_SPACE_OBSERVE(observe, s);
+        /* Never attach current clocks to a decision from an older
+         * presentation. Without a stamp only the original revision works. */
+        if (space_theory_token_matches_live_space(token, s)) {
+            modules = space_module_dependency_epoch(s);
+            space_theory_head_set_clock_capture(s, reads->heads, reads->count,
+                SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS, &stamp);
+        }
+    }
+    size_t bytes = stamp.active ? stamp.head_count * sizeof(SymbolId) : 0;
+    SpaceRuleGuard *guard = arena_alloc(owner, sizeof *guard + bytes);
+    if (!guard) return NULL;
+    *guard = (SpaceRuleGuard){.token = token, .modules = modules, .stamp = stamp,
+                             .equations = reads->count || reads->broad};
+    if (bytes) memcpy(guard->heads, reads->heads, bytes);
+    return guard;
+}
+
+bool space_rule_guard_current(const SpaceRuleGuard *guard, const Space *s) {
+    if (!guard || !s || !space_theory_token_cacheable(guard->token)) return false;
+    SpaceTheoryToken now = space_theory_token(s);
+    if (guard->token.space != s || guard->token.instance_id != now.instance_id ||
+        guard->token.base_dependency_epoch != now.base_dependency_epoch) return false;
+    if (!guard->equations || guard->token.equation_revision == now.equation_revision) return true;
+    if (!guard->stamp.active) return false;
+    CETTA_SCOPED_SPACE_OBSERVE(observe, s);
+    return guard->modules == space_module_dependency_epoch(s) &&
+        space_theory_head_set_clock_current(s, guard->heads, guard->stamp.head_count, &guard->stamp);
+}
+
 /* The composed readers visit own occurrences, then each directly linked module's
  * own suffix. The importer already receives head-clock changes from those
  * modules. Record the ordered visibility boundaries, not pointers into

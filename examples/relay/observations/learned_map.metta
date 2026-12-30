@@ -15,7 +15,7 @@
 ; Typed higher-order vocabulary spanning Nat, Direction, and List Nat.
 (: step (Definition (Pi n Nat Nat) (fn n (succ n))))
 (: twice (Definition (Pi n Nat Nat)
-  (fn n (IndG Nat (Params) (fn k Nat Nat)
+  (fn n (IndG Nat (Params) (fn k Nat)
     (Cases (Case zero zero)
            (Case succ (fn k (fn ih (succ (succ ih))))))
     (Indices) n))))

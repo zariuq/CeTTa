@@ -2,7 +2,7 @@
     is_dict/1, is_dict/2, dict_pairs/3, dict_create/3,
     get_dict/3, get_dict/5, put_dict/3, put_dict/4, del_dict/4,
     select_dict/3, (:<)/2, (>:<)/2, dict_same_keys/2,
-    b_set_dict/3, nb_set_dict/3, nb_link_dict/3, ('.')/3
+    ('.')/3
 ]).
 :- autoload(library(error)).
 
@@ -74,7 +74,10 @@ sorted_parts([Key-Value|Pairs], [Value, Key|Parts]) :-
 
 /* dict_pairs(?Dict, ?Tag, ?Pairs), where Pairs is a list of Key-Value. */
 dict_pairs(Data, Tag, Pairs) :- nonvar(Data), !,
-    data(Data, Dict), parts(Dict, Tag, Parts), parts_pairs(Parts, Pairs).
+    data(Data, Dict), parts(Dict, Tag, Parts),
+    '$skip_list'(_, Pairs, Tail),
+    (   var(Tail) -> true ; Tail == [] -> true ; type_error(list, Pairs)   ),
+    parts_pairs(Parts, Pairs).
 dict_pairs(Dict, _, Pairs) :- is_dict(Pairs), !, Dict = Pairs.
 dict_pairs(Dict, Tag, Pairs) :- listed(Pairs, pair, Parts), dict(Tag, Parts, Dict).
 
@@ -179,19 +182,6 @@ other_values([], []).
 other_values([_, Key|Parts], [_, Key|New]) :- other_values(Parts, New).
 equal_keys([], []).
 equal_keys([_, Key|A], [_, K|B]) :- Key == K, equal_keys(A, B).
-
-/* Assignment to the value of a key that the dict has. Each clause shows the
- * functor, so that only dicts are terms that can change. */
-b_set_dict(Key, Dict, Value) :-
-    present(Key, Dict, Place), functor(Dict, 'C\'dict\'', _), setarg(Place, Dict, Value).
-nb_set_dict(Key, Dict, Value) :-
-    present(Key, Dict, Place), functor(Dict, 'C\'dict\'', _), nb_setarg(Place, Dict, Value).
-nb_link_dict(Key, Dict, Value) :-
-    present(Key, Dict, Place), functor(Dict, 'C\'dict\'', _), nb_linkarg(Place, Dict, Value).
-
-present(Key, Dict, Place) :-
-    must_be_dict(Dict), key(Key),
-    ( place(Dict, Key, Found) -> Place = Found ; existence_error(key, Key, Dict) ).
 
 /* Data.Function: the value of a key, a function that every dict has, or one
  * that the module with the name of the tag defines. */

@@ -13,7 +13,7 @@
 #   - every printing is clean under the lint of looks, and the lint reports
 #     each look a position's role does not admit;
 #   - earlier versions stay readable: the frozen C and Rholang styles 1.0
-#     print and read their checked-in 1.0 texts, and indent 1.3
+#     print and read their checked-in 1.0 texts, and indent 1.4
 #     reads its 1.0 texts as the same atoms;
 #   - the run-time route reads soft keywords as the compiled reader does;
 #   - the refusals: no leading ! in C-style and indented syntax, only the count 0 in
@@ -75,7 +75,7 @@ for f in presentation_looks flow_job_runner; do
       fail "$f: the $p printing differs from tests/petta/$f.$p.expected"
   done
   # Earlier versions: the frozen 1.0 printers print the checked-in 1.0 texts
-  # and read them as the program's atoms. indent 1.3 reads its 1.0 text.
+  # and read them as the program's atoms. indent 1.4 reads its 1.0 text.
   for p in cstyle rhostyle; do
     run --print-syntax "$p@1.0" "$root/tests/petta/$f.metta" > "$work/$f.$p-1.0" 2>&1
     checks=$((checks + 1))
@@ -87,7 +87,7 @@ for f in presentation_looks flow_job_runner; do
   done
   run --syntax indent --print-syntax atoms "$root/tests/petta/$f.indent-1.0.expected" > "$work/$f.indent-1.0.atoms" 2>&1
   checks=$((checks + 1))
-  cmp -s "$work/$f.native" "$work/$f.indent-1.0.atoms" || fail "$f: indent 1.3 does not read its 1.0 text"
+  cmp -s "$work/$f.native" "$work/$f.indent-1.0.atoms" || fail "$f: indent 1.4 does not read its 1.0 text"
 done
 # The programs written for the presentations give their expected output.
 for f in flow_loops flow_job_runner presentation_looks presentation_builtin_positions; do
@@ -230,6 +230,38 @@ checks=$((checks + 2))
 "$cetta" --lang relay --quiet --syntax indent "$work/literal.indent.metta" > "$work/literal.out"
 [ "$(cat "$work/literal.out")" = "$(printf '[(ok 7)]\n[8]\n[(greet value)]')" ] ||
   fail "Relay changed the literal pattern to a variable"
+# A program emitted by another language can be passed directly, with
+# separate top-level statements. The last option can select the reader.
+definition='def twice($x):
+    $x + $x'
+printf '%s\n%s\n' "$definition" 'twice(21)' > "$work/inline.indent.metta"
+for lang in relay petta he; do
+  "$cetta" --lang "$lang" --syntax indent --print-syntax atoms "$work/inline.indent.metta" > "$work/inline.expected"
+  "$cetta" --lang "$lang" --quiet --syntax indent "$work/inline.indent.metta" > "$work/inline.expected.out"
+  "$cetta" --lang "$lang" --syntax indent --print-tokens "$work/inline.indent.metta" > "$work/file.tokens"
+  "$cetta" --lang "$lang" --syntax indent --print-tokens -e "$definition" -e 'twice(21)
+' > "$work/inline.tokens"
+  checks=$((checks + 2))
+  cmp -s "$work/file.tokens" "$work/inline.tokens" || fail "$lang: inline token positions changed"
+  if "$cetta" --lang "$lang" --syntax indent --check-looks -e 'twice{21}' > "$work/inline.out" 2> "$work/inline.err" ||
+      [ -s "$work/inline.out" ] || ! grep -q 'written as data' "$work/inline.err"; then
+    fail "$lang: inline lint missed data in a call position"
+  fi
+  for reader in indent indent-gll; do
+    "$cetta" --lang "$lang" -e "$definition" -e 'twice(21)' --syntax "$reader" --print-syntax atoms > "$work/inline.atoms"
+    "$cetta" --lang "$lang" --quiet --syntax "$reader" -e "$definition" -e 'twice(21)' > "$work/inline.out"
+    checks=$((checks + 2))
+    cmp -s "$work/inline.expected" "$work/inline.atoms" || fail "$lang/$reader: -e changed the atoms"
+    cmp -s "$work/inline.expected.out" "$work/inline.out" || fail "$lang/$reader: -e changed the answer"
+  done
+  "$cetta" --lang "$lang" --quiet --syntax atoms -e "$(cat "$work/inline.expected")" > "$work/inline.out"
+  checks=$((checks + 2))
+  cmp -s "$work/inline.expected.out" "$work/inline.out" || fail "$lang: inline atoms changed the answer"
+  if "$cetta" --lang "$lang" --syntax indent -e 'def twice($x):' > "$work/inline.out" 2> "$work/inline.err" ||
+      [ -s "$work/inline.out" ] || ! grep -q '<expression>' "$work/inline.err"; then
+    fail "$lang: incomplete inline definition did not get a syntax diagnosis"
+  fi
+done
 # Relay accepts directives on single atoms. Keep the token boundary:
 # !7 is one symbol, while ! 7 asks for the number.
 "$cetta" --lang relay --syntax indent --print-syntax metta -e '7' > "$work/number.metta"
@@ -294,11 +326,45 @@ done
 refused cstyle@1.1 "$work/looks-1.0.cm" "a later minor version was accepted"
 refused cstyle@3.0 "$work/looks.cm" "another major version was accepted"
 printf 'f(a, g{b})\n' > "$work/ok.indent.metta"
-for v in 1 1.0 1.1 1.2 1.3; do
+for v in 1 1.0 1.1 1.2 1.3 1.4; do
   checks=$((checks + 1))
   run --syntax "indent@$v" --print-syntax atoms "$work/ok.indent.metta" > /dev/null 2>&1 || fail "indent@$v was refused"
 done
-refused indent@1.4 "$work/ok.indent.metta" "a later indented minor version was accepted"
+refused indent@1.5 "$work/ok.indent.metta" "a later indented minor version was accepted"
+cat > "$work/theorems.indent.metta" <<'METTA'
+theorem twice_add(n: Nat):
+    twice(n) == n + n
+theorem two(a: Nat, b: Vec{Nat, 2}):
+    same(a, b) == same(a, b)
+theorem closed():
+    zero == zero
+METTA
+cat > "$work/theorems.metta" <<'METTA'
+!(by-refl &self (quote (twice_add ((n Nat)) (== (twice n) (+ n n)))))
+!(by-refl &self (quote (two ((a Nat) (b (Vec Nat 2))) (== (same a b) (same a b)))))
+!(by-refl &self (quote (closed () (== zero zero))))
+METTA
+run --print-syntax atoms "$work/theorems.metta" > "$work/theorems.atoms"
+for reader in indent indent-gll; do
+  run --syntax "$reader" --print-syntax atoms "$work/theorems.indent.metta" > "$work/theorems.$reader.atoms"
+  checks=$((checks + 1))
+  cmp -s "$work/theorems.atoms" "$work/theorems.$reader.atoms" || fail "$reader: theorem binders changed"
+done
+run --print-syntax indent "$work/theorems.metta" > "$work/theorems.printed"
+checks=$((checks + 1))
+cmp -s "$work/theorems.indent.metta" "$work/theorems.printed" || fail "theorem layout changed"
+cat > "$work/let-comma.indent.metta" <<'METTA'
+wrap(if True:
+         let* $x = 3, $y = 4 in $x + $y
+     else:
+         0)
+METTA
+run --print-syntax atoms -e '!(wrap (if True (let* (($x 3) ($y 4)) (+ $x $y)) 0))' > "$work/let-comma.atoms"
+for reader in indent indent-gll; do
+  run --syntax "$reader" --print-syntax atoms "$work/let-comma.indent.metta" > "$work/let-comma.$reader.atoms"
+  checks=$((checks + 1))
+  cmp -s "$work/let-comma.atoms" "$work/let-comma.$reader.atoms" || fail "$reader: comma ended the nested let"
+done
 cat > "$work/rows.indent.metta" <<'METTA'
 right:
     new p = 0

@@ -111,6 +111,7 @@ def isolation(binary, lang):
 (= (has $x) forged)
 (= (For $x $y) forged)
 (= (Checked $page) forged)
+!(checker:receive DependentProofs (Search {request}))
 !(checker:receive DependentProofs {request})
 !(checker:infer DependentProofs (has $x) 5000)
 !(__cetta_lib_receive lists DependentProofs {request})
@@ -118,8 +119,9 @@ def isolation(binary, lang):
 !(match &self (mark $x) $x)
 !(has 42)
 !(+ 40 2)""")
+    # A live reader stays in Relay. A subsequent closed request still works.
     # HE resolves &self to a space handle. PeTTa leaves the symbol in the message.
-    expect(lang, rows, ["(Checked DependentProofs)", "(Outside data)", "(Outside receiver)",
+    expect(lang, rows, ["(Outside response)", "(Checked DependentProofs)", "(Outside data)", "(Outside receiver)",
                         "(Outside data)" if lang == "he" else "(Outside request)", "forged", "42"])
 
 

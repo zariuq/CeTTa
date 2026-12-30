@@ -23,9 +23,10 @@ general(X, Y, Remember, Met0, Met, General) :-
       ; get_assoc(X-Y, Met0, G) -> Known = yes, General = G, Met = Met0
       ; put_assoc(X-Y, Met0, General, Met1), Known = no ),
       ( Known = yes -> true
+      ; atomic(General), X == Y -> fail
       ; compound_name_arguments(X, F, Xs), compound_name_arguments(Y, F, Ys),
-        foldl(general_part(Remember), Xs, Ys, Gs, Met1, Met),
-        compound_name_arguments(General, F, Gs) )
+        compound_name_arity(General, F, N), compound_name_arguments(General, F, Gs),
+        foldl(general_part(Remember), Xs, Ys, Gs, Met1, Met) )
     ; X == Y -> General = X, Met = Met0
     ; get_assoc(X-Y, Met0, G) -> General = G, Met = Met0
     ; put_assoc(X-Y, Met0, General, Met) ).

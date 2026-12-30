@@ -28,12 +28,15 @@ static bool stop_collector(Pl *p, const PlCall *call) {
 static bool nth_clause(Pl *, const PlCall *);
 static bool observe_clause(Pl *, const PlCall *);
 static bool trace_mode(Pl *p, const PlCall *call) {
-    bool previous = p->run.tracing;
+    bool *mode = p->run.profiled              ? &p->run.traced
+                 : pl_within_exception_hook(p) ? &p->run.traces_after
+                                               : &p->run.tracing;
+    bool previous = *mode;
     if (!meet(p, call->args[0], pl_symbol_atom(p, previous ? "true" : "false")) ||
-        !pl_switch(p, pl_value(p, call->args[1]), &p->run.tracing))
+        !pl_switch(p, pl_value(p, call->args[1]), mode))
         return false;
-    if ((p->runtime_topics & PL_LOG_TRACE) && previous != p->run.tracing)
-        fprintf(p->err, "%% msg_trace: tracing %s\n", p->run.tracing ? "on" : "off");
+    if ((p->runtime_topics & PL_LOG_TRACE) && previous != *mode)
+        fprintf(p->err, "%% msg_trace: tracing %s\n", *mode ? "on" : "off");
     return true;
 }
 /* The language debugger and library(debug) have their own settings.
@@ -109,9 +112,12 @@ static const PlSignature extra[] = {
     {"atomics_to_string", 2, PL_COMMAND, .holds = pl_text_join, .variant = PL_STRINGS},
     {"atomics_to_string", 3, PL_COMMAND, .holds = pl_text_join, .variant = PL_STRINGS},
     {"term_size", 2, PL_COMMAND, .holds = pl_term_cells},
+    {"size_abstract_term", 3, PL_COMMAND, .holds = pl_abstract_term},
     {"$term_graph", 2, PL_COMMAND, .holds = pl_term_graph},
+    {"$term_digest", 2, PL_COMMAND, .holds = pl_term_digest},
     {"$redirect", 3, PL_COMMAND, .holds = pl_redirect},
     {"$end", 1, PL_PAUSES, .holds = pl_end},
+    {"$ending", 0, PL_COMMAND, .holds = pl_ending},
     {"memberchk", 2, PL_PAUSES, .holds = pl_memberchk},
     {"$own_clauses", 1, PL_PAUSES, .holds = pl_own_clauses, .named = 1},
     {"tnot", 1, PL_PAUSES, .holds = pl_own_clauses, .named = 1, .variant = 1},
@@ -197,7 +203,7 @@ static const PlSignature extra[] = {
     {"deterministic", 1, PL_PAUSES, .holds = pl_frame_operation},
     {"prolog_current_frame", 1, PL_PAUSES, .holds = pl_frame_operation},
     {"$frame_chain", 4, PL_PAUSES, .holds = pl_frame_operation},
-    {"prolog_frame_attribute", 3, PL_PAUSES, .holds = pl_frame_operation},
+    {"prolog_frame_attribute", 3, PL_PAUSES, .holds = pl_frame_operation, .caller = true},
     {"prolog_current_choice", 1, PL_PAUSES, .holds = pl_choice_operation},
     {"prolog_cut_to", 1, PL_PAUSES, .holds = pl_choice_operation},
     {"prolog_choice_attribute", 3, PL_PAUSES, .holds = pl_choice_operation},
@@ -207,7 +213,9 @@ static const PlSignature extra[] = {
     {"$invalid_tables", 3, PL_COMMAND, .holds = pl_table_list, .variant = 1},
     {"$incremental_calls", 3, PL_COMMAND, .holds = pl_table_list, .variant = 2},
     {"$dependency_nodes", 3, PL_COMMAND, .holds = pl_table_list, .variant = 3},
+    {"$growing_tables", 3, PL_COMMAND, .holds = pl_table_list, .variant = 4},
     {"$table_inputs", 3, PL_COMMAND, .holds = pl_table_inputs},
+    {"$table_readers", 2, PL_COMMAND, .holds = pl_table_readers},
     {"$condition_count", 1, PL_COMMAND, .holds = pl_read_conditions},
     {"$conditions", 3, PL_COMMAND, .holds = pl_read_conditions, .variant = 1},
     {"$answer_condition", 4, PL_ANSWERS, .holds = pl_answer_condition},
@@ -218,6 +226,10 @@ static const PlSignature extra[] = {
     {"$invalidate_table", 1, PL_COMMAND, .holds = pl_table_invalidate},
     {"$table_variant", 3, PL_COMMAND, .holds = pl_table_variant},
     {"$table_descriptor", 3, PL_COMMAND, .holds = pl_table_descriptor},
+    {"$table_calls", 2, PL_COMMAND, .holds = pl_table_calls},
+    {"$cut_unfinished", 0, PL_COMMAND, .holds = pl_cut_unfinished},
+    {"$wait_again", 1, PL_COMMAND, .holds = pl_change_waits},
+    {"$wait_no_more", 1, PL_COMMAND, .holds = pl_change_waits, .variant = 1},
     {"$table_handle", 1, PL_COMMAND, .holds = pl_table_handle},
     {"$table_entry", 3, PL_PAUSES, .holds = pl_table_entry},
     {"$table_clauses", 2, PL_PAUSES, .holds = pl_table_entry},
@@ -255,8 +267,6 @@ static const PlSignature extra[] = {
     {"call_cleanup", 2},
     {"setup_call_cleanup", 3},
     {"setup_call_catcher_cleanup", 4},
-    {"phrase", 2},
-    {"phrase", 3},
     {"dynamic", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"multifile", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"discontiguous", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
@@ -337,9 +347,12 @@ static const PlSignature extra[] = {
     {"get_string_code", 3, PL_COMMAND, .holds = pl_string_code, .variant = PL_INSIDE},
     {"$load_goal", 2, PL_COMMAND},
     {"$load_outcome", 2, PL_COMMAND},
-    {"$load_terms", 2, PL_COMMAND},
+    {"$load_terms", 3, PL_COMMAND},
     {"$load_end", 1, PL_COMMAND},
     {"$load_from", 2, PL_COMMAND, .holds = pl_load_from},
+    {"$quick_from", 4, PL_COMMAND, .holds = pl_quick_from},
+    {"$quick_to", 2, PL_COMMAND, .holds = pl_quick_from},
+    {"compiling", 0, PL_COMMAND, .holds = pl_compiling},
     {"$load_context", 2, PL_COMMAND},
     {"$load_clauses", 1, PL_COMMAND},
     {"$load_defines", 3, PL_COMMAND},
@@ -444,7 +457,7 @@ static const PlSignature *const tables[] = {extra, builtin_globals, pl_file_oper
                                             pl_terminal_operations,
                                             pl_signal_operations, pl_queue_operations,
                                             pl_task_operations, pl_mutex_operations,
-                                            pl_watch_operations, iso_flagged};
+                                            pl_handle_operations, pl_profile_operations, pl_watch_operations, iso_flagged};
 enum { TABLES = sizeof(tables) / sizeof(*tables) - 1, PLACES = 1 << 16 };
 const PlSignature *pl_swi_signature(uint32_t number) {
     return &tables[number / PLACES - 1][number % PLACES - 1];
@@ -532,7 +545,7 @@ PlModuleUse pl_module_use(Pl *p, Name name, unsigned arity) {
     /* A partial application can have the same spelling and arity as
      * a protected built-in. Only its eventual arity selects a predicate. */
     if ((arity > 1 && !strcmp(name, "call")) || transaction_name(name, arity) ||
-        pl_clause_operation(p, name, arity) || pl_phrase_call(name, arity))
+        pl_clause_operation(p, name, arity) || pl_phrase_call(p, name, arity))
         return (PlModuleUse){0, 1};
     if (pl_load_operation(name, arity))
         return (PlModuleUse){0, *name == '[' ? 3 : 1};
@@ -618,6 +631,8 @@ static bool source_files(Pl *p, const PlCall *call) {
     Name name = pl_called(p, head, &arity);
     if (!name && head->kind != ATOM_VAR)
         return pl_atom_type(p, "callable", head);
+    if (!name && file->kind != ATOM_VAR && file->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", file);
     PlAnswers found = {0};
     PlMade made = {0};
     for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
@@ -812,8 +827,6 @@ static bool observe_clause(Pl *p, const PlCall *call) {
  * now. A reference says which one of which predicate it is. */
 static bool nth_clause(Pl *p, const PlCall *call) {
     Atom *n = pl_value(p, call->args[1]), *ref = pl_value(p, call->args[2]);
-    if (n->kind != ATOM_VAR && !pl_is_int64(n))
-        return pl_atom_type(p, "integer", n);
     PlQualified q = pl_qualified(call->args[0]);
     Name module = call->module;
     bool named = false;
@@ -845,6 +858,8 @@ static bool nth_clause(Pl *p, const PlCall *call) {
     if (!pred || (!open && (pred->name != name || pred->arity != arity)) ||
         (given && named && !pl_inherits(p, module, pred->module)))
         return false;
+    if (n->kind != ATOM_VAR && !pl_is_int64(n)) /* no predicate has more clauses than that */
+        return !(n->kind == ATOM_GROUNDED && n->ground.gkind == GV_BIGINT) && pl_atom_type(p, "integer", n);
     if (open) {
         Atom *found = pl_general(p, pred->name, pred->arity, &(PlMade){0});
         if (head->kind != ATOM_VAR || (!named && pred->module != module))
@@ -881,7 +896,7 @@ static bool predicate_attribute(Pl *p, const PlCall *call) {
     bool value;
     if (!pl_switch(p, pl_value(p, call->args[2]), &value))
         return false;
-    unsigned char mark = 0;
+    unsigned mark = 0;
     if (pl_has(key, "trace", 0)) {
         mark = PL_HIDDEN;
         value = !value;
@@ -895,6 +910,8 @@ static bool predicate_attribute(Pl *p, const PlCall *call) {
         mark = PL_NOPROFILE;
     else if (pl_has(key, "det", 0))
         mark = PL_DET;
+    else if (pl_has(key, "system", 0))
+        mark = PL_LOCKED;
     else
         return pl_atom_domain(p, "predicate_property", key);
     Pred *pred = pl_lookup_procedure(p, module, name, arity);
@@ -955,11 +972,9 @@ static bool trim_heap(Pl *p, const PlCall *call) {
 static bool collect(Pl *p, const PlCall *call) {
     if ((p->runtime_topics & PL_CHECK_CONTROL) && !pl_check_control(p))
         return false;
-    if (call->signature->variant == NAMES)
-        p->names.swept = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
     if (call->signature->variant == HELD_NAMES)
         p->names.wanted = true;
-    bool ok = pl_ask_collection(p);
+    bool ok = call->signature->variant == NAMES ? pl_ask_sweep(p) : pl_ask_collection(p);
     return call->signature->variant == SYSTEM_MEMORY ? trim_heap(p, call) : ok;
 }
 static bool collect_clauses(Pl *p, const PlCall *call) {
@@ -1157,7 +1172,9 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
     case VISIBLE:
         holds = defined || (!link && pl_autoload_file(p, s->module, s->name, s->arity));
         break;
-    case BUILT_IN: holds = ours || (!pred && pl_library_builtin(p, s->name, s->arity)); break;
+    case BUILT_IN:
+        holds = ours || (pred ? pred->marks & PL_LOCKED : pl_library_builtin(p, s->name, s->arity));
+        break;
     case EXPORTED: {
         const Pred *own = defined ? pl_own_pred(p, s->module, s->name, s->arity) : NULL;
         holds = own && own->exported;
@@ -1443,8 +1460,8 @@ bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {
         return pl_load_next(p, x, y);
     if (has(t, "$load_outcome", 2))
         return pl_load_outcome(p, x, y);
-    if (has(t, "$load_terms", 2))
-        return pl_load_terms(p, x, y);
+    if (has(t, "$load_terms", 3))
+        return pl_load_terms(p, x, y, arg(t, 2));
     if (has(t, "$load_end", 1))
         return pl_load_end(p, x);
     if (has(t, "$load_context", 2))

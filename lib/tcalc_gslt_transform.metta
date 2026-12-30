@@ -21,6 +21,7 @@
 !(import! &self "gslt/compilation/prices.metta")
 !(import! &self "gslt/compilation/allowances.metta")
 !(import! &self "gslt/compilation/scoped_rules.metta")
+!(import! &self "gslt/compilation/inferences.metta")
 !(import! &self "gslt/compilation/outcomes.metta")
 !(import! &self "gslt/compilation/quasiquotation.metta")
 !(import! &self str)

@@ -42,12 +42,15 @@ term_minimal(Term, Minimal) :-
     denoted(States1, Minimal0),
     Minimal = Minimal0.
 
-/* The minimal graph has one ordered list of states for every
- * unfolding, including a cycle written with extra turns. Edges are
- * positive state numbers. Negative variable numbers therefore cannot
- * be mistaken for an edge of a user compound named '$variable'. */
+/* A term with cycles is known by its minimal graph, which has one ordered list
+ * of states for every unfolding, including a cycle written with extra
+ * turns. Edges are positive state numbers. Negative variable numbers
+ * therefore cannot be mistaken for an edge of a user compound named
+ * '$variable'. */
 variant_sha1(Term, Hash) :-
     ( term_attvars(Term, []) -> true ; wrong(type_error(free_of_attvar, Term), variant_sha1/2) ),
+    '$term_digest'(Term, Digest), !, Hash = Digest.
+variant_sha1(Term, Hash) :-
     '$term_graph'(Term, States),
     minimal(States, Ordered, _),
     copy_term_nat(Ordered, Copy),

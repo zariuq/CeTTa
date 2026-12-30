@@ -17,23 +17,23 @@ member_(_, X, X).
 member_([H|T], X, _) :- member_(T, X, H).
 
 % Each element commits to its first unifier in the second list.
-intersection([], _, []).
-intersection([X|Xs], Ys, Zs) :-
+intersection([], _, Zs) => Zs = [].
+intersection([X|Xs], Ys, Zs) =>
     ( memberchk(X, Ys) -> Zs = [X|Rest] ; Zs = Rest ),
     intersection(Xs, Ys, Rest).
 
-subtract([], _, []).
-subtract([X|Xs], Ys, Zs) :-
+subtract([], _, Zs) => Zs = [].
+subtract([X|Xs], Ys, Zs) =>
     ( memberchk(X, Ys) -> Zs = Rest ; Zs = [X|Rest] ),
     subtract(Xs, Ys, Rest).
 
-union([], Ys, Ys).
-union([X|Xs], Ys, Zs) :-
+union([], Ys, Zs) => Zs = Ys.
+union([X|Xs], Ys, Zs) =>
     ( memberchk(X, Ys) -> Zs = Rest ; Zs = [X|Rest] ),
     union(Xs, Ys, Rest).
 
-subset([], _).
-subset([X|Xs], Ys) :- memberchk(X, Ys), subset(Xs, Ys).
+subset([], _) => true.
+subset([X|Xs], Ys) => memberchk(X, Ys), subset(Xs, Ys).
 
 is_set(Xs) :- is_list(Xs), length(Xs, N), sort(Xs, Ys), length(Ys, N).
 
@@ -128,7 +128,9 @@ nth1(I, List, X, Rest) :- ( var(I) -> true ; must_be(positive_integer, I) ), ind
 % removed. An ordinary selection can release each prefix as it goes.
 indexed(I, Base, List, X) :-
     ( var(I) -> index_from(List, Base, I, X)
-    ; must_be(integer, I), I >= Base, N is I-Base, at_offset(N, List, X) ).
+    ; ( integer(I) -> true ; must_be(integer, I) ), I >= Base, N is I-Base,
+      ( N < 1<<63 -> true ; representation_error(int64_t(N)) ),
+      at_offset(N, List, X) ).
 
 at_offset(0, List, X) :- !, List = [X|_].
 at_offset(N, [_|Ys], X) :- M is N-1, at_offset(M, Ys, X).
@@ -171,25 +173,49 @@ skip_equal(Pairs, _, Pairs).
 values([], []).
 values([_-V|Ps], [V|Vs]) :- values(Ps, Vs).
 
-sum_list(Xs, Sum) :- total(Xs, 0, Sum).
-total([], S, S).
-total([X|Xs], S, Sum) :- A is S+X, total(Xs, A, Sum).
+% What follows the elements of a list that does not end in [] goes to the predicate itself, which has
+% no rule for it.
+sum_list([], Sum) => Sum = 0.
+sum_list([X|Xs], Sum) => A is 0+X, total(Xs, A, Sum).
+total(Xs, A, Sum) :-
+    (   nonvar(Xs), Xs = [X|Ys] -> B is A+X, total(Ys, B, Sum)
+    ;   Xs == [] -> Sum = A
+    ;   sum_list(Xs, Sum) ).
 
-min_list([H|T], Min) :- least(T, H, Min).
-least([], Min, Min).
-least([X|Xs], A, Min) :- B is min(A,X), least(Xs, B, Min).
-max_list([H|T], Max) :- greatest(T, H, Max).
-greatest([], Max, Max).
-greatest([X|Xs], A, Max) :- B is max(A,X), greatest(Xs, B, Max).
+min_list([], _) => fail.
+min_list([X|Xs], Min) => least(Xs, X, Min).
+least(Xs, A, Min) :-
+    (   nonvar(Xs), Xs = [X|Ys] -> B is min(X,A), least(Ys, B, Min)
+    ;   Xs == [] -> Min = A
+    ;   min_list(Xs, Min) ).
+max_list([], _) => fail.
+max_list([X|Xs], Max) => greatest(Xs, X, Max).
+greatest(Xs, A, Max) :-
+    (   nonvar(Xs), Xs = [X|Ys] -> B is max(X,A), greatest(Ys, B, Max)
+    ;   Xs == [] -> Max = A
+    ;   max_list(Xs, Max) ).
 
 % The first element that comes before, or after, all others in the order.
-min_member(Min, List) :- min_member(@=<, Min, List).
-max_member(Max, List) :- max_member(@=<, Max, List).
-min_member(Order, Min, [X|Xs]) :- first_of(Xs, Order, X, Min).
-max_member(Order, Max, [X|Xs]) :- last_of(Xs, Order, X, Max).
-first_of([], _, X, X).
-first_of([Y|Ys], Order, X, Min) :-
-    ( call(Order, X, Y) -> first_of(Ys, Order, X, Min) ; first_of(Ys, Order, Y, Min) ).
-last_of([], _, X, X).
-last_of([Y|Ys], Order, X, Max) :-
-    ( call(Order, Y, X) -> last_of(Ys, Order, X, Max) ; last_of(Ys, Order, Y, Max) ).
+min_member(_, []) => fail.
+min_member(Min, [X|Xs]) => first_of(Xs, X, Min).
+first_of([], X, Min) => Min = X.
+first_of([Y|Ys], X, Min) => ( X @=< Y -> first_of(Ys, X, Min) ; first_of(Ys, Y, Min) ).
+first_of(Rest, _, Min) => min_member(Min, Rest).
+max_member(_, []) => fail.
+max_member(Max, [X|Xs]) => last_of(Xs, X, Max).
+last_of([], X, Max) => Max = X.
+last_of([Y|Ys], X, Max) => ( Y @=< X -> last_of(Ys, X, Max) ; last_of(Ys, Y, Max) ).
+last_of(Rest, _, Max) => max_member(Max, Rest).
+
+min_member(_, _, []) => fail.
+min_member(Order, Min, [X|Xs]) => first_by(Xs, Order, X, Min).
+first_by([], _, X, Min) => Min = X.
+first_by([Y|Ys], Order, X, Min) =>
+    ( call(Order, X, Y) -> first_by(Ys, Order, X, Min) ; first_by(Ys, Order, Y, Min) ).
+first_by(Rest, Order, _, Min) => min_member(Order, Min, Rest).
+max_member(_, _, []) => fail.
+max_member(Order, Max, [X|Xs]) => last_by(Xs, Order, X, Max).
+last_by([], _, X, Max) => Max = X.
+last_by([Y|Ys], Order, X, Max) =>
+    ( call(Order, Y, X) -> last_by(Ys, Order, X, Max) ; last_by(Ys, Order, Y, Max) ).
+last_by(Rest, Order, _, Max) => max_member(Order, Max, Rest).

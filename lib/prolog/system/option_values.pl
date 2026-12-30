@@ -3,10 +3,22 @@
  * each of them, the last one that is given, or stays unbound there. What can be
  * any term comes as given(Term). Others are left alone. Errors name the
  * Predicate that got the options. */
-:- module(system_option_values, ['$option_values'/4, '$option'/2, '$option'/3, '$member'/2,
+:- module(system_option_values, ['$options'/2, '$option_values'/4, '$option'/2, '$option'/3, '$member'/2,
                                  '$append'/2, '$append'/3]).
+:- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(pairs)).
+
+/* '$options'(+Options, -List): a dict can stand for a list of options. */
+'$options'(Options, List) :-
+    (   is_list(Options) -> List = Options
+    ;   is_dict(Options) -> dict_pairs(Options, _, Pairs), pair_options(Pairs, List)
+    ;   must_be(list, Options)
+    ).
+pair_options([], []).
+pair_options([Name-Value|Pairs], [Option|Options]) :-
+    (   atom(Name) -> compound_name_arguments(Option, Name, [Value]) ; type_error(atom, Name)   ),
+    pair_options(Pairs, Options).
 
 '$option_values'(Options, Known, Values, Predicate) :-
     given(Options, Known, Predicate, Given, []),

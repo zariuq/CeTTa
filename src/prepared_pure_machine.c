@@ -4341,10 +4341,8 @@ static bool prepared_pure_he_scalar_signature(
     if (!enabled || arity > 64u || space_declares_subtypes(space) ||
         prepared_pure_builtin_syntax(head) || is_grounded_op(head))
         return false;
-    const Atom *type = space_single_symbol_declaration(space, head);
-    if (!type || type->kind != ATOM_EXPR || type->expr.len != arity + 2u ||
-        !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
-        return false;
+    const Atom *type = space_single_arrow_declaration(space, head, arity);
+    if (!type) return false;
     for (CettaExprLen i = 0u; i <= arity; i++)
         if (!prepared_pure_type_value_class(type->expr.elems[i + 1u], &classes[i]) ||
             classes[i] == PREPARED_PURE_VALUE_UNDEFINED)

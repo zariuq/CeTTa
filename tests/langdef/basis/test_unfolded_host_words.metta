@@ -126,6 +126,9 @@
 !(let $compiled (gslt:to-metta "language" petta "langdef/basis/PeTTa.module" "PeTTa" LNil)
    (check-eq petta-step-define (gslt:define &self $compiled) defined))
 
+; What a word does with a function that it is handed is a question to the outside.
+; Nothing goes wrong in the calls here, so the answer is the call itself.
+(= (language:quietly $f $us) (language:apply-normal $f $us))
 (= (check-step $label $prog $call)
    (match &langs (lang petta $def)
      (let* (($asked-eqs (gslt:asked-program $def $prog))

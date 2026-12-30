@@ -127,6 +127,7 @@ typedef struct {
 struct TcJudgments {
     ProofPort *proof_ports;
     size_t nproof_ports, proof_port_cap;
+    bool signature_only; /* port names may be quoted in a separate type table */
     bool confirmation;  /* the generated query image has a complete alternative to ordered choice */
     tr_ctx *context;
     /* The laws of values. A program that writes a collection of terms with
@@ -554,12 +555,16 @@ static bool judgment_allowances(Reader *r, TcJudgments *program, const Form *for
 }
 
 static bool judgment_family_decl(Reader *r, TcJudgments *program, const Form *form) {
-    if (form->count != 3 || item_of(r, form, 1)->kind != F_SYMBOL)
-        return fail(r, form->line, form->column, "a family is (family F J)");
-    const Form *name = item_of(r, form, 1);
-    const Form *judgment = item_of(r, form, 2);
-    bool proof = form_head(r, judgment, "prove") && judgment->count == 1;
-    uint32_t mode = proof ? (uint32_t)program->nmodes : judgment_mode(program, judgment);
+    if (form->count != 3) return fail(r, form->line, form->column, "a family is (family F J)");
+    Form family = *item_of(r, form, 1), judgment = *item_of(r, form, 2);
+    if (program->signature_only) {
+        family = judgment_name_form(r, &family);
+        judgment = judgment_name_form(r, &judgment);
+    }
+    const Form *name = &family;
+    if (name->kind != F_SYMBOL) return fail(r, form->line, form->column, "a family is (family F J)");
+    bool proof = form_head(r, &judgment, "prove") && judgment.count == 1;
+    uint32_t mode = proof ? (uint32_t)program->nmodes : judgment_mode(program, &judgment);
     if (mode == UINT32_MAX || (!proof && (program->modes[mode].provider || program->modes[mode].command)) ||
         judgment_family(program, name) != UINT32_MAX || program->nfamilies == UINT32_MAX)
         return fail(r, form->line, form->column, "a family needs a new name and a declared judgment");
@@ -2162,7 +2167,9 @@ static bool judgment_open_sequent(TcJudgments *program, TcTerms *terms, tr_term 
 
 static bool receipt_given(Reader *r, TcTerms *terms, TcJudgments *program, const Form *given, tc_assumption *assumption) {
     if (given->kind != F_LIST || !given->count) return false;
-    uint32_t family = judgment_family(program, item_of(r, given, 0));
+    Form head = *item_of(r, given, 0);
+    if (program->signature_only) head = judgment_name_form(r, &head);
+    uint32_t family = judgment_family(program, &head);
     if (family == UINT32_MAX) return false;
     uint32_t mode = program->families[family].mode;
     tr_term input, output;

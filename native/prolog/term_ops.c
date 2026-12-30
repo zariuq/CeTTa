@@ -177,13 +177,111 @@ Atom *pl_option(Pl *p, Atom *option, Name *name) {
     }
     return arity ? pl_part(p, x, 0) : pl_symbol_atom(p, "true");
 }
+/* A dict can stand for a list of options. Each of its pairs is one. False after an error. */
+static bool begins_options(Pl *p, PlListWalk *walk) {
+    Atom *dict = pl_value(p, walk->rest);
+    if (walk->count || !pl_is_dict(p, dict))
+        return true;
+    size_t n = 0;
+    Atom **options = pl_raw(&p->scratch, dict->expr.len * sizeof(*options));
+    for (CettaExprIndex i = 2; i + 1 < dict->expr.len; i += 2) {
+        Atom *key = pl_value(p, dict->expr.elems[i + 1]);
+        if (key->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", key);
+        options[n++] = pl_term(p, pl_symbol_spelling(p, atom_symbol_current_id(key)), dict->expr.elems[i]);
+    }
+    *walk = pl_walk_list(pl_atom_list(p, options, n, NULL));
+    return true;
+}
 Atom *pl_next_option(Pl *p, PlListWalk *walk, Atom **option, Name *name) {
+    if (!begins_options(p, walk))
+        return NULL;
     PlListPart part = pl_next_item(p, walk, option);
     if (part == PL_ITEM)
         return pl_option(p, *option, name);
     if (part != PL_LIST_END)
         pl_atom_type(p, "list", walk->rest);
     return NULL;
+}
+/* The options that SWI-Prolog's built-ins know. The flag unknown_option says what
+ * becomes of any other. The argument with the list counts from 1. */
+#define READ_OPTIONS "back_quotes character_escapes comments cycles dotlists double_quotes module "  \
+                     "quasi_quotations singletons subterm_positions syntax_errors term_position "    \
+                     "unicode_atoms var_prefix variable_names variables blob"
+#define WRITE_OPTIONS "attributes back_quotes blobs brace_terms character_escapes "                  \
+                      "character_escapes_unicode cycles dotlists float_format fullstop ignore_ops "  \
+                      "integer_format max_depth max_text module nl no_lists numbervars partial "     \
+                      "pattern_syntax_solo portable portray portray_goal portrayed priority "        \
+                      "quote_non_ascii quoted spacing truncated variable_names $portrayed $attributes"
+static const struct {
+    Name name;
+    unsigned char arity, argument;
+    Name kind, known;
+} option_lists[] = {
+    {"open", 4, 4, "stream_option",
+     "alias bom buffer close_on_abort create encoding encoding_errors eof_action locale lock newline "
+     "reposition type unicode_atoms wait"},
+    {"close", 2, 2, "close_option", "force"},
+    {"read_term", 2, 2, "read_option", READ_OPTIONS},
+    {"read_term", 3, 3, "read_option", READ_OPTIONS},
+    {"read_clause", 3, 3, "read_option",
+     "blob comments process_comment subterm_positions syntax_errors term_position unicode_atoms "
+     "var_prefix variable_names"},
+    {"read_term_from_atom", 3, 3, "read_option", READ_OPTIONS},
+    {"write_term", 2, 2, "write_option", WRITE_OPTIONS},
+    {"write_term", 3, 3, "write_option", WRITE_OPTIONS},
+    {"thread_create", 3, 3, "thread_option",
+     "affinity alias at_exit c_stack class debug detached inherit_from queue_max_size stack_limit"},
+    {"thread_send_message", 3, 3, "timeout_option", "deadline signals timeout"},
+    {"thread_get_message", 3, 3, "timeout_option", "deadline signals timeout"},
+    {"message_queue_create", 2, 2, "queue_option", "alias max_size"},
+    {"mutex_create", 2, 2, "mutex_option", "alias"},
+    {"engine_create", 4, 4, "engine_option", "alias inherit_from stack_limit"},
+    {"numbervars", 4, 4, "numbervar_option", "attvar functor_name singletons"},
+    {"transaction", 2, 2, "transaction_option", "bulk"},
+    {"create_prolog_flag", 3, 3, "prolog_flag_option",
+     "access keep local shared type warn_not_accessed"},
+    {"wildcard_match", 3, 3, "wildcard_option", "case_sensitive"},
+    {"prolog_listen", 3, 3, "prolog_listen_option", "as name"},
+    {"thread_update", 2, 2, "thread_update_options", "module notify"},
+};
+enum { OPTION_LISTS = sizeof(option_lists) / sizeof(*option_lists) };
+static size_t option_list(Name name, unsigned arity) {
+    size_t i = 0;
+    while (i < OPTION_LISTS && (option_lists[i].arity != arity || strcmp(option_lists[i].name, name)))
+        ++i;
+    return i;
+}
+bool pl_takes_options(Name name, unsigned arity) {
+    return option_list(name, arity) < OPTION_LISTS;
+}
+/* The goal that reports what the built-in does not know, or NULL. What is no
+ * option at all is an error of the built-in itself. */
+Atom *pl_unknown_options(Pl *p, Name name, unsigned arity, Atom *const *args) {
+    size_t k = option_list(name, arity);
+    if (k == OPTION_LISTS)
+        return NULL;
+    PlListWalk walk = pl_walk_list(args[option_lists[k].argument - 1]);
+    if (!begins_options(p, &walk))
+        return NULL;
+    Atom *told = NULL;
+    for (Atom *option; pl_next_item(p, &walk, &option) == PL_ITEM;) {
+        Atom *x = pl_value(p, option), *key = pl_has(x, "=", 2) ? pl_part(p, x, 0) : NULL;
+        unsigned given = 0;
+        Name key_name = key && key->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, atom_symbol_current_id(key))
+                                                        : pl_called(p, x, &given);
+        if (!key_name || given > 1 || pl_one_of(option_lists[k].known, key_name))
+            continue;
+        if (*p->unknown_option == 'e') {
+            pl_atom_domain(p, option_lists[k].kind, option);
+            return NULL;
+        }
+        Atom *message = pl_term(p, "print_message", pl_symbol_atom(p, "warning"),
+                                pl_term(p, "unknown_option", pl_symbol_atom(p, option_lists[k].kind),
+                                        option));
+        told = told ? pl_term(p, ",", told, message) : message;
+    }
+    return told;
 }
 Name pl_called(Pl *p, const Atom *value, unsigned *arity) {
     if (value->kind == ATOM_SYMBOL) {
@@ -880,6 +978,8 @@ static bool sorted(Pl *p, Atom *x, Atom *y, bool keys, bool unique) {
         ys = node->expr.elems[2];
     }
     n = pl_sort_active(p, (Atom **)items, n, width, keys, unique);
+    if (p->error)
+        goto invalid;
     for (size_t i = 0; live && i < n; ++i)
         ((Atom **)items)[i] = ((Item *)items)[i].element;
     Atom *result = list(p, (Atom **)items, n);
@@ -1326,6 +1426,8 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return pl_identical(p, x, y) == (op == IDENTICAL);
     if (*name == '@') {
         int cmp = pl_compare_active(p, x, y);
+        if (p->error)
+            return false;
         if (name[1] == '<')
             return cmp < 0;
         if (name[1] == '=')
@@ -1343,7 +1445,8 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
                 !atom_is_symbol(test, ">"))
                 return pl_atom_domain(p, "order", test);
         }
-        return meet(p, x, pl_order_symbol(p, y, args[2]));
+        Atom *order = pl_order_symbol(p, y, args[2]);
+        return !p->error && meet(p, x, order);
     }
     if (arity == 2 && (!strcmp(name, "sort") || !strcmp(name, "keysort") || !strcmp(name, "msort")))
         return sorted(p, x, y, *name == 'k', *name == 's');

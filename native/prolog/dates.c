@@ -36,6 +36,16 @@ static const char *environment(const char *variable) {
     }
     return "C";
 }
+/* The language that the user wants to read, such as nl_NL, or C. */
+Atom *pl_message_language(Pl *p) {
+    const char *name = environment("LC_MESSAGES");
+    char *language = pl_raw(&p->scratch, strlen(name) + 1);
+    strcpy(language, name)[strcspn(name, ".@")] = '\0';
+    return pl_symbol_atom(p, strcmp(language, "POSIX") ? language : "C");
+}
+static bool message_language(Pl *p, const PlCall *call) {
+    return meet(p, call->args[0], pl_message_language(p));
+}
 /* The empty name is that of the environment. */
 static bool choose(Pl *p, struct PlHostLocale *l, unsigned i, const char *name) {
     if (!*name)
@@ -445,5 +455,6 @@ const PlSignature pl_time_operations[] = {
     {"format_time", 3, PL_COMMAND, .holds = format_time},
     {"format_time", 4, PL_COMMAND, .holds = format_time},
     {"setlocale", 3, PL_COMMAND, .holds = set_locale},
+    {"$message_language", 1, PL_COMMAND, .holds = message_language},
     {"collation_key", 2, PL_COMMAND, .holds = collation_key},
     {0}};
