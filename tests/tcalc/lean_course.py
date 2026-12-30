@@ -84,43 +84,41 @@ def chapter_files(course, chapters):
 class Checker:
     """Pass source declarations in dependency order to the computed checker."""
 
-    def __init__(self, binary, modules, work, lean, build):
+    def __init__(self, binary, work, lean, build):
         # The file client is a PeTTa command. Compile the theory in the
         # requested dialect and give that exact program to the client.
         self.binary = Path(os.environ["CETTA_ENGINE"]) if binary.name == "he_engine.py" else binary
         self.work = work
         self.root = HERE.parents[1]
-        self.program = work / "lean.tcalc"
+        self.program = work / "lean.inferences.tcalc"
         prefix = Path(subprocess.check_output([lean, "--print-prefix"], cwd=build, text=True).strip())
         self.tools = prefix / "bin"
         self.env = dict(os.environ, LEAN_PATH=str(work), LEAN_SYSROOT=str(prefix),
                         PATH=str(self.tools) + os.pathsep + os.environ["PATH"])
-        compiler = self.root / "lib/tcalc_gslt_computed.metta"
-        signatures = self.root / "lib/gslt/interpretation/checker_signatures.metta"
-        registry = self.root / "lib/gslt/interpretation/checker_registry.metta"
+        # The course and its source examples are external. Keep the
+        # checker and its session layer at the same revision as each other.
+        compiler = self.root / "lib/tcalc_gslt_articles.metta"
         layer = self.root / "lib/lean_session.module"
-        signature = self.program.with_suffix(".tcalc.signature")
         driver = work / "compile-logic.metta"
-        module = modules / "LeanComputation.module"
+        module = self.root / "langdef/lean/LeanReduction.module"
+        strategy = module.with_name("LeanComputation.module")
         driver.write_text(f'''!(import! &self {json.dumps(str(compiler))})
-!(import! &self {json.dumps(str(signatures))})
-!(import! &self {json.dumps(str(registry))})
 !(import! &self fs)
-!(case (signature:compile {json.dumps(str(module))} "Kernel" (Session {json.dumps(str(layer))} "Answers"))
-   (((Typed $text $ports)
-      (let* ((() (fs:write {json.dumps(str(signature))} $ports))
-             (() (fs:write {json.dumps(str(self.program))} $text))) (compiled)))
+!(case (signature:session declarations {json.dumps(str(module))} "Checking" {json.dumps(str(layer))}
+         (StrategyFrom {json.dumps(str(strategy))} "Kernel" LNil "Answers"))
+   (((Compiled $_rules $_frames $text)
+      (let () (fs:write {json.dumps(str(self.program))} $text) (compiled)))
     ($other $other)))
 ''')
         made = subprocess.run([binary, driver], cwd=self.root, capture_output=True, text=True)
         (work / "compilation.log").write_text(made.stdout + made.stderr)
         if (made.returncode or "(compiled)" not in made.stdout.splitlines() or
-                not all(path.is_file() and path.stat().st_size for path in (self.program, signature))):
-            raise ValueError(f"could not compile Kernel/Answers: {made.stdout[-300:]} {made.stderr[-200:]}")
+                not self.program.is_file() or not self.program.stat().st_size):
+            raise ValueError(f"could not compile Checking/Answers: {made.stdout[-300:]} {made.stderr[-200:]}")
 
         # Build the grammar once, next to the program. Each check starts
         # a fresh session and uses the same Transform reader for its input.
-        reader = self.program.with_suffix(".reader")
+        reader = self.work / "lean.reader"
         subprocess.run(["make", "-s", "-f", "mk/proof_checkers.mk", f"BIN={self.binary}",
                         f"PROOF_CHECKER_DIR={work}", reader], cwd=self.root, check=True)
 

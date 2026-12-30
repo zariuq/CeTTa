@@ -46,7 +46,7 @@ def check_methods(binary, work, fixtures, opening, imports, notation, vector):
         path = work / f"traversal-{i}.module"
         branch = "^[n,children,results].?node[" + ",".join(args) + "]"
         path.write_text(source.replace("(Fold P leaf node child)", f"(Fold P leaf {branch} child)"))
-        code.append(f'''!(case (gslt:compile-transform-using-notation {json.dumps(str(path))} "VectorTree" {library} {notation})
+        code.append(f'''!(case (gslt:compile-inferences {json.dumps(str(path))} (using "VectorTree" {notation}) {library})
    (((Compiled $rules $frames $text)
      (let $saved (fs:write {json.dumps(str(program))} $text) (accepted {i})))
     ($refusal $refusal)))''')
@@ -69,9 +69,9 @@ def check_map_notation(binary, work, library, fixture, imports, application, del
         notation = delay if name == "Notation" else application
         entry = f'(using "{name}" {notation})'
         commands.append(f'''!(let* (($entry {entry})
-                 ((Ok (StageProgram $_ $_ $p)) (gslt:compile-probe-stage (stage {fixture} $entry) {imports}))
+                 ((Ok (StageProgram $_ $_ $p)) (gslt:compile-inference-stage (stage {fixture} $entry) {imports}))
                  ((TheoryMapWitnesses (MapSource $_ $first $_ $_ $_) $last $_ $_)
-                  (gslt:check-transform-map ({fixture} $entry) ({fixture} $entry) {imports}
+                  (gslt:check-inference-map ({fixture} $entry) ({fixture} $entry) {imports}
                      (interpret (sorts) (operators) (judgments)) "budget=26000")))
             (same "{name}" (== $p $first) (== $first $last)
               (fs:write {json.dumps(str(work / (name + "-stage.tcalc")))} $p)))''')
@@ -109,7 +109,7 @@ def main():
     code = [f'!(import! &self {json.dumps(str(library))})']
     for name, output in programs.items():
         notation = delay if name == "Notation" else application
-        code.append(f'''!(case (gslt:compile-transform-using-notation {fixture} "{name}" {imports} {notation})
+        code.append(f'''!(case (gslt:compile-inferences {fixture} (using "{name}" {notation}) {imports})
    (((Compiled $rules $frames $text)
      (let $saved (fs:write {json.dumps(str(output))} $text) (compiled "{name}" $rules $frames)))
     ($refusal $refusal)))''')

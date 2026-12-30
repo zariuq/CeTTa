@@ -27,7 +27,7 @@ def main():
     fact = '(relation-table "Enabled" (sorts "Value") (tuple ("Seed")))'
     program = work / "joined.tcalc"
     compile_driver = work / "compile.metta"
-    compile_driver.write_text("\n".join((opening, compile_theory(module, "Joined", program), "")))
+    compile_driver.write_text("\n".join((opening, compile_theory(module, "Joined", program, firings=True), "")))
     reply = run(binary, compile_driver).splitlines()[1:]
     image = program.read_text()
     assert reply == [f'(compiled "Joined" {image.count("(transform ")-1} 1)'], reply

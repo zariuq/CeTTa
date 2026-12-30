@@ -96,7 +96,7 @@ def compile_views(binary, module, work):
     for inputs in ("0 1", "0 1 2"):
         path = work / f"view-{len(paths)}.tcalc"
         paths[inputs] = path
-        lines.append(f"""!(case (gslt:compile-transform-observing {json.dumps(str(module))} ""
+        lines.append(f"""!(case (gslt:compile-inferences-observing {json.dumps(str(module))} ""
              (LCons {json.dumps(str(module.parent))} LNil) (("eq" ({inputs})) ("lookup" (0))))
            (((Compiled $rules $frames $text)
              (let $saved (fs:write {json.dumps(str(path))} $text) (compiled $rules $frames)))
@@ -184,7 +184,7 @@ def main():
         raise SystemExit("the source checker and the Lean curriculum are required")
 
     source_refusals(lean, build, course, work)
-    checker = lean_course.Checker(binary, module.parent, work, lean, build)
+    checker = lean_course.Checker(binary, work, lean, build)
     if options.curriculum or options.chapter:
         checker.chapters(course, options.chapter)
         return
