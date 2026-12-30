@@ -16,7 +16,7 @@ def items(values):
 
 def claims(binary, compiler, source, theory, requests):
     prefix = f'!(import! &self {json.dumps(str(compiler))})'
-    query = f'(gslt:compile-claims {json.dumps(str(source))} "{theory}" LNil ({" ".join(requests)}))'
+    query = f'(gslt:compile-inference-claims {json.dumps(str(source))} "{theory}" LNil ({" ".join(requests)}))'
     ok, result = forms(run(binary, "-e", prefix + "\n!" + query))
     assert ok == "true" and result[0] == "Claims", result
     _, compiled, grouped = result
@@ -80,7 +80,7 @@ def nested_arguments(binary, compiler, examples, work):
     for i, operand in enumerate(valid + invalid):
         path = work / f"operand-{i}.module"
         path.write_text(source.replace("?g[n,m]", operand))
-        calls.append(f'''!(case (gslt:compile-transform {json.dumps(str(path))} "Calls" LNil)
+        calls.append(f'''!(case (gslt:compile-inferences {json.dumps(str(path))} "Calls" LNil)
           (((Compiled $rules $frames $text) (ok $rules $frames)) ($failure $failure)))''')
     driver = work / "nested-operands.metta"
     driver.write_text("\n".join(calls) + "\n")
@@ -120,7 +120,7 @@ def alternatives(binary, compiler, examples, work):
         proof(binary, program, goal, None)
 
     prefix = f'!(import! &self {json.dumps(str(compiler))})'
-    call = f'(gslt:compile-claim {json.dumps(str(source))}'
+    call = f'(gslt:compile-inference-claim {json.dumps(str(source))}'
     yes, group = forms(run(binary, "-e", f'{prefix} !(collapse {call} "Values" LNil {same}))'))
     assert yes == "true" and sorted(item[0] for item in group) == ["Compiled", "Compiled", "gslt:pending"]
     separate = {json.loads(item[-1], strict=False).splitlines()[-1] for item in group if item[0] == "Compiled"}

@@ -119,7 +119,7 @@ def check_binder_images(batch, work):
     after = '("Block" (@bind 2 (lam (lam ("Pair" ^0 ^1)))))'
     claim = f'(prove "Expr" {before} ~> {after} (witness (rewrite "Flip" (at) {after})))'
     results = batch("correct-spines", [
-        f'''!(case {image("paths", "Swap", dest)}
+        f'''!(case {image("(receipts paths)", "Swap", dest)}
           (((TheoryMapWitnesses $a $b $c $d)
             (gslt:transport-theory-path (TheoryMapWitnesses $a $b $c $d) {claim} "budget=32000"))
            ($err $err)))''' for dest in ("Added", "Indirect")])
@@ -157,7 +157,7 @@ def check_indexed_premise(batch, work):
   theory Source()
 }''')
     path = json.dumps(str(source))
-    command = f'''!(let* (($m (gslt:check-transform-path-map ({path} "Source") ({path} "Target") LNil
+    command = f'''!(let* (($m (gslt:check-inference-path-map ({path} "Source") ({path} "Target") LNil
                         (interpret (sorts) (operators) (judgments)) "budget=32000"))
         ((TheoryMapWitnesses (MapSource $_ $s $_ $_ $_) $t $_ $_) $m)
         ($env (relations (relation-table "Allowed" (sorts ("T")) (tuple ("A")))))
@@ -181,8 +181,9 @@ def check_sort_images(batch, products, work):
         heads = " ".join(f'("{name}" {json.dumps(body)})' for name, body in operators.items())
         return f'(interpret (sorts {sorts}) (operators {heads}) (judgments))'
 
-    def check(file, source, target, image):
-        return f'(gslt:check-transform-map ({file} "{source}") ({file} "{target}") LNil {image} "budget=32000")'
+    def check(file, source, target, image, *, receipts=False):
+        reader = "gslt:check-inference-map" if receipts else "gslt:check-transform-map"
+        return f'({reader} ({file} "{source}") ({file} "{target}") LNil {image} "budget=32000")'
 
     sorts = '("Expr" "Val") ("Exprs" "Vals") ("Pair" "Couple")'
     terms = {"Mk": '"Build"(a,b)', "Fst": '"Left"(p)'}
@@ -191,7 +192,7 @@ def check_sort_images(batch, products, work):
         "Mk": '"Build"(A,B,a,b)', "Fst": '"Left"(A,B,p)',
     }
     automatic = mapping(sorts, terms)
-    direct = check(products, "General", "Renamed", automatic)
+    direct = check(products, "General", "Renamed", automatic, receipts=True)
     # A and B have different instances. Compare the entire receiving
     # primitive proof with a fresh computation at that stage.
     left = '("Fst" ("Expr") ("Exprs") ("Mk" ("Expr") ("Exprs") ("Atom") ("Nil")))'
@@ -348,6 +349,11 @@ def check_schemas(binary, library, work):
         for (path, name, *_), q, proof in zip(examples, inputs, original, strict=True)])
     direct = batch("direct", [q.ask() for q in outputs])
     for (_, _, _, _, rule), image, answer in zip(examples, moved, direct, strict=True):
-        assert image == answer and forms(answer)[0][:2] == ("modal", "yes"), (rule, image, answer)
-        assert f'(rewrite "{rule}" ' in image, image
+        [observation] = forms(answer)
+        assert image == answer and observation[:2] == ("modal", "yes"), (rule, image, answer)
+        witness, proof, tail = observation[3]
+        assert (witness, proof[0], tail) == ("witness", "prove", "top"), image
+        recorded, steps = proof[-1]
+        assert (recorded, steps[0]) == ("recorded", "steps"), image
+        assert any(step[1] == json.dumps(rule) for step in steps[1:]), image
     print(f"Checked {len(maps)} sort interpretations and matched {len(moved)} transported proofs to direct answers.")

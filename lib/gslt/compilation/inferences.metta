@@ -17,7 +17,9 @@
 
 (= (gslt:inference-program $lang $page $observations)
    (gslt:inference-program-in $lang $page $observations LNil))
-(= (gslt:inference-program-in $lang (gvalue $items $_exports $_origins $_collections $_notation) $observations $order)
+(= (gslt:inference-program-in $lang $page $observations $order)
+   (gslt:inference-program-at $lang $page $observations $order LNil))
+(= (gslt:inference-program-at $lang (gvalue $items $_exports $_origins $_collections $_notation) $observations $order $support)
    (case (gslt:check-declarations $lang $items $observations)
      (((CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $signature $families $projected)
        (let* (($extra (gslt:read-goals $reading $ports (gslt:declaration-bodies $laws)))
@@ -29,7 +31,7 @@
          (case (gslt:bad-in $declarations)
            (((some $bad) (gslt:diagnostic $bad))
             (none
-             (case (gslt:inference-language-at $reading $formations LNil)
+             (case (gslt:inference-language-at $reading $formations $support)
                (((Compiled $n $frames $text)
                  (Compiled (+ $n (+ (gslt:length $ordinary) (gslt:length $laws))) $frames
                    (gslt:format "{}{}\n{}" $text (repr $signature) (gslt:inference-text $declarations))))
@@ -282,3 +284,21 @@
                (((Equations $declared) (gslt:transform-rules $opened $rules $declared 0 0))
                 ($refused $refused))))
             ($refused $refused)))))))
+
+; A declaration reader can replay a witness against a closed endpoint
+; or refer to the numbered premises of a judgment.
+(= (gslt:compile-inference-claims $path $theory $library $claims)
+   (claim:from-page declarations $path $theory $library $claims))
+(= (gslt:compile-inference-claim $path $theory $library $claim)
+   (claim:single declarations $path $theory $library $claim))
+(= (claim:program declarations $lang $named $_claims $support)
+   (gslt:inference-program-at $lang $named LNil LNil $support))
+(= (claim:wrap ordinary $form) $form)
+(= (claim:wrap compatible $form) (gslt:unary-form "compatible" $form))
+(= (claim:endpoint declarations $mode $_lang $_declared $op $a $b $left $right)
+   (claim:wrap $mode
+     (form (LCons (token "prove") (LCons (token (gslt:transform-endpoint-sorts LNil $a $b))
+            (LCons $left (LCons (token $op) (LCons $right LNil))))))))
+(= (claim:judgment declarations $body) (gslt:unary-form "derive" $body))
+(= (claim:observe declarations $mode $op $type $term)
+   (claim:wrap $mode (gslt:binary-form $op (gslt:type-tree LNil $type) $term)))

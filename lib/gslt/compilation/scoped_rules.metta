@@ -1488,27 +1488,36 @@
                       (gslt:read-instance (gslt:sort-instances $support $value $vars LNil)))))))))
            ($bad $bad))))))))
 
-; Each question starts in its own space. The return is an observation of
-; the compiled step. A proof object requires a proof-producing source.
-(= (gslt:claim-proof $mode $lang $declared $op $s $t (Formation $a $b $ctx $l $r))
+; The two interfaces share every formation and carrier choice. Only
+; the final request and its receiver depend on the kind of observation.
+(= (claim:endpoint actions $mode $lang $declared $op $a $b $left $right)
+   (token (gslt:check-endpoint $mode $lang $declared $op $a $b
+              (gslt:transform-text $left) (gslt:transform-text $right))))
+(= (claim:judgment actions $body)
+   (let $call (gslt:step-call (gslt:premise-call $body))
+     (gslt:binary-form "goal" $call (gslt:unary-form "@" (gslt:unary-form "answer" $call)))))
+(= (claim:observe actions $mode "outgoing" $type $term)
+   (token (gslt:format "({} (sorts {} $result) (e. {}) (r. (@ (answer (@apply r unit)))))"
+            (claim:focus $mode) (gslt:transform-type $type) (gslt:transform-text $term))))
+(= (claim:observe actions $mode "derivations" $type $term)
+   (token (gslt:format "(record-step {} {} {})" $mode (gslt:transform-type $type) (gslt:transform-text $term))))
+
+(= (gslt:claim-proof $view $mode $lang $declared $op $s $t (Formation $a $b $ctx $l $r))
    (let* (($left (gslt:transform-pattern (formed object $l) right LNil LNil $s))
           ($right (gslt:transform-pattern (formed object $r) right LNil LNil $t)))
      (case (gslt:bad-in ($left $right))
        (((some $bad) $bad)
         (none (Question (LCons $a (LCons $b LNil))
-                (token (gslt:check-endpoint $mode $lang $declared $op $a $b
-                         (gslt:transform-text $left) (gslt:transform-text $right)))))))))
-(= (gslt:claim-form $mode $lang $declared (proving $op $a $b $s $t))
-   (gslt:claim-proof $mode $lang $declared $op $s $t
+                (claim:endpoint $view $mode $lang $declared $op $a $b $left $right)))))))
+(= (gslt:claim-form $view $mode $lang $declared (proving $op $a $b $s $t))
+   (gslt:claim-proof $view $mode $lang $declared $op $s $t
      (gslt:formation-at (if (== $op "=") homogeneous directional) directional $lang LNil LNil LNil $s $t $a $b)))
-(= (gslt:claim-form $mode $lang $declared (judgment $j $args))
+(= (gslt:claim-form $view $mode $lang $declared (judgment $j $args))
    (let $body (gslt:write-judgment-call-in readings $lang $declared LNil LNil True (judgment $j $args))
      (case (gslt:bad-in $body)
        (((some $bad) $bad)
-        (none (let $call (gslt:step-call (gslt:premise-call $body))
-                (Question LNil (gslt:binary-form "goal" $call
-                  (gslt:unary-form "@" (gslt:unary-form "answer" $call))))))))))
-(= (gslt:claim-form $mode $lang $declared (at-sort $op $type $value))
+        (none (Question LNil (claim:judgment $view $body)))))))
+(= (gslt:claim-form $view $mode $lang $declared (at-sort $op $type $value))
    (let* (($terms (gslt:language-term-index $lang))
           ($names (gslt:occurrences $terms LNil $type $value))
           ($schema (schema LNil LNil $value $value))
@@ -1517,21 +1526,15 @@
           ($term (gslt:transform-pattern (formed object $info) right LNil LNil $value)))
      (case (gslt:bad-in $term)
        (((some $bad) $bad)
-        (none (case $op
-          (("outgoing" (Question (LCons $type LNil)
-                         (token (gslt:format "({} (sorts {} $result) (e. {}) (r. (@ (answer (@apply r unit)))))"
-                                  (claim:focus $mode) (gslt:transform-type $type) (gslt:transform-text $term)))))
-           ("derivations" (Question (LCons $type LNil)
-                            (token (gslt:format "(record-step {} {} {})" $mode
-                                    (gslt:transform-type $type) (gslt:transform-text $term))))))))))))
-(= (gslt:claim-form $mode $lang $declared (compare $op $s $t))
+        (none (Question (LCons $type LNil) (claim:observe $view $mode $op $type $term)))))))
+(= (gslt:claim-form $view $mode $lang $declared (compare $op $s $t))
    (let $m (if (== $op "=") homogeneous directional)
-     (gslt:claim-proof $mode $lang $declared $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
-(= (gslt:claim-form $mode $lang $declared (observe $op $s))
+     (gslt:claim-proof $view $mode $lang $declared $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
+(= (gslt:claim-form $view $mode $lang $declared (observe $op $s))
    (let* (($types (gslt:formation-candidates $lang LNil LNil $s))
           ($type (gslt:choose-formation (if (== $types LNil)
                      (gslt:base-types (gslt:language-types $lang)) $types))))
-     (gslt:claim-form $mode $lang $declared (at-sort $op $type $s))))
+     (gslt:claim-form $view $mode $lang $declared (at-sort $op $type $s))))
 
 ; Only the outer observation sees the compatible closure. The selected
 ; reading of each premise retains its declared frames.
@@ -1563,7 +1566,7 @@
 (= (gslt:group-readings True (LCons $text LNil) $goal) $text)
 (= (gslt:group-readings True (LCons $x (LCons $y $tail)) $goal)
    (readings (LCons $x (LCons $y $tail))))
-(= (gslt:claim-forms $lang $declared $sig (Request $mode $extra $at $goal))
+(= (gslt:claim-forms $view $lang $declared $sig (Request $mode $extra $at $goal))
    (case (gslt:request-error $mode $at $goal)
      ((none
        (let* (($codes (gslt:requested-sorts $at $extra))
@@ -1572,23 +1575,23 @@
            (((Answers $finite $items)
              (let* (($local (gslt:supported $lang (Supply $support LNil)))
                     ($forms (gslt:dedup (gslt:tuple-list (collapse
-                      (gslt:claim-form $mode $local $declared (gslt:choose-formation $items)))))))
+                      (gslt:claim-form $view $mode $local $declared (gslt:choose-formation $items)))))))
                (case (gslt:bad-in $forms)
                  (((some $bad) $bad)
                   (none (Reading $support (gslt:reading-types $forms) (gslt:group-readings $finite
                            (gslt:dedup (gslt:reading-texts $forms)) $goal)))))))
             ($error $error)))))
       ($error $error))))
-(= (gslt:write-claims $reader $lang $declared $sig LNil) (Ok LNil LNil LNil))
-(= (gslt:write-claims $reader $lang $declared $sig (LCons $claim $rest))
+(= (gslt:write-claims $view $reader $lang $declared $sig LNil) (Ok LNil LNil LNil))
+(= (gslt:write-claims $view $reader $lang $declared $sig (LCons $claim $rest))
    (let* (($req (gslt:request $reader $lang $sig ordinary LNil none $claim))
           ($result (case (gslt:bad-in $req)
             (((some $error) $error)
-             (none (gslt:claim-forms $lang $declared $sig $req))))))
+             (none (gslt:claim-forms $view $lang $declared $sig $req))))))
      (case (gslt:bad-in $result)
        (((some (gslt:bad $why $where)) (gslt:invalid $why $where))
         (none (let (Reading $support $seen $item) $result
-           (case (gslt:write-claims $reader $lang $declared $sig $rest)
+           (case (gslt:write-claims $view $reader $lang $declared $sig $rest)
              (((Ok $types $roots $more)
                (Ok (gslt:append $support $types) (gslt:append $seen $roots) (LCons $item $more)))
               ($bad $bad)))))))))
@@ -1614,18 +1617,20 @@
      (gvalue (if (== $requests LNil) $items
                (LCons (gslt:new-item claims observation "requests" (Observation $requests)) $items))
              $exports $origins $collections $bare)))
-(= (gslt:attach-claims $lang $named $source $claims)
+(= (claim:program actions $lang $named $claims $support)
+   (proved:compile $lang (claim:page $named $claims) $support))
+(= (gslt:attach-claims $view $lang $named $source $claims)
    (case (gslt:pattern-reader)
      (((gslt:reader $parser)
        (let* (((gvalue $items $exports $origins $collections $bare) $named)
               ((JudgmentPresentation $js $is $fs) (gslt:judgment-presentation $items))
               ($decls (gslt:read-judgment-ports LNil (gslt:declaration-bodies $js)))
               ($sig (if (scheme:active $source) (some (scheme:signature $source)) none))
-              ($result (gslt:write-claims (gslt:reader $parser) $lang $decls $sig $claims))
+              ($result (gslt:write-claims $view (gslt:reader $parser) $lang $decls $sig $claims))
               ($closed (langdef:close-authored-parser $parser)))
          (case $result
            (((Ok $types $roots $all)
-             (case (proved:compile $lang (claim:page $named $claims)
+             (case (claim:program $view $lang $named $claims
                      (Supply (gslt:dedup $types) (gslt:dedup $roots)))
                (((Compiled $rules $frames $text) (Claims (Compiled $rules $frames $text) $all))
                 ($bad $bad))))
@@ -1634,23 +1639,29 @@
 
 ; Each observation runs separately against the same declarations.
 (= (gslt:compile-claims $path $theory $library $claims)
+   (claim:from-page actions $path $theory $library $claims))
+(= (claim:from-page $view $path $theory $library $claims)
    (case (gslt:compiler-page $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (gslt:compile-theory-claims $name $value $blocks $claims))
+       (claim:at-theory $view $name $value $blocks $claims))
       ($bad $bad))))
 
 (= (gslt:compile-theory-claims $name $value $blocks $claims)
+   (claim:at-theory actions $name $value $blocks $claims))
+(= (claim:at-theory $view $name $value $blocks $claims)
    (case (gslt:program-presentation $name $value () $blocks)
      (((Presentation $lang $named)
        (let (gvalue $source $ex $os $cs $b) $value
-         (gslt:attach-claims $lang $named $source (gslt:tuple-list $claims))))
+         (gslt:attach-claims $view $lang $named $source (gslt:tuple-list $claims))))
       ($bad $bad))))
 
 (= (gslt:compiled-goals $n $frames $text $goals)
    (let $goal (gslt:choose-formation $goals)
      (Compiled $n $frames (format-args "{}{}\n" ($text $goal)))))
 (= (gslt:compile-claim $path $theory $library $claim)
-   (case (gslt:compile-claims $path $theory $library ($claim))
+   (claim:single actions $path $theory $library $claim))
+(= (claim:single $view $path $theory $library $claim)
+   (case (claim:from-page $view $path $theory $library ($claim))
      (((Claims (Compiled $n $frames $text) (LCons $group LNil))
        (case $group
          (((readings $goals) (gslt:compiled-goals $n $frames $text $goals))

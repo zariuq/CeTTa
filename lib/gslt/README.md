@@ -80,6 +80,12 @@ The answer includes `("Other")`. When transporting such a receipt, use
 the receipt against its own declarations. A successful test on a fresh
 name alone cannot justify applying a rule to every name.
 
+For claims written in the source language, `gslt:compile-claims` builds
+Transform requests and `gslt:compile-inference-claims` builds declaration
+queries. Both take the file, theory, library and claims in that order.
+They infer the same sorts and keep the possible readings of each claim
+together. An open group may gain more readings when a sort is added.
+
 For a diagram, `gslt:derive-transform-image` records a proof tree.
 `gslt:derive-inference-image` returns the numbered premises of the
 same judgment. Both can be sent with `gslt:transport-transform-image`.
@@ -115,6 +121,20 @@ the question and earlier premises. If a branch needs an unknown input,
 it remains open. A retry with `(budget N (again M))` can search for
 the missing values within the remaining budget. An unfinished branch
 cannot justify a proof of absence. Plain `(first)` keeps its usual order.
+
+### What the Lean checks cover
+
+The [computed kernel tests](../../tests/lean/computed_kernel/lean_computed_kernel.metta)
+check accepted declarations, changes to their inputs and the point at
+which a declaration becomes available. The [source comparison](../../tests/tcalc/check_lean_gslt.py)
+also takes declarations from Lean and replays proofs with altered types.
+
+These are finite checks. In particular, they do not prove that the
+arithmetic bounds in [LeanComputation](../../langdef/lean/LeanComputation.module)
+or the call, field and equality rules in [LeanReduction](../../langdef/lean/LeanReduction.module)
+preserve Lean typing for all inputs. A proof about these rules in
+isolation would still need a separate argument connecting the compiler
+and execution to their semantics.
 
 ## Reading the result
 

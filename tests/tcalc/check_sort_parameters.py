@@ -71,11 +71,11 @@ def compiler_call(source, theory, cases, destination):
     """
     claims = " ".join(query for query, _ in cases)
     return f'''!(case (gslt:read-theory-in {json.dumps(str(source))} "{theory}" LNil)
-      (((gslt:theory-document $name $value $_)
+      (((gslt:theory-document $name $value $blocks)
         (let* (((gvalue $items $_ $_ $_ $_) $value)
                ($expected (+ (gslt:length (gslt:declarations-of-kind rewrite $items))
                              (gslt:length (gslt:declarations-of-kind inference $items)))))
-          (case (gslt:compile-theory-claims $name $value ({claims}))
+          (case (claim:at-theory declarations $name $value $blocks ({claims}))
             (((Claims (Compiled $rules $frames $text) $goals)
               (if (and (<= $rules $expected) (<= $expected (+ $rules $frames)))
                   (let $written (fs:write {json.dumps(str(destination))} $text) (compiled $rules $frames $goals))
@@ -263,12 +263,12 @@ def instantiation_under_extension(binary, compiler, work):
     script, program = work / "sort-extension.metta", work / "Image.tcalc"
     script.write_text(f'''!(import! &self {json.dumps(str(compiler.with_name("tcalc_gslt_theory_maps.metta")))})
 (= (source) {json.dumps(str(shifted))})
-!(let* (((Compiled 5 0 $direct) (gslt:compile-transform (source) "" LNil))
+!(let* (((Compiled 5 0 $direct) (gslt:compile-inferences (source) "" LNil))
          ((MapTheory $lang $named) (gslt:map-theory (source) "" LNil))
-         ((Compiled 5 0 $applied) (gslt:transform-theory $lang $named))
+         ((Compiled 5 0 $applied) (gslt:inference-program $lang $named LNil))
          ((gslt:language $entry) (gslt:read-module-in by-sort (source) "" LNil))
-         ((CompiledRoute $map $before $after) (gslt:compile-transform-route (source) "" "Later" LNil))
-         ((Compiled 5 0 $image) (gslt:compile-transform (source) "Image" LNil))
+         ((CompiledRoute $map $before $after) (gslt:compile-inference-route (source) "" "Later" LNil))
+         ((Compiled 5 0 $image) (gslt:compile-inferences (source) "Image" LNil))
          ($saved (fs:write {json.dumps(str(program))} $image))
          ($left ("Map" ("Item") ("Red") (lam ("Id" ("Item") ^0))))
          (($proof (proof proved (work $w))) (gslt:run-stage-goal $direct (prove "Item" $left ~> ("Red")) "")))
@@ -825,7 +825,9 @@ def check_claim_image(binary, compiler, page, work, count):
         result = subprocess.run([binary, "--lang", host, "--profile", "extended", "--no-results", "-e", driver],
                                 timeout=120, text=True, capture_output=True)
         assert not result.returncode and not result.stderr, (host, result.stderr[-300:])
-        [(tag, rules, frames, goals)] = forms(result.stdout)
+        [reply] = forms(result.stdout)
+        assert len(reply) == 4, (host, page, result.stdout[:300])
+        tag, rules, frames, goals = reply
         assert tag == "compiled" and target.is_file(), (host, result.stdout[:200])
         program = target.read_text()
         emitted = [row[1] for row in forms(program) if row[0] == "transform"]
