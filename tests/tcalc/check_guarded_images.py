@@ -23,7 +23,7 @@ def check_collection_contexts(binary, work):
 (= (place:source) (stage {quoted} "Source"))
 (= (place:target) (stage {quoted} "Target"))
 (= (place:map $mode $target $action)
-   (gslt:check-transform-map-in $mode ({quoted} "Source") ({quoted} $target)
+   (gslt:check-transform-map-in (receipts $mode) ({quoted} "Source") ({quoted} $target)
       LNil $action "budget=22000"))
 ''' + r'''
 (= (place:copy) (interpret (sorts) (operators ("Bag" "\"Both\"(\"Bag\"(xs),\"Bag\"(xs))")) (judgments)))
@@ -220,10 +220,10 @@ def check_path_premise(binary, work, opening):
     driver.write_text(f'''{opening}
 (= (example:file) {json.dumps(str(module))})
 (= (example:map $src $dest)
-   (gslt:check-transform-path-map ((example:file) $src) ((example:file) $dest) LNil
+   (gslt:check-inference-path-map ((example:file) $src) ((example:file) $dest) LNil
      (interpret (sorts) (operators) (judgments)) "budget=32000"))
 (= (example:query $theory)
-   (let (Compiled $_ $_ $p) (gslt:compile-transform (example:file) $theory LNil)
+   (let (Compiled $_ $_ $p) (gslt:compile-inferences (example:file) $theory LNil)
      (gslt:run-stage-goal $p (prove "Ans" ("Check" ("A")) ~>* ("Done")) "budget=32000")))
 !(example:query "Source")
 !(example:query "Narrow")
@@ -341,7 +341,7 @@ def main():
     driver = work / "guarded-maps.metta"
     driver.write_text(f'''{opening}
 (= (mapping $target $theory $operators)
-   (gslt:check-transform-path-map ({json.dumps(str(module))} "Source") ($target $theory) LNil
+   (gslt:check-inference-path-map ({json.dumps(str(module))} "Source") ($target $theory) LNil
      (interpret (sorts ("Term" "Expr")) $operators (judgments)) "budget=6000"))
 (= (checked) (mapping {json.dumps(str(module))} "Target" (operators {templates})))
 (= (path-map) (mapping {json.dumps(str(module))} "PathTarget" (operators {templates})))

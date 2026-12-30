@@ -91,10 +91,10 @@ def main():
     driver = work / "transport.metta"
     driver.write_text(f'''{opening}
 (= (exact-map)
-   (gslt:check-transform-map ({hypo_path} "Source") ({hypo_path} "Target") LNil
+   (gslt:check-inference-map ({hypo_path} "Source") ({hypo_path} "Target") LNil
      (interpret (sorts) (operators ("Alias" "\\"Top\\"(a)") ("Box" "\\"Keep\\"(^v.?f[v])")) (judgments)) "budget=6000"))
 (= (formation-map)
-   (gslt:check-transform-map ({formation_path} "Base") ({formation_path} "Extended") LNil
+   (gslt:check-inference-map ({formation_path} "Base") ({formation_path} "Extended") LNil
      (interpret (sorts) (operators ("Wrap" {wrap})) (judgments)) "budget=6000"))
 !(gslt:transport-theory-proof (exact-map) (parse {json.dumps(at_seed)}) "budget=6000")
 !(gslt:transport-theory-proof (exact-map) (parse {json.dumps(below_binder)}) "budget=6000")
@@ -129,7 +129,7 @@ def main():
     driver = work / "scoped-map.metta"
     driver.write_text(f'''{opening}
 (= (scoped-map $target)
-   (gslt:check-transform-map ({hypo_path} "ScopedSource") ({hypo_path} $target) LNil
+   (gslt:check-inference-map ({hypo_path} "ScopedSource") ({hypo_path} $target) LNil
      (interpret (sorts) (operators ("Alias" "\\"Top\\"(a)") ("Box" "\\"Keep\\"(^v.?f[v])") ("Pair" {pair})) (judgments)) "budget=6000"))
 !(let $map (scoped-map "ScopedTarget")
    (case $map
@@ -141,17 +141,17 @@ def main():
            (((Transported $receipt)
              (let $_ (fs:write {json.dumps(str(receipt_file))} (repr $receipt))
                (gslt:transport-transform-proof
-                 (gslt:compile-transform-route {hypo_path} "ScopedTarget" "LaterScoped" LNil)
+                 (gslt:compile-inference-route {hypo_path} "ScopedTarget" "LaterScoped" LNil)
                  $receipt "budget=6000")))
             ($bad $bad)))))
       ($bad $bad))))
 !(case (gslt:transport-theory-proof
-         (gslt:check-transform-map ({hypo_path} "ScopedTarget") ({hypo_path} "ScopedFinal") LNil
+         (gslt:check-inference-map ({hypo_path} "ScopedTarget") ({hypo_path} "ScopedFinal") LNil
            (interpret (sorts) (operators ("Pair" {nested_pair})) (judgments ("enclosed" "covered"))) "budget=6000")
          (parse (fs:read-text {json.dumps(str(receipt_file))})) "budget=6000")
    (((Transported $receipt)
      (let $_ (fs:write {json.dumps(str(composed_file))} (repr $receipt))
-       (gslt:transport-transform-proof (gslt:compile-transform-route {hypo_path} "ScopedFinal" "LaterFinal" LNil)
+       (gslt:transport-transform-proof (gslt:compile-inference-route {hypo_path} "ScopedFinal" "LaterFinal" LNil)
          $receipt "budget=6000")))
     ($bad $bad)))
 !(case (scoped-map "WrongFrame")

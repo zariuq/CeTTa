@@ -1079,35 +1079,6 @@
              (((Ok $image) (Ok (gslt:rebind $head $image))) ($bad $bad))))
           (none (TransportPending proper-step-image $claim))))))))
 
-; The same native declaration reader checks the complete environment,
-; including empty tables, tuple formation and conflicting declarations
-; at one signature. Reading rule classes issues no query or proof search.
-; An absent result cannot stand in for an admitted program.
-; An unreadable program gives an Error atom, so take the answer as data.
-(: gslt:provider-status (-> %Undefined% %Undefined% Atom %Undefined%))
-(= (gslt:provider-status $program $declarations $answer)
-   (case (gslt:as-data $answer)
-     ((((RuleClasses $_)) (Ok $program))
-      (((Error $_2 "out of memory")) (TransportPending relation-program memory))
-      (((Error $_3 $why)) (gslt:bad $why $declarations))
-      ($_4 (TransportPending relation-program $declarations)))))
-
-(= (gslt:provider-program $program LNil) (Ok $program))
-(= (gslt:provider-program $program (LCons $decl $rest))
-   (if (or (gslt:map-section relation-table $decl)
-           (or (gslt:map-section relation-step $decl) (gslt:map-section collection-members $decl)))
-       (gslt:provider-program (gslt:format "{}{}\n" $program (repr $decl)) $rest)
-       (gslt:bad "a proof environment needs relation declarations" $decl)))
-
-(= (gslt:with-relation-providers $program LNil) (Ok $program))
-(= (gslt:with-relation-providers $program (LCons $decl $rest))
-   (let $declarations (LCons $decl $rest)
-     (case (gslt:provider-program $program $declarations)
-       (((Ok $text)
-         (let $answer (collapse (tcalc:rule-classes $text))
-           (gslt:provider-status $text $declarations $answer)))
-        ($bad $bad)))))
-
 ; Accept either an atom or the explicit reading of a literal. Nothing
 ; may evaluate the claim before it is known to hold no call.
 (: gslt:computation-input (-> Atom %Undefined%))

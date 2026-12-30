@@ -110,7 +110,7 @@ def check_formers(binary, work, driver, replay):
         assert checked == expected, checked
 
     def ask(theory, goal):
-        return (f'(let (Compiled $n $m $prog) (gslt:compile-transform {json.dumps(str(source))} "{theory}" LNil) '
+        return (f'(let (Compiled $n $m $prog) (gslt:compile-inferences {json.dumps(str(source))} "{theory}" LNil) '
                 f'(gslt:run-stage-goal $prog {goal} "budget=40000"))')
 
     def at(index):

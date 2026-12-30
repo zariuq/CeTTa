@@ -16,7 +16,7 @@ def check_garden(binary, work, here):
     script = [f'!(import! &self {json.dumps(str(root / "lib/tcalc_gslt_transform.metta"))})']
     for label, stage in [('growing', '"Growing"'), ('spring', '("Spring" "Growing")')]:
         target = json.dumps(str(work / f"{label}.tcalc"))
-        script.append(f'''!(let (Compiled $rules $frames $text) (gslt:compile-transform {source} {stage} LNil)
+        script.append(f'''!(let (Compiled $rules $frames $text) (gslt:compile-inferences {source} {stage} LNil)
            (let $written (fs:write {target} $text) ({label} $rules $frames)))''')
     driver.write_text("\n".join(script) + "\n")
     assert run(binary, driver).splitlines() == ["true", "(growing 1 0)", "(spring 2 0)"]
@@ -148,8 +148,8 @@ def main():
 !(gslt:search-transform-diagram listing (begin) (finish) LNil (rounds 0 0 1000))
 ''')
     assert all_words == loop and pending == open_prefix == "(not-yet 1)", (all_words, pending, open_prefix)
-    assert chosen.startswith("(found ") and '(rewrite "Choose"' in chosen, chosen
-    assert identity.startswith("(found ") and '(witness)' in identity, identity
+    assert chosen.startswith("(found ") and '(1 "Choose")' in chosen, chosen
+    assert identity.startswith("(found ") and '(recorded (steps (0 "stage.enter") (0 "stage.accept")))' in identity, identity
     read = ask(f'''
 !(gslt:check-transform-diagram (links) (begin) (later) {chosen} LNil 1000)
 !(gslt:check-transform-diagram (identify) (initial) (final) {identity} LNil 1000)

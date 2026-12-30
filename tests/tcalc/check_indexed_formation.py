@@ -329,7 +329,7 @@ def main():
         joined = Path(__file__).with_name("indexed_append.module").resolve(strict=True)
         program_file = work / "append-with-signature.tcalc"
         compiler.write_text(f'''!(import! &self {json.dumps(str(library))})
-!(case (gslt:compile-transform {json.dumps(str(joined))} "" {imports})
+!(case (gslt:compile-inferences {json.dumps(str(joined))} "" {imports})
   (((Compiled $rules $frames $text)
     (let $written (fs:write {json.dumps(str(program_file))} $text) (compiled $rules $frames)))
    ($error $error)))

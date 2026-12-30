@@ -220,7 +220,7 @@
           ($bad $bad)))
        (stage:observe-path $source $lang $page $rows $goal $profile)))
 (= (stage:judgment-command $goal)
-   (if (and (== (get-metatype $goal) Expression) (!= $goal ()))
+   (if (and (== (get-metatype $goal) Expression) (not (== $goal ())))
        (gslt:member (car-atom $goal)
          (gslt:tuple-list (query derive form-judgment derive-sequent form-sequent form-term read-judgment read-sequent)))
        False))

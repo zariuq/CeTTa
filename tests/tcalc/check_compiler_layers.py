@@ -286,11 +286,21 @@ def check_programs(binary):
             written = []
             for lang in ("he", "petta"):
                 program = Path(folder) / lang
-                subprocess.run([binary, "--lang", lang, "-e", f'''!(import! &self "lib/tcalc_gslt_transform.metta")
-!(case (gslt:compile-transform-using-notation {json.dumps(str(fixtures / module))} "" LNil {notation})
-   (((Compiled $rules $frames $text) (fs:write {json.dumps(str(program))} $text)) ($refused $refused)))'''],
+                source = json.dumps(str(fixtures / module))
+                code = f'''!(import! &self "lib/tcalc_gslt_transform.metta")
+!(case (gslt:compile-transform-using-notation {source} "" LNil {notation})
+   (((Compiled $rules $frames $text) (fs:write {json.dumps(str(program))} $text)) ($refused $refused)))'''
+                direct = program.with_suffix(".direct")
+                if notation == "()":
+                    code += f'''
+!(let* (((gslt:language $lang) (gslt:read-module-in by-sort {source} "" LNil))
+        ((Compiled $_rules $_frames $text) (gslt:transform-language $lang)))
+   (fs:write {json.dumps(str(direct))} $text))'''
+                subprocess.run([binary, "--lang", lang, "-e", code],
                                cwd=ROOT, check=True, capture_output=True)
                 written.append(program.read_text(encoding="utf-8") if program.exists() else None)
+                if notation == "()" and direct.read_text(encoding="utf-8") != written[-1]:
+                    raise AssertionError((module, lang, "the language and module compile differently"))
         if not written[1] or written[0] != written[1]:
             raise AssertionError((module, notation, "the dialects write different programs"))
         print(module, notation, "compiles to the same program in both dialects", flush=True)

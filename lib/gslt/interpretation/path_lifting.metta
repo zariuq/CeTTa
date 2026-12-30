@@ -72,7 +72,7 @@
                     (and (not (== $lhs $rhs)) (and (== (lift:replace $x $y $lhs) $rhs)
                       (== (lift:replace $y $x $rhs) $lhs)))))
              (if (lift:homogeneous (language $n $types $terms $eqs $rules) $rules)
-                 (case (gslt:transform-language (language $n $types $terms LNil LNil))
+                 (case (gslt:inference-language (language $n $types $terms LNil LNil))
                    (((Compiled 0 0 $signature)
                      (let $matcher (Filler (str:join " " (str:split "\n" $signature)) $x $y $lhs $rhs)
                        (Ok (LCons (LiftImage $label $chosen (parse $outer) (parse $inner) $matcher) LNil))))

@@ -87,7 +87,7 @@ def compile_module(binary: Path, source: Path, out: Path, work: Path) -> Tuple[i
     driver = work / f"compile_{source.stem}.metta"
     driver.write_text(
         f'!(import! &self {json.dumps(str(COMPILER))})\n'
-        f'!(case (gslt:compile-transform {json.dumps(str(source))} "" LNil)\n'
+        f'!(case (gslt:compile-inferences {json.dumps(str(source))} "" LNil)\n'
         f'  (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(out))} $t) (compiled $r $f)))\n'
         f'   ($e $e)))\n'
     )
