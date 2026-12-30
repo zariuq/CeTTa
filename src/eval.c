@@ -6282,6 +6282,8 @@ static bool eval_storage_is_persistent(const Arena *arena) {
 
 static Arena *eval_active_episode_survivor_arena(void) {
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->survivor_ready) {
         arena_init(&context->survivor);
         arena_set_hashcons(&context->survivor, NULL);
@@ -127893,6 +127895,8 @@ static CettaContinuationStatus prime_native_owned_top_resume_in_context(
     __attribute__((cleanup(eval_execution_scope_leave)))
     EvalExecutionScope execution = {0};
     eval_execution_scope_enter(&execution, episode->space);
+    if (!execution.owner)
+        return top->owned.status = CETTA_CONTINUATION_CAPACITY;
     CettaCount publication_start = top->destination ? top->destination->len : 0u;
     __attribute__((cleanup(prime_eval_top_leave))) PrimeEvalTopGuard guard;
     prime_eval_top_enter(&guard);
@@ -128129,6 +128133,10 @@ static __attribute__((unused)) CettaContinuationStatus prime_native_owned_top_ca
         return top->owned.status;
     }
     PrimeNativeTopEpisode *episode = cetta_malloc(sizeof(*episode));
+    if (!episode) {
+        top->owned.status = CETTA_CONTINUATION_CAPACITY;
+        return top->owned.status;
+    }
     memset(episode, 0, sizeof(*episode));
     atomic_init(&episode->references, 1u);
     episode->space = space;
@@ -128148,6 +128156,10 @@ void eval_top_one_step(Space *s, Arena *a, Atom *expr, ResultSet *rs) {
     __attribute__((cleanup(eval_execution_scope_leave)))
     EvalExecutionScope execution = {0};
     eval_execution_scope_enter(&execution, s);
+    if (!execution.owner) {
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return;
+    }
     PrimeNativeTopStorageScope storage;
     prime_native_top_storage_enter(&storage,NULL,false,s,NULL,NULL,expr);
     CettaCount publication_start = rs->len;
@@ -128256,6 +128268,8 @@ static CettaPrimeObservationReturn *prime_native_registry_observation_prepare_pr
         !persistent || !prime_native_registry_observation_admits_profile(space,arena,expr,scoped,transaction))
         return NULL;
     CettaPrimeObservationReturn *owned = cetta_malloc(sizeof(*owned));
+    if (!owned)
+        return NULL;
     *owned = (CettaPrimeObservationReturn){0};
     arena_init(&owned->holders);
     arena_set_hashcons(&owned->holders, NULL);
@@ -128271,6 +128285,8 @@ static CettaPrimeObservationReturn *prime_native_registry_observation_prepare_pr
     top->owned.status = CETTA_CONTINUATION_CAPACITY;
     outcome->prime_observation = owned;
     PrimeNativeTopEpisode *episode = cetta_malloc(sizeof(*episode));
+    if (!episode)
+        return owned;
     *episode = (PrimeNativeTopEpisode){0};
     atomic_init(&episode->references, 1u);
     episode->space = space;
