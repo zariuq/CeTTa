@@ -381,15 +381,16 @@
 ; compared with the receivers again.
 (= (classes:local $term)
    (if (== (get-metatype $term) Symbol) (str:starts-with (repr $term) "$") False))
-(= (classes:unpaired $x LNil) True)
-(= (classes:unpaired $x (LCons (Pair $a $b) $rest))
-   (if (gslt:same $x $a) False (classes:unpaired $x $rest)))
+(= (classes:private $term)
+   (if (== (get-metatype $term) Symbol) (str:starts-with (repr $term) "$!") False))
 (= (classes:rename $x $y $names)
    (if (or (classes:local $x) (classes:local $y))
-       (if (gslt:member (Pair $x $y) $names) (some $names)
-           (if (and (and (classes:local $x) (classes:local $y)) (classes:unpaired $x $names))
-               (some (LCons (Pair $x $y) $names))
-               none))
+       (if (and (and (classes:local $x) (classes:local $y))
+                (or (classes:private $x) (not (classes:private $y))))
+           (case (gslt:lookup-type $names $x)
+             ((none (some (LCons ($x $y) $names)))
+              ((some $old) (if (gslt:same $old $y) (some $names) none))))
+           none)
        (if (and (== (get-metatype $x) Expression) (== (get-metatype $y) Expression))
            (classes:rename-all (gslt:tuple-list $x) (gslt:tuple-list $y) $names)
            (if (gslt:same $x $y) (some $names) none))))
@@ -412,7 +413,7 @@
 
 ; Matching premises are used in declaration order, and the first one
 ; again only when no unused one fits.
-(= (classes:cite LNil $given $free $names) (some LNil))
+(= (classes:cite LNil $given $free $names) (some (Citations LNil $names)))
 (= (classes:cite (LCons $need $needs) $given $free $names)
    (classes:cite-one $need $needs $given $free $names (gslt:append $free (gslt:undeclared $given $free))))
 (= (classes:cite-one $need $needs $given $free $names LNil) none)
@@ -420,7 +421,7 @@
    (case (classes:rename $need $premise $names)
      (((some $next)
        (case (classes:cite $needs $given (classes:without $slot $free) $next)
-         (((some $slots) (some (LCons $slot $slots)))
+         (((some (Citations $slots $pairs)) (some (Citations (LCons $slot $slots) $pairs)))
           (none (classes:cite-one $need $needs $given $free $names $others)))))
       (none (classes:cite-one $need $needs $given $free $names $others)))))
 (= (classes:without $slot LNil) LNil)
@@ -465,6 +466,14 @@
            (not (== (classes:matching (classes:requested $map $tag $label) $index $label $key $tag) none))))
       ($_ False))))
 
+; A shared answer can serve two independent tests. Keep each receiver's
+; private names distinct in the comparison, even when both tests cite
+; the very same source premise. Shared names still have to agree.
+(= (classes:instance $pairs $value)
+   (if (== (get-metatype $value) Expression)
+       (map-atom $value $part (classes:instance $pairs $part))
+       (if (classes:private $value) $value (gslt:get-or (gslt:lookup-type $pairs $value) $value))))
+
 (= (classes:selections $sides $given LNil) LNil)
 (= (classes:selections $sides $given (LCons ($sort $a $b $conditions) $rows))
    (let $tail (classes:selections $sides $given $rows)
@@ -472,17 +481,19 @@
        (((some $names)
          (let $needs (gslt:receipt-fields premises $conditions)
            (case (if (classes:supplied $needs $given $names) (classes:cite $needs $given $given $names) none)
-             (((some $slots) (LCons $slots $tail)) (none $tail)))))
+             (((some (Citations $slots $pairs))
+               (LCons (Selection $slots (classes:instance $pairs $needs)) $tail))
+              (none $tail)))))
         (none $tail)))))
 
 (= (classes:number LNil $i) LNil)
 (= (classes:number (LCons $x $xs) $i) (LCons (Pair $i $x) (classes:number $xs (+ $i 1))))
 
 (= (classes:select-row $job $base LNil) none)
-(= (classes:select-row $job $base (LCons $slots $rest))
+(= (classes:select-row $job $base (LCons (Selection $slots $guards) $rest))
    (let* (((gslt:premise-search $map $tag $label $grades $key $program $_ $_2) $job)
           ((Operands $sort $a $b $given) $base)
-          ($text (classes:write-row $key 0 $tag (Operands $sort $a $b (gslt:select-ports $slots $given)))))
+          ($text (classes:write-row $key 0 $tag (Operands $sort $a $b $guards))))
      (case (case (classes:typed-index $key (str:concat $program $text))
              ((none none)
               ($index (classes:matching (classes:requested $map $tag $label) $index $label $key $tag))))
@@ -503,8 +514,8 @@
           ($base (classes:operands-in $map $row $profile))
           ((Operands $sort $a $b $given) $base)
           (($sort1 $a1 $b1 $given1) (gslt:alpha-canon LNil ($sort $a $b (gslt:tagged premises $given))))
-          ($options (LCons (gslt:range-from 0 (gslt:length $given))
-                      (LCons LNil
+          ($options (LCons (Selection (gslt:range-from 0 (gslt:length $given)) $given)
+                      (LCons (Selection LNil LNil)
                         (classes:selections ($sort1 $a1 $b1)
                           (classes:number (gslt:receipt-fields premises $given1) 0) $receivers)))))
      (case (classes:select-row $job $base (gslt:dedup $options))
