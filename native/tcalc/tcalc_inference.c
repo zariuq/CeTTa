@@ -3336,7 +3336,9 @@ static void finish_probe(run *probe, bool found) {
     tc_assumption *context = NULL;
     if (question->nctx) {
       context = resize(NULL, question->nctx, sizeof *context);
-      memcpy(context, question->ctx, question->nctx * sizeof *context);
+      /* Replay reports the context of the absent premise with bindings
+       * first. The numbered assumption list is for positive citations. */
+      memcpy(context, question->context->entries, question->nctx * sizeof *context);
       PUSH(parent->result.contexts, parent->result.ncontexts, parent->context_cap, context);
     }
     tr_term input = question->goal ? open_term(parent, caller, parent->rules[caller->rule].goals[caller->next].as.call.input) :

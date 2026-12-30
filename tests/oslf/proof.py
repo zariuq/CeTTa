@@ -113,9 +113,11 @@ def modal(cmd, folder):
     ask(cmd, COINS, "(before (is Toss))", "T", "established")
     ask(cmd, COINS, "(atLeast 2 top)", "Toss", "established")
     ask(cmd, COINS, "(allButFewer 2 bot)", "Toss", "refuted")
-    partial = ask(cmd, COINS, "(dia top)", "Toss", "established", 1, ("work=24",))
+    # Enough work for the first edge, before the second closes the list.
+    prefix = ("work=20",)
+    partial = ask(cmd, COINS, "(dia top)", "Toss", "established", 1, prefix)
     assert not partial["observations"][0]["complete"]
-    ask(cmd, COINS, "(box (typed Side))", "Toss", "suspended", 1, ("work=24",))
+    ask(cmd, COINS, "(box (typed Side))", "Toss", "suspended", 1, prefix)
     ask(cmd, COINS, "(dia top)", "Toss", "suspended", 0)
 
 
@@ -312,6 +314,18 @@ def judgments(cmd, folder):
     scoped.write_text(text.replace("ready(X);", "ready(X); New(x:K): if mark(x) then blocked(x);"))
     ask(cmd, scoped, query, "X", "refuted")
     replay(cmd, scoped, query, "X", saved, accepted=False)
+    # A proof exported from a query has to distinguish the two openings
+    # even when the premises ask the same question up to a local name.
+    scoped.write_text('Module Scope { Theory S { Types { K; } Terms { K ::= "X"; } '
+                      'Judgments { seen(K); both(K); nested(K); } Inferences { '
+                      'Seen . x:K |- seen(x); '
+                      'Both . | fresh x:K in { seen(x) }, fresh y:K in { seen(y) } |- both(X); '
+                      'Nested . | fresh x:K in { fresh y:K in { seen(y) } } |- nested(X); } } theory S }')
+    pair = ask(cmd, scoped, "(judges (both ?))", "X", "established")
+    entry = pair["judgment_observations"][0]
+    entry["report"] = entry["report"].replace("(parents 1 2)", "(parents 1 1)")
+    replay(cmd, scoped, "(judges (both ?))", "X", pair, accepted=False)
+    ask(cmd, scoped, "(judges (nested ?))", "X", "established")
     # A failed search is a refusal only when it was exhaustive.
     query = "(judges (convertible ? Alias Here))"
     row = ask(cmd, "tests/tcalc/formation_equations.module", query, "Left", "suspended",

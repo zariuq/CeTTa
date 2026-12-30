@@ -597,10 +597,6 @@ static bool session_print_answer(TcJudgmentSession *session, JudgmentQuery query
     TcTerms *terms = tc_program_terms(session->store);
     if (session_publishes(answer))
         judgment_print_published(program, terms, &answer->report, &answer->scopes, query.input_names, out);
-    /* A client can request a receipt for the chosen answer without
-     * retaining or enumerating alternatives during discovery. */
-    if (session->show_selected && query.expected && !judgment_interface(program, query.mode)->command)
-        query.derive = true;
     return judgment_print_result(program, terms, query, &answer->selected, session->sites.rules, answer->stale, used,
                                  out);
 }
@@ -612,10 +608,13 @@ static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *
     JudgmentSites *sites = &session->sites;
     const ProgramView *formation = &session->formation;
     uint64_t budget = session->how.budget;
-    query.own_names = judgment_own_names(program, terms, &query);
     const JudgmentMode *mode = judgment_interface(program, query.mode);
     const char *name = mode ? mode->name : "form-term";
     bool publish = mode && mode->command;
+    /* A printed derivation shares one numbering of fresh names. A
+     * query's local renamings live only in its in-memory scope table. */
+    bool receipt = session->show_selected && query.expected && mode && !publish;
+    query.own_names = !receipt && judgment_own_names(program, terms, &query);
     if (host && host->revision && !publish) {
         TcJudgmentRead read;
         judgment_read_init(&read, program, session->store, &session->how, host, query);
@@ -653,6 +652,8 @@ static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *
     }
     SessionAnswer answer;
     int status = session_search(session, query, &session->how, &remaining, &answer, err);
+    /* Print the selected witness without asking search for all proofs. */
+    if (receipt) query.derive = true;
     bool told = false;
     if (!status && session_publishes(&answer)) {
         char *text = NULL;
