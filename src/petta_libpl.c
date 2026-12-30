@@ -7721,8 +7721,9 @@ static bool petta_libpl_table_declarations(CettaLibPrologRuntime *runtime,
         sources ? "predicate_property" : "$tabled", 2, runtime->module_name);
     predicate_t attribute = PL_predicate("$get_predicate_attribute", 3, runtime->module_name);
     term_t terms = PL_new_term_refs(5);
-    if (!terms || !attribute || !PL_put_atom_chars(terms + 3, "incremental") ||
-        !PL_put_integer(terms + 4, 1) || (sources && !PL_put_atom_chars(terms + 1, "incremental")))
+    if (!terms || !attribute || !petta_libpl_put_utf8(terms + 3, PL_ATOM, "incremental", 11u) ||
+        !PL_put_integer(terms + 4, 1) ||
+        (sources && !petta_libpl_put_utf8(terms + 1, PL_ATOM, "incremental", 11u)))
         return false;
     qid_t query = terms && relation
         ? PL_open_query(runtime->module, PETTA_LIBPL_QUERY_FLAGS, relation, terms) : 0;
