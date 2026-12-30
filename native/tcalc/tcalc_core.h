@@ -137,13 +137,16 @@ typedef struct TcProgram TcProgram;
 
 /* A structural permission to visit a constructor port. UINT32_MAX means
  * any member port of this carrier. Body ports enter an abstraction at
- * that port and carry its binder into the focus. */
+ * that port and carry its binder into the focus. With once, a part of a
+ * flattened bag is no place for a rule that gives the same step at the
+ * whole bag. */
 typedef struct {
     TcTerm head;
     uint32_t port;
     bool body;
     TcTerm binder_sort;
     bool equational;
+    bool once;
     TcTerm sort;
 } TcContextPort;
 

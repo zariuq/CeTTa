@@ -91,6 +91,7 @@ include examples/oslf/Callers.mk
 test-oslf: runtime/oslf $(CESTA) test-oslf-client test-gslt-syntax check-oslf-callers
 	python3 -B tests/oslf/check.py $< $(CESTA)
 	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
 	python3 -B tests/oslf/interpretations.py $<
 	python3 -B tests/oslf/indexed.py $<
 	python3 -B tests/oslf/layers.py $<
@@ -126,6 +127,7 @@ test-oslf-compiler: $(BIN) tests/oslf/compiled.metta
 test-oslf-host: $(BIN) $(CESTA) test-oslf-compiler check-oslf-policy test-gslt-reader test-gslt-observations
 	python3 -B tests/oslf/check.py $< $(CESTA) --host
 	python3 -B tests/oslf/laws.py $< --host
+	python3 -B tests/oslf/small_languages.py $< --host
 	python3 -B tests/oslf/interpretations.py $< --host
 	python3 -B tests/oslf/indexed.py $< --host
 	python3 -B tests/oslf/layers.py $< --host
@@ -170,6 +172,7 @@ runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES
 test-oslf-sanitized: runtime/oslf-sanitized $(CESTA)
 	python3 -B tests/oslf/check.py $< $(CESTA)
 	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
 	python3 -B tests/oslf/interpretations.py $<
 	python3 -B tests/oslf/indexed.py $<
 	python3 -B tests/oslf/layers.py $<

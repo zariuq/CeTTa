@@ -1,0 +1,110 @@
+-- Small languages in which the right answer is easy to work out by hand and easy to get wrong.
+Module SmallLanguages {
+  Theory Words() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Yes . |- "yes" : T; No . |- "no" : T;
+      F . x:T |- "f" x : T; G . x:T |- "g" x : T; Test . x:T |- "test" x : T;
+      Pair . x:T, y:T |- "pair" x y : T; Same . x:T, y:T |- "same" x y : T; Lam . ^x.b:[T -> T] |- "lam" b : T;
+    }
+  }
+
+  -- A and C are equal by a law, and only C is good. A condition asks about the term as it is written, so A is not good
+  -- there. A question asks about the state, so it holds of A as well.
+  Theory Good() {
+    Words()
+    Judgments { good(T); bad(T); }
+    Inferences { Fact . |- good("C"()); Bad . x:T | not good(x) |- bad(x); }
+    Rewrites {
+      Go . |- "B"() ~> "C"();
+      Pass . x:T | good(x) |- "Test"(x) ~> "Yes"();
+      Fail . x:T | not good(x) |- "Test"(x) ~> "No"();
+    }
+  }
+  Theory Written() { Good() Equations { same . |- "A"() = "C"(); } }
+  Theory Quoted() { Good() Equations { same . |- "A" = "C"; } }
+  Theory Apart() { Good() Equations { other . |- "Yes"() = "G"("Yes"()); } }
+
+  -- F x steps to x, also below a binder.
+  Theory Below() {
+    Words()
+    Rewrites { Go . x:T |- "F"(x) ~> x; Under . p:T, q:T | p ~> q |- "Lam"(^x.p) ~> "Lam"(^x.q); }
+  }
+  -- The rule wants the same term twice. A name of the subject must not become the name that a context binds.
+  Theory Catch() {
+    Words()
+    Rewrites { Eq . x:T |- "Same"(x, x) ~> "A"(); Under . p:T, q:T | p ~> q |- "Lam"(^y.p) ~> "Lam"(^y.q); }
+  }
+
+  -- Only F A leads to G A, and nothing leads to G B, because B is not good.
+  Theory Before() {
+    Words()
+    Judgments { good(T); }
+    Inferences { Good . |- good("A"()); }
+    Rewrites { Go . x:T | good(x) |- "F"(x) ~> "G"(x); }
+  }
+
+  -- == asks for equality by the laws, /= whether the terms differ as they are written.
+  Theory Compared() {
+    Words()
+    Equations { same . |- "A"() = "C"(); }
+    Rewrites {
+      Equal . x:T, y:T | [T] x == y |- "Same"(x, y) ~> "Yes"();
+      Differs . x:T, y:T | [T] x /= y |- "Pair"(x, y) ~> "No"();
+    }
+  }
+  -- The condition supplies the function q.
+  Theory Supplied() {
+    Words()
+    Judgments { parts(T) -> (T -> T, T); }
+    Inferences { Some . |- parts("A"(), ^y."B"(), "C"()); }
+    Equations { split . e:T, q:T -> T, x:T | parts(e, ^y.?q[y], x) |- e = "Pair"(x, ?q[x]); }
+  }
+
+  -- Conditions hold together, whatever their order. y has one value for both bags and can use the binder around them.
+  Theory Bags() {
+    Words()
+    Types { Bag; }
+    Terms { Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : Bag ![wrapped]; Two . x:Bag, y:Bag |- "two" x y : Bag; Done . |- "done" : Bag; Open . ^a.b:[T -> Bag] |- "open" b : Bag; }
+    Judgments { near(T, T); pick(T) -> (T); }
+    Inferences { NearA . |- near("A"(), "A"()); Pick . |- pick("Yes"(), "A"()); }
+  }
+  Theory Members() {
+    Bags()
+    Rewrites { All . xs:HashBag(T), ys:HashBag(T), y:T | forAll(xs, x, not near(x, y)), forAll(ys, x, not near(x, y)), pick("Yes"(), y) |- "Two"("Bag"({...xs}), "Bag"({...ys})) ~> "Done"(); }
+  }
+  Theory Around() {
+    Bags()
+    Rewrites { All . xs:HashBag(T), ys:HashBag(T), y:T | forAll(xs, x, not near(x, y)), forAll(ys, x, not near(x, y)) |- "Open"(^a."Two"("Bag"({...xs}), "Bag"({...ys}))) ~> "Done"(); }
+  }
+  -- k and y are names that do not occur in the terms behind #. The order of the two conditions does not matter.
+  Theory Fresh() { Words() Rewrites { Go . y:T | k # "Lam"(^b.y), y # "A"() |- "No"() ~> "Yes"(); } }
+  Theory FreshTurned() { Words() Rewrites { Go . y:T | y # "A"(), k # "Lam"(^b.y) |- "No"() ~> "Yes"(); } }
+  -- m stands on both sides of #, so it is a variable, declared or not. No m is absent from a pair that contains it.
+  Theory BothSides() { Words() Rewrites { Go . | m # "Pair"(m, u) |- "Test"(u) ~> "Yes"(); } }
+  Theory BothSidesDeclared() { Words() Rewrites { Go . m:T | m # "Pair"(m, u) |- "Test"(u) ~> "Yes"(); } }
+
+  -- One step beside members that do nothing. Without the rule Part the step is the same.
+  Theory Soup() {
+    Types { Proc; Nat; }
+    Terms {
+      Nil . |- "0" : Proc; Par . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "Nil"];
+      A . |- "a" : Proc; B . |- "b" : Proc; C . |- "c" : Proc; Idle . n:Nat |- "idle" n : Proc;
+      Z . |- "z" : Nat; S . n:Nat |- "s" n : Nat;
+    }
+    Rewrites {
+      Meet . rest:HashBag(Proc) |- {"A"(), "B"(), ...rest} ~> {"C"(), ...rest};
+      Part . x:Proc, y:Proc, rest:HashBag(Proc) | x ~> y |- {x, ...rest} ~> {y, ...rest};
+    }
+  }
+  -- The unit is a part of every bag, so A and B can step together with it.
+  Theory Unit() {
+    Types { P; }
+    Terms { A . |- "a" : P; B . |- "b" : P; X . |- "x" : P; Zero . |- "0" : P; Par . ps:HashBag(P) |- "{" ps sep("|") "}" : P ![flatten, unit "Zero"]; }
+    Rewrites { Spawn . |- "Zero"() ~> "X"(); Part . s:P, t:P, rest:HashBag(P) | s ~> t |- {s, ...rest} ~> {t, ...rest}; }
+  }
+  -- The term doubles at every step.
+  Theory Doubling() { Words() Rewrites { Grow . x:T |- "F"(x) ~> "F"("Pair"(x, x)); } }
+
+  theory Words()
+}

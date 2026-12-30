@@ -52,6 +52,9 @@ TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm
 TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search);
 void tc_collection_search_free(TcCollectionSearch *search);
 TcCollectionKind tc_builtin_collection_kind(const TcTerms *terms, TcTerm head);
+/* Whether a pattern takes exactly one member of this carrier: neither
+ * none of them nor a group. */
+bool tc_selects_one(const TcTerms *terms, const ProgramView *program, TcTerm pattern, const TcCollectionLaw *law);
 const TcCollectionLaw *tc_collection_law(const TcCollectionLaw *laws, size_t count, TcTerm head);
 
 /* A flattening carrier's context may focus on a subcollection. The parts

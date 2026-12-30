@@ -67,8 +67,8 @@ static bool rest_term(const TcTerms *terms, TcTerm term) {
  * selection keeps the carrier's head. A nested carrier may itself
  * erase a singleton or share this unit, so its written head need
  * not survive the match. */
-static bool selects_one(const TcTerms *terms, const ProgramView *program,
-                        TcTerm pattern, const TcCollectionLaw *law) {
+bool tc_selects_one(const TcTerms *terms, const ProgramView *program,
+                    TcTerm pattern, const TcCollectionLaw *law) {
     for (;;) {
         if (pattern == law->unit) return false;
         TcKind kind = tc_kind(terms, pattern);
@@ -104,7 +104,7 @@ static bool selects_one(const TcTerms *terms, const ProgramView *program,
 
 TcMemberMode tc_member_mode(const TcTerms *terms, const ProgramView *program,
                             TcTerm field, const TcCollectionLaw *law) {
-    if (!law || !law->flatten || selects_one(terms, program, field, law)) return TC_FIXED_MEMBER;
+    if (!law || !law->flatten || tc_selects_one(terms, program, field, law)) return TC_FIXED_MEMBER;
     TcTerm head = tc_arity(terms, field) ? tc_item(terms, field, 0) : 0;
     if (head && head != law->head && tc_collection_law(program->collection, program->collections, head))
         return TC_NESTED_MEMBER;
@@ -431,7 +431,7 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
          * width determines this field's share in a vector or bag. */
         if (nested && !has_rest && left == end - i && kind != TC_SET) {
             uint32_t j = i + 1;
-            while (j < end && selects_one(terms, program, tc_item(terms, pattern, j), law)) ++j;
+            while (j < end && tc_selects_one(terms, program, tc_item(terms, pattern, j), law)) ++j;
             if (j == end) flexible = false;
         }
         size_t selected = 0;

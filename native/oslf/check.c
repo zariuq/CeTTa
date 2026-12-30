@@ -99,7 +99,7 @@ typedef struct {
     TcalcSession *session, *checking;
     const char *body_program;
     size_t ndefs;
-    size_t work, remaining, visits, canonical, replay_work;
+    size_t work, remaining, visits, canonical, replay_work, reading;
     const char *invariant;
     const char *serial, *terminal, *embedding, *predicate_sort;
     size_t opened;
@@ -392,6 +392,14 @@ static Constructor *collection_for(Graph *g, Collection kind, const char *sort) 
 }
 static Node *read_term(Graph *, CeAtom *, const char *, Scope *, Hole *, bool);
 
+/* The subject of a context can mention names bound outside it. No
+ * binder of the context may catch one of them. */
+static Node *plugged(Graph *g, const Hole *hole, const Scope *scope) {
+    Node *value=hole->value;
+    for (;scope;scope=scope->outer) value=shift(g,value,0,true);
+    return value;
+}
+
 static Slot expanded_block(Graph *g, Slot slot, size_t count) {
     size_t levels=count+slot.levels-1;
     const char **domains=ce_alloc(&g->arena,levels*sizeof(*domains));
@@ -526,7 +534,7 @@ static Node *read_term(Graph *g, CeAtom *x, const char *expected, Scope *scope, 
     }
     if (hole && form(x,"fvar",1) && same(atom_text(x->items[1]),hole->name)) {
         ++hole->uses;
-        return (!expected || same(expected,hole->value->sort)) ? hole->value : NULL;
+        return (!expected || same(expected,hole->value->sort)) ? plugged(g,hole,scope) : NULL;
     }
     if (!wire && x->kind==CE_ATOM_SYMBOL) {
         size_t k=0;
@@ -605,10 +613,11 @@ static Node *read_term(Graph *g, CeAtom *x, const char *expected, Scope *scope, 
         if (c->element && hole && word && !strncmp(word,"...",3) && same(word+3,hole->name)) {
             if (i+1!=n || !same(hole->value->sort,c->sort)) return NULL;
             ++hole->uses;
-            if (hole->value->head==c)
-                for (size_t j=0;j<hole->value->n;++j) parts[used++]=hole->value->parts[j];
-            else if (c->flatten || (c->unit && hole->value->head && same(hole->value->head->name,c->unit)))
-                parts[used++]=hole->value;
+            Node *value=plugged(g,hole,scope);
+            if (value->head==c)
+                for (size_t j=0;j<value->n;++j) parts[used++]=value->parts[j];
+            else if (c->flatten || (c->unit && value->head && same(value->head->name,c->unit)))
+                parts[used++]=value;
             else return NULL;
             continue;
         }
@@ -866,6 +875,21 @@ static void selected_steps(Graph *g, Node *n, Node *source, Listing *l, bool bac
     }
 }
 
+/* Where the last whole observation within this many bytes ends. A quoted
+ * value can hold line breaks and parentheses. */
+static size_t whole_observations(const char *report, size_t limit) {
+    size_t end=0, depth=0;
+    bool quoted=false;
+    for (size_t i=0;i<limit && report[i];++i) {
+        if (quoted && report[i]=='\\') ++i;
+        else if (report[i]=='"') quoted=!quoted;
+        else if (quoted) continue;
+        else if (report[i]=='(') ++depth;
+        else if (report[i]==')' && depth && !--depth) end=i+1;
+    }
+    return end;
+}
+
 static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) {
     Theory *t=&g->o->guest;
     Observation *saved=remember(g,back,false,text);
@@ -873,10 +897,21 @@ static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) 
     char *fresh=saved && saved->report?NULL:run_listing(g,text,g->work,g->replay_work && !infer);
     const char *report=fresh?fresh:saved?saved->report:NULL;
     l->asked=true;
+    /* A step can double a term, so the number of visits bounds no space.
+     * One listing has room for 64 bytes for each unit of work, and all
+     * long ones together for 256. A replay reads the same listings in the
+     * same order, so it cuts them at the same places. */
+    size_t length=report?strlen(report):0;
+    bool cut=length/64>g->work;
+    if (cut) length=whole_observations(report,g->work*64);
+    if (length>4096) {
+        if ((g->reading+length)/256>g->work) { cut=true; length=0; }
+        else g->reading+=length;
+    }
     /* A quoted value can span physical lines. Parse the sequence once
      * and retain the original bytes of each complete observation. */
     CeAtom *rows=NULL;
-    char *sequence=report?ce_format(&g->arena,"(%s)",report):NULL;
+    char *sequence=report?ce_format(&g->arena,"(%.*s)",(int)length,report):NULL;
     size_t size=sequence?strlen(sequence):0;
     if (sequence && !ce_atom_read(&g->arena,(CeText){(unsigned char *)sequence,size},
                                   &rows,&g->o->error)) g->failed=true;
@@ -896,6 +931,11 @@ static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) 
                         (!t->laws || t->structural_steps);
         } else fail(g,"unknown Transform observation");
     }
+    if (!g->failed && cut) {
+        l->status=l->equality_source?"(representatives unfinished (size))":"(derivations unfinished (size))";
+        l->enumerated=l->complete=false;
+        suspended(g,LIMIT_TERM);
+    }
     if (!g->failed && !l->status) fail(g,"missing Transform coverage");
     remember_result(g,saved,report,l->enumerated);
     free(fresh);
@@ -903,6 +943,30 @@ static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) 
 }
 
 #include "conversions.inc"
+
+/* A term below a binder steps as it does with a fresh name for each
+ * free index. The names are private to this listing. Its targets get
+ * their indices back. */
+static Node *name_indices(Graph *g, Node *n, size_t level) {
+    if (n->open<=level) return n;
+    if (n->bound) return free_name(g,n->sort,ce_format(&g->arena,"^%zu",n->index-level));
+    if (n->lambda) return reclose(g,n,name_indices(g,n->parts[0],level+!n->group));
+    Node **parts=ce_alloc(&g->arena,n->n*sizeof(*parts));
+    for (size_t i=0;i<n->n;++i) parts[i]=name_indices(g,n->parts[i],level);
+    return application(g,n->head,parts,n->n);
+}
+
+static Node *restore_indices(Graph *g, Node *n, size_t level) {
+    if (n->atom && *n->atom=='^') {
+        size_t k=strtoul(n->atom+1,NULL,10)+level;
+        return intern(g,(Node){.text=ce_format(&g->arena,"^%zu",k),.bound=true,.index=k,.open=k+1,.sort=n->sort});
+    }
+    if (n->lambda) return reclose(g,n,restore_indices(g,n->parts[0],level+!n->group));
+    if (!n->n) return n;
+    Node **parts=ce_alloc(&g->arena,n->n*sizeof(*parts));
+    for (size_t i=0;i<n->n;++i) parts[i]=restore_indices(g,n->parts[i],level);
+    return application(g,n->head,parts,n->n);
+}
 
 /* Retain a proof-relevant listing at each subject, independent of the
  * calling formula. Derivations with the same target count once as a state. */
@@ -916,7 +980,28 @@ static Listing *steps(Graph *g, Node *n, bool back) {
         return l;
     }
     if (outside) {
-        l->asked=l->complete=l->enumerated=true;
+        bool state=n->open && (!n->lambda || arrow_slot(g,n->sort,NULL));
+        if (state && !back && !t->needs_domains && !t->laws && !t->nequations && !g->o->allocate) {
+            Listing *named=steps(g,name_indices(g,n,0),false);
+            if (g->failed) return l;
+            l->program=named->program;
+            l->status=named->status;
+            l->complete=named->complete;
+            l->enumerated=named->enumerated;
+            Edge **tail=&l->edges;
+            for (Edge *e=named->edges;e;e=e->next) {
+                Edge *copy=ce_alloc(&g->arena,sizeof(*copy));
+                *copy=*e;
+                copy->next=NULL;
+                copy->target=restore_indices(g,e->target,0);
+                *tail=copy;
+                tail=&copy->next;
+            }
+            l->asked=true;
+            return l;
+        }
+        l->asked=true;
+        l->complete=l->enumerated=!state;
         l->status="outside closed states";
         return l;
     }
@@ -1518,18 +1603,17 @@ static Truth recurrence(Graph *g, Formula *f, Node *n, size_t depth) {
 }
 
 static Truth unary_relation(Graph *g, Formula *f, Node *n) {
-    const char *op=f->op;
     External *rel=relation_named(&g->o->guest,f->name);
     ObligationSite site={.why=LIMIT_RELATION,.op=f->op,.sort=n->sort,.term=n->text,.relation=f->name};
     if (!rel || !rel->supplied) return waiting_for(g,site);
     External *base=rel->negative?rel->negative:rel;
-    bool holds=false;
+    Truth in=NO;
     if (same(n->sort,base->sorts[0])) {
-        for (Tuple *row=base->first;row;row=row->next) if (same(row->first,n->text)) { holds=true; break; }
-        if (!holds && !base->closed) return waiting_for(g,site);
-        if (rel->negative) holds=!holds;
+        in=related(g,base,&n,0,"");
+        if (in==OPEN) return base->closed?suspended(g,LIMIT_EQUATION):waiting_for(g,site);
+        if (rel->negative) in=negate(in);
     }
-    return truth(holds==same(op,"inRelation"));
+    return same(f->op,"inRelation")?in:negate(in);
 }
 
 static Truth constructor_test(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {

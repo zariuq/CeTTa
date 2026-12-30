@@ -2009,9 +2009,10 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
     bool typed_body = entry && entry->kind == F_LIST && entry->count == 2 &&
                       is_word(r, item_of(r, entry, 0), "body");
     bool body = typed_body || (entry && is_word(r, entry, "body"));
-    const Form *head = form->count == base || body ? item_of(r, form, 1) : NULL;
+    bool once = !equational && entry && is_word(r, entry, "once") && is_word(r, item_of(r, form, 2), "each");
+    const Form *head = form->count == base || body || once ? item_of(r, form, 1) : NULL;
     if (!head)
-        return fail(r, form->line, form->column, "a frame is declared by (context HEAD PORT [body]) or (congruence HEAD PORT SORT [body])");
+        return fail(r, form->line, form->column, "a frame is declared by (context HEAD PORT [body]), (context HEAD each once) or (congruence HEAD PORT SORT [body])");
     const Form *port = item_of(r, form, 2);
     bool any = is_word(r, port, "each");
     if (!any && (port->kind != F_INTEGER || port->value < 0 || port->value >= UINT32_MAX))
@@ -2026,7 +2027,8 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
     if (equational && !sort) return false;
     TcTerm symbol = abstraction ? tc_binding(terms, TC_BINDER_LAMBDA) : declaration_term(r, terms, head);
     if (symbol && tc_sort_tag(terms, symbol, 0) && !(symbol = tc_sort_form(terms, symbol))) return no_memory(r);
-    TcContextPort frame = {symbol, any ? UINT32_MAX : (uint32_t)port->value, body, binder_sort, equational, sort};
+    TcContextPort frame = {.head = symbol, .port = any ? UINT32_MAX : (uint32_t)port->value, .body = body,
+                           .binder_sort = binder_sort, .equational = equational, .once = once, .sort = sort};
     if (!symbol) return false;
     TcDecision status = tc_program_add_context_port(program, frame);
     if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
