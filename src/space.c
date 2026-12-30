@@ -2090,8 +2090,16 @@ static void disc_collect_leaves(
         DiscNode *node = final->nodes[i];
         for (CettaIndex j = 0u; j < node->leaf_count; j++) {
             if (*nout >= *cout) {
-                *cout = *cout ? *cout * 2u : 16u;
-                *out = cetta_realloc(*out, sizeof(CettaIndex) * *cout);
+                CettaIndex capacity = *cout ? *cout * 2u : 16u;
+                CettaIndex *grown = cetta_realloc(*out, sizeof(CettaIndex) * capacity);
+                if (!grown) {
+                    free(*out);
+                    *out = NULL;
+                    *nout = *cout = 0u;
+                    return;
+                }
+                *out = grown;
+                *cout = capacity;
             }
             (*out)[(*nout)++] = disc_leaf_at(node, j);
         }

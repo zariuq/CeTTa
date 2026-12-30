@@ -5946,7 +5946,12 @@ CettaHeExecution *eval_he_owned_begin(Space *space, Registry *registry,
         he_canonical_payload_conflict() ||
         entry < CETTA_HE_ENTRY_BIND || entry > CETTA_HE_ENTRY_CALL)
         return NULL;
-    CettaHeExecution *owner = cetta_malloc(sizeof(*owner));
+    EvalExecutionContext *execution = eval_execution_context_new(space,true);
+    CettaHeExecution *owner = execution ? cetta_malloc(sizeof(*owner)) : NULL;
+    if (!owner) {
+        eval_execution_context_destroy(execution);
+        return NULL;
+    }
     memset(owner, 0, sizeof(*owner));
     owner->thread = pthread_self();
     owner->fuel = fuel;
@@ -5957,8 +5962,7 @@ CettaHeExecution *eval_he_owned_begin(Space *space, Registry *registry,
     outcome_set_init(&owner->output);
     bindings_init(&owner->input_environment);
     he_canonical_ambient_capture(&owner->ambient);
-    owner->ambient.execution = cetta_malloc(sizeof(*owner->ambient.execution));
-    eval_execution_context_init(owner->ambient.execution,space,true);
+    owner->ambient.execution = execution;
     owner->ambient.registry = registry;
     owner->ambient.root_space = space;
     owner->ambient.temporary_spaces = (TempSpaceSet){0};

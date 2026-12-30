@@ -240,6 +240,8 @@ static AtomId petta_projection_owned_sequence(
     if (!owner || len > SIZE_MAX / sizeof(Atom *))
         return CETTA_ATOM_ID_NONE;
     Atom **children = len ? cetta_malloc(len * sizeof(*children)) : NULL;
+    if (len && !children)
+        return CETTA_ATOM_ID_NONE;
     for (size_t i = 0u; i < len; i++) {
         children[i] = term_universe_get_atom(universe, ids[i]);
         if (!children[i]) {

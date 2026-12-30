@@ -1368,7 +1368,9 @@ static bool native_head_candidates(Space *s, Atom *pattern, CettaIndex **out, Ce
         if (length == capacity) {
             if (capacity > SIZE_MAX / sizeof(*rows) / 2u) { free(rows); return false; }
             capacity = capacity ? capacity * 2u : 16u;
-            rows = cetta_realloc(rows, (size_t)capacity * sizeof(*rows));
+            CettaIndex *grown = cetta_realloc(rows, (size_t)capacity * sizeof(*rows));
+            if (!grown) { free(rows); return false; }
+            rows = grown;
         }
         rows[length++] = row;
     }
@@ -1414,6 +1416,7 @@ static __attribute__((noinline)) CettaIndex native_candidates_marked(
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES,
                                 live);
         *out = cetta_malloc(sizeof(CettaIndex) * (live ? live : 1));
+        if (!*out) return 0u;
         for (CettaIndex i = 0; i < live; i++) (*out)[i] = i;
         return live;
     }
@@ -1477,6 +1480,7 @@ static CettaIndex native_candidates_atoms(Space *s, Atom *pattern,
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES,
                                 s->native.len);
         *out = cetta_malloc(sizeof(CettaIndex) * (s->native.len ? s->native.len : 1));
+        if (!*out) return 0u;
         for (CettaIndex i = 0; i < s->native.len; i++) (*out)[i] = i;
         return s->native.len;
     }

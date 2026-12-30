@@ -660,25 +660,28 @@ static void eval_execution_context_adopt_lease(EvalExecutionContext *context,
     atomic_init(&context->lease->references,1u);
 }
 
-static void eval_execution_context_init(
-        EvalExecutionContext *context, Space *root, bool scoped) {
-    eval_execution_context_adopt_lease(context,root,scoped,
-        cetta_malloc(sizeof(*context->lease)),1u);
+/* NULL where memory is refused. */
+static EvalExecutionContext *eval_execution_context_new(Space *root, bool scoped) {
+    EvalExecutionContext *context = cetta_malloc(sizeof(*context));
+    EvalExecutionLease *lease = context ? cetta_malloc(sizeof(*lease)) : NULL;
+    if (!lease) {
+        free(context);
+        return NULL;
+    }
+    eval_execution_context_adopt_lease(context,root,scoped,lease,1u);
+    return context;
 }
 
 static EvalExecutionContext *eval_execution_context(void) {
-    if (!g_eval_execution) {
-        g_eval_execution = cetta_malloc(sizeof(*g_eval_execution));
-        eval_execution_context_init(g_eval_execution,NULL,false);
-    }
+    if (!g_eval_execution)
+        g_eval_execution = eval_execution_context_new(NULL,false);
     return g_eval_execution;
 }
 
 static void eval_execution_scope_enter(EvalExecutionScope *scope, Space *root) {
     scope->previous = g_eval_execution;
-    scope->owner = cetta_malloc(sizeof(*scope->owner));
+    scope->owner = eval_execution_context_new(root,true);
     if (!scope->owner) { scope->root_hold = NULL; return; }
-    eval_execution_context_init(scope->owner,root,true);
     scope->root_hold = space_lifetime_pin(root);
     g_eval_execution = scope->owner;
     scope->entered = true;
@@ -5954,6 +5957,8 @@ static TableStore *eval_active_episode_table(void) {
     if (mode == CETTA_TABLE_MODE_NONE)
         return NULL;
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->table_ready) {
         table_store_init(&context->table, mode, eval_active_episode_answer_bank());
         context->table_ready = true;
@@ -6003,6 +6008,8 @@ static VariantBank *eval_active_outcome_variant_bank(void) {
     if (!outcome_variant_sharing_enabled())
         return NULL;
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->variants_ready) {
         variant_bank_init(&context->variants, kOutcomeVariantOptions);
         context->variants_ready = true;
@@ -103568,8 +103575,7 @@ static PrimeNeedForceProduction *prime_need_force_production_new_in(
     }
     source->reads=ready ? prime_need_read_capture_new(bindings_need_view(common),bindings_need_view(entrance)) : NULL;
     source->reference=ready ? atom_deep_copy(&source->storage,reference) : NULL;
-    source->execution=calloc(1u,sizeof(*source->execution));
-    if (source->execution) eval_execution_context_init(source->execution,space,true);
+    source->execution=eval_execution_context_new(space,true);
     ready=ready && source->reads && source->reference && source->execution;
     PrimeEvalStackDriver *requester=prime_eval_authority_driver();
     PrimeEvalStackDriver *scheduled=requester;
@@ -107160,9 +107166,8 @@ static PrimeNeedForceProduction *prime_need_force_production_clone_at_cut(
     if(!ready && refusal && !*refusal)*refusal=copy.refusal;
     atom_deep_copy_session_free(atoms);
     if(!ready)goto fail;
-    image->execution=calloc(1u,sizeof(*image->execution));
+    image->execution=eval_execution_context_new(image->space,true);
     if(!image->execution)goto fail;
-    eval_execution_context_init(image->execution,image->space,true);
     if(!as_template) {
         image->input_current=prime_need_call_input_current;
         image->state_admitted=prime_need_call_state_in_domain;
@@ -108311,9 +108316,8 @@ static CettaMatchCompletion prime_need_call_sources_prepare(Space *space,Arena *
         receiver->space=control->space;receiver->registry=g_registry;
         receiver->persistent=eval_persistent_arena();receiver->library=g_library_context;
         receiver->request_expression=atom_deep_copy(&receiver->arena,control->source_expression);
-        receiver->execution=cetta_malloc(sizeof(*receiver->execution));
-        eval_execution_context_init(receiver->execution,control->space,true);
-        if(!prime_native_top_episode_attach(&control->storage,receiver)) {
+        receiver->execution=eval_execution_context_new(control->space,true);
+        if(!receiver->execution || !prime_native_top_episode_attach(&control->storage,receiver)) {
             prime_native_top_episode_release(receiver);return CETTA_MATCH_INCOMPLETE;
         }
         control->owned_top_episode=receiver;control->owns_execution_episode=true;
@@ -128665,9 +128669,8 @@ static void *prime_payload_evaluation_open_fuel(Space *space,Arena *arena,Arena 
     job->arena_identity=arena->identity;job->arena_epoch=arena->reset_epoch;
     arena_init_detached(&job->episode);
     arena_set_runtime_kind(&job->episode,CETTA_ARENA_RUNTIME_KIND_SURVIVOR);
-    job->execution=calloc(1u,sizeof(*job->execution));
+    job->execution=eval_execution_context_new(space,true);
     if (!job->execution) {arena_free(&job->episode);free(job);return NULL;}
-    eval_execution_context_init(job->execution,space,true);
     outcome_set_init(&job->outcomes);result_set_init(&job->direct);
     job->driver=(PrimeEvalStackDriver){.arena=&job->episode,.root_target=&job->outcomes,
         .streaming=true,.nested=true,.heap_phase=true};
