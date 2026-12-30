@@ -213,21 +213,37 @@ static Atom *listen_local(CettaLibraryContext *ctx, Arena *a, const char *path, 
     }
     return own_fd(ctx, a, f);
 }
+static Atom *local_stream(CettaLibraryContext *ctx, Arena *a, int fd, bool accepted) {
+    struct ucred peer; socklen_t bytes = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes)) { int code = errno; close(fd); return failure(a, "peer", code); }
+    HostFd *f = calloc(1, sizeof(*f));
+    if (!f) { close(fd); return failure(a, accepted ? "accept" : "connect", ENOMEM); }
+    f->fd = fd; f->kind = HOST_STREAM;
+    Atom *owner = own_fd(ctx, a, f);
+    if (owner->kind != ATOM_EXPR || !atom_is_symbol(owner->expr.elems[0], "NativeHandle")) return owner;
+    Atom *identity = term(a, "HostPeer", (Atom *[]){atom_int(a, peer.pid), atom_int(a, peer.uid), atom_int(a, peer.gid)}, 3u);
+    return term(a, accepted ? "HostAccepted" : "HostConnected", (Atom *[]){owner, identity}, 2u);
+}
 static Atom *accept_local(CettaLibraryContext *ctx, Arena *a, HostFd *listener) {
     if (listener->kind != HOST_LISTENER) return failure(a, "accept", EINVAL);
     int fd = accept4(listener->fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (fd < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? atom_symbol(a, "HostPending") : failure(a, "accept", errno);
     fd = owned_descriptor(fd);
     if (fd < 0) return failure(a, "accept", errno);
-    struct ucred peer; socklen_t bytes = sizeof(peer);
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes)) { int code = errno; close(fd); return failure(a, "peer", code); }
-    HostFd *f = calloc(1, sizeof(*f));
-    if (!f) { close(fd); return failure(a, "accept", ENOMEM); }
-    f->fd = fd; f->kind = HOST_STREAM;
-    Atom *owner = own_fd(ctx, a, f);
-    if (owner->kind != ATOM_EXPR || !atom_is_symbol(owner->expr.elems[0], "NativeHandle")) return owner;
-    Atom *identity = term(a, "HostPeer", (Atom *[]){atom_int(a, peer.pid), atom_int(a, peer.uid), atom_int(a, peer.gid)}, 3u);
-    return term(a, "HostAccepted", (Atom *[]){owner, identity}, 2u);
+    return local_stream(ctx, a, fd, true);
+}
+static Atom *connect_local(CettaLibraryContext *ctx, Arena *a, const char *path) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (!path || path[0] != '/' || strlen(path) >= sizeof(address.sun_path)) return failure(a, "connect", EINVAL);
+    int fd = owned_descriptor(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    if (fd < 0) return failure(a, "connect", errno);
+    strcpy(address.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address))) {
+        int code = errno;
+        close(fd);
+        return failure(a, "connect", code);
+    }
+    return local_stream(ctx, a, fd, false);
 }
 static Atom *terminal_open(CettaLibraryContext *ctx, Arena *a, const char *path) {
     if (!path) return failure(a, "terminal-open", EINVAL);
@@ -885,6 +901,7 @@ bool cetta_host_io_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **a
     }
     else if ((!strcmp(operation, "listen") || !strcmp(operation, "listen-recover")) && nargs == 3u &&
         number(args[2], 1, 65536, &value)) answer = listen_local(ctx, a, text(args[1]), (int)value, !strcmp(operation, "listen-recover"));
+    else if (!strcmp(operation, "connect") && nargs == 2u) answer = connect_local(ctx, a, text(args[1]));
     else if (!strcmp(operation, "terminal-open") && nargs == 2u) answer = terminal_open(ctx, a, text(args[1]));
     else if (!strcmp(operation, "watch") && nargs == 2u) answer = watch_directory(ctx, a, text(args[1]));
     else if (!strcmp(operation, "stdio") && nargs == 2u && number(args[1], 0, 2, &value)) {

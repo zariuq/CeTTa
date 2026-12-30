@@ -16,6 +16,7 @@
 (= (host:listen $path $backlog) (function (case (__cetta_lib_host_io "listen" $path $backlog) (($result (return $result))))))
 (= (host:listen-recover $path $backlog) (function (case (__cetta_lib_host_io "listen-recover" $path $backlog) (($result (return $result))))))
 (= (host:accept $owner) (function (case (__cetta_lib_host_io "accept" $owner) (($result (return $result))))))
+(= (host:connect $path) (function (case (__cetta_lib_host_io "connect" $path) (($result (return $result))))))
 (= (host:read $owner $bytes) (function (case (__cetta_lib_host_io "read" $owner $bytes) (($result (return $result))))))
 (= (host:write $owner $text $offset) (function (case (__cetta_lib_host_io "write" $owner $text $offset) (($result (return $result))))))
 (= (host:wait $requests $timeout) (function (case (__cetta_lib_host_io "wait" $requests $timeout) (($result (return $result))))))
