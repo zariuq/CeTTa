@@ -99,7 +99,7 @@ def _compile_fixture(name: str, work: Path, theory: str = "") -> tuple[bool, Pat
     drv_p = work / f"{stem}.compile.metta"
     drv_p.write_text(
         f'!(import! &self {json.dumps(str(compare.LIB_TRANSFORM))})\n'
-        f'!(let $c (gslt:compile-transform {json.dumps(str(mp))} {json.dumps(theory)} LNil)\n'
+        f'!(let $c (gslt:compile-inferences {json.dumps(str(mp))} {json.dumps(theory)} LNil)\n'
         f'  (case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f))))\n'
         f'            ($e (println! (ERR $e))))))\n'
     )
@@ -366,8 +366,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Under-a-minute fixed-seed regression gate for the reference calculator.")
     ap.add_argument("cetta", nargs="?", type=Path, default=None, help="Path to cetta binary (default: <repo>/cetta)")
     ap.add_argument("work", nargs="?", type=Path, default=None, help="Scratch work directory (default: temporary dir)")
-    ap.add_argument("--jobs", type=int, default=6, help="Parallel worker threads")
+    ap.add_argument("--jobs", type=int, default=6, help="Maximum concurrent engine processes")
     args = ap.parse_args()
+    if args.jobs < 1:
+        ap.error("--jobs must be positive")
 
     if args.cetta is not None:
         compare.set_cetta(args.cetta)
@@ -375,11 +377,12 @@ def main() -> int:
     tmp_ctx = tempfile.TemporaryDirectory(prefix="tcalc_check_calc_") if args.work is None else None
     t0 = time.perf_counter()
     try:
+        compare.set_jobs(args.jobs)
         work = Path(tmp_ctx.name) if tmp_ctx is not None else args.work
         work.mkdir(parents=True, exist_ok=True)
         all_fails: list[str] = []
 
-        # Overlap the slower family + event-map slices with the fast slices to stay under 60s.
+        # All slices acquire a shared slot when invoking the engine.
         fam_jobs = min(2, max(1, args.jobs // 3))
         ev_jobs = min(5, max(1, args.jobs // 2))
         fast_jobs = max(1, args.jobs - fam_jobs)
@@ -466,6 +469,7 @@ def main() -> int:
         print("All reference-calculator checks passed.")
         return 0
     finally:
+        compare.set_jobs(None)
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
 

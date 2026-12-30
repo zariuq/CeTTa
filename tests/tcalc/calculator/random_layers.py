@@ -81,7 +81,7 @@ def compile_named_theory(mod_path: Path, theory_name: str, work: Path, stem: str
     drv_p = work / f"{stem}_comp.metta"
     drv_p.write_text(
         f'!(import! &self {json.dumps(str(LIB_TRANSFORM))})\n'
-        f'!(let $c (gslt:compile-transform {json.dumps(str(mod_path))} {json.dumps(theory_name)} LNil)\n'
+        f'!(let $c (gslt:compile-inferences {json.dumps(str(mod_path))} {json.dumps(theory_name)} LNil)\n'
         f'  (case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f))))\n'
         f'            ($e (println! (ERR $e))))))\n'
     )

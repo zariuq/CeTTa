@@ -48,6 +48,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from calculator.compare import LIB_EVENT_MAPS, LIB_MODAL, get_cetta, run_limited, set_cetta
+from recorded_actions import words
 from calculator.printer import print_pair_module, print_pat, sort_to_tcalc, term_to_tcalc
 from calculator.calculator import (
     BoundVal, InternalMode, RefCalc, infer_sort, instantiate_pat, norm_term, term_key, term_size,
@@ -1576,6 +1577,15 @@ def run_fuzz_maps(
 # 8. RANDOM EVENT MAPS (EXPLICIT TARGET-RULE SELECTION & PROOF POSITIONS)
 # =============================================================================
 
+def carried_rule(result: str, want: str, forbid: str, *, raw=False) -> bool:
+    """Inspect just the firing record. Both names can occur in the map itself."""
+    if not result.startswith("(found "):
+        return False
+    expected = f"reading.1.{want}" if raw else want
+    alternatives = {want, forbid, f"reading.1.{want}", f"reading.1.{forbid}"}
+    return [label for steps in words(result) for label in steps if label in alternatives] == [expected]
+
+
 def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Path) -> tuple[int, list[str]]:
     """Verify all 5 event-map laws on one randomized multi-rule / multi-reading case."""
     checks = 0
@@ -1822,9 +1832,9 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
         tr_a = got.get("tr_a", "")
         tr_b = got.get("tr_b", "")
         tr_c = got.get("tr_comp", "")
-        chk(tr_a.startswith("(found ") and f'(rewrite "{r_a}"' in tr_a and f'(rewrite "{r_b}"' not in tr_a, f"tr_a wrong rule: {tr_a[:140]}")
-        chk(tr_b.startswith("(found ") and f'(rewrite "{r_b}"' in tr_b and f'(rewrite "{r_a}"' not in tr_b, f"tr_b wrong rule: {tr_b[:140]}")
-        chk(tr_c.startswith("(found ") and f'(rewrite "{r_a}"' in tr_c and f'(rewrite "{r_b}"' not in tr_c, f"tr_comp wrong rule: {tr_c[:140]}")
+        chk(carried_rule(tr_a, r_a, r_b), f"tr_a wrong rule: {tr_a[-180:]}")
+        chk(carried_rule(tr_b, r_b, r_a), f"tr_b wrong rule: {tr_b[-180:]}")
+        chk(carried_rule(tr_c, r_a, r_b), f"tr_comp wrong rule: {tr_c[-180:]}")
         chk(got.get("ev_r1", "").startswith("(Ok (event-cone "), f"ev_r1 failed: {got.get('ev_r1', '')[:120]}")
         chk(got.get("ev_r2", "").startswith("(Ok (event-cone "), f"ev_r2 failed: {got.get('ev_r2', '')[:120]}")
         chk(got.get("ev_wrongslot", "").startswith("(gslt:invalid "), f"ev_wrongslot FALSELY ACCEPTED: {got.get('ev_wrongslot', '')[:120]}")
@@ -1913,7 +1923,8 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
             ("tr_raw_g1", r_g1, r_g2), ("tr_raw_g2", r_g2, r_g1),
         ):
             v = got.get(tag, "")
-            chk(v.startswith("(found ") and f'(rewrite "{want}"' in v and f'(rewrite "{forbid}"' not in v, f"{ckind} {tag} wrong rule: {v[:140]}")
+            chk(carried_rule(v, want, forbid, raw=tag.startswith("tr_raw_")),
+                f"{ckind} {tag} wrong rule: {v[-180:]}")
         return checks, fails
 
     # kind == "conditional": conditional rewrite (judgment or step premise) with 2 valid targets + stronger-cond trap
@@ -1997,7 +2008,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
     chk(not is_approved(got.get("ref_str", "")), f"cond/{prem_mode} ref_str FALSELY APPROVED: {got.get('ref_str', '')[:120]}")
     for tag, want, forbid in (("tr_t1", r_t1, r_t2), ("tr_t2", r_t2, r_t1)):
         v = got.get(tag, "")
-        chk(v.startswith("(found ") and f'(rewrite "{want}"' in v and f'(rewrite "{forbid}"' not in v, f"cond/{prem_mode} {tag} wrong rule: {v[:140]}")
+        chk(carried_rule(v, want, forbid), f"cond/{prem_mode} {tag} wrong rule: {v[-180:]}")
     return checks, fails
 
 
