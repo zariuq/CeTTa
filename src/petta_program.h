@@ -904,6 +904,10 @@ typedef struct {
     bool (*is_rule)(void *context, SymbolId head);
     /* Whether any rule is registered; a program with none reads nothing. */
     bool (*any_rule)(void *context);
+    /* An installed equation executes other code than before, because a rule
+     * that its expansion read answers something else.  Nothing written for its
+     * own head changed, so what was derived from it learns of it here. */
+    void (*answers_changed)(void *context);
 } PettaTranslatorHost;
 
 void petta_program_set_translator_host(PettaProgram *program,

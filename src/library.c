@@ -798,6 +798,7 @@ static void library_transform_register_heads(void) {
 static bool cetta_library_petta_translator_rule_host_contains(
     void *context, SymbolId head);
 static bool cetta_library_petta_translator_rule_host_any(void *context);
+static void cetta_library_petta_translator_rule_host_answers_changed(void *context);
 
 static bool library_context_init_services(CettaLibraryContext *ctx,
         CettaLanguageId language_id, const CettaProfile *profile,
@@ -997,6 +998,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
                     .context = ctx,
                     .is_rule = cetta_library_petta_translator_rule_host_contains,
                     .any_rule = cetta_library_petta_translator_rule_host_any,
+                    .answers_changed = cetta_library_petta_translator_rule_host_answers_changed,
                 });
         }
     }
@@ -1794,6 +1796,12 @@ static bool cetta_library_petta_translator_rule_host_any(void *context) {
     return ctx && petta_declared(&ctx->petta_translator_rule_len) != 0u &&
            ctx->petta_translator_symbol_table_instance ==
                symbol_table_instance_id(g_symbols);
+}
+
+/* Whatever was decided under a rule's earlier answers is as stale as it is
+ * after a change of the rules themselves. */
+static void cetta_library_petta_translator_rule_host_answers_changed(void *context) {
+    cetta_library_petta_translator_rule_advance(context);
 }
 
 static void cetta_library_petta_tabled_relation_sync(

@@ -1,2 +1,5 @@
 [()]
 [()]
+[(untyped-fn)]
+[b, c]
+[(untyped-fn a a)]

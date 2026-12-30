@@ -79,7 +79,7 @@ def main():
     native, mm0c, mmb, spec, count, seed, outdir = sys.argv[1:8]
     count, seed = int(count), int(seed)
     Path(outdir).mkdir(parents=True, exist_ok=True)
-    jobs = os.cpu_count() or 2
+    jobs = int(os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or os.cpu_count() or 2)
     chunk = (count + jobs - 1) // jobs
     tasks = [(native, mm0c, mmb, spec, s, min(chunk, count - s), seed, outdir) for s in range(0, count, chunk)]
     with multiprocessing.Pool(jobs) as pool:

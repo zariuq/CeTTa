@@ -82,7 +82,8 @@ def main():
     parser.add_argument("cetta")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--programs", type=int, default=60)
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--jobs", type=int, default=int(
+        os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or min(4, os.cpu_count() or 1)))
     parser.add_argument("--keep", help="a folder for the programs")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="cetta-data-", dir=os.environ.get("TMPDIR")) as folder:

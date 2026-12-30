@@ -36,7 +36,7 @@ import sys
 import tempfile
 
 # Random programs are run side by side; each is its own two processes.
-WORKERS = min(6, os.cpu_count() or 1)
+WORKERS = int(os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or min(6, os.cpu_count() or 1))
 # Seconds after which a run counts as hanging; the answers decide the test.
 HANGS = 600
 EDGES = ["0", "1", "-1", "2", "7", "-13", "100",

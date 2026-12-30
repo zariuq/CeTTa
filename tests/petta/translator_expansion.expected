@@ -34,6 +34,20 @@ is (Shape 3), should (Shape 3). ✅
 is (Shape 4), should (Shape 4). ✅ 
 is ((tm:later 1)), should ((tm:later 1)). ✅ 
 is (Later 2), should (Later 2). ✅ 
+is ((First 1) (First 1) (First 1)), should ((First 1) (First 1) (First 1)). ✅ 
+is ((First 1) (First 1) (First 1)), should ((First 1) (First 1) (First 1)). ✅ 
+is ((First 1) (First 1) (First 1) (Second 1) (Second 1) (Second 1)), should ((First 1) (First 1) (First 1) (Second 1) (Second 1) (Second 1)). ✅ 
+is ((Second 1) (Second 1) (Second 1)), should ((Second 1) (Second 1) (Second 1)). ✅ 
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
 true
 true
 true

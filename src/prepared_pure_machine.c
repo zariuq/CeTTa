@@ -269,10 +269,6 @@ typedef struct {
      * equation, and selection passes over it (prepared_pure_skip_refuted).
      * PREPARED_PURE_NO_DECONS_GUARD otherwise. */
     uint32_t decons_guard_argument;
-    /* The local slot of that destructured variable wherever the head binds
-     * it, nested in an argument pattern too (`(f (box $x))`), or
-     * PREPARED_PURE_NO_DECONS_GUARD. */
-    uint32_t decons_guard_slot;
 } PreparedPureEquation;
 
 typedef enum {
@@ -10401,17 +10397,7 @@ static bool prepared_pure_compile_head(
             .context_hole = prepared_pure_context_hole(program, root),
             .decons_guard_argument = prepared_pure_decons_guard_argument(
                 occurrence.lhs, occurrence.rhs),
-            .decons_guard_slot = PREPARED_PURE_NO_DECONS_GUARD,
         };
-        {
-            PreparedPureEquation *placed =
-                &program->equations[program->equation_len - 1u];
-            Atom *guarded = prepared_pure_decons_guard_var(occurrence.rhs);
-            uint32_t guarded_slot = 0u;
-            if (guarded && prepared_pure_equation_var_slot(
-                    program, placed, guarded->var_id, &guarded_slot))
-                placed->decons_guard_slot = guarded_slot;
-        }
         prepared_pure_compile_context_reads(
             program, &program->equations[program->equation_len - 1u]);
         prepared_pure_context_release(&context);
@@ -11331,79 +11317,6 @@ prepared_pure_run_match_ops(
     }
     return prepared_pure_count_match(
         PREPARED_PURE_MATCH_MATCHED, PREPARED_PURE_MISMATCH_HEAD);
-}
-
-/* Match ready `arguments` against an equation's compiled head as selection
- * would on trying it: the checks of prepared_pure_run_match_ops, in its
- * order, over scratch registers, binding nothing and counting nothing.
- * MISMATCH is the mismatch selection would meet; MATCHED stores the value
- * bound to local `slot` (when it binds one) in *bound; ERROR decides nothing:
- * a head without a match program, one comparing bound variables, or a list
- * left to the language. */
-static PreparedPureMatchState prepared_pure_head_dry_match(
-    const CettaPreparedPureProgram *program,
-    const PreparedPureEquation *equation, Atom *const *arguments,
-    uint32_t slot, Atom **bound) {
-    *bound = NULL;
-    if (!equation->compiled_match || equation->variable_arguments ||
-        equation->repeated_variables ||
-        equation->arity > PREPARED_PURE_MATCH_MAX_REGISTERS ||
-        equation->match_register_count > PREPARED_PURE_MATCH_MAX_REGISTERS)
-        return PREPARED_PURE_MATCH_ERROR;
-    Atom *registers[PREPARED_PURE_MATCH_MAX_REGISTERS];
-    for (uint32_t i = 0u; i < equation->arity; i++) {
-        if (!arguments[i])
-            return PREPARED_PURE_MATCH_ERROR;
-        registers[i] = arguments[i];
-    }
-    const PreparedPureMatchOp *first =
-        &program->match_ops[equation->first_match_op];
-    const PreparedPureMatchOp *end = first + equation->match_op_count;
-    for (const PreparedPureMatchOp *op = first; op < end; op++) {
-        Atom *value = registers[op->source];
-        if (!value)
-            return PREPARED_PURE_MATCH_ERROR;
-        switch ((PreparedPureMatchOpKind)op->kind) {
-        case PREPARED_PURE_MATCH_OP_BIND:
-            if (op->operand == slot)
-                *bound = value;
-            break;
-        case PREPARED_PURE_MATCH_OP_ATOM:
-            if (!op->literal ||
-                !((value->kind == op->literal->kind &&
-                   atom_eq(op->literal, value)) ||
-                  cetta_he_promoted_numbers_equal(op->literal, value)))
-                return PREPARED_PURE_MATCH_MISMATCH;
-            break;
-        case PREPARED_PURE_MATCH_OP_EXPR: {
-            bool equal =
-                atom_petta_decomposition_compatible(op->literal, value) &&
-                value->kind == ATOM_EXPR &&
-                atom_authored_len(value) == op->length &&
-                atom_is_list_form(value) == atom_is_list_form(op->literal);
-            if ((!equal || op->length == 3u) &&
-                prepared_pure_is_list_carrier(value)) {
-                PreparedPureMatchState read =
-                    prepared_pure_read_list_carrier(
-                        value, op->length, &registers[op->operand]);
-                if (read != PREPARED_PURE_MATCH_MATCHED)
-                    return read == PREPARED_PURE_MATCH_MISMATCH
-                        ? PREPARED_PURE_MATCH_MISMATCH
-                        : PREPARED_PURE_MATCH_ERROR;
-                break;
-            }
-            if (!equal)
-                return PREPARED_PURE_MATCH_MISMATCH;
-            if (op->length > 0u)
-                memcpy(&registers[op->operand], value->expr.elems,
-                       sizeof(*registers) * op->length);
-            break;
-        }
-        default:
-            return PREPARED_PURE_MATCH_ERROR;
-        }
-    }
-    return PREPARED_PURE_MATCH_MATCHED;
 }
 
 /* A linear head of variables initializes the entire pattern prefix.
@@ -22206,47 +22119,28 @@ static void prepared_pure_skip_refuted(
     while (frame->next_equation < head->equation_count) {
         const PreparedPureEquation *equation =
             &program->equations[head->first_equation + frame->next_equation];
-        if (equation->arity == frame->arity) {
-            PreparedPureMismatch mismatch = PREPARED_PURE_MISMATCH_HEAD;
-            if (prepared_pure_head_refutes(program, equation, arguments,
-                                           frame->arity, &mismatch)) {
-                prepared_pure_count_match(PREPARED_PURE_MATCH_MISMATCH,
-                                          mismatch);
-                frame->next_equation++;
-                continue;
-            }
-            if (!petta || equation->decons_guard_argument >= equation->arity ||
-                !equation->variable_arguments || equation->repeated_variables ||
-                equation->scalar_guard != PREPARED_PURE_NO_SCALAR_GUARD ||
-                !arguments[equation->decons_guard_argument] ||
-                !prepared_pure_petta_decons_refutes(
-                    arguments[equation->decons_guard_argument]))
-                return;
-            frame->matched_equation = true;
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PREPARED_PURE_ENTRY_GUARD_REFUTED);
+        if (equation->arity != frame->arity) {
             frame->next_equation++;
             continue;
         }
-        Atom *guarded = NULL;
-        PreparedPureMatchState dry = prepared_pure_head_dry_match(
-            program, equation, arguments, equation->decons_guard_slot,
-            &guarded);
-        if (dry == PREPARED_PURE_MATCH_MISMATCH) {
+        PreparedPureMismatch mismatch = PREPARED_PURE_MISMATCH_HEAD;
+        if (prepared_pure_head_refutes(program, equation, arguments,
+                                       frame->arity, &mismatch)) {
+            prepared_pure_count_match(PREPARED_PURE_MATCH_MISMATCH, mismatch);
             frame->next_equation++;
             continue;
         }
-        if (dry == PREPARED_PURE_MATCH_MATCHED &&
-            equation->decons_guard_slot != PREPARED_PURE_NO_DECONS_GUARD &&
-            equation->scalar_guard == PREPARED_PURE_NO_SCALAR_GUARD &&
-            guarded && prepared_pure_petta_decons_refutes(guarded)) {
-            frame->matched_equation = true;
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PREPARED_PURE_ENTRY_GUARD_REFUTED);
-            frame->next_equation++;
-            continue;
-        }
-        return;
+        if (!petta || equation->decons_guard_argument >= equation->arity ||
+            !equation->variable_arguments || equation->repeated_variables ||
+            equation->scalar_guard != PREPARED_PURE_NO_SCALAR_GUARD ||
+            !arguments[equation->decons_guard_argument] ||
+            !prepared_pure_petta_decons_refutes(
+                arguments[equation->decons_guard_argument]))
+            return;
+        frame->matched_equation = true;
+        cetta_runtime_stats_inc(
+            CETTA_RUNTIME_COUNTER_PREPARED_PURE_ENTRY_GUARD_REFUTED);
+        frame->next_equation++;
     }
 }
 

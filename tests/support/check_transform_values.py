@@ -166,7 +166,8 @@ def lines(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("cetta")
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--jobs", type=int, default=int(
+        os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or min(4, os.cpu_count() or 1)))
     parser.add_argument("--keep", help="a folder for the programs")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="cetta-values-", dir=os.environ.get("TMPDIR")) as folder:

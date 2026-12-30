@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MM0 = ROOT / "native" / "mm0"
 TESTS = ROOT / "tests" / "mm0"
 FIX = TESTS / "fixtures"
+JOBS = int(os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or os.cpu_count() or 2)
 CORE = ["mm0_base.c", "mm0_holes.c", "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c"]
 CORE_TESTS = ["mm0_check", "test_mm0", "test_mm0_holes", "test_boundary"]
 # The ledger of holes, which the core links.
@@ -367,7 +368,7 @@ class Core:
         self.base = work / "base"
         self.base.mkdir()
         sources = [MM0 / f for f in CORE] + [LEDGER] + [TESTS / (prog + ".c") for prog in CORE_TESTS]
-        with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        with ThreadPoolExecutor(JOBS) as pool:
             for rc, out in pool.map(lambda src: self.compile(src, self.base / (src.stem + ".o")), sources):
                 if rc != 0:
                     raise SystemExit("baseline build failed:\n" + out)
@@ -476,7 +477,7 @@ def run_host(mutants, work, make_flags):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--jobs", type=int, default=JOBS)
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--host", action="store_true",
                     help="also run module mutants and surviving semantic mutants through test_host.py")

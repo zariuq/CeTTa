@@ -12652,8 +12652,11 @@ static bool petta_program_translator_refresh_space(
         if (ok) record->plan_program_epoch = 0u;
         changed = changed || ok;
     }
-    if (changed)
+    if (changed) {
         petta_program_space_commit_catalog_mutation(entry);
+        if (program->translator.answers_changed)
+            program->translator.answers_changed(program->translator.context);
+    }
     return ok;
 }
 
