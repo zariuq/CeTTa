@@ -684,16 +684,15 @@ static TcDecision session_rewrites(TcJudgmentSession *session, TcReflection *run
     return status;
 }
 
-/* The answers of the questions and commands that wait, which are then
- * forgotten. The exit status is that of the first that could not be answered,
- * 1 for memory that ran out. */
-static int session_answer(TcJudgmentSession *session, FILE *out, FILE *err) {
+/* A worker may have replayed one or more commands that changed the
+ * visible rewrites. Read the current declarations for each question,
+ * including an individual question issued by the batch coordinator. */
+static int session_answer_range(TcJudgmentSession *session, size_t first, size_t end,
+                                FILE *out, FILE *err) {
     TcJudgments *program = session->program;
     TcTerms *terms = tc_program_terms(session->store);
     int status = 0;
-    session_look(session);
-    size_t requests = program->nreceipt ? 1 : program->nqueries;
-    for (size_t i = 0; !status && !terms->failed && i < requests; ++i) {
+    for (size_t i = first; !status && !terms->failed && i < end; ++i) {
         TcReflection run = {0};
         ProgramView base = session->formation;
         uint64_t budget = session->how.budget;
@@ -726,6 +725,12 @@ static int session_answer(TcJudgmentSession *session, FILE *out, FILE *err) {
     }
     if (terms->failed) return 1;
     return status ? status : ferror(out) ? 1 : 0;
+}
+
+static int session_answer(TcJudgmentSession *session, FILE *out, FILE *err) {
+    session_look(session);
+    TcJudgments *program = session->program;
+    return session_answer_range(session, 0, program->nreceipt ? 1 : program->nqueries, out, err);
 }
 
 /* The exit status of the questions of a program, their answers written to
@@ -778,10 +783,8 @@ bool tc_judgments_query_is_command(const TcJudgments *program, size_t index) {
 }
 
 int tc_judgment_session_run_query(TcJudgmentSession *session, size_t index, FILE *out, FILE *err) {
-    if (!session || !session->program || index >= session->program->nqueries) return 2;
-    int status = session_query(session, session->program->queries[index], out, err);
-    if (tc_program_terms(session->store)->failed) return 1;
-    return status ? status : ferror(out) ? 1 : 0;
+    if (!session || index >= tc_judgments_query_count(session->program)) return 2;
+    return session_answer_range(session, index, index + 1, out, err);
 }
 
 int tc_judgments_plans(TcJudgments *program, TcProgram *store, const TcInterpretation *how, FILE *out, FILE *err) {
