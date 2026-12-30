@@ -263,7 +263,7 @@
 (= (gslt:direct-goals $first $normalize $layer $scope (LCons (GoalClause $name $formals $head $calls) $rest))
    (let (Body $pattern $ps) (case $scope
            ((none (Body $head $calls))
-            (plain (Body (Under (gslt:step-call $head)) (branch:plain-body $calls)))
+            (plain (Body (Under (branch:plain-request $head)) (branch:plain-body $calls)))
             ((some $arities) (gslt:close-goal $first $normalize $arities $layer $formals $head $calls))))
      (let (form (LCons (token $key) $_)) $head
        (gslt:goal-transform $layer $key $name $formals $pattern $ps False (gslt:direct-goals $first $normalize $layer $scope $rest)))))
@@ -315,8 +315,6 @@
 (= (gslt:plain-arguments $i LNil) "")
 (= (gslt:plain-arguments $i (LCons $_ $rest))
    (gslt:format " $arg{}{}" $i (gslt:plain-arguments (+ $i 1) $rest)))
-(= (gslt:entry-term $plain $term)
-   (if $plain $term (gslt:format "(e. {})" $term)))
 (= (gslt:offer $timed $name $all $ways $guard)
    (if $timed (allowance:offer $name $all $ways $guard)
        (gslt:format "(transform {} (take (run (scan $r $p end $s) (under {} $k))){} (make (pick {} $r $p $s (under {} $k))))"
@@ -344,12 +342,11 @@
 (= (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels (LCons (JudgmentPorts $j $_ $in $out $mode) $rest))
    (let* (((form (LCons (token $key) LNil)) (gslt:premise-call (form (LCons (token $j) LNil))))
           ((form (LCons (token $op) LNil)) (gslt:step-call (form (LCons (token $key) LNil))))
-          ($plain (== $flow plain))
-          ($fields (if $plain gslt:plain-arguments gslt:generic-arguments))
+          ($fields (if (== $flow plain) gslt:plain-arguments gslt:generic-arguments))
           ($args ($fields 0 $in))
           ($outputs ($fields (gslt:length $in) $out))
-          ($inputs (gslt:entry-term $plain (gslt:format "({}{})" $op $args)))
-          ($all (gslt:entry-term $plain (gslt:format "({}{}{})" $op $args $outputs)))
+          ($inputs (gslt:format "(e. ({}{}))" $op $args))
+          ($all (gslt:format "(e. ({}{}{}))" $op $args $outputs))
           ($timed (case $labels (((Timed $_map) True) ((Registered $bit $_idx $_reg) $bit) ($_base False))))
           ((Options $ways $lookup) (case $labels
             (((Timed $map) (Options (allowance:ways $mode (gslt:str-map-get $map $key)) LNil))
@@ -375,7 +372,7 @@
                            (if (gslt:member $j $roots) (LCons (token $ask) $offer) $offer)))))
        (if (== $first none)
            (if (and (not $checked) (== $flow supplied)) (branch:project $prefix $j $op $in $out $branches) $branches)
-           (gslt:entry-site $plain $checked $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
+           (gslt:entry-site $checked $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
              (gslt:first-at $first $key) $timed $branches)))))
 
 ; A first-answer call has its own search stack. Keep the requested
@@ -383,11 +380,11 @@
 ; belongs to the caller, which cannot ask for another child answer.
 (= (gslt:entry-fields $n)
    (if (== $n 0) "" (gslt:format "{} $arg{}" (gslt:entry-fields (- $n 1)) (- $n 1))))
-(= (gslt:entry-site $plain $checked $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
+(= (gslt:entry-site $checked $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
    (let* (($original (gslt:format "({}{})" $op (gslt:entry-fields $n)))
           ($enter (if $once "first-call" "under"))
           ($start (gslt:format "(transform {} (take (goal {} $k)) (make (run normal ({} {} (@ (done $k))))))"
-                    (gslt:written (gslt:format "{}start.{}" $prefix $j)) $original $enter (gslt:entry-term $plain $original)))
+                    (gslt:written (gslt:format "{}start.{}" $prefix $j)) $original $enter (gslt:format "(e. {})" $original)))
           ($more (if $checked $tail (LCons (token $start) $tail))))
      (if $once
        (let* (($values (gslt:format "(e. (values{}))" $outputs))

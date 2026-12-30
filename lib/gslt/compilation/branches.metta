@@ -47,9 +47,9 @@
 
 ; In a first-answer search the caller's requested outputs wait in
 ; choose. Each read starts with fresh slots, so a first-order clause
-; can match those slots directly. There is no ambient variable to
-; abstract over when every field is a constructor tree or a variable
-; and every premise is another such first-answer call.
+; can match those slots directly. Retain the single binder of the
+; request protocol, but no field has to depend on it when every
+; premise is another such call over variables and constructors.
 (= (branch:tree $term)
    (case $term
      (((token $name) (str:starts-with $name "$"))
@@ -67,9 +67,11 @@
 (= (branch:plain-clauses $first (LCons (GoalClause $_ $_1 $head $calls) $rest))
    (if (branch:plain-calls $first (LCons $head $calls))
        (branch:plain-clauses $first $rest) False))
+(= (branch:plain-request $call)
+   (gslt:binder-form (gslt:local-prefix "scope" (gslt:step-tokens $call LNil)) (gslt:step-call $call)))
 (= (branch:plain-body LNil) LNil)
 (= (branch:plain-body (LCons $call $rest))
-   (LCons (FirstCall (gslt:step-call $call)) (branch:plain-body $rest)))
+   (LCons (FirstCall (branch:plain-request $call)) (branch:plain-body $rest)))
 
 ; A separate arity of goal asks for exactly the declared input ports.
 ; Wait for that input to close. Its receiver introduces a private result
