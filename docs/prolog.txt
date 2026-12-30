@@ -25,19 +25,30 @@ check a portable source file. The default accepts common conveniences.
     :- discontiguous(p/1). p(1). q. p(2). yes        yes
     char_code('\x3bb\',955).              yes        yes
     char_code('\u03bb',955).              yes        no
+    p --> [a], q.                         yes        no
 
 The default profile also accepts prefix declarations for multifile,
-discontiguous and initialization, exponents without a decimal point
-(as in 1e2), operator atoms as direct operands, and the escapes \U, \s,
-\d and \e. The strict profile checks operator operands and limits source
-directives to the nine listed below. Parentheses make an operator atom
-usable as an operand in either mode, as in X = (+).
+discontiguous and initialization, operator atoms as direct operands, and
+the escapes \U, \s, \d and \e. It reads an exponent without a decimal
+point, as in 1e2, unless e2 is an infix or postfix operator. The strict
+profile checks operator operands and limits source directives to the nine
+listed below. Parentheses make an operator atom usable as an operand in
+either mode, as in X = (+).
 
-In an iso file, ?- Goal. executes a query and end_of_file. stops loading.
-In an iso-strict file these are ordinary clauses for ('?-')/1 and
-end_of_file/0. At the interactive prompt both profiles accept ?- Goal.
+In an iso file, ?- Goal. executes a query, end_of_file. stops loading and
+p --> [a], q. is a grammar rule. In an iso-strict file these are ordinary
+clauses for ('?-')/1, end_of_file/0 and (-->)/2. At the interactive prompt both profiles accept ?- Goal.
 and exit on end_of_file. In a file of the swi profile ?- Goal. is a
 directive, as :- Goal. is.
+
+In both ISO profiles (:-)/1 and (:-)/2 introduce directives and
+rules. Neither can be defined as a predicate (WG17 resolution A1,
+https://www.complang.tuwien.ac.at/ulrich/iso-prolog/2024-minutes).
+For example, assertz((r :- true)) defines r/0, whereas
+assertz(((a :- b) :- true)) raises a permission error. Inspecting
+such a head with clause/2 also raises a permission error. A call to
+that name still reports a missing procedure. The SWI profile permits
+these definitions.
 
 In current_op/3, iso-strict checks the operator priority and specifier
 domains directly (8.14.4.3). The priority range is 1 through 1200. In
@@ -153,6 +164,22 @@ If any is open, it returns (prolog:conditional-answers REPLIES), with
 every reply tagged and in its original position. Use prolog:answers
 to distinguish tags from arbitrary user data in all cases.
 
+For an explicit answer, the roots include the projected variables,
+the variables of the outstanding premises, and the live restrictions
+introduced during the proof. A private variable can be missing from
+both the projection and the premises. For example, a rule
+
+    waiting :- freeze(_, fail).
+
+still gives a conditional reply when asked to return the atom ok.
+An independent private variable with only finitely many ground
+exclusions dif(X,Term) has a witness, a fresh atom. The native
+projection can omit those exclusions. It keeps them when the
+variable is exposed or also has a suspended action. The unused
+variable in an older, unrelated global does not contribute
+a restriction. A retry restores just the obligations of that branch.
+An ordinary SWI findall/3 still has its own observation boundary.
+
 A snapshot contains one (:- HEAD BODY) per occurrence. Facts have body
 true. For example, (match $snapshot (:- (parent alice $x) true) $x)
 reads each matching child. Edits to this independent Space do not
@@ -240,6 +267,9 @@ An imported predicate can return variable restrictions to a caller
 with a delay service. If a call depends on an unsettled table premise,
 the provider reports (Error CALL (undecided PREMISE)) even for a
 ground result. It can include residual variable goals as well.
+The same applies to a suspension that no returned variable or argument
+can wake. If the caller can reach a second suspension through the first
+one, both travel together. Checking this does not execute either goal.
 
 The provider can resolve both evaluated paths and quoted library
 descriptors through CeTTa's library roots. A quoted consult of
@@ -388,6 +418,23 @@ gives 'http://b/x?p=2'. uri_file_name(X,File) makes the file name absolute first
 uri_resolve/3 and the normal forms with a base keep the name of a URN such as
 urn:isbn:0451450523, of which SWI-Prolog 10.1.21 leaves urn: only.
 
+In the SWI profile a source directive can register a handler for a
+scheme. For example, after loading
+
+    :- register_iri_scheme(mem, memory, []).
+    memory(open(read,_), "mem://text", S) :- open_string("hello", S).
+    memory(access(file), "mem://text", true).
+    memory(size, "mem://text", 5).
+
+exists_file('mem://text') succeeds and size_file('mem://text',N)
+gives N = 5. open('mem://text',read,S) gives a stream that the caller
+closes in the usual way. The handler receives the operation, the full
+name as a string and the answer. Only its first answer counts. Access
+checks precede directory checks during file search. An unregistered
+scheme such as unknown://text gives existence_error(iri_scheme,unknown).
+In a file name the scheme has at least two lower-case ASCII letters.
+The name m://text therefore follows the ordinary file rules.
+
 library(json), also under the name http/json, reads and writes JSON as terms or,
 with json_read_dict/2,3 and json_write_dict/2,3, as dicts. A dict can have up to
 32,767 keys. In a source file that imports library(json),
@@ -415,6 +462,10 @@ the braces remain literal. An initial newline introduces a block whose
 common margin of spaces, tabs and vertical bars is stripped. As with
 other dict functions, a term reader exposes the function expression
 and loading the clause arranges for it to run.
+
+A dict can stand for a list of options, as in write_term(X,_{quoted:true})
+or thread_create(G,T,_{alias:worker}). Each pair Name:Value is the option
+Name(Value). A key that is a number is a type error.
 
 library(csv) reads and writes tables in text. If the file t.csv has the lines
 
@@ -481,13 +532,50 @@ inspect a site, set_breakpoint_condition(Id,"X == red") to stop only
 when the named source variable is red, and delete_breakpoint(Id) to
 remove it. A matching rule's commit has the range of its arrow.
 
+deterministic(D) asks whether any live alternative was created in
+the current body. A retry of the clause itself precedes this test's
+entry point. A cut followed by another choice can reuse the same
+stack position. The new choice still counts. Last-call optimisation
+can expose the caller. In findall(D,(true,deterministic(D)),L) the
+conjunction has its own entry, so L is [true] on every call. On SWI
+10.1.21 and the tested development build of 11.1.2 a repeated call
+can instead give [false] after the first [true].
+
 Enable the debugger with debug/0. A stop calls the program's
 user:prolog_trace_interception/4 if defined. The interactive prompt
-accepts l to leap, c to step, s to skip to the result, n to disable
-debugging, f to fail, i to ignore, r to retry the observed call and
+accepts l to leap, c to step, s to skip to the result, u to finish the
+parent, n to disable debugging, f to fail, i to ignore, r to retry and
 a to abort. The call frame and the clause frame have different names.
-Stepping covers source calls, their success and failure. This is a
-subset of SWI's tracing ports and actions.
+The hook can also name an enclosing call with skip(Frame) or retry(Frame).
+On a redo port the latter runs the parent's prefix again. SWI 10.1.21
+and the tested 11.1.2 could instead restart only the child.
+
+debug_reset_from_class/0 clears debug mode on the calling thread.
+The thread's debug eligibility is unchanged. For internal diagnostics
+use prolog_debug(Topic) and prolog_nodebug(Topic). chk_secure checks
+the choice stack. msg_agc, msg_thread and msg_trace report name sweeps,
+thread creation and changes of tracing. Names ignore case and a final
+star selects a prefix, as in prolog_nodebug('msg_*'). Unknown topics
+give domain_error(debug_topic,Topic). These topics are independent of
+library(debug).
+
+trace/0 shows calls, exits, failures, retries, head matches, cuts and
+exceptions. At redo(0) another clause is about to be tried. Other redo
+and cut positions use the same local numbering as the source sites.
+An exception visits the active calls up to its catcher. A cleanup
+runs before the exception passes its enclosing call. A sibling that
+has returned is outside that path unless a retry re-enters it.
+
+visible(+unify) shows head matches. leash(-all) lets the ordinary
+ports pass without a key. The interception hook still sees visible
+ports. The cut and exception bits are independent of all. A list
+such as visible([-exit,+unify]) applies as one change and succeeds
+once. A disabled test such as ?(exit) can fail inside a list. Both
+tested SWI builds could raise a type error on retry of a valid list.
+The same rule applies to style_check/1. prolog_skip_level(Old,New)
+accepts nonnegative depths, very_deep and redo_in_skip. The latter
+spelling follows both tested executables. Large integer levels retain
+their value, including where SWI reads back a negative level or a mode.
 
 spy(row/1) stops before the row lookup, including one that finds no
 clauses. The same point covers subsequent assertions and has one entry
@@ -508,15 +596,33 @@ goal depth bounds how much data the trace copies from each frame.
 With a goal depth of zero only the location and level are recorded.
 Trace levels and locations describe CeTTa's live continuations.
 
-library(sandbox) checks a goal against the definitions in a fixed,
-trusted program. safe_goal/1 checks without running it. safe_call/1
-checks and then calls, keeping alternatives. The check descends into
-static clauses and requires known targets for calls through variables,
-including delayed calls and format directives. An undetermined target
-raises instantiation_error. An operation outside the supported policy
-raises permission_error(call,sandboxed,Goal). This subset assumes
-trusted libraries and declarations, stable definitions and ordinary
-terms. The host must provide isolation for untrusted programs.
+library(sandbox) tells whether a goal can only compute and answer.
+safe_goal/1 follows its calls through the clauses of the program and of the
+libraries and runs none of them. Built-ins that touch nothing outside of
+the computation are allowed, and those that only call the goals they are
+given. Everything else raises permission_error(call,sandboxed,Goal), and a
+goal that is not known yet instantiation_error. safe_call/1 checks and then
+calls. The option sandboxed(true) of load_files/2 asks the same of the
+directives of a text, the goals that it starts and the hooks that would
+rewrite it. A program can vouch for its own predicates with clauses for
+sandbox:safe_primitive/1 and its relatives.
+
+The answer is about the program as it stands. Whoever lets others change it
+has to ask again. Limits of time and memory are set by the caller, for
+example with call_with_time_limit/2 and the flag stack_limit.
+
+spy/1 stops the debugger at each call of a predicate, and trap/1 where an
+error of some form is raised. debugging/0 tells what is set. trace/2 prints
+the ports of a predicate while the program goes on:
+
+    ?- trace(area/2).
+    ?- trace(area(_,A), exit(A > 10)).
+
+prolog:prolog_exception_hook/5 sees an exception where it is raised, with the
+frame of the goal and that of its catcher, and can give another one. It does
+not see the end of a thread, a limit of resources that was reached, or an
+exception that only waits for a cleanup. profile/1 counts how often each
+predicate is called, from where, and how its calls end.
 
 These libraries export at least the predicates that they export in SWI-Prolog:
 aggregate, ansi_term, apply, apply_macros, arithmetic, assoc, atom, base32, base64,
@@ -525,7 +631,8 @@ dcg/high_order, debug, dialect, dicts, dif, edinburgh, error, exceptions, fastrw
 filesex, gensym, hashtable, heaps, intercept, json, listing, lists, macros, main, modules,
 nb_rbtrees, nb_set, occurs, operators, option, optparse, ordsets, oset, pairs,
 persistency, pio, plunit, portray_text, predicate_options, process, prolog_clause,
-prolog_code, prolog_codewalk, prolog_colour, prolog_evaluable, prolog_metainference, prolog_source,
+prolog_code, prolog_codewalk, prolog_colour, prolog_evaluable, prolog_metainference, prolog_profile,
+prolog_source,
 prolog_stack, prolog_versions, prolog_wrap, pure_input, quasi_quotations, quintus,
 random, rbtrees, readln, readutil, record, sandbox, settings, shell, solution_sequences,
 sort, statistics, streams, strings, tabling, terms, thread, threadutil, ugraphs,
@@ -534,11 +641,40 @@ other supplied libraries, among them backcomp, clpfd, dialect/xsb, janus, lazy_l
 and sha, export a part. The identifiers of library(uuid) are random ones, of
 version 4.
 
+Left out are the packages of SWI-Prolog, among them those for HTTP, XML,
+encryption and C libraries, and what needs them. The same goes for its
+modules for programs of other Prolog systems except library(dialect/xsb),
+for library(clp/bounds), which clpfd replaces, for Zip archives, and for
+the tools with which SWI-Prolog itself is developed and installed, such as
+its package manager, editor and coverage analysis.
+
+The constant [] is no atom, so it names nothing: no flag, module, attribute,
+stream, predicate or message queue, and no compound term. SWI-Prolog, where
+atom([]) fails as well, accepts it for any of them. A list of declarations can stand in
+table/1, untable/1 and meta_predicate/1 as in dynamic/1. SWI-Prolog takes it
+for a predicate with the name '[|]'.
+
 library(dialect/xsb) provides fail_if/1, sk_not/1, table collection,
 source loading, selected compiler options and path operations. The
 supported fmt_write conversions are %s, %d and %f. timed_call/2 takes
 millisecond intervals and uses worker threads to signal the caller.
 No XSB object file is produced.
+
+It reads the texts of XSB, whose names end in .P, together with a header
+file of the same name that ends in .H. A text that exports something is
+a module with the name of its file. Imports look like this:
+
+    :- export path/2.
+    :- import edge/2 from usermod.
+    :- import append/3 from basics.
+
+usermod is the module user, where edge/2 can be defined later. basics
+stands for library(lists). Declarations of modes and indexes are read
+and have no effect. In such a text set_prolog_flag/2 takes the flag
+unify_with_occurs_check with on and off. The modules that belong to XSB
+itself, such as machine or curr_sym, are not supplied. A program that
+imports from them can put its own ones on the library path as
+dialect/xsb/NAME.pl.
 
 A program can add another search directory for Prolog libraries.
 For example, on a system with the following installation layout,
@@ -588,12 +724,27 @@ the whole unit with either value of optimise.
 
 source_file/1 and source_file_property/2 tell which texts are loaded, by whom,
 with which options, and what they include. unload_file/1 takes away what a text
-has defined. read_clause/3 reads a sentence as the loader would, and
-library(prolog_source) reads a whole text in that way: it obeys conditions,
-operator declarations and the operators of imported modules, and
+has defined. With an atom naming a loaded text, source_file_property/2
+and unload_file/1 use that text directly. For example, unloading
+'user://1' after entering clauses at the prompt needs no file handler.
+
+read_clause/3 reads a sentence as the loader would. library(prolog_source)
+reads a whole text in that way. It obeys conditions, operator declarations
+and the operators of imported modules, and
 prolog_read_source_term/4 gives each sentence as it stands and as it is after
 the expansion. rule/2,3 gives the clauses of a predicate as clause/2 does, but
 those with => as Head => Body.
+
+On reconsultation the loader sees the prefix of replacement clauses
+it has read so far. A declaration can make a name known before it
+has any clauses. Another thread still reads the preceding edition.
+At publication new occurrences and retired occurrences receive the
+same generation. The unchanged prefix retains its clause references.
+The loader removes declarations that the source no longer contributes,
+including public, det, mode and meta_predicate. Dynamic storage persists.
+SWI-Prolog 10.1.21 could call a clause during expansion after clause/2
+had already hidden it. The two operations agree here and in the tested
+development build of 11.1.2.
 
 As in SWI-Prolog the head of a clause takes over what the first goals of
 its body unify with the variables that stand in it. For example,
@@ -625,6 +776,17 @@ outer key. A request for classify(other,Y) can then skip the clause.
 Inspection of classify(g(a),Y) still returns the equation in the body.
 A call can rule out a deeper mismatch before scheduling a retry.
 See https://www.swi-prolog.org/pldoc/man?section=indexbody
+
+The SWI declaration :- mode(shape(?, -)). keeps the second argument
+out of static clause selection. A supplied output still has to match.
+For example, two clauses shape(_,[]) and shape(_,[_|_]) can leave a
+retry at shape(x,[]) even though only the first will succeed.
+predicate_property(Head,mode(Mode)) reports the declaration.
+
+An equation with a private singleton, such as _ = hello in a clause
+body, can be stored as true even after an ordinary call. clause_info/4
+associates that goal with the range of the equation. The same text
+inside an argument passed as data keeps its original structure.
 
 A predicate can declare the options that it takes:
 
@@ -673,6 +835,13 @@ query up, b starts a prompt within it, e ends the program and h lists the keys. 
 on_signal(usr1, _, debug) a program asks the same when that signal comes, whether it
 has a prompt or not.
 
+An editor can call thread_signal(Thread, prolog_interrupt) to stop
+that thread at the debugger. Inside a signal handler the prompt comes
+before the next goal in the handler. An ordinary prolog_interrupt/0
+uses the current reaction to int. For example, sig_atomic((prolog_interrupt,
+write(done))) finishes writing before delivering the request. Neither
+operation sends an operating system signal to the embedding process.
+
 On a terminal messages and answers have colors, by their class. A text can choose
 others:
 
@@ -682,9 +851,107 @@ others:
 prolog:console_color/3 has the name of a theme before the class and counts only
 if the flag theme names this theme. The flag color_term turns all colors off.
 
+tty_size(Rows,Columns) reads the current terminal dimensions. On systems
+with the ncurses terminal database, tty_get_capability(Name,Type,Value)
+looks up a termcap name for TERM. Type is number, bool or string. The
+corresponding results are integers, on or off, and atoms. With TERM=xterm,
+tty_get_capability(co,number,C) reports the width. Asking for co as a
+string fails, even after the numeric lookup. SWI-Prolog 10.1.21 and the
+tested 11.1.2 build can reuse a previous result of a different type.
+
+tty_goto(X,Y) addresses a column and row starting at zero. tty_put(Text,N)
+expands padding for N affected lines. Both use user_output. Text must be
+representable as zero-free octets. These calls use the shared terminal
+service. For example, after importing lib_prolog in HE or PeTTa,
+
+    !(let* (($db (prolog:open swi))
+            ($r (prolog:query $db (quote (tty_get_capability am bool $x)) (quote $x)))
+            ($end (prolog:close $db)))
+       $r)
+
+returns (on) for a terminal description with automatic margins.
+
 push_prolog_flag/2 sets a flag for a while. pop_prolog_flag/1 gives it back the
 value that it had. with_output_to/3 can also catch what a goal writes to the
 error stream, with the option capture([user_output,user_error]).
+
+These flags change what a program reads, writes and computes:
+
+    allow_dot_in_atom             a.b.c is one atom
+    allow_variable_name_as_functor  F(x) is a term with the name F
+    write_attributes              ignore, dots, write or portray. The last asks
+                                  Module:attr_portray_hook(Value,Variable)
+    unknown_option                ignore, warning or error for an option that a
+                                  built-in does not know
+    incomparable                  error makes a comparison of two cyclic terms
+                                  that have no order a type error
+    max_rational_size             bytes that a computed fraction can have. With
+                                  max_rational_size_action at float a larger one
+                                  becomes a float, otherwise it is an error
+    table_incremental, table_shared, table_subsumptive, table_monotonic
+                                  what a table is that does not say it
+    error_ambiguous_stream_pair   line_count/2 and other questions about one
+                                  stream are an error for a pair, and not a warning
+    message_language              nl_NL prefers the texts that a program gives in
+                                  prolog:message//2 for nl_NL, then nl, then en
+
+message_language starts with the language of the environment. The other hooks
+for messages have the language as a first argument in the same way.
+
+With heartbeat at N the program's prolog:heartbeat/0 is called every N
+inferences. It cannot make a goal fail. An exception in it is one of the
+program. halt/1 gives other threads the seconds of halt_grace_time for their
+cleanups. debugger_write_options has the options with which the debugger writes
+a goal, and debug_on_interrupt tells whether Ctrl-C leads to it. In a thread that
+reads queries at a prompt toplevel_thread is true. If an answer is undefined the
+prompt first lists the clauses that leave it so, unless
+toplevel_list_wfs_residual_program is false:
+
+    ?- p.
+    % WFS residual program
+        p :-
+            tnot(q).
+        q :-
+            tnot(p).
+    p.
+
+qcompile(File) loads a text and leaves File.qlf beside it, with the sentences as
+the expansions made them. From then on File is loaded from there. The directives
+run each time. What the text asks for with [Other] or with the option
+qcompile(part) goes into the same file, and with qcompile(File,[include(user)])
+all that is no library does, so that a program is one file. The text can then be
+elsewhere. If it is there and has changed, it is compiled again. Whoever names
+File.pl, or sets the flag source, gets the text. load_files/2 makes such a file on
+its own with qcompile(auto), or with qcompile(large) for a text of more than 100
+KB. The format belongs to CeTTa. Files of SWI-Prolog with this extension are
+refused. compiling/0 is true while one is made.
+
+profile(Goal) runs a goal once and prints where its time went. The engine counts
+every call at the pair of the caller and the called predicate, so the table does
+not grow with the depth of a recursion. The clock is read at each port:
+
+    ?- profile(bench(3000)).
+    Predicate                Calls + Redos    Exits + Fails    Time:Self + ...
+    app/3                   90,000 + 0       90,000 + 0          0.14s.( 23.4%)
+
+A predicate that calls itself counts once, and its recursive calls appear among
+its callers as '<recursive>'. An exception ends a call like an exit. A library
+predicate counts as a whole. profile_data/1 gives all of this as a dict, and
+profile/2 can take time(wall), top(N), cumulative(true) and measure(memory). One
+thread can be profiled at a time.
+
+Tries, locales, streams, mutexes, message queues, threads, engines, clause
+references and records are constants without a syntax. blob/2 tells their type.
+blob_type_property/2 has the place of a type in the standard order, and the
+amount of new ones after which the collector is asked, which set_blob_type/2
+changes. A trie that nothing refers to any more is collected with its entries.
+The node that trie_insert/4 gives is such a constant as well, and not an integer:
+is_address/1 is true for it. The trie of a table can only be read.
+
+set_system_IO(In,Out,Error) gives the process the descriptors 0 to 2 of three
+streams. This is also where libraries and started programs then read and write:
+
+    ?- open('run.log',write,S), set_system_IO(user_input,S,S), shell('ls').
 
 license/1,2 in a text says under which licence it stands. license/0 tells what
 follows for the program as a whole, and known_licenses/0 lists the licences
@@ -721,6 +988,11 @@ use_module/1 is weak. A local definition, before or after it, replaces
 the import, with a warning. Importing a predicate that is already defined
 locally with use_module/2 raises permission_error(import_into(M),
 procedure,PI).
+
+When two weak imports compete, the first keeps the name. The standalone
+SWI command reports each clash and continues with the remaining exports.
+Other errors in the file still affect the exit status. An explicit
+import/1 can raise a catchable permission error.
 
 A direct body call can also link a name to its system definition.
 For example, after a clause calls is_list/1, even on a non-list,
@@ -799,6 +1071,13 @@ local index key. Its integer values can differ from another Prolog's.
 Equal hashes still require a variant check. The non-backtrackable set
 uses the bits of the hash to select a bucket and =@=/2 within a bucket.
 
+variant_sha1/2 accepts cyclic terms. It numbers the variables of the
+minimal ordered term graph and returns a 40-character hexadecimal atom.
+A = a(A) and B = a(a(B)) have the same key. A variable occurring twice
+is distinct from two independent variables. An attributed term raises
+type_error(free_of_attvar, Term). CeTTa's graph encoding differs from
+SWI's. Recompute the keys when moving a table between the two engines.
+
 asserta/2, assertz/2, clause/3 and erase/1 share the occurrence identity
 used by the Space API. A reference remains a distinct, opaque value across
 copies and collections. Its authority comes from the space and birth
@@ -835,6 +1114,25 @@ explicit db_snapshot_call/2 and db_snapshot_clause/3 reads select that
 generation. A rule body makes ordinary calls at their own generations.
 A scope ends on return, failure or unwind. Retrying the protected goal
 restores the scope alongside its bindings.
+
+The main-fixed database extension also has explicit handles.
+db_snapshot(S) binds a fresh variable to a handle that survives
+the current query. db_snapshot_close(S) releases the view. A closed
+handle still has type db_snapshot. Another worker cannot use or
+close it. A cursor already reading the view can finish after close.
+Collection releases views with no external holders.
+
+A successful nested transaction passes its handles to its parent.
+Discarding that parent also invalidates the handles it inherited.
+An outer commit, a rollback, or entry to the checking phase of
+transaction/3 ends the old view. A handle opened outside the
+transaction remains readable. Traced calls check the handle again
+after a debugger hook, including when that hook reads another view.
+
+To include the 97 original snapshot cases alongside the standard SWI
+modules, pass the tests directory of main-fixed revision 34f4339 as
+PROLOG_SWI_FIXED_TESTS to test-prolog-suites and use its swipl as the
+reference. A single tests directory containing both is also accepted.
 
 transaction/1 accepts the first successful proof and publishes the
 surviving clause edits together. An alternative inside a transaction
@@ -927,6 +1225,11 @@ session, so a captured computation can resume on another worker. A
 contending session in the same term domain receives PL_PENDING and
 can retry after the owner advances or releases its continuation.
 
+mutex_statistics/0 writes acquisition and collision totals to the
+current output. L_MUTEX covers the lock registry, L_UMUTEX the user
+locks. A module monitor has its own row. A request that had to wait
+counts once when it acquires the lock, even if it waited several times.
+
 setup_call_cleanup/3 commits to the first successful setup and keeps a
 cleanup obligation on the choice stack until its goal finishes. A failed
 setup installs nothing. call_cleanup/2 supplies a successful empty setup.
@@ -967,6 +1270,11 @@ raises inference_limit_exceeded within Goal. If it reaches the boundary,
 the bindings roll back and Status receives that atom. Other exceptions
 propagate normally. Nested calls respect the earliest active limit. A host
 pause preserves the balance. After an answer the next grant starts on redo.
+For example, (N > 0 ; true) with N = 0 resumes its second arm after
+a failed arithmetic call. That return counts. (N = 3 ; true) fails
+the first unification locally. Moving on to the next clause within
+the same invocation also needs no new call. A metacall of a variable
+test can count even when the direct test of a head slot is inline.
 Inlined primitives and library loading can cost a different number of
 inferences in different implementations. Host fuel measures transitions,
 including operations that do not enter a predicate.
@@ -978,6 +1286,11 @@ an answer is cut short only by the depth bound, Result becomes
 depth_limit_exceeded. Exhaustive failure is ordinary failure. Each inner
 depth limit measures its own goal independently. Exact levels can differ
 when another Prolog implements a primitive as a sequence of library calls.
+Under a depth limit the return to the observer separates the callee
+from the next instruction in its caller. The ordinary frame therefore
+owns the result. In a clause, A is N+1 can supply a fresh local in
+place if A is used again. The same assignment to a head argument is
+itself a call, as is a comparison such as N > 0.
 
 library(time) supplies call_with_time_limit(Seconds, Goal) and its variant
 with a third argument Context. They keep the first answer. Expiry raises
@@ -1109,6 +1422,36 @@ domains receive only the fixed exclusions until they become finite.
 For a finite search use label/1 or labeling/2. Propagation alone does
 not decide satisfiability of a conjunction of relations.
 
+The library has all predicates of SWI's one: the relations between truth
+values with #<==>/2 and its relatives, sum/3, scalar_product/4, chain/2,
+lex_chain/1, element/3, tuples_in/2, global_cardinality/2, circuit/1,
+serialized/2, cumulative/2, disjoint2/1 and automaton/3. A constraint that
+waits is the goal itself, so copy_term/3 shows it as a program can state it.
+Domains are often narrower than in SWI-Prolog. A relation with a term that
+has no value, such as X // 0, is false.
+
+library(clpb) decides formulas over Boolean variables with sat/1, taut/2,
+sat_count/2 and weighted_maximum/3. A constraint is refused as soon as no
+values satisfy all of them. library(simplex) solves linear programs with
+rational numbers, so its results are exact. Variables are at least 0, and
+integral(X) asks for a whole number. library(clp/clp_distinct) gives variables
+a finite set of integers. With library(clp/clp_events) a goal can subscribe
+to an event of a variable. If two variables become one, the subscriptions
+of both remain. SWI-Prolog keeps those of one.
+
+    sum([X,Y,Z], #=, 5), [X,Y,Z] ins 0..2, X #> Y #<==> B
+
+These libraries are Prolog programs. A MeTTa program can use them in a
+database of the swi profile. Its library csp shares only the search for
+distinct values with them. The result here is (3):
+
+    !(import! &self lib_prolog)
+    !(let* (($db (prolog:open swi))
+            ($a (prolog:query $db (quote (use_module (library clpfd))) (quote ok))))
+       (prolog:query $db
+          (quote (, (in $x (.. 1 9)) (, (#= (* $x $x) (+ $x 6)) (indomain $x))))
+          (quote $x)))
+
 The janus library uses CeTTa's Python adapter when available. An unavailable
 Python runtime is reported on use. The imported-library adapter and the native
 Python language evaluator have separate roles.
@@ -1147,6 +1490,99 @@ thread's original handle continues to designate it after thread_alias/1.
 thread_statistics/3 can read a paused worker's saved stacks without
 resuming it. The two-argument form in library(statistics) gives a dict.
 An exited thread retains its status until joined.
+
+Nobody asks a detached thread how it ended. If its goal fails or raises
+an exception, it prints a warning that says so. thread_exit/1 is a
+regular end. Warnings and errors from a thread other than main begin
+with its name, unless the flag message_context leaves that out.
+
+statistics/2 knows all the keys that the SWI-Prolog manual lists. The
+CPU time and the inferences of a thread count for the one that joins it.
+The keys self_cputime and self_inferences leave them out. heapused is
+the size of the program in bytes, codes the same in words. atom_garbage_collection reports no bytes
+gained, because the text of a name stays.
+
+thread_idle(Goal,Duration) trims the stacks before running the first
+solution of Goal. The long duration also requests collection.
+thread_setconcurrency(Old,New) accesses the host concurrency hint on
+Linux. It requires a matching old value and a valid integer before
+making a change. The two tested SWI builds could succeed after a
+failed match or a conversion error.
+
+On Linux, thread_affinity(Thread,Old,New) and the affinity(CPUs) option
+of thread_create/3 use lists of processor numbers. The worker starts
+with its creator's set unless given another one. The scheduler installs
+the selected set for a turn and restores the previous set on return.
+An engine borrows the processor set of the thread running it.
+
+set_prolog_gc_thread(true) lets the standalone system give an atom
+sweep or a clause rebuild to a worker. That turn has exclusive access
+to the store. A request from a worker can run on its current turn.
+When the executor is busy with an external request the caller performs
+the collection itself. No additional application thread is created.
+The stop setting ends the collection service as soon as the current
+turn permits, preserving the gc_thread preference. The false setting
+also disables further loans. An embedding retains control of its own
+threads.
+
+agc_margin counts newly interned text atoms toward an automatic name
+sweep in a private domain. Zero disables automatic requests. Explicit
+garbage_collect_atoms still works. A sweep takes the names that nobody
+holds out of the program's view. Their text stays in the symbol table,
+which all languages of the process share, until the process ends. A
+service that makes names without end should use strings instead. Pending queue and signal packets
+keep the names in their terms and restrictions visible.
+
+A thread created with stack_limit(Bytes) has its own stack allowance.
+An engine or nested search still draws on the enclosing allowance.
+A clause with many distinct repeated variables may need room for its
+logical frame even if some equations simplify away.
+
+prolog_stack_property(Area,Property) enumerates the settings for
+local (goals), global (terms) and trail (undo records). For example,
+set_prolog_stack(global,factor(4)) changes the current execution's
+growth factor. A new worker or engine starts with the default factors.
+spare, min_free and low are cell counts. Extra spare reserves part of
+the allowance for recovery. When a setting changes, collection can
+also follow pressure on that area. The area must have grown since the
+last collection, have less than min_free plus spare free, and use more
+than low plus factor times the previous live size. The factor may be
+negative. Restoring the defaults restores normal collection scheduling.
+The legacy limit(Bytes) parameter names the combined stack_limit in
+every area and issues a deprecation warning once per area.
+
+thread_wait(Goal,Options) tries Goal once under the module lock.
+On failure it releases the lock before waiting for a change or for
+retry_every(Seconds). Bindings from a failed trial do not survive.
+timeout(Seconds) and deadline(Time) bound the wait. For example,
+
+    :- dynamic ready/1.
+    await(X,Changed) :-
+        thread_wait(ready(X), [wait_preds([+(ready/1)]),modified(Changed)]).
+
+The plus selects additions, minus selects removals, and an unsigned
+indicator selects both. Changed lists matches since entry in the order
+of wait_preds, including duplicates. A transaction publishes changes
+on commit. An aborted transaction or a snapshot cannot publish a change.
+Use db(true) to watch all changes in the module. thread_update(Goal,
+Options) takes the same lock for once(Goal) and wakes waiters on exit.
+notify(signal) requests one wake and notify(broadcast) requests all.
+Always test the actual condition again after a wake.
+
+An attempt to wait inside a transaction, a snapshot or another
+wait or update holding the same module lock raises a permission error.
+On SWI-Prolog 10.1.21 and a development build of 11.1.2, a recursive
+same-module wait could stall even when its inner goal was true. Those
+builds could also report an uncleared exception and succeed with
+wait_preds(bad). CeTTa rejects an invalid watch list before calling Goal.
+
+sig_pending(Goals) lists posted goals in delivery order, including
+blocked ones. sig_remove(Pattern,Goals) removes matching occurrences
+as each output element is accepted. A refused element and the suffix
+remain pending. Matching respects the posting module and leaves
+variables in Pattern unbound. sig_block(Pattern) delays unifiable
+goals. sig_unblock(Pattern) removes block declarations subsumed by
+Pattern and reconsiders pending goals.
 
 with_stopped_threads(Goal,Options) requests a pause by a signal and
 runs once(Goal). The signal can be delayed. Do not rely on every worker
@@ -1293,12 +1729,43 @@ The session owns its children. The supported options cover process/1,
 cwd/1 and redirection of standard streams.
 
 Positive variant tabling uses the shared dependency scheduler and answer
-storage. A recursive call consumes the currently known answers. A single
-pure self-read surrounded by equations can resume at the previous end.
-All earlier results of its continuation are already in the table. The
-reader observes a fixed prefix even when its continuation adds answers.
-Other calls, including a second recursive occurrence, retain their own
-reads. New answers reschedule dependents until the component stabilizes.
+storage. A call that reads an unfinished table goes on with the answers
+known so far. The rest of the clause behind it is kept, and goes on once
+with each answer that comes later. So the goals before the read run
+once, and so do their effects.
+
+    :- table n/1.
+    n(X) :- writeln(first), n(Y), Y < 3, X is Y+1.
+    n(0).
+
+Here findall(X,n(X),L) prints first one time and gives the numbers from
+0 to 3.
+
+The rest is kept with what the clause had at the read. That is the
+goals that wait for its variables, the conditions of answers that are
+not settled, each enclosing catch/3, and the limit of an enclosing
+call_with_depth_limit/3 or call_with_inference_limit/3. Such a limit
+allows as much for each answer. An exception behind a later answer
+undoes the bindings since the entry of catch/3, including those from
+before the read.
+
+    :- table p/1.
+    p(X) :-
+        catch((Z = 1, p(Y), integer(Y), throw(stop)), stop,
+              ( var(Z) -> X = free ; X = bound )).
+    p(0).
+
+The answers are 0 and free. SWI-Prolog 10.1.21 gives 0 and bound, and
+loses an answer whose rest exceeds a limit. The recovery also finds
+the attributes of variables, the goals that wait and the arguments of
+terms as they were at the entry. What follows a normal end of the
+protected goal finds the last ones. Values from b_setval/2 stay behind,
+as in SWI-Prolog.
+
+A cleanup around the read runs once, as in SWI-Prolog, when its goal has
+used the answers that were known at first. Later answers go on without
+it. Open a stream that all of them need outside of the table.
+
 Use table/1, untable/1 and abolish_all_tables/0 to control reuse.
 Clearing tables during a computation releases completed entries from
 lookup. The active component can finish and deliver its answers to
@@ -1306,6 +1773,39 @@ outstanding readers before it is retired. A new table first opened
 after the clear has its own lifetime.
 Ordinary untabled predicates keep their depth-first order and duplicate
 proofs.
+
+A ground tabled question has only one possible substitution. A certain
+proof closes its search through the normal cleanup scopes. An open
+proof still permits a later clause to establish certainty.
+
+With the subsumptive declaration a positive call can reuse an existing
+more general question. For example, after computing route(X,Y), a
+call of route(a,Z) filters and instantiates the retained answers.
+Calling route(a,Z) first does not supply the other origins of route(X,Y).
+Repeated arguments are significant. A table for route(X,X) alone cannot
+cover route(a,b). A negative call checks the presence of its own variant.
+
+Use "as shared" for one table visible to the session's threads and
+engines. Private tables belong to a single execution. A worker reading
+another worker's unfinished variant waits for publication or withdrawal.
+Other questions can still run. If producers would wait for one another,
+one unwinds through its cleanup scopes, lets the other compute the
+component, and retries. A producer of a shared table can therefore run
+more than once. Keep its effects safe to repeat.
+
+Transactions and snapshots have private incremental reads. Neither a
+worker nor a new public call inherits a speculative result. SWI-Prolog
+10.1.21 could expose a snapshot's private fact through a shared table
+or keep an out-of-date answer after another thread committed. It could
+also enumerate a shared table but fail to find the same handle by its
+variant. The tested development build of 11.1.2 agrees with CeTTa on
+these checks.
+
+library(prolog_wrap) exposes the table layer under any user wrappers.
+current_predicate_wrapper(Head,table,Worker,Body) gives a callable
+body sharing the head's arguments. Supplying a worker to that body
+enters the same variant table as a direct call. It supplies proofs
+only when the table needs a producer.
 
 For finite normal programs, tnot/1 tests the absence of an answer in a
 tabled call. It fails on an unconditional answer and succeeds on a
@@ -1336,8 +1836,13 @@ as in findall(ok-D,call_delays(undefined,D),L). The same distinction
 applies to a count or a value sent from another engine. A variable
 restriction such as dif(X,ban) travels with X when X is collected.
 
-answer_residual/2 inspects existing table answers. delays_residual_program/2
-follows their open dependencies. Abolishing a table withdraws the tables
+answer_residual/2 inspects existing table answers without calling the
+producer. With a variable head, answer_residual(G,D) enumerates the
+module's stored rows. Use answer_residual(M:G,D) with both M and G
+free to range over modules. SWI-Prolog 10.1.21 can omit whole tables
+in this mode. The tested 11.1.2 build enumerates all the predicates.
+delays_residual_program/2 follows the open dependencies of the answers.
+Abolishing a table withdraws the tables
 that still need it to explain a conditional answer. An outstanding
 condition whose explanation was withdrawn reads as undefined.
 
@@ -1387,12 +1892,22 @@ It sees equal inputs too. With p(lattice(plus/3)), three clauses
 p(1) give the one answer p(3). A minimum can skip the second equal
 value because min(X,X) = X. Addition has no such law.
 
-When a recursive producer restarts, the same proof must not supply
-another input. During evaluation the fold records the sequence of
-answers read from growing tables and the number of occurrences seen
-with that sequence. A replay can contribute a new occurrence or an
-answer from a new combination of reads. Only a change to the result
-publishes a new value for recursive consumers.
+The same proof must not supply another input. During evaluation the
+fold records the sequence of answers read from growing tables and the
+number of occurrences seen with that sequence. Only a change to the
+result publishes a new value for recursive consumers.
+
+A join that counts does not suit a table that reads its own values
+while they still change, because each of them is an answer to be read.
+
+    :- table ways(_,_,sum).
+    ways(X,Y,1) :- edge(X,Y).
+    ways(X,Y,N) :- ways(X,Z,N), edge(Z,Y).
+
+If ways(a,z) is 1 at first and then 2, both values reach the second
+clause, here and in SWI-Prolog. With edge(X,Z), ways(Z,Y,N) as its body
+each question about another node has its own table. In a graph without
+cycles that table is complete when it is read, and the sums are right.
 
 An open proof of a competing value cannot establish a definite minimum,
 maximum or first answer. For example, given the rules
@@ -1428,8 +1943,35 @@ If the same answer has different possible positions around another key,
 call_delays/2 gives the condition for that particular position. Collect
 the delay with the answer to retain the order for later observation.
 
-The conditional fold accepts ground values with ground questions from
-completed tables. A recursive test can also read a fixed family of
+The conditional fold accepts ground questions from completed tables.
+An independent private variable can also ask whether there is any
+witness. For example, with
+
+    :- table unknown/1, offer(lattice(least/3)).
+    unknown(X) :- tnot(unknown(X)).
+    least(A,B,C) :- C is min(A,B).
+    offer(4).
+    offer(2) :- unknown(_).
+
+2 requires unknown(_) and 4 requires tnot(unknown(_)), in either
+clause order. The existence question can share one test with the
+sole unrestricted answer of a completed variant. A named instance
+entails existence, even when the fold sees the instance first.
+The variables of a positive question must be private to it. In
+unknown(X),other(X) two independent witnesses would not suffice.
+The fold declines this separation, and also a private question with
+an outstanding restriction that the test cannot express.
+
+The first selector and a pure projection such as keep(A,_,A) carry
+the whole selected answer, including repeated variables and delayed
+goals. For example, when two box(X) answers forbid different colors,
+selecting the first and then asking for red can fail even if the
+second permits red. Filtering the candidates first would change the
+result. Mutually exclusive alternatives require no comparison, even
+for an open value. A calculation that must inspect two jointly possible
+open values still requires an appropriate operation for that domain.
+
+A recursive test can also read a fixed family of
 contributions whose open inputs are ground negative calls. For example,
 
     :- table high/0, total(lattice(plus/3)).
@@ -1510,6 +2052,11 @@ After assertz(edge(3,4)) a table whose result depends on that edge
 must be reconsidered. Private edits and their rollback affect the
 writer's own reads. Other readers see changes at publication.
 
+A clause of such a table can itself change a relation that the table
+reads. The table then finishes with what it has read and is computed
+again at the next call. SWI-Prolog raises permission_error(update,
+variant, Goal) instead.
+
 A transaction can read a source for the first time after someone else
 has already committed an edit. It still reads its entry revision. At
 the constraint check or on leaving the transaction, the table service
@@ -1575,8 +2122,9 @@ Storage and reuse counters describe this engine. space is the number
 of bytes charged to the table, space_ratio measures occupied answer
 slots over allocated slots and complete_call counts entries reading
 a completed result. The counters can differ from SWI's trie counters.
-There is no separately compiled answer code or inter-thread table
-wait queue. compiled_space, wait and deadlock are therefore zero.
+wait counts suspensions for publication. deadlock counts cycles
+detected at a shared variant. Direct reading of the answer array
+requires no separate compiled answer code, so compiled_space is zero.
 
 library(increval) exposes direct and transitive dependencies, invalid
 subgoals and explicit invalidation. incr_table_update/0 refreshes invalid
@@ -1595,11 +2143,51 @@ current_table/2 enumerates completed goals when asked for a variable.
 A known goal in a known module looks up its variant, preserving repeated
 variables. For example, a table for p(X,Y) alone does not answer a lookup
 of p(X,X). In contrast, abolish_table_subgoals/1 takes away all tables
-whose goals unify with the given one. An opaque table
-does not pass on reads of its sources. The options shared, private,
-subsumptive, variant, lazy and subgoal_abstract(N)
-do not change the answers. max_answers(N) and answer_abstract(N) would, and
-are not supported.
+whose goals unify with the given one. An opaque table does not pass
+on reads of its sources.
+
+Limits on tabling
+------------------
+
+    :- table pick/1 as max_answers(2).
+    pick(a). pick(b). pick(c).
+
+The first two distinct answers of pick(X) are certain. On reaching a
+third, the producer closes its remaining choices and adds a fresh
+answer whose residual proof depends on answer_count_restraint/0.
+Repeating a known answer spends no extra slot. A question with no
+proof still fails at a zero limit. Use call_delays/2 to inspect the
+open answer. An answer count alone cannot establish certainty.
+
+size_abstract_term(N,Term,Copy) gives each argument an allowance of
+N compound occurrences in traversal order. Excess compounds become
+fresh holes. For example, an allowance of two gives
+ret(g(f(a),_),z(h(c))) for ret(g(f(a),h(b)),z(h(c))).
+
+With subgoal_abstract(N) and max_table_subgoal_size_action set to
+abstract, a general question supplies candidates for the original
+question. The original arguments still have to match, including
+inside tnot/1. With answer_abstract(N) the size limit applies to
+the values supplied for variables in the question. The fail action
+drops oversized answers. bounded_rationality retains a general
+answer conditional on radial_restraint/0. Each binding has its own
+allowance. Interchanging two output variables cannot change the
+truth of their joint answer.
+
+Global limits are max_table_subgoal_size, max_table_answer_size,
+max_answers_for_subgoal, max_incomplete_subgoals and max_scc_subgoals.
+The corresponding action flags end in _action. A tripwire calls
+prolog:tripwire/2. If the hook fails, error raises a resource error,
+warning reports the event and suspend enters a break level. A table
+handle in the context names a native table. Both restraint markers
+are undefined in the well-founded semantics.
+
+SWI-Prolog 10.1.21 and the tested development build of 11.1.2 could
+report a count limit as a subgoal size, omit an answer size and
+report the subgoal size twice. CeTTa reports each bound by the
+name in its declaration. Those builds could also change truth when
+two bindings exchanged positions under an answer size limit, and
+raise a size error in tnot/1 after accepting a positive abstract call.
 
 library(tables) inspects these stores without restarting the generator.
 get_call(Goal,Table,Template) looks up an exact variant. get_calls/3
@@ -1608,6 +2196,9 @@ saved substitutions, get_returns_and_tvs/3 for their truth values or
 get_returns_and_dls/3 for delay lists. A truth value of u denotes an
 open proof. get_residual/2 supplies each alternative conjunction of
 conditions separately. Removing the table expires the handle.
+If a variable of the question has constraints, the variables in them come
+right after it in the template. The constraints of an answer replace those
+of its place in the template, as they do when the predicate is called.
 
 reset(Goal, Ball, C) runs Goal. If that calls shift(B) and B unifies with
 Ball, reset/3 succeeds at once, and C is what was left to do in Goal, for
@@ -1647,6 +2238,12 @@ A program can define a directive of format/2. After
 
 format("~m~t~20|~w", [1250, x]) writes 12.50 EUR, blanks up to column 20 and
 x. The first argument is the number before the letter, or default.
+
+A wide field preserves its contents. Within the same format, the next
+field counts from the requested stop. For example, "abcdef~2|~8|x"
+places six spaces before x. A bare ~| remembers the current column,
+so "abcdef~|~8|x" places two. A separate format on the stream starts
+at the physical column reached by the first call.
 
 portray_clause/1,2,3 write a clause in the layout of SWI-Prolog. Each goal
 has a line of its own, the branches of a condition stand below each other,
@@ -1725,6 +2322,9 @@ goal that proves ok conditionally can return a ground value and a
 nonempty condition. An export failure reports PL_PROJECTION_FAILED.
 The pointer-only cetta_prolog_answer_atom returns null in both cases.
 Observing an answer never advances the query or runs an attribute hook.
+For example, after a goal freezes an action on a private variable and
+collects garbage, the action is still visible in the goals field.
+Waking it successfully before the return removes that obligation.
 
 native/prolog/continuation.h exposes cetta_prolog_machine. A scheduler
 can move the query into a CettaOwnedContinuation, queue it, then restore
@@ -1734,6 +2334,14 @@ another query cannot start. A different session cannot consume the
 continuation. Dropping it cancels the cursor. Closing a cursor or freeing
 a session invalidates outstanding handles. Effects already performed
 remain in force. The MeTTa begin/next interface uses this protocol.
+
+An engine of include/cetta_embed.h shares its process with the program that
+made it. A goal that would change what all of the process has is refused there
+with a permission error. These are the directory, the environment, the
+descriptors 0 to 2 and what signals do. A host that wants its programs to do this
+calls cetta_embed_engine_allow_process_changes(engine,1), or in Python makes the
+engine with Engine(process_changes=True). A program started from the command line
+has the process for itself.
 
 cetta_prolog_new_in_domain retains an existing CettaTermDomain.
 cetta_prolog_term_domain lends the session's domain. Database and flag
@@ -1929,6 +2537,17 @@ call checks its own inputs. If two comparisons hold, even when both
 clauses return the same number, the ordinary cursor enumerates both
 proofs. Before a retry or a storage move, the unfinished results get
 fresh variables shared with the callers waiting for them.
+
+The clause compiler checks the direction of every input, local and
+result. The first comparison becomes the same scalar guard as in a
+prepared equation. Both the entry interpreter and native code use
+signed equality, disequality and the two increasing orders, reversing
+the operands when needed. The comparison never subtracts the inputs.
+MeTTa and Prolog share the rule for selecting a single occurrence.
+A tentative match with an unread argument cannot be delivered. A
+second hit rejects single selection even when the value is identical.
+The Prolog cursor also stays responsible for observable retries.
+tests/prolog/guarded_results.pl checks positive and negative cases.
 
 A call whose inputs are known and whose other arguments are distinct
 unbound variables can run as a function. Its clauses are then compiled
@@ -2659,7 +3278,8 @@ standard allows alternatives. They do not constitute certification.
 9           Exact small-integer arithmetic reports overflow at the signed
             64-bit bounds. // and rem truncate toward zero. div and mod
             use floor. Mixed min and max return an original argument,
-            choosing the first on a tie. Floating values use finite
+            choosing the first on a tie. There is one zero, so -0.0 is
+            read, computed and written as 0.0. Floating values use finite
             binary64 (radix 2, precision 53, emin -1021, emax 1024,
             denorm true in 7.1.3). The host uses round-to-nearest,
             ties-to-even. Integer operands in mixed arithmetic convert
@@ -2715,6 +3335,45 @@ Cor.3   reader.c accepts trailing layout. collection.c recognizes leading
         bodies before installation. environment.c reports invalid flags.
         arithmetic.c checks the values of both operands of powers.
 
+Grammars
+--------
+
+The iso profile has the definite clause grammars of ISO/IEC TS 13211-3.
+The strict profile keeps to the first part of the standard, where a
+program can define phrase/2 itself.
+
+    greeting --> [hello], ( [world] | name(X), {known(X)} ).
+    name(X) --> [X].
+
+    ?- phrase(greeting, [hello,world]).
+
+A rule becomes a clause with two more arguments when the text is read.
+phrase/2,3 expand a body when they run. The constructs are lists, (,)//2,
+(;)//2, ('|')//2, (->)//2, {}//1, call//1, phrase//1, !//0 and (\+)//1. The
+bar is an infix operator of priority 1105. What only other systems have,
+such as (*->)//2 and {}//0, is a nonterminal. dynamic/1, multifile/1 and
+discontiguous/1 also take Name//Arity. A nonterminal without a definition
+raises existence_error(procedure,Name/N), where N is its arity plus two.
+
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/dcgs/dcgs_exp.pl
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/draft-8.18.1.3
+
+Where the standard leaves the choice to the system:
+
+* (\+)//1 and an (->)//2 without an alternative are provided. What is wrong
+  with the body of \+ is reported when the test runs. For example,
+  phrase(([a], \+ 1), []) fails.
+* '|' after an (->)//2 stands for the alternative, as ; does.
+* phrase/2,3 do not check whether the second and third arguments are lists.
+  phrase([], L, end) gives L = end.
+* A semicontext that is no list is an error. A rule for a construct, as in
+  ! --> [a], raises permission_error(modify,static_procedure,!//0).
+
+In the SWI profile the errors are those of SWI-Prolog. An open list in a
+body is a type error there, and such a rule raises
+permission_error(define,dcg_nonterminal,!). A module before a body, as in
+m:(b, {c}), qualifies each goal in it.
+
 Interpreting conformance results
 --------------------------------
 
@@ -2730,7 +3389,8 @@ depend on its extensions or an implementation-defined choice.
 * Character zero is valid in the chosen character set. Quoted term
   output uses \x0\. Character I/O uses one zero byte. Conversion of
   delimiters does not supply a missing full stop.
-* A previously issued handle is still a stream term after close.
+* A previously issued handle is still a stream term after close. The
+  notes in Ciao's tests cite the editor of the standard for this.
   Comparing it with the current stream fails. Attempting to read it
   reports an existence error (7.10.2.1, 8.11.1, 8.11.2, 8.12).
 * Use max_arity to obtain the arity bound (7.11, 8.9). CeTTa uses that
@@ -2772,7 +3432,8 @@ Qualification
     python3 benchmarks/prolog/compare.py ./cetta --direct --instructions --runs 5
     python3 benchmarks/prolog/entries.py ./cetta --reference "$EARLIER_CETTA" --apps "$PROLOG_BENCH"
     python3 tests/prolog/term_queries.py ./cetta --reference "$EARLIER_CETTA"
-    python3 tests/prolog/lexical.py ./cetta "$CIAO_ISO_TESTS"
+    python3 tests/prolog/lexical.py ./cetta conformity_testing.html --profile iso-strict
+    python3 tests/prolog/quads.py ./cetta phrase_quad.pl
     python3 tests/prolog/ciao.py ./cetta "$CIAO_ISO_TESTS"
     python3 tests/prolog/ciao.py ./cetta "$CIAO_ISO_TESTS" --profile iso-strict
     python3 tests/prolog/applications.py ./cetta "$PROLOG_BENCH"
@@ -2784,6 +3445,44 @@ expansion. A test using forall has one declaration number and a
 separate consecutive number for each generated case. A successful
 exit with missing cases fails the comparison. The separately
 extracted tests in test-prolog-upstream overlap with this panel.
+The thread_wait module runs with SWIPL_TEST_FAIL_ON_UNLIKELY=y on
+both engines to include six timing-sensitive cases. Self-checking
+modules without numbered tests must reach a unique completion marker.
+The bips_occurs_check_error and occurs_check_error units also run in
+fresh processes with occurs_check=error (seven and five cases). Their
+case numbers carry the mode in the comparison.
+
+To follow each extraction that did not pass on SWI into its original
+module, use the directory from a fresh upstream.py run and its adjacent
+.swi.json file. Use the same trusted test checkout and reference engine.
+
+    python3 tests/prolog/upstream_disposition.py ./cetta "$SWIPL_DEVEL/tests" "$CASES" --json disposition.json
+
+The observer records the unit and source line at entry. The numbered
+verdicts must agree for each generated case. An ambiguous declaration,
+an incomplete verdict, a failure, an inactive test or a difference gives
+a nonzero exit. The audit never adds results to the extraction score.
+At a353aa218 on Linux with SWI 10.1.21, the wider extraction has 2,222
+reference passes among 2,490 files. Of the other 268 declarations, 249
+pass in context on both engines, nine fail on both and ten do not run.
+
+* The nine failures cover three arithmetic cases below, three negative
+  Unicode end-of-line assertions (NEL, LS, PS) and three hash tests.
+  Both engines accept cyclic variants and return 2344943952 for
+  N is 366454713<<64, term_hash(N,H). The tests expect exceptions for
+  two cycles and omit this large integer result. See tests/prolog/graphs.pl
+  and tests/prolog/terms.pl for the independent checks.
+* Four protection cases require an unavailable coverage mode switch.
+  Here the switch succeeds, so tests/prolog/inspection.pl checks the
+  protection rules separately. Two error cases require tries that reject
+  attributed keys. Both engines accept them. See tests/prolog/tries.pl
+  and the positive tabled Fibonacci case in the original module.
+* tests/prolog/attribute_goals.pl exercises the blocked cyclic dif/2
+  example. Two bips cases use source_location/2 to locate an empty file
+  and their condition fails. On a regular empty file the first read
+  changes end_of_stream from not to at. Peeking after repositioning
+  changes it to at before the read and past afterwards. Both variants
+  run in tests/prolog/streams.pl. The remaining nul test needs Windows.
 
 An independent run with --suite core/test_arith at a353aa218 reports
 the same three failed expectations on SWI-Prolog 10.1.21 and CeTTa.
@@ -3155,13 +3854,28 @@ Only fresh printed variable identifiers are renamed. A syntax error in
 a generated query fails the comparison even when both executables
 rejected it.
 
-The two Ciao runners use a trusted checkout of ciao-lang/iso_tests at
-8d9fa7a0d5c69f817bc7ffab1de68e3effa7aee1. lexical.py runs the parsing
-and lexing inputs through the strict REPL. Tests of variable names check
-aliasing, independent of the generated names. Equivalent numeric and
-escaped spellings are reported separately.
+iso_core.pl and iso_grammars.pl have a case for each numbered provision of
+the two parts, 205 and 23. They are plain ISO programs. inventory.py runs them
+and fails if a provision has no case.
 
-ciao.py runs a differential check. CeTTa reads the assertions and writes
+lexical.py compares the reader and the writer with the syntax table of the
+standard's working group. It reads a saved copy of that page.
+
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/conformity_testing
+
+On the page of 29 December 2026 all 366 rows agree in iso-strict. In iso 342
+agree. In the other 24 the standard requires a syntax error and iso gives a
+value, which 5.5.1 permits. An agreeing answer can also be one that the
+table marks as conforming in another system, such as [(a | b)] for [(a|b)].
+Codes of characters and names of variables are compared by what they denote.
+
+quads.py runs the queries that the same group publishes for phrase/2,3. All
+58 agree in iso.
+
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/phrase_quad.pl
+
+ciao.py runs a differential check with a trusted checkout of
+ciao-lang/iso_tests at 8d9fa7a0d5c69f817bc7ffab1de68e3effa7aee1. CeTTa reads the assertions and writes
 the clauses and goals in canonical syntax. Each case then runs in a fresh
 CeTTa process with the selected profile. The adapter supplies the Ciao
 library helpers used by these tests, adjusts quoting and test paths,
@@ -3193,31 +3907,74 @@ permission error on implicit text output is current_output_stream
 (7.10.2.5). Ciao checks for the handle returned by current_output/1.
 No result is changed to match an expected difference.
 
-Separate spot checks use the Prolog tests from
+For an independent comparison, set PROLOG_LOGTALK_TESTS to the
+tests/prolog directory of a trusted Logtalk checkout and run
+make test-prolog-logtalk. See
 https://github.com/LogtalkDotOrg/logtalk3/tree/master/tests/prolog.
-The selections overlap and do not give a single suite score.
+Both raw comparisons report differences and return nonzero.
 
-* The six log/2 cases in the larger arithmetic and predicate selection
-  expect an extension. The ISO arithmetic function is log/1. Calling
-  log/2 in an expression raises a type error for an unknown evaluable.
-* sics_current_input_1_04 and sics_current_output_1_04 expect a domain
-  error when comparing a closed handle with the current stream. The
-  previously issued handle is a stream term here, so the comparison fails.
-* lgt_number_26 through lgt_number_28 use the character constant escapes
-  \e, \d and \s. The default profile recognizes them. The strict profile
-  reports a syntax error.
+tests/prolog/logtalk_cases.pl reads the test notation with SWI-Prolog.
+CeTTa executes the goals, checks the assertions and reads the text
+supplied to read/1 and read_term/3. Each test has private files.
+Where a test relies on an earlier change to the database or a file,
+the runner repeats its predecessors in order. Only the harness
+prepares permission fixtures. No shell command in the input runs.
+The optional --observer argument of tests/prolog/logtalk.py names
+the test executable built by the Make target. It observes 25 first
+answers for pending alternatives and six sets of declarations for
+dynamic or multifile status. The declaration tests can therefore
+inspect an empty predicate without adding predicate_property/2 to
+the ISO profiles. Without it a singleton result remains unconfirmed
+for determinism. Use --unit and --case to isolate a result and --json
+to record the source and executable digests and individual outcomes.
 
-applications.py runs the upstream verify/0 goals for 27 programs from
+The 192 tests.lgt files used for this comparison have the combined
+SHA-256 3b98568beac66714ec24688a75ce36facd8848390363353ec648c25216575cdb
+(hash the sorted relative file list in sha256sum format). On a
+non-root Unix account the selected branches contain 3,633 declarations.
+Of these, 33 are disabled in the source, 1,041 are in extension units and
+six are properties sampled separately on 100 inputs each. A precondition
+excludes 11 more in iso and 12 in iso-strict. Of the remaining cases
+2,483 agree and 59 differ in iso, 2,474 agree and 67 differ in iso-strict.
+
+The following differences occur in both profiles.
+
+* Twenty expect max_depth or portrayed write options. Three expect
+  dialect and version flags. One expects a module qualification
+  operator. These extensions are outside the core profile.
+* Twenty-five Unicode tests expect encoding and byte order mark
+  controls, automatic removal of the mark or format/3. Five require
+  non-ASCII capitals to start variables. Both ISO profiles use UTF-8
+  text and the character classes stated under 6.4–6.6 above. For
+  example, Γβα denotes an atom, and XΓβα a variable.
+* Two expect a domain error when comparing a closed stream handle
+  with the current stream. The issued handle is a stream term here
+  and the comparison fails (7.10.2.1, 8.11.1 and 8.11.2).
+* lgt_number_30 expects 0'' to denote a quote. Use 0''' for code 39.
+
+Two further cases in iso expect a syntax error for 1e33 and 1E33.
+The strict profile has ten further differences. Three use the
+character escapes \e, \d and \s. Three expect current_op/3 to
+fail for priority zero. Two expect at_end_of_stream/1 on output
+to raise a permission error and two expect stream_property/2 on
+a closed handle to raise an existence error. The respective profile
+rules are given at the start of this file.
+
+An extension unit may exercise predicates outside these comparisons.
+For instance, log/2 is outside the ISO arithmetic inventory. The ISO
+function is log/1. An unknown evaluable raises a type error.
+
+applications.py runs the upstream verify/0 goals for 29 programs from
 SWI-Prolog/bench at c5bc06bbb3957808a6aa7881e4324128af7616e2. Set
 PROLOG_BENCH to a trusted checkout of that repository. Both profiles
 load the original files. The selection includes a parser, a prover,
 symbolic algebra, rule saturation and a dynamic sieve. Only the code
 reached by the verification goals is exercised. In particular, reducer
-has unused grammar rules. The flatten and simple_analyzer programs do
-require grammar expansion to run their verification goals.
+has unused grammar rules. The flatten and simple_analyzer programs
+need grammars and run in iso alone.
 
 Run the broader MeTTa regression suite with the optional interop library
 enabled for clients that explicitly import SWI predicates.
 
-ISO modules, DCGs, SWI libraries and optimized Datalog evaluation are
-separate extensions.
+ISO modules (13211-2) are not provided. SWI libraries and optimized Datalog
+evaluation are separate extensions.

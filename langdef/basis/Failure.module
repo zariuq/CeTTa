@@ -1,0 +1,15 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `failure` (`empty`): a term with no evaluation derivations (empty bag of answers).
+Module Failure {
+  Theory FailureOf(v: VCore.Value) {
+    v
+    Terms {
+      Empty . |- "empty" : Term;
+    }
+  }
+
+  Theory Failure() { FailureOf(VCore.Value()) }
+
+  theory Failure()
+}

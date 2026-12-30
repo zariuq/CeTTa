@@ -15,16 +15,25 @@ def require(condition, detail):
         raise AssertionError(detail)
 
 
-def prepare(binary, directory):
+GRAMMAR = {"transform": ".reader", "parser": ".parser", "json": None}
+
+
+def prepare(binary, directory, reader="transform"):
     program = directory / "lean.tcalc"
+    grammar = [program.with_suffix(GRAMMAR[reader])] if GRAMMAR[reader] else []
     subprocess.run(["make", "-s", "-f", "mk/proof_checkers.mk", f"BIN={binary}",
-                    f"PROOF_CHECKER_DIR={directory}", program, program.with_suffix(".reader")],
+                    f"PROOF_CHECKER_DIR={directory}", program, *grammar],
                    cwd=ROOT, check=True, stdout=sys.stderr)
     return program
 
 
-def command(binary, program, path, budget, reader="transform", *, policy=None):
+def command(binary, program, path, budget, reader="transform", *, policy=None,
+            portable_core=False, compact_input=False):
     options = [] if policy is None else ["--policy", policy]
+    if portable_core:
+        options.append("--portable-core")
+    if compact_input:
+        options.append("--compact-input")
     return [binary, "--no-results", "--lang", "petta", "tools/check_lean_export.metta",
             "--reader", reader, "--budget", str(budget), *options, program, path]
 
@@ -93,10 +102,12 @@ class Reader:
         self.binary = Path(binary).resolve(strict=True)
         self.work = Path(directory)
         self.reader = reader
-        self.program = Path(program).resolve(strict=True) if program else prepare(self.binary, self.work)
+        self.program = Path(program).resolve(strict=True) if program else prepare(self.binary, self.work, reader)
 
-    def check_file(self, path, *, timeout=120, work=10**12, program=None, policy=None):
-        p = subprocess.run(command(self.binary, program or self.program, path, work, self.reader, policy=policy),
+    def check_file(self, path, *, timeout=120, work=10**12, program=None, policy=None,
+                   portable_core=False, compact_input=False):
+        p = subprocess.run(command(self.binary, program or self.program, path, work, self.reader, policy=policy,
+                                   portable_core=portable_core, compact_input=compact_input),
                            cwd=ROOT, capture_output=True, timeout=timeout)
         return result(p.returncode, p.stdout, p.stderr)
 

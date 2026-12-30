@@ -54,9 +54,9 @@ added(Place, Handler, Handlers0, Handlers) :-
 
 prolog_unlisten(Channel0, Closure0) :-
     channel(Channel0, Channel, prolog_unlisten/2),
-    closure(Closure0, Channel, Closure, prolog_unlisten/2),
     (   handlers(Channel, Handlers0)
-    ->  others(Handlers0, Closure, Handlers, Closure),
+    ->  closure(Closure0, Channel, Closure, prolog_unlisten/2),
+        others(Handlers0, Closure, Handlers, Closure),
         transaction(put_handlers(Channel, Handlers)),
         (   Handlers == [] -> '$watch'(Channel, _, false) ; true   )
     ;   true

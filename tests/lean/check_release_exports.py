@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 import conversion_paths
-from lean_test_support import Reader
+from lean_test_support import ROOT, Reader, command, result as transform_result
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'ReleaseFamilies.lean'
@@ -164,6 +164,137 @@ def transport(tool, args, release, revision, work):
                 observations[kind]['gslt'] = dict(status='timeout', passed=False)
             print(release, kind, observations[kind]['gslt'], flush=True)
         require(path.read_bytes() == raw, 'input changed', kind)
+    return observations
+
+
+def nested_propositions(tool, args, work, release, revision):
+    """Keep the original container's structure distinct from permissions of its new block."""
+    test = HERE / 'ReleaseNested.lean'
+    (work / test.name).write_bytes(test.read_bytes())
+    tool('lean', '-DwarningAsError=true', '-o', 'ReleaseNested.olean', test.name)
+    final = 'NestedProof.okTwist'
+    raw = tool('leanexport', 'ReleaseNested', '--', 'NestedProof.ok', final)
+    source = work / 'nested-props.ndjson'
+    source.write_bytes(raw)
+    lines = raw.splitlines(keepends=True)
+    rows = list(map(json.loads, lines))
+    meta = rows[0]['meta']
+    require(meta['lean']['version'] == release and meta['lean']['githash'] == revision
+            and meta['format']['version'] == FORMATS[release], 'wrong nested export', meta)
+    ns = name_index(rows, 0, 'NestedProof')
+    cycle = name_index(rows, ns, 'Cycle')
+    nested = [(i, t) for i, r in enumerate(rows) if 'inductive' in r
+              for t in r['inductive']['types'] if t['numNested']]
+    require([t['numNested'] for _, t in nested] == [1, 3] and nested[0][1]['name'] == cycle,
+            'expected a nested conjunction and a nested disjunction', nested)
+    first, last = [r['thm'] for r in rows if 'thm' in r]
+    require(first['name'] == name_index(rows, ns, 'ok') and last['name'] == name_index(rows, ns, 'okTwist')
+            and rows[-1]['thm'] == last and first['type'] != last['type'], 'unexpected nested proofs')
+    # Both propositions have inhabitants. The proof of one cannot be used for the other.
+    wrong = work / 'nested-wrong.ndjson'
+    body = dict(last, value=first['value'])
+    wrong.write_bytes(b''.join(lines[:-1]) + json.dumps({'thm': body}, separators=(',', ':')).encode() + b'\n')
+    checked = check_pair(tool, args, source, raw, wrong, len(lines), final=final,
+                         count=7, changed=final, position=6)
+    if FORMATS[release] == '3.2.0':
+        # A copied structure in an explicitly impredicative block is forbidden.
+        index, row = nested[0]
+        require(not row['isImpredicative'] and not row['hasLargeElim'] and not row['hasProjections'],
+                'expected small elimination without projections', row)
+        row['isImpredicative'] = True
+        bad = work / 'nested-features.ndjson'
+        data = b''.join(lines[:index]) + json.dumps(rows[index], separators=(',', ':')).encode() + b'\n'
+        bad.write_bytes(data)
+        why = tool('leanchecker', '--from-export', bad, status=1)
+        require(b'impredicative types cannot have projections' in why, why[-360:])
+        if args.native:
+            response = sealed(args, bad, data, False, index + 1)
+            require(response['checked'] == 2 and response['attempted'] == 'NestedProof.Cycle', response)
+        if args.gslt:
+            reply = args.reader.check_file(bad, timeout=args.timeout, work=args.gslt_work)
+            require(reply.status == 'refused' and reply.reason == 'NotAdmitted' and
+                    reply.line == index + 1 and reply.declarations == 2, reply)
+        checked['impredicative_line'] = index + 1
+    return checked
+
+
+def indexed_recursion(tool, args, work, revision):
+    """Keep the accessibility proof and vary the input, result and submitted witness."""
+    test = HERE / 'ReleaseIndexed.lean'
+    (work / test.name).write_bytes(test.read_bytes())
+    tool('lean', '-DwarningAsError=true', '-o', 'ReleaseIndexed.olean', test.name)
+    lines = tool('leanexport', 'ReleaseIndexed', '--', 'Indexed.result').splitlines(keepends=True)
+    rows = [json.loads(line) for line in lines]
+    require(rows[0]['meta']['lean']['githash'] == revision
+            and rows[-1]['thm']['name'] == name_index(rows, name_index(rows, 0, 'Indexed'), 'result'),
+            'wrong indexed export')
+    [idx] = [i for i, row in enumerate(rows) if row.get('natVal') == '80']
+    [out] = [i for i, row in enumerate(rows) if row.get('natVal') == '7']
+    require(idx < out and all('ie' in row or 'in' in row for row in rows[idx:-1]),
+            'the changed numeral would affect an earlier declaration')
+    observations = []
+    probes = [(80, 7), (80, 6), (80, 8), (96, 7)]
+    # The larger probes test the generated observation against integer
+    # division. They are separate from the stock kernel comparison.
+    if args.gslt:
+        probes.extend([(1_000_000, 20), (1_000_000, 19), (1_000_000, 21)])
+    # Keep a true statement and independently vary the endpoint in
+    # Eq.refl. A fresh let-bound seven is convertible, eight is not.
+    # Comparing the endpoints of the statement alone cannot tell.
+    expressions = {r['ie']: r for r in rows if 'ie' in r}
+    witness = expressions[rows[-1]['thm']['value']]['app']
+    target = expressions[rows[-1]['thm']['type']]['app']
+    require(witness['arg'] == target['arg'], 'unexpected reflexivity witness', witness)
+    nat = expressions[witness['fn']]['app']['arg']
+    bound = next(i for i, e in expressions.items() if e.get('bvar') == 0)
+    fresh = max(expressions) + 1
+    trials = [(n, v, None) for n, v in probes] + [(80, 7, 7), (80, 7, 8)]
+    if args.gslt:
+        trials.append((1000, 10, 11))
+    for n, value, endpoint in trials:
+        valid = value == n.bit_length() and endpoint in (None, value)
+        data = list(lines)
+        for i, v in ((idx, n), (out, value)):
+            if rows[i]['natVal'] != str(v):
+                record = dict(rows[i], natVal=str(v))
+                data[i] = json.dumps(record, separators=(',', ':')).encode() + b'\n'
+        if endpoint is not None:
+            changed = [
+                {'ie': fresh, 'natVal': str(endpoint)},
+                {'ie': fresh + 1, 'letE': {'name': 0, 'nondep': False, 'type': nat,
+                                           'value': fresh, 'body': bound}},
+                {'ie': fresh + 2, 'app': dict(witness, arg=fresh + 1)},
+                {'thm': dict(rows[-1]['thm'], value=fresh + 2)},
+            ]
+            data[-1:] = [json.dumps(r, separators=(',', ':')).encode() + b'\n' for r in changed]
+        suffix = '' if endpoint is None else f'-at-{endpoint}'
+        path = work / f'index-{n}-{value}{suffix}.ndjson'
+        path.write_bytes(b''.join(data))
+        observed = dict(index=n, result=value, expected=valid, endpoint=endpoint)
+        if n < 100:
+            replay = tool('leanchecker', '--from-export', path, status=int(not valid))
+            require((b'accepts the solution' in replay) if valid else
+                    (b"while replaying declaration 'Indexed.result'" in replay and
+                     b'declaration type mismatch' in replay), n, value, replay[-250:])
+            observed['stock'] = valid
+            if args.native:
+                cmd = ['--lang', 'lean', '--profile', 'open', '--explain', path]
+                proc = conversion_paths.check(args.native.resolve(), cmd, path, args.timeout)
+                reply = json.loads(proc.stdout)
+                require(proc.returncode == int(not valid) and reply['line'] == len(data)
+                        and reply['verdict'] == ('accepted' if valid else 'rejected'), n, value, reply)
+                observed['native'] = reply['verdict']
+        if args.gslt:
+            cmd = command(args.reader.binary, args.reader.program, path, args.gslt_work, reader='json')
+            proc = subprocess.run(cmd, cwd=ROOT, timeout=args.timeout, capture_output=True)
+            reply = transform_result(proc.returncode, proc.stdout, proc.stderr)
+            require(reply.status == ('accepted' if valid else 'refused') and not reply.aside and
+                    (valid or (reply.line == len(data) and reply.reason in ('TypeMismatch', 'Disproved'))),
+                    n, value, reply)
+            if not valid and endpoint is not None:
+                require(reply.reason == 'TypeMismatch', 'true statement, wrong witness', reply)
+            observed['gslt'] = reply.status
+        observations.append(observed)
     return observations
 
 
@@ -764,11 +895,14 @@ def exercise(directory, args, work):
     result['level_owners'] = level_owners(tool, args, work)
     result['projection'] = projection(tool, args, release, revision, work, historical)
     result['dependent_pair'] = dependent_pair(tool, args, work, historical)
+    result['nested_propositions'] = nested_propositions(tool, args, work, release, revision)
     if historical:
         result['indexed_fields'] = indexed_fields(tool, args, work)
         result['protected_field'] = protected_field(tool, args, work)
         result['hidden_field'] = hidden_field(tool, args, work)
         result['accessibility'] = transport(tool, args, release, revision, work)
+    if release == '4.36.0':
+        result['indexed_recursion'] = indexed_recursion(tool, args, work, revision)
     return result
 
 

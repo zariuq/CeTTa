@@ -4,7 +4,7 @@
                             with_quasi_quotation_input/3,
                             phrase_from_quasi_quotation/2,
                             quasi_quotation_syntax_error/1]).
-:- meta_predicate quasi_quotation_syntax(:),with_quasi_quotation_input(+, -, 0),
+:- meta_predicate quasi_quotation_syntax(4),with_quasi_quotation_input(+, -, 0),
                   phrase_from_quasi_quotation(//, +).
 :- autoload(library(error),[must_be/2]).
 :- thread_local input/1.
@@ -32,7 +32,7 @@ named_argument([X|Xs],V) :- ( X==V -> true ; named_argument(Xs,V) ).
     '$expand_quotations'(Module,Rest).
 
 with_quasi_quotation_input(Content,Stream,Goal) :-
-    nonvar(Content),Content='$quotation'(Text,Position),string(Text),
+    must_be(nonvar,Content),Content='$quotation'(Text,Position),string(Text),
     setup_call_cleanup('$open_quotation'(Text,Stream),
                        parse(Stream,Position,Goal),
                        close(Stream)).

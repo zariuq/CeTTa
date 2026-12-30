@@ -1,0 +1,1434 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "Keeping.module" as MKeeping
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Types.module" as MTypes
+import "MatchBranches.module" as MCase
+import "Numbers.module" as MNumbers
+import "TruthOps.module" as MTruthOps
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- HE semantic differences on top of `Keeping.module` and `Expressions.CallsOf`,
+-- verified against reference HE (`metta-repl-dba95a17`):
+--
+-- - `HEErrorsBaseOf`: error tags in sort `HEErrTag` mapped by open `heErrSym`
+--   (zero `Val` pollution), HE ground concrete types (`heConcreteType`),
+--   left-to-right `BadArgType` checks, and `wrongArity` for grounded builtins.
+-- - `HEPatternsOf` / `HEPatternArmsOf`: HE pattern matching where bound
+--   variables receive values directly (`?s[v]`, not `(Quote v)`), matching
+--   `SequenceHEOf` / `SequenceManyHEOf` so terms unwrapped from `quote` or
+--   returned unevaluated by `index-atom`/`decons-atom` are evaluated again.
+-- - `HEQuoteOf`: `quote` (1-ary `Written` returning `(quote u)` as its own
+--   value), `unquote` (strict unwrap + evaluate, `mistaken` on non-quote), and
+--   `if` (`Evaluated, Written, Written`: `True`/`False` branch, concrete
+--   non-bool `BadArgType 1 Bool`, `%Undefined%` kept via `mistaken`).
+-- - `HEArithOf`: HE `/`, `%`, mixed `<, >, <=, >=` (exact `zCmpF64`), `==`
+--   (`NaN != NaN` and concrete-type mismatch `BadArgType`), `pow-math` (always
+--   `Float`, IEEE `inf`/`NaN`), rounding (`Int` stays `Int`, `Float` stays
+--   `Float`), `sqrt-math` (negative -> `NaN`), `min-atom`/`max-atom` (always
+--   `Float` + HE errors), and exact 3-way partition (value / `BadArgType` /
+--   `mistaken`) across all numeric ops.
+-- - `HETruthsOf`: exact 3-way partition (value / `BadArgType Bool` / `mistaken`)
+--   for `and`, `or`, `not`, `xor`.
+-- - `HEStrOf`: concrete `String` type for `Repr.Str`.
+-- - `HEListsOf`: HE `Written` operand kinds, HE return-type re-evaluation
+--   (`car-atom`/`cdr-atom` evaluate result; `cons-atom`/`decons-atom`/
+--   `index-atom`/set ops return data unevaluated), numeric-equality set ops,
+--   and HE error-as-value answers.
+-- - `HESpacesAndOutsideOf`: `()`-returning `add-atom`/`add-reduct`/
+--   `remove-atom`/`println!`, first-class `(State h)` returning updated handle
+--   from `change-state!`, and 4-arg `unify`.
+-- - `HETypeOf`: HE `get-type` (`()` -> `%Undefined%`, `(quote x)` -> `Atom`,
+--   `Atom` param accepts any arg, failed arrow -> empty, non-arrow expr ->
+--   tuple only if all elements concrete else `declared` / `%Undefined%`) and
+--   `get-metatype`.
+Module HEWords {
+  Theory HEErrorsBaseOf(k: MKeeping.KeepingOf, nc: MNumbers.NumbersCoreOf) {
+    { k \/ nc }
+    Types { HEErrTag; }
+    Terms {
+      HEError          . |- "Error"                      : HEErrTag;
+      HEBadArgType     . |- "BadArgType"                 : HEErrTag;
+      HEIncorrectArity . |- "IncorrectNumberOfArguments" : HEErrTag;
+      HEDivByZero      . |- "DivisionByZero"             : HEErrTag;
+      HENumberTy       . |- "Number"                     : HEErrTag;
+      HEBoolTy         . |- "Bool"                       : HEErrTag;
+      HEStringTy       . |- "String"                     : HEErrTag;
+      HEExprTy         . |- "Expression"                 : HEErrTag;
+      HEAtomTy         . |- "Atom"                       : HEErrTag;
+      HEUndefTy        . |- "%Undefined%"                : HEErrTag;
+      HEArrowSym       . |- "->"                         : HEErrTag;
+      HEGroundedMT     . |- "Grounded"                   : HEErrTag;
+      HESymbolMT       . |- "Symbol"                     : HEErrTag;
+      HEExprMT         . |- "ExpressionMT"               : HEErrTag;
+      HEVarMT          . |- "VariableMT"                 : HEErrTag;
+      HEMsgCarNonEmpty . |- "msg-car-nonempty"           : HEErrTag;
+      HEMsgCdrNonEmpty . |- "msg-cdr-nonempty"           : HEErrTag;
+      HEMsgNotExpr     . |- "msg-not-expr"               : HEErrTag;
+      HEMsgIdxOob      . |- "msg-idx-oob"                : HEErrTag;
+      HEMsgIdxArgs     . |- "msg-idx-args"               : HEErrTag;
+      HEMsgMinEmpty    . |- "msg-min-empty"              : HEErrTag;
+      HEMsgMinOnlyNum  . |- "msg-min-only-num"           : HEErrTag;
+      HEMsgAbsNum      . |- "msg-abs-num"                : HEErrTag;
+      HEMsgPowNum      . |- "msg-pow-num"                : HEErrTag;
+      HEMsgFloorNum    . |- "msg-floor-num"              : HEErrTag;
+      HEMsgCeilNum     . |- "msg-ceil-num"               : HEErrTag;
+      HEMsgTruncNum    . |- "msg-trunc-num"              : HEErrTag;
+      HEMsgRoundNum    . |- "msg-round-num"              : HEErrTag;
+      HEMsgSqrtNum     . |- "msg-sqrt-num"               : HEErrTag;
+      HEMsgIsNaNNum    . |- "msg-isnan-num"              : HEErrTag;
+      HEMsgIsInfNum    . |- "msg-isinf-num"              : HEErrTag;
+      HEMsgConsExpect  . |- "msg-cons-expect"            : HEErrTag;
+      HEMsgDeconsExpect . |- "msg-decons-expect"         : HEErrTag;
+    }
+    Judgments {
+      -- Open host spelling map for HE error tags and messages (no inferences).
+      heErrSym(HEErrTag) -> (Term);
+      -- Open builder for error messages embedding the offending expression
+      -- (e.g. `Only numbers are allowed in expression: (a)`, `expected: ..., found: ...`).
+      heErrWithTerm(HEErrTag, Term) -> (Term);
+      -- Open runtime predicate: holds iff a term is still an unbound variable.
+      heIsVar(Term);
+      -- Grounded builtins whose wrong-arity calls produce `IncorrectNumberOfArguments`.
+      groundedBuiltin(Val);
+      -- Runtime-testable value-kind predicates (`isNumber` comes from
+      -- `NumbersCoreOf` and is extended by `HEArithOf` for `Float`; `isString`
+      -- is extended by `HEStrOf` for `Str`), so unfolded HE -> PeTTa programs
+      -- can answer them via host `get-type`/`get-metatype` instead of matching
+      -- AST literals `(Lit (Int m))` on runtime values.
+      isTruth(Term);
+      isString(Term);
+      isExpression(Term);
+      -- Concrete ground type of a value (no inference for `%Undefined%` atoms,
+      -- `()`, or unbound variables).
+      heConcreteTypeKnown(Term) -> (Term);
+      heConcreteType(Term) -> (Term);
+      heConcreteTypes(TermList) -> (TermList);
+      -- Error payload constructors.
+      mkHEErr(Term, Term) -> (Term);
+      mkHEBadArgType(Term, Z, Term, Term) -> (Term);
+      -- Homogeneous 1-ary and 2-ary concrete-type mismatch checks (left-to-right).
+      heArgWrongType(Term, Term) -> (Term);
+      heBadArg1(Val, Term, Term) -> (Term);
+      heBadArg2(Val, Term, Term, Term) -> (Term);
+    }
+    Inferences {
+      -- Grounded core numeric builtins.
+      GndPlus    . |- groundedBuiltin((Plus));
+      GndMinus   . |- groundedBuiltin((Minus));
+      GndTimes   . |- groundedBuiltin((Times));
+      GndLess    . |- groundedBuiltin((Less));
+      GndGreater . |- groundedBuiltin((Greater));
+
+      -- Wrong-arity classification for grounded builtins (disjoint from `callable`).
+      WrongArityRule . w:Val, us:TermList, ia:Term, out:Term |
+        groundedBuiltin(w), not callable((Lit w), us),
+        heErrSym((HEIncorrectArity), ia),
+        mkHEErr((Expr (Cons (Lit w) us)), ia, out)
+        |- wrongArity((Lit w), us, out);
+
+      -- Value-kind predicates & concrete ground types (`isNumber` from
+      -- `NumbersCoreOf`/`HEArithOf`, `isTruth`, `isString` from `HEStrOf`,
+      -- `isExpression`). Guarded by `not heIsVar(x)` so unbound variables are
+      -- never unified with concrete values.
+      IsTruthTrue  . |- isTruth((True));
+      IsTruthFalse . |- isTruth((False));
+      IsExprRule   . ts:TermList |- isExpression((Expr ts));
+
+      ConcrKnown  . x:Term, ty:Term | not heIsVar(x), heConcreteTypeKnown(x, ty) |- heConcreteType(x, ty);
+      ConcrNumber . x:Term, nt:Term | isNumber(x), heErrSym((HENumberTy), nt) |- heConcreteTypeKnown(x, nt);
+      ConcrTruth  . x:Term, bt:Term | isTruth(x),  heErrSym((HEBoolTy),   bt) |- heConcreteTypeKnown(x, bt);
+      ConcrString . x:Term, st:Term | isString(x), heErrSym((HEStringTy), st) |- heConcreteTypeKnown(x, st);
+      ConcrExpr   . x:Term, xs:TermList, tx:Term, txs:TermList |
+        heConcreteType(x, tx), heConcreteTypes(xs, txs)
+        |- heConcreteTypeKnown((Expr (Cons x xs)), (Expr (Cons tx txs)));
+      ConcrListNil  . |- heConcreteTypes((Nil), (Nil));
+      ConcrListCons . x:Term, xs:TermList, tx:Term, txs:TermList |
+        heConcreteType(x, tx), heConcreteTypes(xs, txs)
+        |- heConcreteTypes((Cons x xs), (Cons tx txs));
+
+      -- Error term builders.
+      MkHEErrRule . callTerm:Term, reason:Term, er:Term |
+        heErrSym((HEError), er)
+        |- mkHEErr(callTerm, reason, (Expr (Cons er (Cons callTerm (Cons reason (Nil))))));
+
+      MkHEBadArgTypeRule . callTerm:Term, pos:Z, expTy:Term, gotTy:Term, ba:Term, out:Term |
+        heErrSym((HEBadArgType), ba),
+        mkHEErr(callTerm, (Expr (Cons ba (Cons (Lit (Int pos)) (Cons expTy (Cons gotTy (Nil)))))), out)
+        |- mkHEBadArgType(callTerm, pos, expTy, gotTy, out);
+
+      -- Succeeds with `got` iff `x` has a concrete type distinct from `exp`.
+      ArgWrongType . x:Term, exp:Term, got:Term |
+        heConcreteType(x, got), [Term] got /= exp
+        |- heArgWrongType(x, exp, got);
+
+      BadArg1Rule . w:Val, exp:Term, a:Term, got:Term, out:Term |
+        heArgWrongType(a, exp, got),
+        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Nil)))), (zPos (Odd (Zero))), exp, got, out)
+        |- heBadArg1(w, exp, a, out);
+
+      BadArg2First . w:Val, exp:Term, a:Term, b:Term, got:Term, out:Term |
+        heArgWrongType(a, exp, got),
+        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), (zPos (Odd (Zero))), exp, got, out)
+        |- heBadArg2(w, exp, a, b, out);
+      BadArg2Second . w:Val, exp:Term, a:Term, b:Term, got:Term, out:Term |
+        not heArgWrongType(a, exp), heArgWrongType(b, exp, got),
+        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), (zPos (Even (Odd (Zero)))), exp, got, out)
+        |- heBadArg2(w, exp, a, b, out);
+    }
+  }
+
+  -- HE pattern matching: identical to `Patterns.PatternsOf` except `TakesNewHE`
+  -- substitutes the matched term `v` directly (not `(Quote v)`), so a term
+  -- taken out from under `quote` (or returned unevaluated by `index-atom`) is
+  -- evaluated again when read in the body.
+  Theory HEPatternsOf(k: MKeeping.KeepingOf) {
+    k
+    Types { Pattern; Patterns; Scoped; }
+    Terms {
+      New . |- "new" : Pattern;
+      Is . t:Term |- "is" t : Pattern;
+      Parts . ps:Patterns |- "parts" ps : Pattern;
+      NoPatterns . |- "none" : Patterns;
+      MorePatterns . p:Pattern, ps:Patterns |- "more" p ps : Patterns;
+      Rest . p:Pattern |- "rest" p : Patterns;
+      Now . t:Term |- "now" t : Scoped;
+      With . ^x.s:[Term -> Scoped] |- "with" x s : Scoped;
+      When . a:Term, b:Term, s:Scoped |- "when" a b s : Scoped;
+      Match . p:Pattern, e:Term, s:Scoped |- "match" p e s : Term;
+    }
+    Judgments {
+      takes(Pattern, Term, Scoped) -> (Scoped);
+      takesAll(Patterns, TermList, Scoped) -> (Scoped);
+      continues(Scoped) -> (Term);
+      fits(Pattern, Term, Scoped) -> (Term);
+    }
+    Inferences {
+      TakesNewHE . v:Term, s:Term -> Scoped |-
+        takes((New), v, (With ^x.?s[x]), ?s[v]);
+      TakesSameHE . t:Term, v:Term, s:Scoped |
+        value(t, v) |- takes((Is t), v, s, s);
+      TakesPartsHE . ps:Patterns, vs:TermList, s:Scoped, then:Scoped |
+        takesAll(ps, vs, s, then) |- takes((Parts ps), (Expr vs), s, then);
+      TakesNoneHE . s:Scoped |- takesAll((NoPatterns), (Nil), s, s);
+      TakesMoreHE . p:Pattern, ps:Patterns, v:Term, vs:TermList, s:Scoped, mid:Scoped, then:Scoped |
+        takes(p, v, s, mid), takesAll(ps, vs, mid, then)
+        |- takesAll((MorePatterns p ps), (Cons v vs), s, then);
+      TakesRestHE . p:Pattern, vs:TermList, s:Scoped, then:Scoped |
+        takes(p, (Expr vs), s, then) |- takesAll((Rest p), vs, s, then);
+      ContinuesNowHE . t:Term |- continues((Now t), t);
+      ContinuesWhenHE . a:Term, b:Term, s:Scoped, v:Term, t:Term |
+        value(a, v), value(b, v), continues(s, t) |- continues((When a b s), t);
+      FitsHE . p:Pattern, v:Term, s:Scoped, then:Scoped, t:Term |
+        takes(p, v, s, then), continues(then, t) |- fits(p, v, s, t);
+      MatchFitsHE . p:Pattern, e:Term, s:Scoped, u:Term, t:Term, v:Term |
+        value(e, u), fits(p, u, s, t), value(t, v)
+        |- value((Match p e s), v);
+    }
+  }
+
+  Theory HEPatternArmsOf(p: HEPatternsOf, c: MCase.MatchBranchesCommon) {
+    { p \/ c }
+    Terms {
+      PatternArm . p:Pattern, s:Scoped, rest:Arms |- "pattern-arm" p s rest : Arms;
+    }
+    Inferences {
+      ArmTakesHE . u:Term, p:Pattern, s:Scoped, rest:Arms, t:Term, v:Term |
+        fits(p, u, s, t), value(t, v)
+        |- selectArm(u, (PatternArm p s rest), v);
+      ArmLeavesHE . u:Term, p:Pattern, s:Scoped, rest:Arms, v:Term |
+        not fits(p, u, s), selectArm(u, rest, v)
+        |- selectArm(u, (PatternArm p s rest), v);
+      EmptySkipPatternHE . p:Pattern, s:Scoped, rest:Arms, v:Term |
+        selectEmpty(rest, v)
+        |- selectEmpty((PatternArm p s rest), v);
+    }
+  }
+
+  -- HE `quote`, `unquote`, and `if`:
+  -- - `quote` is a 1-ary `Written` operation returning `(quote u)` as its own
+  --   value, so re-evaluating `$q` bound to `(quote (f 1))` stays `(quote (f 1))`,
+  --   while unwrapping `(let (quote $y) (quote (f 1)) $y)` under `HEPatternsOf`
+  --   evaluates `(f 1)` cleanly.
+  -- - `unquote` evaluates its operand; if the value is `(quote u)` it evaluates
+  --   `u`, otherwise it stays `(unquote v)` via `mistaken`.
+  -- - `if` is a 3-ary `(Evaluated, Written, Written)` operation so `(quote (if True 1 2))`
+  --   unwrapped under `let`/`unquote` evaluates to `1` without a separate parser bridge;
+  --   concrete non-bool conditions return `(Error (if c a b) (BadArgType 1 Bool <ty>))`
+  --   while `%Undefined%` conditions stay `(if c a b)` via `mistaken`.
+  Theory HEQuoteOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf) {
+    { eb \/ d }
+    Terms {
+      QuoteWord   . |- "quote"   : Val;
+      UnquoteWord . |- "unquote" : Val;
+      IfWord      . |- "if"      : Val;
+    }
+    Judgments {
+      isQuotedExpr(Term);
+    }
+    Inferences {
+      IsQuoteWord   . |- arity((Lit (QuoteWord)),   (Operand (NoMore)));
+      IsUnquoteWord . |- arity((Lit (UnquoteWord)), (Operand (NoMore)));
+      IsIfWord      . |- arity((Lit (IfWord)),      (Operand (Operand (Operand (NoMore)))));
+
+      GndQuote   . |- groundedBuiltin((QuoteWord));
+      GndUnquote . |- groundedBuiltin((UnquoteWord));
+      GndIf      . |- groundedBuiltin((IfWord));
+
+      QuoteKinds . t:Term |-
+        kinds((Lit (QuoteWord)), (Cons t (Nil)), (Written (NoKinds)));
+      IfKinds . c:Term, a:Term, b:Term |-
+        kinds((Lit (IfWord)), (Cons c (Cons a (Cons b (Nil)))), (Evaluated (Written (Written (NoKinds)))));
+
+      DataUneval . t:Term, u:Term |
+        unevaluated(t, u)
+        |- unevaluated((Data t), (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil)))));
+
+      IsQuotedExprRule . x:Term |-
+        isQuotedExpr((Expr (Cons (Lit (QuoteWord)) (Cons x (Nil)))));
+
+      CallQuote . u:Term |-
+        call((Lit (QuoteWord)), (Cons (Quote u) (Nil)),
+             (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil)))));
+
+      CallUnquote . u:Term, v:Term |
+        value(u, v)
+        |- call((Lit (UnquoteWord)),
+                (Cons (Quote (Expr (Cons (Lit (QuoteWord)) (Cons u (Nil))))) (Nil)),
+                v);
+      MistakenUnquote . u:Term |
+        not isQuotedExpr(u)
+        |- mistaken((Lit (UnquoteWord)), (Cons u (Nil)));
+
+      CallIfTrue . a:Term, b:Term, v:Term |
+        value(a, v)
+        |- call((Lit (IfWord)), (Cons (Quote (True)) (Cons (Quote a) (Cons (Quote b) (Nil)))), v);
+      CallIfFalse . a:Term, b:Term, v:Term |
+        value(b, v)
+        |- call((Lit (IfWord)), (Cons (Quote (False)) (Cons (Quote a) (Cons (Quote b) (Nil)))), v);
+      CallIfBadType . c:Term, a:Term, b:Term, bt:Term, got:Term, err:Term |
+        heErrSym((HEBoolTy), bt), heArgWrongType(c, bt, got),
+        mkHEBadArgType((Expr (Cons (Lit (IfWord)) (Cons c (Cons a (Cons b (Nil)))))),
+                       (zPos (Odd (Zero))), bt, got, err)
+        |- call((Lit (IfWord)), (Cons (Quote c) (Cons (Quote a) (Cons (Quote b) (Nil)))), err);
+      MistakenIf . c:Term, a:Term, b:Term, bt:Term |
+        not isTruth(c), heErrSym((HEBoolTy), bt), not heArgWrongType(c, bt)
+        |- mistaken((Lit (IfWord)), (Cons c (Cons a (Cons b (Nil)))));
+    }
+  }
+
+  -- HE arithmetic, comparisons, equality, and math differences (replaces
+  -- `Keeping.NumbersKeptOf` and PeTTa's `ArithmeticExt`/`FloatOpsOf`/`NumEqualOf`):
+  -- - `/` on `(Int, Int)`: truncated quotient toward zero; `/ 0` -> `DivisionByZero`.
+  --   Mixed/float `/` by zero yields IEEE 754 `inf`/`-inf`/`NaN`.
+  -- - `%`: truncated remainder toward zero on `(Int, Int)` (`% 0` -> `DivisionByZero`)
+  --   and IEEE 754 float remainder on floats (`(% 7.5 2) = 1.5`, `(% 7.5 0.0) = NaN`).
+  -- - Mixed `Int`/`Float` `<, >, <=, >=`: exact `zCmpF64` (not float-promoted).
+  -- - `==`: deep numeric equality with `NaN != NaN` and `BadArgType` on distinct
+  --   concrete types.
+  -- - `pow-math` and `min-atom`/`max-atom`: always `Float`; `sqrt-math` on
+  --   negative returns `NaN`; rounding preserves `Int` on `Int` and returns
+  --   `Float` on `Float` (including `inf`/`NaN`).
+  -- - Core ops (`+`, `-`, `*`, `/`, `%`, `<`, `>`, `<=`, `>=`): 3-way split
+  --   between valid answer, concrete `BadArgType`, and `%Undefined%` `mistaken`.
+  Theory HEArithOf(eb: HEErrorsBaseOf, fa: MFloats.F64Arith) {
+    { eb \/ fa }
+    Terms {
+      Float     . f:F64 |- "float" f : Val;
+      DivOp     . |- "/"          : Val;
+      ModOp     . |- "%"          : Val;
+      LessEq    . |- "<="         : Val;
+      GreaterEq . |- ">="         : Val;
+      Equal     . |- "=="         : Val;
+      AbsMath   . |- "abs-math"   : Val;
+      PowMath   . |- "pow-math"   : Val;
+      FloorMath . |- "floor-math" : Val;
+      CeilMath  . |- "ceil-math"  : Val;
+      TruncMath . |- "trunc-math" : Val;
+      RoundMath . |- "round-math" : Val;
+      SqrtMath  . |- "sqrt-math"  : Val;
+      IsNaNMath . |- "isnan-math" : Val;
+      IsInfMath . |- "isinf-math" : Val;
+      MinAtom   . |- "min-atom"   : Val;
+      MaxAtom   . |- "max-atom"   : Val;
+    }
+    Judgments {
+      heForNumBin(Val);
+      heNumToF64(Term) -> (F64);
+      heNumCmp(Term, Term) -> (FCmp);
+      heFCmpLt(FCmp) -> (Term);
+      heFCmpGt(FCmp) -> (Term);
+      heFCmpLe(FCmp) -> (Term);
+      heFCmpGe(FCmp) -> (Term);
+      heBoolTruth(Bool) -> (Term);
+      zTruncDivMod(Z, Z) -> (Z, Z);
+      fDivZeroHE(F64, F64) -> (F64);
+      fDivHE(F64, F64) -> (F64);
+      fRemStepHE(F64, F64, ZOpt) -> (F64);
+      fRemHE(F64, F64) -> (F64);
+      fPowIntHE(F64, Z) -> (F64);
+      fRoundToF64(F64, ZOpt) -> (F64);
+      heNumOrExpr(Term);
+      heTermEq(Term, Term);
+      heTermListEq(TermList, TermList);
+      heAllNumeric(TermList);
+      heFMin(F64, F64) -> (F64);
+      heFMax(F64, F64) -> (F64);
+      heMinFList(F64, TermList) -> (F64);
+      heMaxFList(F64, TermList) -> (F64);
+      heBadEqType(Term, Term);
+      heIsFracFloat(F64);
+      heWholeFloat(F64) -> (Z);
+    }
+    Inferences {
+      IsDiv       . |- arity((Lit (DivOp)),     (Operand (Operand (NoMore))));
+      IsMod       . |- arity((Lit (ModOp)),     (Operand (Operand (NoMore))));
+      IsLessEq    . |- arity((Lit (LessEq)),    (Operand (Operand (NoMore))));
+      IsGreaterEq . |- arity((Lit (GreaterEq)), (Operand (Operand (NoMore))));
+      IsEqual     . |- arity((Lit (Equal)),     (Operand (Operand (NoMore))));
+      IsAbsMath   . |- arity((Lit (AbsMath)),   (Operand (NoMore)));
+      IsPowMath   . |- arity((Lit (PowMath)),   (Operand (Operand (NoMore))));
+      IsFloorMath . |- arity((Lit (FloorMath)), (Operand (NoMore)));
+      IsCeilMath  . |- arity((Lit (CeilMath)),  (Operand (NoMore)));
+      IsTruncMath . |- arity((Lit (TruncMath)), (Operand (NoMore)));
+      IsRoundMath . |- arity((Lit (RoundMath)), (Operand (NoMore)));
+      IsSqrtMath  . |- arity((Lit (SqrtMath)),  (Operand (NoMore)));
+      IsIsNaNMath . |- arity((Lit (IsNaNMath)), (Operand (NoMore)));
+      IsIsInfMath . |- arity((Lit (IsInfMath)), (Operand (NoMore)));
+      IsMinAtom   . |- arity((Lit (MinAtom)),   (Operand (NoMore)));
+      IsMaxAtom   . |- arity((Lit (MaxAtom)),   (Operand (NoMore)));
+
+      GndDiv       . |- groundedBuiltin((DivOp));
+      GndMod       . |- groundedBuiltin((ModOp));
+      GndLessEq    . |- groundedBuiltin((LessEq));
+      GndGreaterEq . |- groundedBuiltin((GreaterEq));
+      GndEqual     . |- groundedBuiltin((Equal));
+      GndAbsMath   . |- groundedBuiltin((AbsMath));
+      GndPowMath   . |- groundedBuiltin((PowMath));
+      GndFloorMath . |- groundedBuiltin((FloorMath));
+      GndCeilMath  . |- groundedBuiltin((CeilMath));
+      GndTruncMath . |- groundedBuiltin((TruncMath));
+      GndRoundMath . |- groundedBuiltin((RoundMath));
+      GndSqrtMath  . |- groundedBuiltin((SqrtMath));
+      GndIsNaNMath . |- groundedBuiltin((IsNaNMath));
+      GndIsInfMath . |- groundedBuiltin((IsInfMath));
+      GndMinAtom   . |- groundedBuiltin((MinAtom));
+      GndMaxAtom   . |- groundedBuiltin((MaxAtom));
+
+      IsFloatHE . f:F64 |- isNumber((Lit (Float f)));
+
+      HENumToF64Int   . m:Z, f:F64 | zToF64(m, f) |- heNumToF64((Lit (Int m)), f);
+      HENumToF64Float . f:F64 |- heNumToF64((Lit (Float f)), f);
+
+      -- Core typed binary numeric ops (3-way partition: value / BadArgType / mistaken).
+      ForNumPlus      . |- heForNumBin((Plus));
+      ForNumMinus     . |- heForNumBin((Minus));
+      ForNumTimes     . |- heForNumBin((Times));
+      ForNumDiv       . |- heForNumBin((DivOp));
+      ForNumMod       . |- heForNumBin((ModOp));
+      ForNumLess      . |- heForNumBin((Less));
+      ForNumGreater   . |- heForNumBin((Greater));
+      ForNumLessEq    . |- heForNumBin((LessEq));
+      ForNumGreaterEq . |- heForNumBin((GreaterEq));
+
+      CallNumBinBadType . w:Val, a:Term, b:Term, nt:Term, err:Term |
+        heForNumBin(w), heErrSym((HENumberTy), nt), heBadArg2(w, nt, a, b, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      MistakenNumBinA . w:Val, a:Term, b:Term, nt:Term |
+        heForNumBin(w), heErrSym((HENumberTy), nt),
+        not heBadArg2(w, nt, a, b), not isNumber(a)
+        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
+      MistakenNumBinB . w:Val, a:Term, b:Term, nt:Term |
+        heForNumBin(w), heErrSym((HENumberTy), nt),
+        not heBadArg2(w, nt, a, b), isNumber(a), not isNumber(b)
+        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
+
+      -- Helpers.
+      HEBoolT . |- heBoolTruth((tt), (True));
+      HEBoolF . |- heBoolTruth((ff), (False));
+      HEFCmpLtT . |- heFCmpLt((fcLt), (True));
+      HEFCmpLtE . |- heFCmpLt((fcEq), (False));
+      HEFCmpLtG . |- heFCmpLt((fcGt), (False));
+      HEFCmpLtU . |- heFCmpLt((fcUnord), (False));
+      HEFCmpGtL . |- heFCmpGt((fcLt), (False));
+      HEFCmpGtE . |- heFCmpGt((fcEq), (False));
+      HEFCmpGtT . |- heFCmpGt((fcGt), (True));
+      HEFCmpGtU . |- heFCmpGt((fcUnord), (False));
+      HEFCmpLeL . |- heFCmpLe((fcLt), (True));
+      HEFCmpLeE . |- heFCmpLe((fcEq), (True));
+      HEFCmpLeG . |- heFCmpLe((fcGt), (False));
+      HEFCmpLeU . |- heFCmpLe((fcUnord), (False));
+      HEFCmpGeL . |- heFCmpGe((fcLt), (False));
+      HEFCmpGeE . |- heFCmpGe((fcEq), (True));
+      HEFCmpGeG . |- heFCmpGe((fcGt), (True));
+      HEFCmpGeU . |- heFCmpGe((fcUnord), (False));
+
+      HENumCmpIF . m:Z, f:F64, c:FCmp | zCmpF64(m, f, c) |- heNumCmp((Lit (Int m)), (Lit (Float f)), c);
+      HENumCmpFI . f:F64, m:Z, c:FCmp, out:FCmp | zCmpF64(m, f, c), fCmpFlip(c, out) |- heNumCmp((Lit (Float f)), (Lit (Int m)), out);
+      HENumCmpFF . a:F64, b:F64, c:FCmp | fCmp(a, b, c) |- heNumCmp((Lit (Float a)), (Lit (Float b)), c);
+
+      -- Truncated integer division & remainder toward zero (`n /= 0`).
+      ZTruncDMZeroP . b:Digits |- zTruncDivMod((zZero), (zPos b), (zZero), (zZero));
+      ZTruncDMZeroN . b:Digits |- zTruncDivMod((zZero), (zNeg b), (zZero), (zZero));
+      ZTruncDMPP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz), mkPos(r, rz)
+        |- zTruncDivMod((zPos a), (zPos b), qz, rz);
+      ZTruncDMNP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz), mkNeg(r, rz)
+        |- zTruncDivMod((zNeg a), (zPos b), qz, rz);
+      ZTruncDMPN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkNeg(q, qz), mkPos(r, rz)
+        |- zTruncDivMod((zPos a), (zNeg b), qz, rz);
+      ZTruncDMNN . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z, rz:Z |
+        divModDigits(a, b, q, r), mkPos(q, qz), mkNeg(r, rz)
+        |- zTruncDivMod((zNeg a), (zNeg b), qz, rz);
+
+      -- IEEE 754 float division (HE yields `inf`/`-inf`/`NaN` on `±0.0`).
+      FDivZNaN   . b:F64 |- fDivZeroHE((fNaN), b, (fNaN));
+      FDivZZ     . b:F64 |- fDivZeroHE((fZero), b, (fNaN));
+      FDivZNZ    . b:F64 |- fDivZeroHE((fNegZero), b, (fNaN));
+      FDivZPP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fZero),    (fPosInf));
+      FDivZPN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fPlus) m e),  (fNegZero), (fNegInf));
+      FDivZMP    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fZero),    (fNegInf));
+      FDivZMN    . m:Digits, e:Z |- fDivZeroHE((fFinite (fMinus) m e), (fNegZero), (fPosInf));
+      FDivZPIP   . |- fDivZeroHE((fPosInf), (fZero),    (fPosInf));
+      FDivZPIN   . |- fDivZeroHE((fPosInf), (fNegZero), (fNegInf));
+      FDivZNIP   . |- fDivZeroHE((fNegInf), (fZero),    (fNegInf));
+      FDivZNIN   . |- fDivZeroHE((fNegInf), (fNegZero), (fPosInf));
+
+      FDivHEZero  . a:F64, out:F64 | fDivZeroHE(a, (fZero), out) |- fDivHE(a, (fZero), out);
+      FDivHENZero . a:F64, out:F64 | fDivZeroHE(a, (fNegZero), out) |- fDivHE(a, (fNegZero), out);
+      FDivHENonZ  . a:F64, b:F64, out:F64 |
+        [F64] b /= (fZero), [F64] b /= (fNegZero), fDiv(a, b, (fSome out))
+        |- fDivHE(a, b, out);
+
+      -- IEEE 754 truncated float remainder (`a - trunc(a / b) * b`).
+      FRemStepNone . a:F64, b:F64 |- fRemStepHE(a, b, (zNone), (fNaN));
+      FRemStepSome . a:F64, b:F64, q:Z, fq:F64, p:F64, out:F64 |
+        zToF64(q, fq), fMul(fq, b, p), fSub(a, p, out)
+        |- fRemStepHE(a, b, (zSome q), out);
+      FRemHEExec . a:F64, b:F64, qf:F64, qz:ZOpt, out:F64 |
+        fDivHE(a, b, qf), fTrunc(qf, qz), fRemStepHE(a, b, qz, out)
+        |- fRemHE(a, b, out);
+
+      -- HE integer-exponent `pow-math`: `0^(-k) -> +inf`, `(-0.0)^(-odd) -> -inf`.
+      FPowIntHEZero . base:F64, one:F64 | zToF64((zPos (Odd (Zero))), one) |- fPowIntHE(base, (zZero), one);
+      FPowIntHEPos  . base:F64, d:Digits, out:F64 | fPowDigits(base, d, out) |- fPowIntHE(base, (zPos d), out);
+      FPowIntHENeg  . base:F64, d:Digits, p:F64, one:F64, out:F64 |
+        fPowDigits(base, d, p), zToF64((zPos (Odd (Zero))), one), fDivHE(one, p, out)
+        |- fPowIntHE(base, (zNeg d), out);
+
+      FRoundF64None . f:F64 |- fRoundToF64(f, (zNone), f);
+      FRoundF64Some . f:F64, z:Z, out:F64 | zToF64(z, out) |- fRoundToF64(f, (zSome z), out);
+
+      -- Mixed/float `+`, `-`, `*`.
+      HEPlusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fAdd(fm, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEPlusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fAdd(a, fn, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEPlusFF . a:F64, b:F64, r:F64 | fAdd(a, b, r) |- call((Lit (Plus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      HEMinusIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fSub(fm, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEMinusFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fSub(a, fn, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEMinusFF . a:F64, b:F64, r:F64 | fSub(a, b, r) |- call((Lit (Minus)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      HETimesIF . m:Z, b:F64, fm:F64, r:F64 | zToF64(m, fm), fMul(fm, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HETimesFI . a:F64, n:Z, fn:F64, r:F64 | zToF64(n, fn), fMul(a, fn, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HETimesFF . a:F64, b:F64, r:F64 | fMul(a, b, r) |- call((Lit (Times)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      -- HE `/` (truncated Int/Int, DivisionByZero on Int/0, IEEE float otherwise).
+      HEDivIIOk . m:Z, n:Z, q:Z, r:Z |
+        zTruncDivMod(m, n, q, r)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int q)));
+      HEDivIIZero . m:Z, dz:Term, err:Term |
+        heErrSym((HEDivByZero), dz),
+        mkHEErr((Expr (Cons (Lit (DivOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), dz, err)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
+      HEDivIF . m:Z, b:F64, fm:F64, q:F64 |
+        zToF64(m, fm), fDivHE(fm, b, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+      HEDivFI . a:F64, n:Z, fn:F64, q:F64 |
+        zToF64(n, fn), fDivHE(a, fn, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float q)));
+      HEDivFF . a:F64, b:F64, q:F64 |
+        fDivHE(a, b, q)
+        |- call((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float q)));
+
+      -- HE `%` (truncated Int%Int, DivisionByZero on Int%0, IEEE float remainder).
+      HEModIIOk . m:Z, n:Z, q:Z, r:Z |
+        zTruncDivMod(m, n, q, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+      HEModIIZero . m:Z, dz:Term, err:Term |
+        heErrSym((HEDivByZero), dz),
+        mkHEErr((Expr (Cons (Lit (ModOp)) (Cons (Lit (Int m)) (Cons (Lit (Int (zZero))) (Nil))))), dz, err)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), err);
+      HEModIF . m:Z, b:F64, fm:F64, r:F64 |
+        zToF64(m, fm), fRemHE(fm, b, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+      HEModFI . a:F64, n:Z, fn:F64, r:F64 |
+        zToF64(n, fn), fRemHE(a, fn, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float r)));
+      HEModFF . a:F64, b:F64, r:F64 |
+        fRemHE(a, b, r)
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float r)));
+
+      -- HE comparisons `<, >, <=, >=` using exact `zCmpF64` on mixed Int/Float.
+      HELessIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HELessFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HELessFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLt(c, out) |- call((Lit (Less)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HEGreaterIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HEGreaterFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HEGreaterFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGt(c, out) |- call((Lit (Greater)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HELessEqII1 . m:Z, n:Z | zLess(n, m, (tt)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+      HELessEqII2 . m:Z, n:Z | zLess(n, m, (ff)) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      HELessEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HELessEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HELessEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpLe(c, out) |- call((Lit (LessEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      HEGreaterEqII1 . m:Z, n:Z | zLess(m, n, (tt)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+      HEGreaterEqII2 . m:Z, n:Z | zLess(m, n, (ff)) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      HEGreaterEqIF . m:Z, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Int m)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+      HEGreaterEqFI . a:F64, n:Z, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Int n)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), out);
+      HEGreaterEqFF . a:F64, b:F64, c:FCmp, out:Term | heNumCmp((Lit (Float a)), (Lit (Float b)), c), heFCmpGe(c, out) |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), out);
+
+      -- HE `==`: `NaN != NaN`, numeric equality on numbers, concrete type
+      -- mismatch returns `(Error (== a b) (BadArgType 2 <ty a> <ty b>))`.
+      HENOEInt   . m:Z |- heNumOrExpr((Lit (Int m)));
+      HENOEFloat . f:F64 |- heNumOrExpr((Lit (Float f)));
+      HENOEExpr  . ts:TermList |- heNumOrExpr((Expr ts));
+
+      HETermEqII . m:Z |- heTermEq((Lit (Int m)), (Lit (Int m)));
+      HETermEqFF . f:F64 | [F64] f /= (fNaN) |- heTermEq((Lit (Float f)), (Lit (Float f)));
+      HETermEqZNZ . |- heTermEq((Lit (Float (fZero))), (Lit (Float (fNegZero))));
+      HETermEqNZZ . |- heTermEq((Lit (Float (fNegZero))), (Lit (Float (fZero))));
+      HETermEqIF  . m:Z, f:F64 | zCmpF64(m, f, (fcEq)) |- heTermEq((Lit (Int m)), (Lit (Float f)));
+      HETermEqFI  . f:F64, m:Z | zCmpF64(m, f, (fcEq)) |- heTermEq((Lit (Float f)), (Lit (Int m)));
+      HETermEqEx  . xs:TermList, ys:TermList | heTermListEq(xs, ys) |- heTermEq((Expr xs), (Expr ys));
+      HETermListNil  . |- heTermListEq((Nil), (Nil));
+      HETermListCons . x:Term, xs:TermList, y:Term, ys:TermList |
+        heTermEq(x, y), heTermListEq(xs, ys)
+        |- heTermListEq((Cons x xs), (Cons y ys));
+      HETermEqOther . a:Term | not heNumOrExpr(a) |- heTermEq(a, a);
+
+      HEEqualBadType . a:Term, b:Term, ta:Term, tb:Term, err:Term |
+        heConcreteType(a, ta), heConcreteType(b, tb), [Term] ta /= tb,
+        mkHEBadArgType((Expr (Cons (Lit (Equal)) (Cons a (Cons b (Nil))))),
+                       (zPos (Even (Odd (Zero)))), ta, tb, err)
+        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      HEEqualTrue . a:Term, b:Term |
+        heTermEq(a, b)
+        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
+      HEEqualFalse . a:Term, b:Term |
+        not heTermEq(a, b), not heBadEqType(a, b)
+        |- call((Lit (Equal)), (Cons (Quote a) (Cons (Quote b) (Nil))), (False));
+
+      -- Helper for `HEEqualFalse` disjointness from `HEEqualBadType`.
+      -- Declared below via `heBadEqType`.
+
+      -- Math functions (`abs-math`, `pow-math`, rounding, `sqrt-math`, `isnan-math`, `isinf-math`).
+      HEAbsIntZ . |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zZero)))) (Nil)), (Lit (Int (zZero))));
+      HEAbsIntP . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zPos d)))) (Nil)), (Lit (Int (zPos d))));
+      HEAbsIntN . d:Digits |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Int (zPos d))));
+      HEAbsFloat . f:F64, out:F64 | fAbs(f, out) |- call((Lit (AbsMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HEAbsBad . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgAbsNum), msg),
+        mkHEErr((Expr (Cons (Lit (AbsMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (AbsMath)), (Cons (Quote a) (Nil)), err);
+
+      HEIsFracFloat . f:F64, fl:Z, ce:Z |
+        fFloor(f, (zSome fl)), fCeil(f, (zSome ce)), [Z] fl /= ce
+        |- heIsFracFloat(f);
+      HEWholeFloat . f:F64, z:Z |
+        fFloor(f, (zSome z)), fCeil(f, (zSome z))
+        |- heWholeFloat(f, z);
+
+      HEPowIntInt . m:Z, n:Z, fm:F64, out:F64 |
+        zToF64(m, fm), fPowIntHE(fm, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+      HEPowFloatInt . a:F64, n:Z, out:F64 |
+        fPowIntHE(a, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Float out)));
+      HEPowIntWholeFloat . m:Z, b:F64, fm:F64, n:Z, out:F64 |
+        heWholeFloat(b, n), zToF64(m, fm), fPowIntHE(fm, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
+      HEPowFloatWholeFloat . a:F64, b:F64, n:Z, out:F64 |
+        heWholeFloat(b, n), fPowIntHE(a, n, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float out)));
+      HEPowNegIntFrac . d:Digits, b:F64 |
+        heIsFracFloat(b)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
+      HEPowNegFloatFrac . m:Digits, e:Z, b:F64 |
+        heIsFracFloat(b)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Float (fFinite (fMinus) m e)))) (Cons (Quote (Lit (Float b))) (Nil))), (Lit (Float (fNaN))));
+      HEPowBad . a:Term, b:Term, msg:Term, err:Term |
+        not heAllNumeric((Cons a (Cons b (Nil)))), heErrSym((HEMsgPowNum), msg),
+        mkHEErr((Expr (Cons (Lit (PowMath)) (Cons a (Cons b (Nil))))), msg, err)
+        |- call((Lit (PowMath)), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+
+      HEFloorInt   . m:Z |- call((Lit (FloorMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HEFloorFloat . f:F64, zo:ZOpt, out:F64 | fFloor(f, zo), fRoundToF64(f, zo, out) |- call((Lit (FloorMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HEFloorBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgFloorNum), msg),
+        mkHEErr((Expr (Cons (Lit (FloorMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (FloorMath)), (Cons (Quote a) (Nil)), err);
+
+      HECeilInt   . m:Z |- call((Lit (CeilMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HECeilFloat . f:F64, zo:ZOpt, out:F64 | fCeil(f, zo), fRoundToF64(f, zo, out) |- call((Lit (CeilMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HECeilBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgCeilNum), msg),
+        mkHEErr((Expr (Cons (Lit (CeilMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (CeilMath)), (Cons (Quote a) (Nil)), err);
+
+      HETruncInt   . m:Z |- call((Lit (TruncMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HETruncFloat . f:F64, zo:ZOpt, out:F64 | fTrunc(f, zo), fRoundToF64(f, zo, out) |- call((Lit (TruncMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HETruncBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgTruncNum), msg),
+        mkHEErr((Expr (Cons (Lit (TruncMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (TruncMath)), (Cons (Quote a) (Nil)), err);
+
+      HERoundInt   . m:Z |- call((Lit (RoundMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+      HERoundFloat . f:F64, zo:ZOpt, out:F64 | fRoundHalfAway(f, zo), fRoundToF64(f, zo, out) |- call((Lit (RoundMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HERoundBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgRoundNum), msg),
+        mkHEErr((Expr (Cons (Lit (RoundMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (RoundMath)), (Cons (Quote a) (Nil)), err);
+
+      -- `sqrt-math`: negative returns IEEE 754 `fNaN` (not error).
+      HESqrtIntPos  . m:Z, fm:F64, out:F64 | zToF64(m, fm), fSqrt(fm, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Float out)));
+      HESqrtIntNeg  . d:Digits |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), (Lit (Float (fNaN))));
+      HESqrtFlSome  . f:F64, out:F64 | fSqrt(f, (fSome out)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float out)));
+      HESqrtFlNone  . f:F64 | fSqrt(f, (fNone)) |- call((Lit (SqrtMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Float (fNaN))));
+      HESqrtBad     . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgSqrtNum), msg),
+        mkHEErr((Expr (Cons (Lit (SqrtMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (SqrtMath)), (Cons (Quote a) (Nil)), err);
+
+      HEIsNaNInt   . m:Z |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      HEIsNaNFloat . f:F64, b:Bool, out:Term | fIsNaN(f, b), heBoolTruth(b, out) |- call((Lit (IsNaNMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+      HEIsNaNBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgIsNaNNum), msg),
+        mkHEErr((Expr (Cons (Lit (IsNaNMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (IsNaNMath)), (Cons (Quote a) (Nil)), err);
+
+      HEIsInfInt   . m:Z |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Int m))) (Nil)), (False));
+      HEIsInfFloat . f:F64, b:Bool, out:Term | fIsInf(f, b), heBoolTruth(b, out) |- call((Lit (IsInfMath)), (Cons (Quote (Lit (Float f))) (Nil)), out);
+      HEIsInfBad   . a:Term, msg:Term, err:Term |
+        not isNumber(a), heErrSym((HEMsgIsInfNum), msg),
+        mkHEErr((Expr (Cons (Lit (IsInfMath)) (Cons a (Nil)))), msg, err)
+        |- call((Lit (IsInfMath)), (Cons (Quote a) (Nil)), err);
+
+      -- `min-atom` / `max-atom`: always returns `Float`; HE errors on non-expr / `()` / non-numeric.
+      HEAllNumNil  . |- heAllNumeric((Nil));
+      HEAllNumCons . x:Term, xs:TermList | isNumber(x), heAllNumeric(xs) |- heAllNumeric((Cons x xs));
+
+      HEFMinLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMin(a, b, a);
+      HEFMinEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMin(a, b, a);
+      HEFMinGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMin(a, b, b);
+      HEFMinUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMin(a, b, (fNaN));
+
+      HEFMaxLt . a:F64, b:F64 | fCmp(a, b, (fcLt)) |- heFMax(a, b, b);
+      HEFMaxEq . a:F64, b:F64 | fCmp(a, b, (fcEq)) |- heFMax(a, b, a);
+      HEFMaxGt . a:F64, b:F64 | fCmp(a, b, (fcGt)) |- heFMax(a, b, a);
+      HEFMaxUn . a:F64, b:F64 | fCmp(a, b, (fcUnord)) |- heFMax(a, b, (fNaN));
+
+      HEMinFListNil  . cur:F64 |- heMinFList(cur, (Nil), cur);
+      HEMinFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
+        heNumToF64(x, fx), heFMin(cur, fx, cur1), heMinFList(cur1, xs, out)
+        |- heMinFList(cur, (Cons x xs), out);
+
+      HEMaxFListNil  . cur:F64 |- heMaxFList(cur, (Nil), cur);
+      HEMaxFListCons . cur:F64, x:Term, xs:TermList, fx:F64, cur1:F64, out:F64 |
+        heNumToF64(x, fx), heFMax(cur, fx, cur1), heMaxFList(cur1, xs, out)
+        |- heMaxFList(cur, (Cons x xs), out);
+
+      HEMinAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
+        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMinFList(fx, xs, out)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
+      HEMinAtomEmpty . msg:Term, err:Term |
+        heErrSym((HEMsgMinEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
+      HEMinAtomNonExpr . x:Term, msg:Term, err:Term |
+        not isExpression(x), heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (MinAtom)), (Cons (Quote x) (Nil)), err);
+      HEMinAtomBadElem . x:Term, xs:TermList, msg:Term, err:Term |
+        not heAllNumeric((Cons x xs)),
+        heErrWithTerm((HEMsgMinOnlyNum), (Expr (Cons x xs)), msg),
+        mkHEErr((Expr (Cons (Lit (MinAtom)) (Cons (Expr (Cons x xs)) (Nil)))), msg, err)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), err);
+
+      HEMaxAtomOk . x:Term, xs:TermList, fx:F64, out:F64 |
+        heAllNumeric((Cons x xs)), heNumToF64(x, fx), heMaxFList(fx, xs, out)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Lit (Float out)));
+      HEMaxAtomEmpty . msg:Term, err:Term |
+        heErrSym((HEMsgMinEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
+      HEMaxAtomNonExpr . x:Term, msg:Term, err:Term |
+        not isExpression(x), heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (MaxAtom)), (Cons (Quote x) (Nil)), err);
+      HEMaxAtomBadElem . x:Term, xs:TermList, msg:Term, err:Term |
+        not heAllNumeric((Cons x xs)),
+        heErrWithTerm((HEMsgMinOnlyNum), (Expr (Cons x xs)), msg),
+        mkHEErr((Expr (Cons (Lit (MaxAtom)) (Cons (Expr (Cons x xs)) (Nil)))), msg, err)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), err);
+
+      HEBadEqTypeRule . a:Term, b:Term, ta:Term, tb:Term |
+        heConcreteType(a, ta), heConcreteType(b, tb), [Term] ta /= tb
+        |- heBadEqType(a, b);
+    }
+  }
+
+  -- HE boolean operations (`and`, `or`, `not`, `xor`): replaces `TruthsKeptOf`
+  -- with the exact 3-way split (value / `BadArgType Bool` / `%Undefined%` `mistaken`).
+  Theory HETruthsOf(eb: HEErrorsBaseOf, o: MTruthOps.TruthOpsOf) {
+    { eb \/ o }
+    Judgments {
+      heForBoolBin(Val);
+    }
+    Inferences {
+      GndAnd . |- groundedBuiltin((And));
+      GndOr  . |- groundedBuiltin((Or));
+      GndNot . |- groundedBuiltin((Not));
+      GndXor . |- groundedBuiltin((Xor));
+
+      ForBoolAnd . |- heForBoolBin((And));
+      ForBoolOr  . |- heForBoolBin((Or));
+      ForBoolXor . |- heForBoolBin((Xor));
+
+      CallBoolBinBadType . w:Val, a:Term, b:Term, bt:Term, err:Term |
+        heForBoolBin(w), heErrSym((HEBoolTy), bt), heBadArg2(w, bt, a, b, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      MistakenBoolBinA . w:Val, a:Term, b:Term, bt:Term |
+        heForBoolBin(w), heErrSym((HEBoolTy), bt),
+        not heBadArg2(w, bt, a, b), not isTruth(a)
+        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
+      MistakenBoolBinB . w:Val, a:Term, b:Term, bt:Term |
+        heForBoolBin(w), heErrSym((HEBoolTy), bt),
+        not heBadArg2(w, bt, a, b), isTruth(a), not isTruth(b)
+        |- mistaken((Lit w), (Cons a (Cons b (Nil))));
+
+      CallNotBadType . a:Term, bt:Term, err:Term |
+        heErrSym((HEBoolTy), bt), heBadArg1((Not), bt, a, err)
+        |- call((Lit (Not)), (Cons (Quote a) (Nil)), err);
+      MistakenNot . a:Term, bt:Term |
+        heErrSym((HEBoolTy), bt), not heBadArg1((Not), bt, a), not isTruth(a)
+        |- mistaken((Lit (Not)), (Cons a (Nil)));
+    }
+  }
+
+  -- String concrete type extension for HE `BadArgType`.
+  Theory HEStrOf(eb: HEErrorsBaseOf, repr: MRepr.ReprOf) {
+    { eb \/ repr }
+    Inferences {
+      IsStringHE . s:StrText |- isString((Lit (Str s)));
+    }
+  }
+
+  -- HE list / expression operations (`car-atom`, `cdr-atom`, `cons-atom`,
+  -- `decons-atom`, `size-atom`, `index-atom`, `unique-atom`, `union-atom`,
+  -- `intersection-atom`, `subtraction-atom`):
+  -- - `Expression` and `Atom` parameters are `Written` (unevaluated).
+  -- - `car-atom` and `cdr-atom` evaluate their returned expression (`%Undefined%`/
+  --   `Expression` return types); all others return data unevaluated (`Atom`).
+  -- - Set ops (`unique-atom`, `intersection-atom`, `subtraction-atom`) use
+  --   HE numeric equality (`heTermEq`, so `1 == 1.0`).
+  -- - Wrong operands return exact HE `(Error ...)` answers.
+  Theory HEListsOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf, ha: HEArithOf) {
+    { eb \/ d \/ ha }
+    Terms {
+      CarAtom          . |- "car-atom"          : Val;
+      CdrAtom          . |- "cdr-atom"          : Val;
+      ConsAtom         . |- "cons-atom"         : Val;
+      DeconsAtom       . |- "decons-atom"       : Val;
+      SizeAtom         . |- "size-atom"         : Val;
+      IndexAtom        . |- "index-atom"        : Val;
+      UniqueAtom       . |- "unique-atom"       : Val;
+      UnionAtom        . |- "union-atom"        : Val;
+      IntersectionAtom . |- "intersection-atom" : Val;
+      SubtractionAtom  . |- "subtraction-atom"  : Val;
+    }
+    Judgments {
+      heListAppend(TermList, TermList) -> (TermList);
+      heListLen(TermList) -> (Digits);
+      heListIdx(TermList, Digits) -> (Term);
+      heIdxNat(Term) -> (Digits);
+      heIdxOutOfBounds(Term, TermList);
+      heListHasEq(Term, TermList);
+      heListUnique(TermList, TermList) -> (TermList);
+      heListRemoveOne(Term, TermList) -> (TermList);
+      heListIntersect(TermList, TermList) -> (TermList);
+      heListSubtract(TermList, TermList) -> (TermList);
+      heForSetBin(Val);
+    }
+    Inferences {
+      IsCarAtom        . |- arity((Lit (CarAtom)),          (Operand (NoMore)));
+      IsCdrAtom        . |- arity((Lit (CdrAtom)),          (Operand (NoMore)));
+      IsConsAtom       . |- arity((Lit (ConsAtom)),         (Operand (Operand (NoMore))));
+      IsDeconsAtom     . |- arity((Lit (DeconsAtom)),       (Operand (NoMore)));
+      IsSizeAtom       . |- arity((Lit (SizeAtom)),         (Operand (NoMore)));
+      IsIndexAtom      . |- arity((Lit (IndexAtom)),        (Operand (Operand (NoMore))));
+      IsUniqueAtom     . |- arity((Lit (UniqueAtom)),       (Operand (NoMore)));
+      IsUnionAtom      . |- arity((Lit (UnionAtom)),        (Operand (Operand (NoMore))));
+      IsIntersection   . |- arity((Lit (IntersectionAtom)), (Operand (Operand (NoMore))));
+      IsSubtraction    . |- arity((Lit (SubtractionAtom)),  (Operand (Operand (NoMore))));
+
+      GndCarAtom       . |- groundedBuiltin((CarAtom));
+      GndCdrAtom       . |- groundedBuiltin((CdrAtom));
+      GndConsAtom      . |- groundedBuiltin((ConsAtom));
+      GndDeconsAtom    . |- groundedBuiltin((DeconsAtom));
+      GndSizeAtom      . |- groundedBuiltin((SizeAtom));
+      GndIndexAtom     . |- groundedBuiltin((IndexAtom));
+      GndUniqueAtom    . |- groundedBuiltin((UniqueAtom));
+      GndUnionAtom     . |- groundedBuiltin((UnionAtom));
+      GndIntersection  . |- groundedBuiltin((IntersectionAtom));
+      GndSubtraction   . |- groundedBuiltin((SubtractionAtom));
+
+      -- HE `Written` / `Evaluated` operand kinds matching `metta-repl-dba95a17`.
+      CarKinds         . a:Term         |- kinds((Lit (CarAtom)),          (Cons a (Nil)),          (Written (NoKinds)));
+      CdrKinds         . a:Term         |- kinds((Lit (CdrAtom)),          (Cons a (Nil)),          (Written (NoKinds)));
+      ConsKinds        . a:Term, b:Term |- kinds((Lit (ConsAtom)),         (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
+      DeconsKinds      . a:Term         |- kinds((Lit (DeconsAtom)),       (Cons a (Nil)),          (Written (NoKinds)));
+      SizeKinds        . a:Term         |- kinds((Lit (SizeAtom)),         (Cons a (Nil)),          (Written (NoKinds)));
+      IndexKinds       . a:Term, i:Term |- kinds((Lit (IndexAtom)),        (Cons a (Cons i (Nil))), (Written (Evaluated (NoKinds))));
+      UniqueKinds      . a:Term         |- kinds((Lit (UniqueAtom)),       (Cons a (Nil)),          (Written (NoKinds)));
+      UnionKinds       . a:Term, b:Term |- kinds((Lit (UnionAtom)),        (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
+      IntersectionKinds . a:Term, b:Term |- kinds((Lit (IntersectionAtom)), (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
+      SubtractionKinds . a:Term, b:Term |- kinds((Lit (SubtractionAtom)),  (Cons a (Cons b (Nil))), (Written (Written (NoKinds))));
+
+      -- Helpers.
+      HEAppendNil  . ys:TermList |- heListAppend((Nil), ys, ys);
+      HEAppendCons . x:Term, xs:TermList, ys:TermList, zs:TermList |
+        heListAppend(xs, ys, zs)
+        |- heListAppend((Cons x xs), ys, (Cons x zs));
+
+      HELenNil  . |- heListLen((Nil), (Zero));
+      HELenCons . x:Term, xs:TermList, d:Digits, d1:Digits |
+        heListLen(xs, d), following(d, d1)
+        |- heListLen((Cons x xs), d1);
+
+      HEIdxZero . x:Term, xs:TermList |- heListIdx((Cons x xs), (Zero), x);
+      HEIdxEven . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
+        previous((Even d), d1), heListIdx(xs, d1, out)
+        |- heListIdx((Cons x xs), (Even d), out);
+      HEIdxOdd  . x:Term, xs:TermList, d:Digits, d1:Digits, out:Term |
+        previous((Odd d), d1), heListIdx(xs, d1, out)
+        |- heListIdx((Cons x xs), (Odd d), out);
+
+      HEIdxNatZero  . |- heIdxNat((Lit (Int (zZero))), (Zero));
+      HEIdxNatPos   . d:Digits |- heIdxNat((Lit (Int (zPos d))), d);
+      HEIdxNatFl0   . f:F64 | fTrunc(f, (zSome (zZero))) |- heIdxNat((Lit (Float f)), (Zero));
+      HEIdxNatFlPos . f:F64, d:Digits | fTrunc(f, (zSome (zPos d))) |- heIdxNat((Lit (Float f)), d);
+
+      HEIdxOobNegInt . d:Digits, xs:TermList |- heIdxOutOfBounds((Lit (Int (zNeg d))), xs);
+      HEIdxOobNegFl  . f:F64, d:Digits, xs:TermList | fTrunc(f, (zSome (zNeg d))) |- heIdxOutOfBounds((Lit (Float f)), xs);
+      HEIdxOobNonFin . f:F64, xs:TermList | fTrunc(f, (zNone)) |- heIdxOutOfBounds((Lit (Float f)), xs);
+      HEIdxOobHigh   . i:Term, xs:TermList, d:Digits |
+        heIdxNat(i, d), not heListIdx(xs, d)
+        |- heIdxOutOfBounds(i, xs);
+
+      HEListHasHere . x:Term, y:Term, xs:TermList | heTermEq(x, y) |- heListHasEq(x, (Cons y xs));
+      HEListHasTail . x:Term, y:Term, xs:TermList | not heTermEq(x, y), heListHasEq(x, xs) |- heListHasEq(x, (Cons y xs));
+
+      HEUniqueNil  . seen:TermList |- heListUnique((Nil), seen, (Nil));
+      HEUniqueSkip . x:Term, xs:TermList, seen:TermList, out:TermList |
+        heListHasEq(x, seen), heListUnique(xs, seen, out)
+        |- heListUnique((Cons x xs), seen, out);
+      HEUniqueKeep . x:Term, xs:TermList, seen:TermList, out:TermList |
+        not heListHasEq(x, seen), heListUnique(xs, (Cons x seen), out)
+        |- heListUnique((Cons x xs), seen, (Cons x out));
+
+      HERemOneHit  . x:Term, y:Term, xs:TermList | heTermEq(x, y) |- heListRemoveOne(x, (Cons y xs), xs);
+      HERemOneMiss . x:Term, y:Term, xs:TermList, out:TermList |
+        not heTermEq(x, y), heListRemoveOne(x, xs, out)
+        |- heListRemoveOne(x, (Cons y xs), (Cons y out));
+
+      HEInterNil  . ys:TermList |- heListIntersect((Nil), ys, (Nil));
+      HEInterHit  . x:Term, xs:TermList, ys:TermList, ys1:TermList, out:TermList |
+        heListRemoveOne(x, ys, ys1), heListIntersect(xs, ys1, out)
+        |- heListIntersect((Cons x xs), ys, (Cons x out));
+      HEInterMiss . x:Term, xs:TermList, ys:TermList, out:TermList |
+        not heListRemoveOne(x, ys), heListIntersect(xs, ys, out)
+        |- heListIntersect((Cons x xs), ys, out);
+
+      HESubNil  . xs:TermList |- heListSubtract(xs, (Nil), xs);
+      HESubHit  . xs:TermList, y:Term, ys:TermList, xs1:TermList, out:TermList |
+        heListRemoveOne(y, xs, xs1), heListSubtract(xs1, ys, out)
+        |- heListSubtract(xs, (Cons y ys), out);
+      HESubMiss . xs:TermList, y:Term, ys:TermList, out:TermList |
+        not heListRemoveOne(y, xs), heListSubtract(xs, ys, out)
+        |- heListSubtract(xs, (Cons y ys), out);
+
+      -- `car-atom` & `cdr-atom`: evaluate returned value; concrete non-expr ->
+      -- `BadArgType 1 Expression <ty>`, `()` or `%Undefined%` non-expr -> string error.
+      HECarOk . x:Term, xs:TermList, v:Term |
+        value(x, v)
+        |- call((Lit (CarAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), v);
+      HECarEmpty . msg:Term, err:Term |
+        heErrSym((HEMsgCarNonEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (CarAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
+        |- call((Lit (CarAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
+      HECarBadType . x:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (CarAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (CarAtom)), (Cons (Quote x) (Nil)), err);
+      HECarNonExpr . x:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgCarNonEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (CarAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (CarAtom)), (Cons (Quote x) (Nil)), err);
+
+      HECdrOk . x:Term, xs:TermList, v:Term |
+        value((Expr xs), v)
+        |- call((Lit (CdrAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), v);
+      HECdrEmpty . msg:Term, err:Term |
+        heErrSym((HEMsgCdrNonEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (CdrAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
+        |- call((Lit (CdrAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
+      HECdrBadType . x:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (CdrAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (CdrAtom)), (Cons (Quote x) (Nil)), err);
+      HECdrNonExpr . x:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgCdrNonEmpty), msg),
+        mkHEErr((Expr (Cons (Lit (CdrAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (CdrAtom)), (Cons (Quote x) (Nil)), err);
+
+      -- `cons-atom` & `decons-atom`: return data unevaluated; concrete non-expr
+      -- -> `BadArgType`, `%Undefined%` non-expr / `()` -> expected/found error.
+      HEConsOk . h:Term, ts:TermList |-
+        call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote (Expr ts)) (Nil))), (Expr (Cons h ts)));
+      HEConsBadType . h:Term, t:Term, et:Term, got:Term, err:Term |
+        not isExpression(t), heConcreteType(t, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), (zPos (Even (Odd (Zero)))), et, got, err)
+        |- call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), err);
+      HEConsBad . h:Term, t:Term, msg:Term, err:Term |
+        not isExpression(t), not heConcreteType(t),
+        heErrWithTerm((HEMsgConsExpect), (Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), msg),
+        mkHEErr((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), msg, err)
+        |- call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), err);
+
+      HEDeconsOk . h:Term, ts:TermList |-
+        call((Lit (DeconsAtom)), (Cons (Quote (Expr (Cons h ts))) (Nil)), (Expr (Cons h (Cons (Expr ts) (Nil)))));
+      HEDeconsEmpty . msg:Term, err:Term |
+        heErrWithTerm((HEMsgDeconsExpect), (Expr (Cons (Lit (DeconsAtom)) (Cons (Expr (Nil)) (Nil)))), msg),
+        mkHEErr((Expr (Cons (Lit (DeconsAtom)) (Cons (Expr (Nil)) (Nil)))), msg, err)
+        |- call((Lit (DeconsAtom)), (Cons (Quote (Expr (Nil))) (Nil)), err);
+      HEDeconsBadType . x:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), err);
+      HEDeconsNonExpr . x:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x),
+        heErrWithTerm((HEMsgDeconsExpect), (Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), msg),
+        mkHEErr((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), err);
+
+      -- `size-atom`.
+      HESizeOk . xs:TermList, d:Digits, k:Z |
+        heListLen(xs, d), mkPos(d, k)
+        |- call((Lit (SizeAtom)), (Cons (Quote (Expr xs)) (Nil)), (Lit (Int k)));
+      HESizeBadType . x:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (SizeAtom)) (Cons x (Nil)))), (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (SizeAtom)), (Cons (Quote x) (Nil)), err);
+      HESizeBad . x:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit (SizeAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (SizeAtom)), (Cons (Quote x) (Nil)), err);
+
+      -- `index-atom`: `Written` expr + `Evaluated` index; returns element unevaluated.
+      HEIndexOk . xs:TermList, i:Term, d:Digits, out:Term |
+        heIdxNat(i, d), heListIdx(xs, d, out)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), out);
+      HEIndexOob . xs:TermList, i:Term, msg:Term, err:Term |
+        heIdxOutOfBounds(i, xs), heErrSym((HEMsgIdxOob), msg),
+        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))), msg, err)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
+      HEIndexBadType . xs:TermList, i:Term, nt:Term, got:Term, err:Term |
+        heErrSym((HENumberTy), nt), heArgWrongType(i, nt, got),
+        mkHEBadArgType((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))),
+                       (zPos (Even (Odd (Zero)))), nt, got, err)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
+      HEIndexUndefIdx . xs:TermList, i:Term, nt:Term, msg:Term, err:Term |
+        not isNumber(i), heErrSym((HENumberTy), nt), not heArgWrongType(i, nt),
+        heErrSym((HEMsgIdxArgs), msg),
+        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons (Expr xs) (Cons i (Nil))))), msg, err)
+        |- call((Lit (IndexAtom)), (Cons (Quote (Expr xs)) (Cons (Quote i) (Nil))), err);
+      HEIndexNonExprBadType . x:Term, i:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (IndexAtom)) (Cons x (Cons i (Nil))))), (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (IndexAtom)), (Cons (Quote x) (Cons (Quote i) (Nil))), err);
+      HEIndexNonExpr . x:Term, i:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit (IndexAtom)) (Cons x (Cons i (Nil))))), msg, err)
+        |- call((Lit (IndexAtom)), (Cons (Quote x) (Cons (Quote i) (Nil))), err);
+
+      -- `unique-atom` (numeric equality; concrete non-expr -> `BadArgType 1 Expression`,
+      -- `%Undefined%` non-expr -> `Atom is not an ExpressionAtom`).
+      HEUniqueOk . xs:TermList, out:TermList |
+        heListUnique(xs, (Nil), out)
+        |- call((Lit (UniqueAtom)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      HEUniqueBadType . x:Term, et:Term, got:Term, err:Term |
+        not isExpression(x), heConcreteType(x, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit (UniqueAtom)) (Cons x (Nil)))),
+                       (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit (UniqueAtom)), (Cons (Quote x) (Nil)), err);
+      HEUniqueUndef . x:Term, msg:Term, err:Term |
+        not isExpression(x), not heConcreteType(x), heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit (UniqueAtom)) (Cons x (Nil)))), msg, err)
+        |- call((Lit (UniqueAtom)), (Cons (Quote x) (Nil)), err);
+
+      -- Binary set ops: `union-atom`, `intersection-atom`, `subtraction-atom`.
+      ForSetUnion . |- heForSetBin((UnionAtom));
+      ForSetInter . |- heForSetBin((IntersectionAtom));
+      ForSetSub   . |- heForSetBin((SubtractionAtom));
+
+      HEUnionOk . xs:TermList, ys:TermList, out:TermList |
+        heListAppend(xs, ys, out)
+        |- call((Lit (UnionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+      HEInterOk . xs:TermList, ys:TermList, out:TermList |
+        heListIntersect(xs, ys, out)
+        |- call((Lit (IntersectionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+      HESubOk . xs:TermList, ys:TermList, out:TermList |
+        heListSubtract(xs, ys, out)
+        |- call((Lit (SubtractionAtom)), (Cons (Quote (Expr xs)) (Cons (Quote (Expr ys)) (Nil))), (Expr out));
+
+      HESetBinBadType1 . w:Val, a:Term, b:Term, et:Term, got:Term, err:Term |
+        heForSetBin(w), not isExpression(a), heConcreteType(a, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))),
+                       (zPos (Odd (Zero))), et, got, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      HESetBinBadType2 . w:Val, a:Term, b:Term, et:Term, got:Term, err:Term |
+        heForSetBin(w), isExpression(a), not isExpression(b), heConcreteType(b, got), heErrSym((HEExprTy), et),
+        mkHEBadArgType((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))),
+                       (zPos (Even (Odd (Zero)))), et, got, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      HESetBinUndef1 . w:Val, a:Term, b:Term, msg:Term, err:Term |
+        heForSetBin(w), not isExpression(a), not heConcreteType(a),
+        heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), msg, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+      HESetBinUndef2 . w:Val, a:Term, b:Term, msg:Term, err:Term |
+        heForSetBin(w), isExpression(a), not isExpression(b), not heConcreteType(b),
+        heErrSym((HEMsgNotExpr), msg),
+        mkHEErr((Expr (Cons (Lit w) (Cons a (Cons b (Nil))))), msg, err)
+        |- call((Lit w), (Cons (Quote a) (Cons (Quote b) (Nil))), err);
+    }
+  }
+
+  -- HE spaces, first-class mutable state `(State h)`, `println!`, and 4-arg `unify`:
+  -- - `add-atom`, `add-reduct`, `remove-atom`, `println!` all return `()` (`Expr Nil`).
+  -- - `new-state` creates a first-class state handle; `change-state!` returns
+  --   the updated state handle (not `True`).
+  -- - `unify(a, b, then, else)`: unevaluated `a`/`b`; if `isSpaceHandle(a)`,
+  --   queries `holds(a, u)` matching `b`; else matches `a` with `b`.
+  Theory HESpacesAndOutsideOf(eb: HEErrorsBaseOf, d: MTypes.DeclaredOperandsOf, p: HEPatternsOf) {
+    { eb \/ d \/ p }
+    Terms {
+      MatchSpace  . s:Term, pat:Pattern, body:Scoped |- "match" s pat body : Term;
+      AddAtom     . s:Term, atom:Term |- "add-atom" s atom : Term;
+      RemoveAtom  . s:Term, atom:Term |- "remove-atom" s atom : Term;
+      AddReduct   . |- "add-reduct"    : Val;
+      GetAtoms    . |- "get-atoms"     : Val;
+      NewSpace    . |- "new-space"     : Val;
+      NewState    . |- "new-state"     : Val;
+      GetState    . |- "get-state"     : Val;
+      ChangeState . |- "change-state!" : Val;
+      PrintlnOp   . |- "println!"      : Val;
+      UnifyForm   . a:Term, pat:Pattern, yes:Scoped, no:Term |- "unify" a pat yes no : Term;
+    }
+    Judgments {
+      holds(Term) -> (Term);
+      added(Term, Term);
+      removedHE(Term, Term);
+      freshSpace(TermList) -> (Term);
+      isSpaceHandle(Term);
+      stateMade(Term) -> (Term);
+      stateRead(Term) -> (Term);
+      stateChangedHE(Term, Term) -> (Term);
+      printed(Term);
+      spaceMatched(Term, Pattern, Scoped);
+    }
+    Inferences {
+      IsAddReduct   . |- arity((Lit (AddReduct)),   (Operand (Operand (NoMore))));
+      IsGetAtoms    . |- arity((Lit (GetAtoms)),    (Operand (NoMore)));
+      IsNewSpace    . |- arity((Lit (NewSpace)),    (NoMore));
+      IsNewState    . |- arity((Lit (NewState)),    (Operand (NoMore)));
+      IsGetState    . |- arity((Lit (GetState)),    (Operand (NoMore)));
+      IsChangeState . |- arity((Lit (ChangeState)), (Operand (Operand (NoMore))));
+      IsPrintln     . |- arity((Lit (PrintlnOp)),   (Operand (NoMore)));
+
+      GndAddReduct   . |- groundedBuiltin((AddReduct));
+      GndGetAtoms    . |- groundedBuiltin((GetAtoms));
+      GndNewSpace    . |- groundedBuiltin((NewSpace));
+      GndNewState    . |- groundedBuiltin((NewState));
+      GndGetState    . |- groundedBuiltin((GetState));
+      GndChangeState . |- groundedBuiltin((ChangeState));
+      GndPrintln     . |- groundedBuiltin((PrintlnOp));
+
+      MatchSpaceHE . s:Term, space:Term, pat:Pattern, body:Scoped, u:Term, next:Term, v:Term |
+        value(s, space), holds(space, u), fits(pat, u, body, next), value(next, v)
+        |- value((MatchSpace s pat body), v);
+      AddAtomHE . s:Term, space:Term, atom:Term, u:Term |
+        value(s, space), unevaluated(atom, u), added(space, u)
+        |- value((AddAtom s atom), (Expr (Nil)));
+      RemoveAtomHE . s:Term, space:Term, atom:Term, u:Term |
+        value(s, space), unevaluated(atom, u), removedHE(space, u)
+        |- value((RemoveAtom s atom), (Expr (Nil)));
+
+      CallAddReductHE . space:Term, u:Term |
+        added(space, u)
+        |- call((Lit (AddReduct)), (Cons (Quote space) (Cons (Quote u) (Nil))), (Expr (Nil)));
+      CallGetAtomsHE . space:Term, u:Term |
+        holds(space, u)
+        |- call((Lit (GetAtoms)), (Cons (Quote space) (Nil)), u);
+      CallNewSpaceHE . space:Term |
+        freshSpace((Nil), space)
+        |- call((Lit (NewSpace)), (Nil), space);
+
+      CallNewStateHE . init:Term, handle:Term |
+        stateMade(init, handle)
+        |- call((Lit (NewState)), (Cons (Quote init) (Nil)), handle);
+      CallGetStateHE . handle:Term, v:Term |
+        stateRead(handle, v)
+        |- call((Lit (GetState)), (Cons (Quote handle) (Nil)), v);
+      CallChangeStateHE . handle:Term, val:Term, updated:Term |
+        stateChangedHE(handle, val, updated)
+        |- call((Lit (ChangeState)), (Cons (Quote handle) (Cons (Quote val) (Nil))), updated);
+
+      CallPrintlnHE . x:Term |
+        printed(x)
+        |- call((Lit (PrintlnOp)), (Cons (Quote x) (Nil)), (Expr (Nil)));
+
+      -- 4-arg HE `unify`: unevaluated target `a`; if `a` is a space handle,
+      -- matches atoms in `a` (`yes` per hit, `no` if none); else matches `a`
+      -- directly (`yes` on hit, `no` on miss).
+      SpaceMatchedHit . sp:Term, pat:Pattern, yes:Scoped, u:Term, next:Term |
+        holds(sp, u), fits(pat, u, yes, next)
+        |- spaceMatched(sp, pat, yes);
+
+      UnifySpaceHit . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, u:Term, next:Term, v:Term |
+        unevaluated(a, sp), isSpaceHandle(sp),
+        holds(sp, u), fits(pat, u, yes, next), value(next, v)
+        |- value((UnifyForm a pat yes no), v);
+      UnifySpaceMiss . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
+        unevaluated(a, sp), isSpaceHandle(sp),
+        not spaceMatched(sp, pat, yes), value(no, v)
+        |- value((UnifyForm a pat yes no), v);
+      UnifyTermHit . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, next:Term, v:Term |
+        unevaluated(a, u), not isSpaceHandle(u),
+        fits(pat, u, yes, next), value(next, v)
+        |- value((UnifyForm a pat yes no), v);
+      UnifyTermMiss . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
+        unevaluated(a, u), not isSpaceHandle(u),
+        not fits(pat, u, yes), value(no, v)
+        |- value((UnifyForm a pat yes no), v);
+    }
+  }
+
+  -- HE `get-type` and `get-metatype` (differs from PeTTa's `TypeOf.module`):
+  -- - `()` -> `%Undefined%` (not `()`).
+  -- - `(quote x)` -> `Atom`.
+  -- - Arrow application `(h a1 ... ak)`: skips BOTH `%Undefined%` AND `Atom`
+  --   parameter types; if `h` has arrow declarations and none fits, yields NO
+  --   answer (no tuple fallback).
+  -- - Non-arrow expression `(t1 ... tk)`: returns concrete tuple type `(T1 ... Tk)`
+  --   only when ALL elements have concrete types; otherwise returns direct
+  --   `declared((Expr ts), T)` if present, else `%Undefined%`.
+  Theory HETypeOf(eb: HEErrorsBaseOf, hq: HEQuoteOf) {
+    { eb \/ hq }
+    Terms {
+      GetType     . |- "get-type"     : Val;
+      GetMetaType . |- "get-metatype" : Val;
+    }
+    Judgments {
+      declared(Term) -> (Term);
+      heTypeOfKnown(Term) -> (Term);
+      heTypeOf(Term) -> (Term);
+      heMetaTypeKnown(Term) -> (Term);
+      heMetaType(Term) -> (Term);
+      heHasDecl(Term);
+      heIsArrowHead(Term);
+      heIsSkipParam(Term);
+      heParamFits(Term, Term);
+      heArrowSplitLast(TermList, TermList) -> (Term);
+      heArrowResult(Term, TermList) -> (Term);
+      heHasArity(Term);
+    }
+    Inferences {
+      IsGetType     . |- arity((Lit (GetType)),     (Operand (NoMore)));
+      IsGetMetaType . |- arity((Lit (GetMetaType)), (Operand (NoMore)));
+      GndGetType     . |- groundedBuiltin((GetType));
+      GndGetMetaType . |- groundedBuiltin((GetMetaType));
+      GetTypeKinds     . t:Term |- kinds((Lit (GetType)),     (Cons t (Nil)), (Written (NoKinds)));
+      GetMetaTypeKinds . t:Term |- kinds((Lit (GetMetaType)), (Cons t (Nil)), (Written (NoKinds)));
+
+      HEHasDeclRule . x:Term, ty:Term | declared(x, ty) |- heHasDecl(x);
+      HEHasArityRule . f:Term, n:Arity | arity(f, n) |- heHasArity(f);
+
+      HEIsArrowHeadRule . h:Term, arr:Term, sig:TermList |
+        heErrSym((HEArrowSym), arr), declared(h, (Expr (Cons arr sig)))
+        |- heIsArrowHead(h);
+
+      -- Guarded by `not heIsVar` so polymorphic type variables `$a` stay free
+      -- and unify against actual argument types instead of slamming to `%Undefined%`.
+      HESkipUndef . u:Term | not heIsVar(u), heErrSym((HEUndefTy), u) |- heIsSkipParam(u);
+      HESkipAtom  . a:Term | not heIsVar(a), heErrSym((HEAtomTy), a)  |- heIsSkipParam(a);
+
+      HEParamFitsSkip . g:Term, p:Term | heIsSkipParam(g) |- heParamFits(g, p);
+      HEParamFitsEq   . t:Term | not heIsSkipParam(t) |- heParamFits(t, t);
+
+      HEArrowLast0 . out:Term |- heArrowSplitLast((Cons out (Nil)), (Nil), out);
+      HEArrowLastStep . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, out:Term |
+        heIsSkipParam(p), heArrowSplitLast((Cons ps1 ps2), as, out)
+        |- heArrowSplitLast((Cons p (Cons ps1 ps2)), (Cons a as), out);
+      HEArrowLastMatch . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, got:Term, out:Term |
+        not heIsSkipParam(p), heTypeOf(a, got), heParamFits(got, p), heArrowSplitLast((Cons ps1 ps2), as, out)
+        |- heArrowSplitLast((Cons p (Cons ps1 ps2)), (Cons a as), out);
+
+      -- Arrow signature `(-> p1 ... pk out)` splits into params + last result.
+      HEArrowSplit . h:Term, arr:Term, ps:TermList, out:Term, as:TermList |
+        heErrSym((HEArrowSym), arr),
+        declared(h, (Expr (Cons arr ps))),
+        heArrowSplitLast(ps, as, out)
+        |- heArrowResult(h, as, out);
+
+      -- `get-type`: unbound variables -> `%Undefined%` without unifying;
+      -- intrinsic concrete kinds (non-Expr) -> concrete type;
+      -- `(quote x)` -> `Atom`; `()` -> `%Undefined%`;
+      -- non-empty `(Expr (Cons h as))`: arrow head -> `heArrowResult` ONLY
+      -- (empty on mismatch!), else concrete tuple if all concrete, else
+      -- direct `declared` if present, else `%Undefined%`;
+      -- non-concrete atom: `declared` if present, else `%Undefined%`.
+      HETypeVar . x:Term, u:Term |
+        heIsVar(x), heErrSym((HEUndefTy), u)
+        |- heTypeOf(x, u);
+      HETypeKnown . x:Term, ty:Term |
+        not heIsVar(x), heTypeOfKnown(x, ty)
+        |- heTypeOf(x, ty);
+
+      HETypeQuote . x:Term, at:Term |
+        heErrSym((HEAtomTy), at)
+        |- heTypeOfKnown((Expr (Cons (Lit (QuoteWord)) (Cons x (Nil)))), at);
+
+      HETypeEmpty . u:Term |
+        heErrSym((HEUndefTy), u)
+        |- heTypeOfKnown((Expr (Nil)), u);
+
+      HETypeAtomConcr . x:Term, ty:Term |
+        not isExpression(x), heConcreteType(x, ty)
+        |- heTypeOfKnown(x, ty);
+
+      HETypeAtomDecl . x:Term, ty:Term |
+        not isExpression(x), not heConcreteType(x), declared(x, ty)
+        |- heTypeOfKnown(x, ty);
+
+      HETypeAtomUndef . x:Term, u:Term |
+        not isExpression(x), not heConcreteType(x), not heHasDecl(x), heErrSym((HEUndefTy), u)
+        |- heTypeOfKnown(x, u);
+
+      HETypeExprArrow . h:Term, as:TermList, out:Term |
+        not isQuotedExpr((Expr (Cons h as))),
+        heIsArrowHead(h), heArrowResult(h, as, out)
+        |- heTypeOfKnown((Expr (Cons h as)), out);
+
+      HETypeExprConcrTuple . h:Term, as:TermList, ty:Term |
+        not isQuotedExpr((Expr (Cons h as))),
+        not heIsArrowHead(h),
+        heConcreteType((Expr (Cons h as)), ty)
+        |- heTypeOfKnown((Expr (Cons h as)), ty);
+
+      HETypeExprDecl . h:Term, as:TermList, ty:Term |
+        not isQuotedExpr((Expr (Cons h as))),
+        not heIsArrowHead(h),
+        not heConcreteType((Expr (Cons h as))),
+        declared((Expr (Cons h as)), ty)
+        |- heTypeOfKnown((Expr (Cons h as)), ty);
+
+      HETypeExprUndef . h:Term, as:TermList, u:Term |
+        not isQuotedExpr((Expr (Cons h as))),
+        not heIsArrowHead(h),
+        not heConcreteType((Expr (Cons h as))),
+        not heHasDecl((Expr (Cons h as))),
+        heErrSym((HEUndefTy), u)
+        |- heTypeOfKnown((Expr (Cons h as)), u);
+
+      -- `get-metatype`: unbound variables -> Variable; expressions -> Expression;
+      -- concrete non-expr or grounded arity -> Grounded; other symbols -> Symbol.
+      HEMetaVar . x:Term, mt:Term |
+        heIsVar(x), heErrSym((HEVarMT), mt)
+        |- heMetaType(x, mt);
+      HEMetaKnown . x:Term, mt:Term |
+        not heIsVar(x), heMetaTypeKnown(x, mt)
+        |- heMetaType(x, mt);
+      HEMetaExpr . ts:TermList, mt:Term |
+        heErrSym((HEExprMT), mt)
+        |- heMetaTypeKnown((Expr ts), mt);
+      HEMetaConcr . x:Term, ty:Term, mt:Term |
+        not isExpression(x), heConcreteType(x, ty), heErrSym((HEGroundedMT), mt)
+        |- heMetaTypeKnown(x, mt);
+      HEMetaBuiltin . x:Term, mt:Term |
+        not isExpression(x), not heConcreteType(x), once heHasArity(x), heErrSym((HEGroundedMT), mt)
+        |- heMetaTypeKnown(x, mt);
+      HEMetaSymbol . x:Term, mt:Term |
+        not isExpression(x), not heConcreteType(x), not heHasArity(x), heErrSym((HESymbolMT), mt)
+        |- heMetaTypeKnown(x, mt);
+
+      CallHEGetType . x:Term, ty:Term |
+        heTypeOf(x, ty)
+        |- call((Lit (GetType)), (Cons (Quote x) (Nil)), ty);
+      CallHEGetMetaType . x:Term, mt:Term |
+        heMetaType(x, mt)
+        |- call((Lit (GetMetaType)), (Cons (Quote x) (Nil)), mt);
+    }
+  }
+
+  Theory HEWordsAllOf(
+    k: MKeeping.KeepingOf,
+    nc: MNumbers.NumbersCoreOf,
+    o: MTruthOps.TruthOpsOf,
+    d: MTypes.DeclaredOperandsOf,
+    fa: MFloats.F64Arith,
+    repr: MRepr.ReprOf,
+    hp: HEPatternsOf
+  ) {
+    let eb = HEErrorsBaseOf(k, nc) in (
+    let hq = HEQuoteOf(eb, d) in (
+    let ha = HEArithOf(eb, fa) in (
+      hq
+      \/ ha
+      \/ HETruthsOf(eb, o)
+      \/ HEStrOf(eb, repr)
+      \/ HEListsOf(eb, d, ha)
+      \/ HESpacesAndOutsideOf(eb, d, hp)
+      \/ HETypeOf(eb, hq)
+    )))
+  }
+
+  Theory HEWords() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let o = MTruthOps.TruthOpsOf(e, r, t) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let fa = MFloats.F64Arith(z) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let hp = HEPatternsOf(k) in (
+      VCore.TruthValues(t) \/ HEWordsAllOf(k, nc, o, d, fa, repr, hp)
+    ))))))))))))))
+  }
+
+  theory HEWords()
+}

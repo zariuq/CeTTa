@@ -170,6 +170,16 @@ typedef struct {
     void (*observe)(void *context, const TcTerms *terms, TcTerm product, uint32_t spelling);
 } TcProductObserver;
 
+/* A proposed single-valued column on one fixed carrier. The exploration
+ * checks the actual view before substituting a direct lookup for a scan. */
+typedef struct { TcTerm head; uint32_t width, field; } TcSlotKey;
+
+/* One word per writer marks readers that need another probe. Group
+ * adjacent declarations for a large program. Sharing a bit can only
+ * request extra probes. */
+static inline uint32_t tc_reconsider_span(uint32_t rules) {
+    return 1u + (rules ? (rules - 1u) / 64u : 0);
+}
 /* Only defaults first assigned by a temporary question need restoring. */
 typedef struct {
     TcTerm *slots;
@@ -260,6 +270,12 @@ struct TcTerms {
     bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
     bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
     const TcProductObserver *product_observer;
+    const TcSlotKey *slot_keys;   /* borrowed during one private exploration */
+    uint32_t slot_columns;
+    uint64_t slot_probes;
+    const uint64_t *reconsider;
+    uint32_t reconsider_rules;
+    uint64_t skipped_probes;
     TcSpellingWrites *question_spellings;
 };
 
@@ -674,6 +690,9 @@ static inline uint32_t tc_last_constructor(const ProgramView *program, TcTerm he
 }
 
 ProgramView tc_program_view(const TcProgram *program);
+/* Every variable in the products occurs in a positive input. */
+bool tc_products_from_inputs(const TcTerms *terms, const ProgramView *program,
+                             const TcStoredRule *rule);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);
 
 /* Closed outcome searches share this comparison in both stores. The

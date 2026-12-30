@@ -467,6 +467,11 @@ rewrite that drops the others, or puts them inside another term, does something
 else for each part. A proof can cite any part that takes the step, and
 `(derivations SORT TERM)` lists all of them.
 
+`(context bag each once)` leaves out the sub-bags at which a rule only repeats
+a step that it takes at the whole bag or at a single member. The successors and
+their proofs from other places stay the same, and `(derivations ...)` lists
+fewer proofs of the same step.
+
 Two flattening operations can share a sort. If `D` erases its singleton
 wrapper, `D(C(A,B))` can match the part `C(A,B)` of `C(A,B,K)`.
 The same pattern can fill one field of a larger pattern. A written head

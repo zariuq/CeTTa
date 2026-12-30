@@ -1,0 +1,3 @@
+(inferences 190)
+(disagreements-of-192 ())
+(two-and-two-is-not-five (zAdd (("zPos" ("Even" ("Even" ("Odd" ("Zero")))))) ("zPos" ("Odd" ("Even" ("Odd" ("Zero")))))))

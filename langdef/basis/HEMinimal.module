@@ -1,0 +1,203 @@
+import "ValueCore.module" as VCore
+import "Failure.module" as MFailure
+import "OrderedChoice.module" as MChoice
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "Keeping.module" as MKeeping
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Types.module" as MTypes
+import "Numbers.module" as MNumbers
+import "TruthOps.module" as MTruthOps
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "HEWords.module" as MHEWords
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Minimal-MeTTa control instructions for HE (`function`, `chain`, `eval`,
+-- plus minimal-step `unify`, `cons-atom`, `decons-atom`, and `return`),
+-- verified against reference HE (`metta-repl-dba95a17`):
+-- - `MinChain` uses a native higher-order binder `^x.body` so destination
+--   shadowing and simultaneous substitution work by capture-avoiding
+--   substitution without manual renaming.
+-- - Inside `MinFunction`, evaluation runs under `minEval`: ONLY minimal
+--   instructions (`chain`, `eval`, `function`, `unify`, `cons-atom`,
+--   `decons-atom`) step, while ordinary expressions such as `(+ 1 2)`,
+--   `(return (+ 1 2))`, and `(superpose (1 2))` remain passive values.
+-- - Outside `MinFunction`, `(return (+ 1 2))` is an ordinary expression
+--   evaluating to `(return 3)`, so `(let $r (return (+ 1 2)) (function $r))`
+--   naturally unwraps `3`.
+-- - Inside `minEval`, `(eval e)` performs a single head step without
+--   evaluating operands (`(eval (empty))` -> `Empty`, `(eval (superpose ()))`
+--   -> `Empty`, `(eval (superpose (1 2)))` -> `1`/`2`, `callable` `call`
+--   exposing `NotReducible` directly, and any non-reducible term -> `NotReducible`).
+-- - `MinFunction` unwraps `(return u)` to `u` (keeping `(function (return NotReducible))`
+--   when `u = NotReducible`) and produces `(Error (function body) NoReturn)`
+--   for any non-return result or empty `minEval`.
+Module HEMinimal {
+  Theory HEMinimalOf(
+    hs: MHEWords.HESpacesAndOutsideOf,
+    hl: MHEWords.HEListsOf,
+    fl: MFailure.FailureOf,
+    ch: MChoice.OrderedChoiceOf
+  ) {
+    { hs \/ hl \/ fl \/ ch }
+    Types { HEMinTag; }
+    Terms {
+      MinFunction    . body:Term                       |- "function" body  : Term;
+      MinChain       . e:Term, ^x.body:[Term -> Term]  |- "chain" e x body : Term;
+      MinEval        . e:Term                          |- "eval" e         : Term;
+      HENoReturn     . |- "NoReturn"     : HEMinTag;
+      HENotReducible . |- "NotReducible" : HEMinTag;
+      HEEmptySym     . |- "Empty"        : HEMinTag;
+      HEReturnSym    . |- "return"       : HEMinTag;
+      HEFunctionSym  . |- "function-sym" : HEMinTag;
+    }
+    Judgments {
+      -- Open host spellings for minimal-MeTTa symbols (no inferences here).
+      heMinSym(HEMinTag) -> (Term);
+      -- Minimal-instruction classification & step relation.
+      isMinInstr(Term);
+      minSupElem(TermList) -> (Term);
+      minStepRaw(Term) -> (Term);
+      hasMinStepRaw(Term);
+      minEval(Term) -> (Term);
+      hasMinEval(Term);
+      minIsReturn(Term);
+      minUnwrapReturn(Term, Term) -> (Term);
+    }
+    Inferences {
+      -- Minimal instructions that step inside `minEval`.
+      IsMinFunc   . body:Term |- isMinInstr((MinFunction body));
+      IsMinChain  . e:Term, body:Term -> Term |- isMinInstr((MinChain e ^x.?body[x]));
+      IsMinEval   . e:Term |- isMinInstr((MinEval e));
+      IsMinUnify  . a:Term, pat:Pattern, yes:Scoped, no:Term |- isMinInstr((UnifyForm a pat yes no));
+      IsMinCons   . h:Term, t:Term |- isMinInstr((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))));
+      IsMinDecons . x:Term |- isMinInstr((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))));
+
+      -- Everything else is passive under `minEval` (never evaluated by `value`).
+      MinEvalPassive . t:Term |
+        not isMinInstr(t)
+        |- minEval(t, t);
+
+      -- Single-step head evaluation for minimal `(eval e)`.
+      MinSupHere . x:Term, xs:TermList |- minSupElem((Cons x xs), x);
+      MinSupTail . x:Term, xs:TermList, r:Term | minSupElem(xs, r) |- minSupElem((Cons x xs), r);
+
+      MinStepEmpty . em:Term |
+        heMinSym((HEEmptySym), em)
+        |- minStepRaw((Empty), em);
+      MinStepSupEmpty . em:Term |
+        heMinSym((HEEmptySym), em)
+        |- minStepRaw((Superpose (Nil)), em);
+      MinStepSupCons . x:Term, xs:TermList, r:Term |
+        minSupElem((Cons x xs), r)
+        |- minStepRaw((Superpose (Cons x xs)), r);
+      MinStepCall . f:Term, as:TermList, qs:TermList, v:Term |
+        callable(f, as), quoted(as, qs), call(f, qs, v)
+        |- minStepRaw((Expr (Cons f as)), v);
+
+      HasMinStepRawRule . e:Term, v:Term | minStepRaw(e, v) |- hasMinStepRaw(e);
+
+      MinEvalStepHit . e:Term, v:Term |
+        minStepRaw(e, v)
+        |- minEval((MinEval e), v);
+      MinEvalStepMiss . e:Term, nr:Term |
+        not hasMinStepRaw(e), heMinSym((HENotReducible), nr)
+        |- minEval((MinEval e), nr);
+
+      -- Native higher-order `chain`: capture-avoiding substitution of `u` into `^x.body`.
+      MinEvalChain . e:Term, u:Term, body:Term -> Term, v:Term |
+        minEval(e, u), minEval(?body[u], v)
+        |- minEval((MinChain e ^x.?body[x]), v);
+
+      -- Nested `function` inside `minEval`.
+      MinEvalFunc . body:Term, v:Term |
+        value((MinFunction body), v)
+        |- minEval((MinFunction body), v);
+
+      -- Minimal `unify`: matches target without evaluating it and steps the chosen branch under `minEval`.
+      MinEvalUnifySpaceHit . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, u:Term, next:Term, v:Term |
+        unevaluated(a, sp), isSpaceHandle(sp),
+        holds(sp, u), fits(pat, u, yes, next), minEval(next, v)
+        |- minEval((UnifyForm a pat yes no), v);
+      MinEvalUnifySpaceMiss . a:Term, sp:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
+        unevaluated(a, sp), isSpaceHandle(sp),
+        not spaceMatched(sp, pat, yes), minEval(no, v)
+        |- minEval((UnifyForm a pat yes no), v);
+      MinEvalUnifyTermHit . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, next:Term, v:Term |
+        unevaluated(a, u), not isSpaceHandle(u),
+        fits(pat, u, yes, next), minEval(next, v)
+        |- minEval((UnifyForm a pat yes no), v);
+      MinEvalUnifyTermMiss . a:Term, u:Term, pat:Pattern, yes:Scoped, no:Term, v:Term |
+        unevaluated(a, u), not isSpaceHandle(u),
+        not fits(pat, u, yes), minEval(no, v)
+        |- minEval((UnifyForm a pat yes no), v);
+
+      -- Minimal `cons-atom` and `decons-atom`: direct reuse of `HEListsOf.call` without operand evaluation.
+      MinEvalCons . h:Term, t:Term, out:Term |
+        call((Lit (ConsAtom)), (Cons (Quote h) (Cons (Quote t) (Nil))), out)
+        |- minEval((Expr (Cons (Lit (ConsAtom)) (Cons h (Cons t (Nil))))), out);
+      MinEvalDecons . x:Term, out:Term |
+        call((Lit (DeconsAtom)), (Cons (Quote x) (Nil)), out)
+        |- minEval((Expr (Cons (Lit (DeconsAtom)) (Cons x (Nil)))), out);
+
+      -- `function` unwrapping & `NoReturn` / `NotReducible` boundary.
+      HasMinEvalRule . body:Term, r:Term | minEval(body, r) |- hasMinEval(body);
+
+      MinIsReturnRule . rs:Term, u:Term |
+        heMinSym((HEReturnSym), rs)
+        |- minIsReturn((Expr (Cons rs (Cons u (Nil)))));
+
+      MinUnwrapVal . body:Term, rs:Term, nr:Term, u:Term |
+        heMinSym((HEReturnSym), rs), heMinSym((HENotReducible), nr), [Term] u /= nr
+        |- minUnwrapReturn(body, (Expr (Cons rs (Cons u (Nil)))), u);
+      MinUnwrapNotRed . body:Term, rs:Term, nr:Term, fs:Term |
+        heMinSym((HEReturnSym), rs), heMinSym((HENotReducible), nr), heMinSym((HEFunctionSym), fs)
+        |- minUnwrapReturn(body, (Expr (Cons rs (Cons nr (Nil)))), (Expr (Cons fs (Cons body (Nil)))));
+      MinUnwrapNoRet . body:Term, r:Term, fs:Term, nret:Term, err:Term |
+        not minIsReturn(r), heMinSym((HEFunctionSym), fs), heMinSym((HENoReturn), nret),
+        mkHEErr((Expr (Cons fs (Cons body (Nil)))), nret, err)
+        |- minUnwrapReturn(body, r, err);
+
+      ValueFunctionHit . body:Term, r:Term, v:Term |
+        minEval(body, r), minUnwrapReturn(body, r, v)
+        |- value((MinFunction body), v);
+      ValueFunctionEmpty . body:Term, fs:Term, nret:Term, err:Term |
+        not hasMinEval(body), heMinSym((HEFunctionSym), fs), heMinSym((HENoReturn), nret),
+        mkHEErr((Expr (Cons fs (Cons body (Nil)))), nret, err)
+        |- value((MinFunction body), err);
+
+      -- Top-level `chain` and `eval` under ordinary `value`.
+      ValueChain . e:Term, u:Term, body:Term -> Term, v:Term |
+        value(e, u), value(?body[u], v)
+        |- value((MinChain e ^x.?body[x]), v);
+      ValueMinEval . e:Term, v:Term |
+        value(e, v)
+        |- value((MinEval e), v);
+    }
+  }
+
+  Theory HEMinimal() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let o = MTruthOps.TruthOpsOf(e, r, t) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let fa = MFloats.F64Arith(z) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let hp = MHEWords.HEPatternsOf(k) in (
+    let hw = MHEWords.HEWordsAllOf(k, nc, o, d, fa, repr, hp) in (
+      VCore.TruthValues(t)
+      \/ HEMinimalOf(hw, hw, MFailure.FailureOf(v), MChoice.OrderedChoiceOf(ls))
+    )))))))))))))))
+  }
+
+  theory HEMinimal()
+}

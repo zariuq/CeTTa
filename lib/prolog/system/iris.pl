@@ -25,9 +25,10 @@ register_iri_scheme(Scheme, Hook, _) :-
 '$iri'(exists_file(Name)) :- accessible(Name, file, exists_file/1).
 '$iri'(exists_directory(Name)) :- accessible(Name, directory, exists_directory/1).
 '$iri'(access_file(Name, Mode)) :-
-    mode(Mode, [read, write, append, execute, exist, none], access_file/2),
+    mode(Mode, [read, write, append, execute, search, exist, none], access_file/2),
     (   Mode == none -> true
     ;   Mode == append -> accessible(Name, write, access_file/2)
+    ;   Mode == search -> accessible(Name, execute, access_file/2)
     ;   accessible(Name, Mode, access_file/2)
     ).
 '$iri'(time_file(Name, Time)) :-
@@ -66,7 +67,6 @@ mode(Mode, Modes, Predicate) :-
 
 opened(Name, Mode, Stream, Options, Predicate) :-
     mode(Mode, [read, write, append, update], Predicate),
-    (   var(Stream) -> true ; wrong(uninstantiation_error(Stream), Predicate)   ),
     '$option_values'(Options, [alias-atom], [Alias], Predicate),
     (   asked(Name, open(Mode, Options), Answer) -> true
     ;   throw(error(existence_error(source_sink, Name), context(system:Predicate, 'No such file or directory')))
@@ -75,7 +75,10 @@ opened(Name, Mode, Stream, Options, Predicate) :-
     ;   is_stream(Answer) -> true
     ;   wrong(existence_error(stream, Answer), Predicate)
     ),
-    atom_string(File, Name), set_stream(Answer, file_name(File)),
-    (   var(Alias) -> Stream = Answer ; set_stream(Answer, alias(Alias)), Stream = Alias   ).
+    '$text'(Name, 2, string, IRI), atom_string(File, IRI), set_stream(Answer, file_name(File)),
+    (   nonvar(Alias) -> set_stream(Answer, alias(Alias)), Stream = Alias
+    ;   var(Stream) -> Stream = Answer
+    ;   wrong(uninstantiation_error(Stream), Predicate)
+    ).
 
 wrong(Formal, Predicate) :- throw(error(Formal, context(system:Predicate, _))).

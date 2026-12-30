@@ -1,0 +1,107 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+
+-- Expressions `(t1 ... tn)`: every element is evaluated, from left to right,
+-- and the first value is applied to the others.
+--
+-- `quiet(h)` is for a language where a call with the head h keeps something to
+-- itself, see QuietCallsOf in Errors.module. No head is quiet here. `quietly(f, us, v)`
+-- is such a call, and also what a word does with a function that it is handed, as
+-- `map-atom` is. `LoudCallsOf` is for a language that keeps nothing to itself.
+--
+-- A function says how many operands it takes, `arity(f, n)`, and it can have
+-- several such numbers. `arity` and `call` are for the functions of a program to
+-- extend, and `kinds` is for those that take an operand in another way than by its
+-- value, see Types.module. `CallsOf` has all of this.
+--
+-- What `apply` does is where languages part. In PeTTa, `ExpressionsOf`, a function
+-- is called with as many operands as it takes. With fewer the value is a partial
+-- call, which waits for the others, and with more there is none: PeTTa stops with
+-- an error there. What is no function makes data, the expression of these values.
+-- For HE see Keeping.module.
+Module Expressions {
+  Theory CallsOf(i: MInvoke.InvokeOf) {
+    i
+    Types { Arity; Kinds; }
+    Terms {
+      Expr . ts:TermList |- "(" ts ")" : Term;
+      Partial . f:Term, us:TermList |- "partial" f us : Term;
+      NoMore . |- "nomore" : Arity;
+      Operand . n:Arity |- "operand" n : Arity;
+    }
+    Judgments {
+      all(TermList) -> (TermList);
+      quoted(TermList) -> (TermList);
+      kinds(Term, TermList) -> (Kinds);
+      given(Term, TermList) -> (TermList);
+      arity(Term) -> (Arity);
+      exact(TermList, Arity);
+      fewer(TermList, Arity);
+      callable(Term, TermList);
+      awaits(Term, TermList);
+      function(Term);
+      joined(TermList, TermList) -> (TermList);
+      apply(Term, TermList) -> (Term);
+      quiet(Term);
+      quietly(Term, TermList) -> (Term);
+    }
+    Inferences {
+      AllNone . |- all((Nil), (Nil));
+      AllMore . t:Term, ts:TermList, u:Term, us:TermList |
+        value(t, u), all(ts, us) |- all((Cons t ts), (Cons u us));
+      GivenValues . h:Term, ts:TermList, us:TermList |
+        not kinds(h, ts), all(ts, us) |- given(h, ts, us);
+      QuotedNone . |- quoted((Nil), (Nil));
+      QuotedMore . u:Term, us:TermList, qs:TermList |
+        quoted(us, qs) |- quoted((Cons u us), (Cons (Quote u) qs));
+      JoinedNone . vs:TermList |- joined((Nil), vs, vs);
+      JoinedMore . u:Term, us:TermList, vs:TermList, ws:TermList |
+        joined(us, vs, ws) |- joined((Cons u us), vs, (Cons u ws));
+
+      ExactNone . |- exact((Nil), (NoMore));
+      ExactMore . u:Term, us:TermList, n:Arity | exact(us, n) |- exact((Cons u us), (Operand n));
+      FewerNone . n:Arity |- fewer((Nil), (Operand n));
+      FewerMore . u:Term, us:TermList, n:Arity | fewer(us, n) |- fewer((Cons u us), (Operand n));
+      Callable . f:Term, us:TermList, n:Arity | arity(f, n), exact(us, n) |- callable(f, us);
+      Awaits . f:Term, us:TermList, n:Arity | arity(f, n), fewer(us, n) |- awaits(f, us);
+      FunctionTakes . f:Term, n:Arity | arity(f, n) |- function(f);
+      FunctionPartial . f:Term, us:TermList |- function((Partial f us));
+
+      ExprEmpty . |- value((Expr (Nil)), (Expr (Nil)));
+      ExprApplies . h:Term, ts:TermList, f:Term, us:TermList, v:Term |
+        not quiet(h), value(h, f), given(h, ts, us), apply(f, us, v)
+        |- value((Expr (Cons h ts)), v);
+    }
+  }
+
+  Theory ExpressionsOf(i: MInvoke.InvokeOf) {
+    CallsOf(i)
+    Inferences {
+      ApplyCalls . f:Term, us:TermList, qs:TermList, v:Term |
+        callable(f, us), quoted(us, qs), call(f, qs, v)
+        |- apply(f, us, v);
+      ApplyAwaits . f:Term, us:TermList |
+        not callable(f, us), once awaits(f, us)
+        |- apply(f, us, (Partial f us));
+      ApplyPartial . f:Term, us:TermList, vs:TermList, ws:TermList, v:Term |
+        joined(us, vs, ws), apply(f, ws, v)
+        |- apply((Partial f us), vs, v);
+      ApplyKeeps . f:Term, us:TermList |
+        not callable(f, us), not function(f)
+        |- apply(f, us, (Expr (Cons f us)));
+    }
+  }
+
+  Theory LoudCallsOf(e: CallsOf) {
+    e
+    Inferences {
+      LoudCall . f:Term, us:TermList, v:Term | apply(f, us, v) |- quietly(f, us, v);
+    }
+  }
+
+  Theory Expressions() {
+    let v = VCore.Value() in
+      ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v))))
+  }
+  theory Expressions()
+}

@@ -1,0 +1,52 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/ListHigherOrder.module" as MLHO
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language joining `Numbers`, `ArithmeticExt`, `Lists`, and
+-- `ListHigherOrder`, plus an exchanged-inference control (`reverse` identity).
+Module ListHigherOrderPrograms {
+  Theory LHOLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MSequence.SequenceOf(q)
+        \/ MLists.ListsOf(e, r, t, n)
+        \/ MArithExt.ArithmeticExtOf(n)
+        \/ MLHO.ListHigherOrderAllOf(q, e, r, t)
+        \/ MExpr.LoudCallsOf(e) }
+    )))))))
+  }
+
+  -- Exchanged control: `reverse` returns the list unchanged instead of reversing it.
+  Theory ExchangedReverse() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+      { e \/ r \/ t \/ VCore.TruthValues(t) }
+      Terms { ReverseOp . |- "reverse" : Val; }
+      Inferences {
+        IsReverse   . |- arity((Lit (ReverseOp)), (Operand (NoMore)));
+        CallReverse . xs:TermList |- call((Lit (ReverseOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr xs));
+      }
+    ))))
+  }
+
+  theory LHOLang()
+}

@@ -4,7 +4,7 @@
 ;
 ; Covers:
 ;   1. The small library (small.mmu), as it is and with all 5 RIGHT changes.
-;   2. All 34 WRONG changes, asserting each is invalid at the exact same operation.
+;   2. All 35 WRONG changes, asserting each is invalid at the exact same operation.
 ;   3. Paired adversarial & MM0-verifier tests (each wrong text beside a right twin differing in one place):
 ;      - pieces and text hiding text (comments, quotes, brackets, braces, CR/CRLF, NUL, >70 KiB lines,
 ;        two declarations on one line, mid-line declaration starts, comment without newline)
@@ -96,8 +96,10 @@
 
 !(test (let $t (right-changes) (tally (collapse (run-right $t)))) (5 ()))
 
-; ---- 2. All 34 WRONG changes on small.mmu, checked for refusal at the exact same operation.
+; ---- 2. All 35 WRONG changes on small.mmu, checked for refusal at the exact same operation.
 (= (wrong-changes) (
+   ("the arguments of the first axiom in a1i are exchanged" (Invalid "a1i" kernel)
+    (("(ax_1 (b a)) h" "(ax_1 (a b)) h")))
    ("the parts of ax_mp are exchanged" (Invalid "twice" kernel)
     (("(ax_mp (a b) k h)" "(ax_mp (a b) h k)")))
    ("a theorem says something else than its proof" (Invalid "a1i" kernel)
@@ -183,7 +185,7 @@
            (if (== $got $expected) right ($what $got expected $expected))))
         ($err ($what $err))))))
 
-!(test (let $t (wrong-changes) (tally (collapse (run-wrong $t)))) (34 ()))
+!(test (let $t (wrong-changes) (tally (collapse (run-wrong $t)))) (35 ()))
 
 ; ---- 3. Paired adversarial tests: each wrong file beside a right twin differing in one place.
 (= (repeat-str $s $n)

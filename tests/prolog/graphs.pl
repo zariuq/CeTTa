@@ -3,6 +3,17 @@
 :- use_module(laws).
 :- discontiguous law/3.
 
+% A different presentation of the same regular tree has the same key.
+% Sharing of variables is significant, even across a cycle.
+law((A = a(A), B = a(a(B)), variant_sha1(A,H), variant_sha1(B,H),
+     variant_sha1(x(A),J), variant_sha1(x(B),J), atom_length(H,40), H \== J), x, [x]).
+law((V = f(X,V,X), W = f(Y,f(Y,W,Y),Y), U = f(_,U,_),
+     variant_sha1(V,H), variant_sha1(W,H), variant_sha1(U,J), H \== J,
+     var(X), var(Y), X \== Y), x, [x]).
+law((variant_sha1(X,H), variant_sha1('$variable'(0),J), var(X), H \== J), x, [x]).
+law((dif(X,ban), catch(variant_sha1(x(X),_), error(type_error(free_of_attvar,T),_), true),
+     nonvar(T), T = x(Y), var(Y), attvar(X)), x, [x]).
+
 % An automaton gives the term that it describes.
 law(term_automaton(T, automaton(f(2,3), g(4), g(4), a)), T, [f(g(a),g(a))]).
 law(term_automaton(T, [f(2)|x]), T, [f(x)]).
@@ -93,5 +104,16 @@ law((numlist(1, 20000, L), append(L, [_], L1), append(L, [z], L2), partial_compa
 law((nested(20000, _, A), nested(20000, z, B), partial_compare(O, A, B)), O, [undecided(_,z)]).
 law((shared(200, a, A), shared(200, a, B), partial_compare(O, x(A,1), x(B,_))), O, [undecided(1,_)]).
 law((shared(200, p(_), A), shared(200, p(_), B), partial_compare(O, A, B)), O, [undecided(_,_)]).
+
+% A hash of a finite term takes time in proportion to its parts, and a shared part counts once.
+shared(0, a) :- !.
+shared(N, f(X, X)) :- M is N-1, shared(M, X).
+unshared(0, a) :- !.
+unshared(N, f(X, Y)) :- M is N-1, unshared(M, X), unshared(M, Y).
+law(( shared(12, X), unshared(12, Y), variant_sha1(X, H1), variant_sha1(Y, H2), ( H1 == H2 -> R = same ; R = other ) ), R, [same]).
+law(( member(X-Y, [f(A, B)-f(B, A), f(A, A)-f(A, B), "a"-a, 1-1.0, 0.0-(-0.0), []-'[]', 1r3-2r6, [1,2]-[1,2|_], k(f(A, B), A)-k(f(B, A), B)]),
+      variant_sha1(X, H1), variant_sha1(Y, H2), ( H1 == H2 -> R = same ; R = other ) ), R,
+    [same, other, other, other, other, other, same, other, same]).
+law(( numlist(1, 200000, L), variant_sha1(L, H), atom_length(H, N) ), N, [40]).
 
 :- initialization(( check_laws(graphs), halt )).

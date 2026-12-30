@@ -10,6 +10,7 @@ With --swipl the same programs run on SWI-Prolog, which must do what is listed h
 """
 import argparse
 import os
+import resource
 import select
 import signal
 import subprocess
@@ -24,6 +25,22 @@ opt_type(v, verbose, boolean).
 main(V) :- argv_options(V, P, O), print(P-O), nl.
 """
 SHOW = """show(G) :- ( catch(G, error(E, _), true) -> true ; E = no ), ( var(E) -> print(G) ; print(E) ), nl.
+"""
+WORKERS = """run(Cleanup) :-
+    setup_call_cleanup(true, (thread_send_message(main, ready), repeat, fail), Cleanup).
+waits(Cleanup) :- thread_create(run(Cleanup), _), thread_get_message(ready).
+looks(Last) :- with_mutex(looks, (flag(looks, N, N+1), (N+1 =:= Last -> print(all), nl, flush_output ; true))).
+"""
+SYSTEM = """old(S) :- open('/dev/stdout', append, S).
+new(F, S) :- tmp_file(system, F), open(F, write, S).
+writes(X) :- writeln(X), format(user_error, "~w error~n", [X]),
+    format(atom(C), 'echo ~w shell; echo ~w fault >&2', [X, X]), shell(C).
+holds(Old, F) :- read_file_to_string(F, T, []), format(Old, "~q~n", [T]), flush_output(Old).
+"""
+UNDEFINED = """:- table p/0, q/0, s/1.
+p :- tnot(q).
+q :- tnot(p).
+s(X) :- member(X, [1, 2]), undefined.
 """
 # name: (how, program, arguments, input, output, status)
 CASES = {
@@ -70,6 +87,12 @@ CASES = {
         ["a", "b"], "", "a-b\n", 0),
     # How a program ends.
     "a program that ends": ("program", ":- write(a), nl.\n", [], "", "a\n", 0),
+    "conflicting weak imports keep earlier definitions and all disjoint ones": (
+        "program", ":- use_module(library(dialect/sicstus4/lists)).\n"
+        ":- use_module(library(lists)).\n"
+        ":- initialization((predicate_property(prefix(_,_),imported_from(M)),"
+        "prefix([first,second],[first]),numlist(2,3,L),writeln(M-L))).\n",
+        [], "", "sicstus4_lists-[2,3]\n", 0),
     "main ends": ("program", ":- initialization(main, main).\nmain.\n", [], "", "", 0),
     "main fails": ("program", ":- initialization(main, main).\nmain :- fail.\n", [], "", "", 1),
     "main throws": ("program", ":- initialization(main, main).\nmain :- throw(x).\n", [], "", "", 2),
@@ -108,6 +131,39 @@ CASES = {
     "what is called at the end": (
         "program", ":- at_halt((write(bye), nl)).\n:- write(a), nl.\n", [], "", "a\nbye\n", 0),
     "a query halts": ("prompt", "", [], "write(a), nl, halt(8).\nwrite(b), nl.\n", "a\n", 8),
+    # Other threads get the ball of halt/1, and some time for what they still have to do.
+    "every worker cleans up": (
+        "program", WORKERS + ":- waits(looks(3)), waits(looks(3)), waits(looks(3)), halt(37).\n",
+        [], "", "all\n", 37),
+    "a worker that never ends beside others": (
+        "program", WORKERS + ":- set_prolog_flag(halt_grace_time, 0.4).\n"
+        ":- waits((repeat, fail)), waits(looks(2)), waits(looks(2)), halt(6).\n", [], "", "all\n", 6),
+    "a worker that catches the end": (
+        "program", WORKERS + ":- thread_create((catch(run(true), unwind(halt(S)), (print(S), nl)),\n"
+        "                  print(more), nl), _), thread_get_message(ready), halt(5).\n", [], "", "5\n", 5),
+    "a worker that ends the program": (
+        "program", WORKERS + ":- thread_create((thread_get_message(go), halt(4)), T),\n"
+        "   thread_send_message(T, go), thread_join(T), print(after), nl.\n", [], "", "", 4),
+    # The descriptors 0 to 2 can become those of other streams, also for what is started.
+    "output and errors to two files": (
+        "program", SYSTEM + ":- old(Old), new(A, SA), new(B, SB), set_system_IO(user_input, SA, SB),\n"
+        "   writes(a), flush_output, holds(Old, A), holds(Old, B).\n", [], "",
+        '"a\\na shell\\n"\n"a error\\na fault\\n"\n', 0),
+    "streams that cannot be it": (
+        "program", SYSTEM + ":- open_null_stream(N), open_string(\"a\", S), member(I-O-E,\n"
+        "      [S-user_output-user_error, user_input-N-user_error, user_input-user_output-N, no-N-N,\n"
+        "       user_output-user_output-user_error, user_input-user_input-user_error]),\n"
+        "   catch(set_system_IO(I, O, E), error(R, _), true), arg(1, R, T), writeln(T), fail ; writeln(end).\n",
+        [], "", "file_stream\nfile_stream\nfile_stream\nstream\nread\nwrite\nend\n", 0),
+    # An answer that is neither true nor false.
+    "an undefined answer": (
+        "prompt", UNDEFINED, [], "p.\nonce(s(X)), Y = f(X, Z).\nundefined.\n",
+        "% WFS residual program\n    p :-\n        tnot(q).\n    q :-\n        tnot(p).\np.\n\n"
+        "% WFS residual program\n    s(1) :-\n        undefined.\nX = 1,\nY = f(1, Z),\ns(1).\n\n"
+        "undefined.\n\n\n", 0),
+    "an undefined answer in one word": (
+        "prompt", UNDEFINED + ":- set_prolog_flag(toplevel_list_wfs_residual_program, false).\n", [],
+        "p.\nonce(s(X)), Y = f(X, Z).\n", "undefined.\n\nX = 1,\nY = f(1, Z),\nundefined.\n\n\n", 0),
     "the input of the prompt ends": ("prompt", "", [], "write(a), nl.\n", "a\ntrue.\n\n\n", 0),
     # The three standard streams share a position, and each can leave it.
     "one position for the standard streams": ("program", SHOW + """:- initialization(main).
@@ -197,6 +253,40 @@ BOTH = """:- initialization(main).
 main :- write(a), nl, write(user_error, b), nl(user_error), write(c), nl,
     format(user_error, "d~n", []), write(e), write(user_error, f), nl(user_error), nl,
     print_message_lines(user_error, 'g ', ['h'-[], nl]), write(i), nl.
+"""
+
+
+# What SWI-Prolog 10.1.21 does otherwise than its manual says.
+OWN = {
+    "output and errors to one file": (
+        "program", SYSTEM + ":- old(Old), new(A, SA), set_system_IO(user_input, SA, SA), writes(a), writes(b),\n"
+        "   flush_output, holds(Old, A).\n", [], "",
+        '"a\\na error\\na shell\\na fault\\nb\\nb error\\nb shell\\nb fault\\n"\n', 0),
+    "output and errors in each other's place": (
+        "program", SYSTEM + ":- old(Old), new(A, SA), new(B, SB), set_system_IO(user_input, SA, SB),\n"
+        "   set_system_IO(user_input, user_error, user_output), writes(a), flush_output,\n"
+        "   holds(Old, A), holds(Old, B).\n", [], "",
+        '"a error\\na fault\\n"\n"a\\na shell\\n"\n', 0),
+    "input that goes on where the program stopped": (
+        "program", SYSTEM + ":- new(A, SA), format(SA, \"one. two.~nthree~n\", []), close(SA), open(A, read, S),\n"
+        "   read(S, X), writeln(X), flush_output, set_system_IO(S, user_output, user_error),\n"
+        "   shell(cat), read(user_input, end_of_file), writeln(end).\n", [], "", "one\n two.\nthree\nend\n", 0),
+}
+
+
+def crowded(start):
+    """Without room for the copies of the three nothing changes."""
+    limit = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (48, 48))
+    run = subprocess.run(start, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, timeout=60, preexec_fn=limit)
+    return run.stdout
+
+
+CROWDED = SYSTEM + """:- initialization(main).
+fill :- catch(open('/dev/null', read, _), _, fail), !, fill.
+fill.
+main :- new(_, S), fill, catch(set_system_IO(user_input, S, S), error(E, _), true), functor(E, N, _), writeln(N),
+    forall(( stream_property(X, file_name('/dev/null')) ), close(X)), writeln(here), shell('echo shell').
 """
 
 
@@ -391,7 +481,8 @@ def main():
                 file.write(program)
             return command(args, how, path, list(arguments))
 
-        for name, (how, program, arguments, given, output, status) in CASES.items():
+        cases = CASES if args.swipl else {**CASES, **OWN}
+        for name, (how, program, arguments, given, output, status) in cases.items():
             if args.name and name not in args.name:
                 continue
             count += 1
@@ -429,6 +520,10 @@ def main():
                        "thread_get_message(trying),writeln(user_error,ready),flush_output(user_error),"
                        "thread_join(T,true),thread_join(U,true),engine_destroy(E).\n")
             wrong += check(name, "ready and correct", write_after_notice(started("program", program), want))
+        name = "no room for the three descriptors"
+        if not args.swipl and (not args.name or name in args.name):
+            count += 1
+            wrong += check(name, "io_error\nhere\nshell\n", crowded(started("program", CROWDED)))
         if not args.name:
             count += 4
             wrong += check("a conversation", (["ready\n", "one\n", "resttwo\n", "rest"], 0),

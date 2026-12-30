@@ -3,7 +3,6 @@
                          list_debug_topics/0, list_debug_topics/1, debug_message_context/1,
                          assertion/1]).
 :- autoload(library(lists)).
-:- autoload(library(error)).
 :- autoload(library(option)).
 :- meta_predicate debug(+, +, :), assertion(0).
 :- multifile prolog:debug_print_hook/3, prolog:assertion_failed/2, prolog:message//1.
@@ -107,39 +106,30 @@ print_debug_line(Stream, Topic, Format, Args) :-
     print_message_lines(Stream, kind(debug(Topic)), [Format-Args]).
 
 /* debug_message_context(+What) and (-What) change the flag message_context. */
-debug_message_context(Change) :-
-    nonvar(Change), Change = +What, !,
+debug_message_context(+What) :-
     current_prolog_flag(message_context, Old),
-    (   member(X, Old), X == What -> true
+    (   memberchk(What, Old) -> true
     ;   append(Old, [What], New), set_prolog_flag(message_context, New)
     ).
-debug_message_context(Change) :-
-    nonvar(Change), Change = -What,
+debug_message_context(-What) :-
     current_prolog_flag(message_context, Old),
-    exclude(==(What), Old, New),
-    set_prolog_flag(message_context, New).
+    (   selectchk(What, Old, New) -> set_prolog_flag(message_context, New) ; true   ).
 
 list_debug_topics :- list_debug_topics([]).
 
 list_debug_topics(Options) :-
     (   ( atom(Options), Options \== [] ; string(Options) ) -> Wanted = [search(Options)]
-    ;   must_be(list, Options), Wanted = Options
+    ;   Wanted = Options
     ),
+    option(active(On), Wanted, _), option(output(Output), Wanted, _), option(search(Part), Wanted, ""),
+    string_lower(Part, Sought),
     note_topics,
     findall(debug_topic(Topic, Text, On, Outputs),
-            ( topic(Topic, On, Outputs), format(string(Text), '~q', [Topic]),
-              listed(Wanted, Text, On, Outputs) ),
+            ( topic(Topic, On, Outputs), ( var(Output) -> true ; memberchk(Output, Outputs) ),
+              format(string(Text), '~q', [Topic]), string_lower(Text, Lower),
+              once(sub_string(Lower, _, _, _, Sought)) ),
             Topics),
     print_message(information, debug_topics(Topics)).
-
-listed(Wanted, Text, On, Outputs) :-
-    (   option(active(Active), Wanted) -> On == Active ; true   ),
-    (   option(output(Output), Wanted) -> memberchk(Output, Outputs) ; true   ),
-    (   option(search(Part), Wanted)
-    ->  string_lower(Text, Lower), string_lower(Part, Sought),
-        once(sub_string(Lower, _, _, _, Sought))
-    ;   true
-    ).
 
 prolog:message(debug_no_topic(Topic)) --> [ '~q: no matching debug topic (yet)'-[Topic] ].
 prolog:message(debug_topics(Topics)) -->

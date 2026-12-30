@@ -1296,6 +1296,12 @@ static TcStoreStatus premise_answers_in(TcTerms *terms, PartCursor *read, TcTerm
             return member_answers(terms, read, goal, proof, scope, remaining);
         if (tc_form_head(terms, table, "relation-step"))
             return step_relation_answers(terms, read, goal, table, proof, scope, remaining);
+        /* A list of facts licenses each listed witness. Further answers
+         * can arrive, so exhausting the list cannot establish absence. */
+        if (!proof && tc_form_head(terms, table, "relation-facts")) {
+            if (!store->table) return TC_STORE_INTERRUPTED;
+            tc_premise_unresolved(store->table);
+        }
         return proof ? replay_answer(terms, read, goal, proof, scope, remaining) :
             relation_answers(terms, read, goal, table, scope, remaining);
     }
@@ -3264,6 +3270,52 @@ static bool cut_allowed(const ProgramView *program, const TcCollectionLaw *law,
     return false;
 }
 
+static size_t local_uses(const TcTerms *terms, TcTerm term, TcTerm local) {
+    if (term == local) return 1;
+    if (tc_kind(terms, term) != TC_EXPRESSION) return 0;
+    size_t uses = 0;
+    for (uint32_t i = 0; i < tc_length(terms, term); ++i)
+        uses += local_uses(terms, tc_item(terms, term, i), local);
+    return uses;
+}
+
+/* The unknown that ends this carrier term as its remainder, or zero. */
+static TcTerm carried_rest(const TcTerms *terms, TcTerm term, TcTerm head) {
+    if (tc_kind(terms, term) != TC_EXPRESSION || tc_length(terms, term) < 2 || tc_item(terms, term, 0) != head) return 0;
+    TcTerm last = tc_item(terms, term, tc_length(terms, term) - 1);
+    if (!tc_form_head(terms, last, "@rest") || tc_length(terms, last) != 2) return 0;
+    TcTerm rest = tc_item(terms, last, 1);
+    return tc_kind(terms, rest) == TC_LOCAL ? rest : 0;
+}
+
+/* Whether contracting a part of a flattened bag gives nothing that the
+ * whole does not give. A pattern that takes one member fits neither a
+ * group nor the empty part, and the members are places of their own. A
+ * rule that returns its remainder unchanged, and mentions it nowhere
+ * else, takes the members outside the part into that remainder. Only
+ * the address of the proof differs. The remainder of a vector is its
+ * end alone, so a segment inside is another place. */
+static bool whole_covers_parts(const TcTerms *terms, const ProgramView *program, uint32_t rule,
+                               const TcCollectionLaw *law) {
+    bool once = false;
+    for (size_t i = 0; i < program->ports; ++i) once |= program->port[i].once && program->port[i].head == law->head;
+    const TcStoredRule *schema = &program->rule[rule];
+    if (!once || schema->direction != TC_REWRITE || !law->flatten || law->kind != TC_BAG ||
+        schema->takes != 1 || schema->makes != 1) return false;
+    const TcTerm *term = program->term + schema->terms;
+    size_t count = (size_t)schema->takes + schema->reads + 2 * (size_t)schema->tells + schema->makes;
+    if (tc_selects_one(terms, program, term[0], law)) return true;
+    /* A raw collection is a value of another sort than any part. */
+    if (tc_kind(terms, term[0]) == TC_EXPRESSION && tc_length(terms, term[0]) &&
+        tc_item(terms, term[0], 0) != law->head &&
+        tc_builtin_collection_kind(terms, tc_item(terms, term[0], 0)) != TC_NOT_COLLECTION) return true;
+    TcTerm rest = carried_rest(terms, term[0], law->head);
+    if (!rest || schema->check_count || carried_rest(terms, term[count - 1], law->head) != rest) return false;
+    size_t uses = 0;
+    for (size_t i = 0; i < count; ++i) uses += local_uses(terms, term[i], rest);
+    return uses == 2;
+}
+
 /* FOCUS has the path from SUBJECT, the scope and the sort of SUBJECT, and what the premises need. */
 static TcDecision open_place(TcTerms *terms, const ProgramView *program, TcTerm subject, Focus focus,
                              bool written_cut, bool written_place, Place **opening, uint64_t *remaining) {
@@ -3471,6 +3523,7 @@ static TcDecision contract_place(TcTerms *terms, const ProgramView *program, uin
     if (decision != TC_DECIDED_ADMITTED && decision != TC_DECIDED_DECLINED) return decision;
     TcCutSize size = !law ? (TcCutSize){1, 0} : how->shortcuts == TC_SHORTCUTS_NONE ? (TcCutSize){0, UINT32_MAX} :
         cuts_met(terms, program, rule, law);
+    if (law && whole_covers_parts(terms, program, rule, law)) size = (TcCutSize){1, 0};
     if (size.least <= size.most) {
         TcCollectionCut cut;
         TcCollectionSearch search = {0};

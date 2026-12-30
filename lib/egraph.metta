@@ -11,8 +11,11 @@
 (: eq:check (-> %Undefined% Atom Atom Atom %Undefined%))
 
 (= (eq:batch $space $program) (__cetta_lib_smt_eq_batch $space $program))
+; Unpack a finished batch without running applications inside its evidence.
 (= (eq:answer $batch)
-   (case $batch (((Answers ($one)) $one) ($error $error))))
+   (case (function (return $batch))
+     (((Answers ($one)) (function (return $one)))
+      ($error (function (return $error))))))
 (= (eq:explain $space $a $b)
    (eq:answer (eq:batch $space ((Explain $a $b)))))
 (= (eq:core $space $a $b)

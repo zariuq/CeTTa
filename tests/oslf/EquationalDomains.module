@@ -1,0 +1,40 @@
+Module EquationalDomains {
+  Theory Letters {
+    Types { X; }
+    Terms {
+      X ::= "A" | "B";
+      F . x:X |- : X;
+      G . x:X |- : X;
+    }
+  }
+  -- An identifier in a core operand can resolve to a literal.
+  Theory One { Letters Equations { Local . |- "F"(A) = A; } }
+  Theory All { Letters Equations { Any . x:X |- "F"(x) = x; } }
+  Theory OnePair { Letters Equations { Local . |- "F"("G"(A)) = A; } }
+  Theory AllPairs { Letters Equations { Any . x:X |- "F"("G"(x)) = x; } }
+  Theory Opposite { Letters Equations { Local . |- A = "F"("G"(A)); } }
+  Theory TwiceAtA { Letters Equations { Local . |- "F"("F"(A)) = A; } }
+  -- A unary involution has one normal form for each parity over each seed.
+  Theory Colors {
+    Types { X; }
+    Terms {
+      X ::= "A" | "B";
+      F . x:X |- : X;
+    }
+  }
+  Theory Forward { Colors Equations { Twice . x:X |- "F"("F"(x)) = x; } }
+  Theory Backward { Colors Equations { Twice . x:X |- x = "F"("F"(x)); } }
+  Theory Short { Colors Equations { Twice: (F (F x)) = x; } }
+  Theory Mixed { Colors Equations { Twice: x = (F (F x)); } }
+  Theory Id { Colors Equations { Once: (F x) = x; } }
+  Theory Infinite { Forward Terms { Grow . x:X |- : X; } }
+  Theory Ground { Colors Equations { Local . |- "F"("F"(A)) = A; } }
+  Theory Observe { Forward Rewrites { Read: (F A) ~> B; } }
+  Theory Guarded {
+   Colors
+   Judgments { can(X); }
+   Inferences { Only: can(A); }
+   Equations { Twist . x:X | can(x) |- "F"("F"(x)) = x; }
+  }
+  theory One
+}

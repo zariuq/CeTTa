@@ -9,6 +9,7 @@
 #include "src/library.h"
 #include "library_fs.h"
 #include "proc_child.h"
+#include "gc_budget.h"
 #include <errno.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -62,21 +63,6 @@ static size_t hash_bytes(Name method, const uint8_t *bytes, size_t len, uint8_t 
 #endif
     return n;
 }
-/* The text as bytes, each of which is one of its characters. */
-static bool octets(Pl *p, CettaText text, const uint8_t **bytes, size_t *len) {
-    uint8_t *out = pl_raw(&p->scratch, text.len + 1);
-    size_t n = 0;
-    uint32_t c, width;
-    for (size_t at = 0; at < text.len; at += width) {
-        if (!cetta_utf8_decode_one((const uint8_t *)text.bytes, text.len, at, &c, &width) ||
-            c > UINT8_MAX)
-            return pl_error(p, "representation_error", "encoding", NULL);
-        out[n++] = (uint8_t)c;
-    }
-    *bytes = out;
-    *len = n;
-    return true;
-}
 /* '$sha_hash'(+Text, -Hash, +Options): the hash is a list of bytes. */
 static bool sha_hash(Pl *p, const PlCall *call) {
     static const char *const methods[] = {"sha1", "sha224", "sha256", "sha384", "sha512"};
@@ -108,7 +94,7 @@ static bool sha_hash(Pl *p, const PlCall *call) {
         return false;
     const uint8_t *bytes = text.len ? (const uint8_t *)text.bytes : (const uint8_t *)"";
     size_t len = text.len;
-    if (of_octets && !octets(p, text, &bytes, &len))
+    if (of_octets && !pl_text_octets(p, text, &bytes, &len))
         return false;
     uint8_t hash[64];
     size_t n = hash_bytes(methods[method], bytes, len, hash);
@@ -756,18 +742,28 @@ double pl_thread_cputime(void) {
 }
 /* An atom sweep updates the session's view of live names. The backing
  * symbol table retains their identities for other clients. */
-enum { NONE, THREADS, ENGINES, ERRORS, WARNINGS, INFERENCES, ATOMS, SWEEPS, MODULES, PREDICATES, CLAUSES,
+enum { NONE, THREADS, THREADS_MADE, MOST_THREADS, ENGINES, ENGINES_MADE, ERRORS, WARNINGS,
+       INFERENCES, OWN_INFERENCES, ATOMS, ATOM_SPACE, SWEEPS, NAMES_FREED, FUNCTORS, FUNCTOR_SPACE,
+       MODULES, PREDICATES, CLAUSES, CODES, HEAP, CLAUSE_SWEEPS, CLAUSES_FREED, INDEXES, INDEXES_DROPPED,
+       OWN_TABLES, SHARED_TABLES,
        TERMS, TERMS_USED, GOALS, GOALS_USED, TRAIL, TRAIL_USED, STACKS, STACK_BOUND, C_STACK,
        MORE_TERMS, MORE_GOALS, MORE_BINDINGS };
 static const struct {
     const char *key;
     int what;
-} counts[] = {{"inferences", INFERENCES}, {"errors", ERRORS}, {"warnings", WARNINGS},
+} counts[] = {{"inferences", INFERENCES}, {"self_inferences", OWN_INFERENCES},
+              {"errors", ERRORS}, {"warnings", WARNINGS},
+              {"atom_space", ATOM_SPACE}, {"functors", FUNCTORS}, {"functor_space", FUNCTOR_SPACE},
+              {"codes", CODES}, {"heapused", HEAP}, {"cgc", CLAUSE_SWEEPS}, {"cgc_gained", CLAUSES_FREED},
+              {"indexes_created", INDEXES}, {"indexes_destroyed", INDEXES_DROPPED},
+              {"table_space_used", OWN_TABLES}, {"shared_table_space_used", SHARED_TABLES},
+              {"threads_created", THREADS_MADE}, {"threads_peak", MOST_THREADS},
+              {"engines_created", ENGINES_MADE},
               {"atoms", ATOMS}, {"modules", MODULES}, {"predicates", PREDICATES},
               {"clauses", CLAUSES}, {"global", TERMS}, {"globalused", TERMS_USED}, {"local", GOALS},
               {"localused", GOALS_USED}, {"trail", TRAIL}, {"trailused", TRAIL_USED},
               {"stack", STACKS}, {"stack_limit", STACK_BOUND}, {"c_stack", C_STACK}, {"threads", THREADS},
-              {"engines", ENGINES}, {"agc", SWEEPS}, {"agc_gained", NONE},
+              {"engines", ENGINES}, {"agc", SWEEPS}, {"agc_gained", NAMES_FREED},
               {"global_shifts", MORE_TERMS}, {"local_shifts", MORE_GOALS},
               {"trail_shifts", MORE_BINDINGS}};
 /* By how many blocks an area is larger than at first. */
@@ -797,6 +793,37 @@ static size_t trail_size(PlRunStorage area, bool reserved) {
         n += (reserved ? area.globals->room : area.globals->assignments) * sizeof(*area.globals->history);
     return n;
 }
+/* How far an area has grown. The blocks of terms and goals are added one by one, and the stack of
+ * alternatives and the tables of the bindings double in size. */
+static uint64_t level(PlRunStorage area, int what) {
+    const PlControl *run = area.run;
+    if (what == MORE_TERMS)
+        return expansions(&run->scan->terms);
+    uint64_t n = what == MORE_GOALS ? expansions(area.heap) : 0;
+    size_t size = what == MORE_GOALS ? run->capacity
+                                     : bindings_builder_owned_vector_bytes(&run->scan->search.bindings);
+    for (size_t least = what == MORE_GOALS ? 16 : 4096; size > least; size /= 2)
+        ++n;
+    return n;
+}
+/* An area that a collection has made smaller grows again, and all its growths count. Only up to
+ * about two megabytes, that is so many blocks or doublings, it counts as if it had kept its size,
+ * as the stacks of SWI-Prolog do. */
+static uint64_t growths(PlRunStorage area, int what) {
+    const PlGrowth *g = &area.run->growth[what - MORE_TERMS];
+    uint64_t now = level(area, what);
+    return g->events + (now > g->level ? now - g->level : 0);
+}
+void pl_note_growth(Pl *p) {
+    static const uint64_t small[] = {32, 32, 9};
+    PlRunStorage area = {.run = &p->run, .heap = p->heap};
+    for (int what = MORE_TERMS; what <= MORE_BINDINGS; what++) {
+        PlGrowth *g = &p->run.growth[what - MORE_TERMS];
+        uint64_t now = level(area, what), most = small[what - MORE_TERMS];
+        uint64_t kept = g->level < most ? g->level : most;
+        *g = (PlGrowth){now > kept ? now : kept, growths(area, what)};
+    }
+}
 static uint64_t number_of(Pl *p, const PlTask *task, int what) {
     uint64_t n = 0;
     struct rlimit limit;
@@ -806,6 +833,9 @@ static uint64_t number_of(Pl *p, const PlTask *task, int what) {
         return 0;
     switch (what) {
     case THREADS: return 1 + p->workers;
+    case THREADS_MADE: return 1 + p->statistics.threads;
+    case MOST_THREADS: return 1 + p->statistics.most_threads;
+    case ENGINES_MADE: return p->statistics.engines;
     case ENGINES:
         for (const PlTask *t = p->tasks; t; t = t->next)
             n += !t->thread && pl_task_live(t);
@@ -813,15 +843,36 @@ static uint64_t number_of(Pl *p, const PlTask *task, int what) {
     case ERRORS: return p->statistics.errors;
     case WARNINGS: return p->statistics.warnings;
     case INFERENCES:
+        return number_of(p, task, OWN_INFERENCES) + (task ? task->joined_steps : p->statistics.joined_steps);
+    case OWN_INFERENCES:
         if (task || p->run.self)
-            return run ? run->steps : 0;
+            return run ? run->steps - run->others : 0;
         /* Every query counts its own steps. */
-        if (p->run.steps < p->statistics.last_steps)
+        n = p->run.steps - p->run.others;
+        if (n < p->statistics.last_steps)
             p->statistics.steps += p->statistics.last_steps;
-        p->statistics.last_steps = p->run.steps;
-        return p->statistics.steps + p->run.steps;
-    case ATOMS: return p->symbols->entry_len - 1;
+        p->statistics.last_steps = n;
+        return p->statistics.steps + n;
+    case ATOMS: return pl_names_in_view(p);
+    case ATOM_SPACE: {
+        SymbolId end = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
+        for (SymbolId i = 1; i < end; ++i)
+            n += sizeof(SymbolEntry) + symbol_len(p->symbols, i) + 1;
+        return n;
+    }
     case SWEEPS: return p->names.sweeps;
+    case NAMES_FREED: return p->statistics.names_freed;
+    case FUNCTORS: return pl_functor_count(p);
+    case FUNCTOR_SPACE: return 2 * sizeof(uint64_t) * pl_functor_count(p);
+    case CODES: return number_of(p, task, HEAP) / sizeof(void *);
+    case HEAP:
+        return arena_accounted_live_bytes(&p->db) + arena_accounted_live_bytes(&p->clauses->arena);
+    case CLAUSE_SWEEPS: return p->statistics.clause_sweeps;
+    case CLAUSES_FREED: return p->statistics.clauses_freed;
+    case INDEXES: return pl_clause_indexes(p) + p->statistics.indexes_dropped;
+    case INDEXES_DROPPED: return p->statistics.indexes_dropped;
+    case OWN_TABLES:
+    case SHARED_TABLES: return pl_table_space(p, what == SHARED_TABLES);
     case MODULES: return pl_module_count(p);
     case PREDICATES:
     case CLAUSES:
@@ -842,25 +893,117 @@ static uint64_t number_of(Pl *p, const PlTask *task, int what) {
     case TRAIL_USED: return trail_size(area, what == TRAIL);
     case STACKS: return task || p->run.self ? pl_task_bytes(p, task) : pl_stack_bytes(p);
     case STACK_BOUND: return area.limit;
-    case MORE_TERMS: return expansions(&run->scan->terms);
+    case MORE_TERMS:
     case MORE_GOALS:
-        /* The contiguous alternative stack doubles at each growth.
-         * Collection relocates goal blocks and can reduce their count
-         * without changing this stack's capacity. */
-        for (size_t slots = run->capacity; slots > 16; slots /= 2)
-            ++n;
-        return n;
-    case MORE_BINDINGS:
-        /* These tables double in size. */
-        for (size_t bytes = bindings_builder_owned_vector_bytes(&run->scan->search.bindings);
-             bytes > 4096; bytes /= 2)
-            ++n;
-        return n;
+    case MORE_BINDINGS: return growths(area, what);
     case C_STACK:
         return getrlimit(RLIMIT_STACK, &limit) || limit.rlim_cur > INT64_MAX ? 0 : limit.rlim_cur;
     default: return 0;
     }
 }
+/* Public SWI parameters are in cells. A fresh worker has its own
+ * settings. The default allocator already reserves space for unwind;
+ * an explicitly increased spare is withheld from the ordinary grant. */
+static const PlStackParameters initial_stack[PL_STACK_AREAS] = {
+    [PL_STACK_LOCAL] = {.spare = 1553, .min_free = 1041},
+    [PL_STACK_GLOBAL] = {.spare = 512, .min_free = 256, .low = 32768, .factor = 3},
+    [PL_STACK_TRAIL] = {.spare = 256, .min_free = 256, .low = 32768, .factor = 3}
+};
+static const unsigned stack_use[PL_STACK_AREAS] = {GOALS_USED, TERMS_USED, TRAIL_USED};
+static const unsigned stack_space[PL_STACK_AREAS] = {GOALS, TERMS, TRAIL};
+
+static size_t cell_bytes(size_t cells) {
+    return cetta_gc_budget_product(cells, sizeof(uintptr_t));
+}
+static size_t used_cells(size_t bytes) {
+    return bytes / sizeof(uintptr_t) + (bytes % sizeof(uintptr_t) != 0);
+}
+size_t pl_stack_grant(const Pl *p, size_t requested) {
+    size_t extra = 0;
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i) {
+        size_t spare = p->stacks.settings[i].spare;
+        if ((p->stacks.active & (1u << i)) && spare > initial_stack[i].spare)
+            extra = cetta_gc_budget_add(extra, spare - initial_stack[i].spare);
+    }
+    /* A setting cannot consume the workspace needed to change it back. */
+    size_t minimum = 1u << 14, reserve = cell_bytes(extra);
+    if (requested <= minimum)
+        return requested;
+    return requested - minimum > reserve ? requested - reserve : minimum;
+}
+
+void pl_note_stack_use(Pl *p) {
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i)
+        if (p->stacks.active & (1u << i))
+            p->stacks.retained[i] = used_cells(number_of(p, p->run.self, stack_use[i]));
+}
+bool pl_stack_pressure(Pl *p) {
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i) {
+        if (!(p->stacks.active & (1u << i)))
+            continue;
+        const PlStackParameters *s = &p->stacks.settings[i];
+        size_t used = used_cells(number_of(p, p->run.self, stack_use[i]));
+        size_t capacity = number_of(p, p->run.self, stack_space[i]) / sizeof(uintptr_t);
+        size_t minimum = cetta_gc_budget_add(s->min_free, s->spare);
+        if (used > p->stacks.retained[i] &&
+            cetta_gc_stack_pressure(used, capacity, p->stacks.retained[i],
+                                    minimum, s->low, s->factor))
+            return true;
+    }
+    return false;
+}
+
+/* The public relation supplies the order of its keys. Read the active
+ * execution on each retry. Validate a write before changing any area. */
+static bool stack_parameter(Pl *p, const PlCall *call) {
+    Atom *area = pl_value(p, call->args[0]), *key = pl_value(p, call->args[1]);
+    unsigned i;
+    if (pl_has(area, "local", 0))
+        i = PL_STACK_LOCAL;
+    else if (pl_has(area, "global", 0))
+        i = PL_STACK_GLOBAL;
+    else if (pl_has(area, "trail", 0))
+        i = PL_STACK_TRAIL;
+    else
+        return pl_atom_existence(p, "stack", area);
+    unsigned bit = 1u << i;
+    PlStackParameters s = p->stacks.active & bit ? p->stacks.settings[i] : initial_stack[i];
+    bool limit = pl_has(key, "limit", 0), factor = pl_has(key, "factor", 0);
+    size_t *field = pl_has(key, "spare", 0) ? &s.spare :
+                    pl_has(key, "min_free", 0) ? &s.min_free :
+                    pl_has(key, "low", 0) ? &s.low : NULL;
+    if (!field && !limit && !factor)
+        return pl_atom_domain(p, "stack_parameter", key);
+    if (!call->signature->variant)
+        return meet(p, call->args[2], factor ? pl_integer_atom(p, s.factor)
+                                              : pl_size_atom(p, limit ? p->requested_stack : *field));
+    if (limit) {
+        size_t value;
+        if (!pl_size_argument(p, call->args[2], &value))
+            return false;
+        if (value < (1u << 14))
+            return pl_atom_permission(p, "limit", "stacks", call->args[2]);
+        pl_set_stack_limit(p, value);
+    } else {
+        if (factor) {
+            int64_t value;
+            if (!pl_int_argument(p, call->args[2], &value))
+                return false;
+            s.factor = (int)value;
+        } else if (!pl_size_argument(p, call->args[2], field))
+            return false;
+        const PlStackParameters *d = &initial_stack[i];
+        if (s.spare == d->spare && s.min_free == d->min_free &&
+            s.low == d->low && s.factor == d->factor)
+            p->stacks.active &= ~bit;
+        else
+            p->stacks.active |= bit;
+        p->stacks.settings[i] = s;
+        pl_set_stack_limit(p, p->requested_stack);
+    }
+    return pl_ask_collection(p);
+}
+
 /* Those with a time in seconds. */
 static double task_cpu(const Pl *p, const PlTask *task) {
     if (!task)
@@ -870,15 +1013,23 @@ static double task_cpu(const Pl *p, const PlTask *task) {
 }
 static bool time_of(const Pl *p, const PlTask *task, Name key, double *time) {
     *time = 0;
+    /* What a thread did counts for the one that joins it. */
     if (!strcmp(key, "cputime"))
+        *time = task_cpu(p, task) + (task ? task->joined_cpu : p->statistics.joined_cpu);
+    else if (!strcmp(key, "self_cputime"))
         *time = task_cpu(p, task);
+    else if (!strcmp(key, "thread_cputime"))
+        *time = p->statistics.finished_cpu;
+    else if (!strcmp(key, "agc_time"))
+        *time = p->statistics.sweeping;
+    else if (!strcmp(key, "cgc_time"))
+        *time = p->statistics.clearing;
     else if (!strcmp(key, "process_cputime"))
         *time = seconds(CLOCK_PROCESS_CPUTIME_ID);
     else if (!strcmp(key, "epoch") || !strcmp(key, "process_epoch"))
         *time = task && !strcmp(key, "epoch") ? task->started : p->statistics.started;
     else
-        return !strcmp(key, "thread_cputime") || !strcmp(key, "agc_time") ||
-               !strcmp(key, "shift_time");
+        return !strcmp(key, "shift_time");
     return true;
 }
 /* Those with a list: mostly a time and how much of it has passed since the previous
@@ -917,6 +1068,28 @@ static unsigned list_of(Pl *p, PlTask *task, Name key, int64_t items[4]) {
         items[2] = (int64_t)((task ? task->collecting : p->statistics.collecting) * 1000);
         items[3] = (int64_t)(task ? task->left : p->statistics.left);
         return 4;
+    } else if (!strcmp(key, "atom_garbage_collection")) {
+        /* The text of a name stays, so no bytes are gained. */
+        items[0] = (int64_t)p->names.sweeps;
+        items[1] = 0;
+        items[2] = (int64_t)(p->statistics.sweeping * 1000);
+        return 3;
+    } else if (!strcmp(key, "clause_garbage_collection")) {
+        items[0] = (int64_t)p->statistics.clause_sweeps;
+        items[1] = (int64_t)p->statistics.clauses_freed;
+        items[2] = (int64_t)(p->statistics.clearing * 1000);
+        return 3;
+    } else if (!strcmp(key, "program")) {
+        items[0] = (int64_t)number_of(p, task, HEAP);
+        items[1] = 0;
+        return 2;
+    } else if (!strcmp(key, "memory") || !strcmp(key, "core")) {
+        struct rlimit limit;
+        items[0] = getrusage(RUSAGE_SELF, &used) ? 0 : used.ru_idrss;
+        items[1] = getrlimit(RLIMIT_DATA, &limit) ? 0
+                   : limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > INT64_MAX ? -1
+                                                                                   : (int64_t)limit.rlim_cur;
+        return 2;
     } else if (!strcmp(key, "stack_shifts")) {
         items[0] = (int64_t)number_of(p, task, MORE_TERMS);
         items[1] = (int64_t)number_of(p, task, MORE_GOALS);
@@ -1139,7 +1312,8 @@ bool pl_unicode_policy(Pl *p, Name mode) {
         return true;
     Atom *file = pl_term(p, "library", pl_symbol_atom(p, "unicode"));
     if (!p->loading_normalizer) {
-        UnicodeRequest request = {p, pl_term(p, "use_module", file)};
+        /* Its own store knows nothing of the parts of a term in this one. */
+        UnicodeRequest request = {p, pl_ordered_image(p, pl_term(p, "use_module", file))};
         p->loading_normalizer = true;
         bool ok = pl_nested_query(p, load_unicode, &request);
         p->loading_normalizer = false;
@@ -1156,6 +1330,8 @@ const PlSignature pl_host_operations[] = {
     {"$unicode_version", 1, PL_COMMAND, .holds = unicode_service},
     {"$unicode_map", 3, PL_COMMAND, .holds = unicode_map},
     {"statistics", 2, PL_COMMAND, .holds = statistics},
+    {"$stack_parameter", 3, PL_COMMAND, .holds = stack_parameter},
+    {"$set_stack_parameter", 3, PL_PAUSES, .holds = stack_parameter, .variant = 1},
     {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
     {"$process_create", 3, PL_PAUSES, .holds = process_create},
     {"$process_wait", 3, PL_PAUSES, .holds = process_wait},

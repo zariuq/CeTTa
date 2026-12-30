@@ -118,6 +118,43 @@ typedef enum {
 } PpnOp;
 enum { PPN_KIND_INT = 1, PPN_KIND_SYMBOL = 2, PPN_KIND_EXPRESSION = 4, PPN_KIND_BOOL = 8 };
 
+/* Scalar guards are shared by the entry interpreter and native code.
+ * Both compare signed operands directly, including at the word limits. */
+typedef struct PpnGuard {
+    uint8_t op;
+    bool truth;
+    PpnOperand a, b;
+} PpnGuard;
+
+typedef enum {
+    PPN_ORDER_INVALID, PPN_ORDER_EQ, PPN_ORDER_NE, PPN_ORDER_LT, PPN_ORDER_LE
+} PpnOrder;
+typedef struct {
+    PpnOrder order;
+    bool swap;
+} PpnComparison;
+
+static inline PpnComparison ppn_comparison(uint8_t op, bool truth) {
+    switch (op) {
+    case PPN_EQ: return (PpnComparison){truth ? PPN_ORDER_EQ : PPN_ORDER_NE, false};
+    case PPN_LT: return (PpnComparison){truth ? PPN_ORDER_LT : PPN_ORDER_LE, !truth};
+    case PPN_LE: return (PpnComparison){truth ? PPN_ORDER_LE : PPN_ORDER_LT, !truth};
+    case PPN_GT: return (PpnComparison){truth ? PPN_ORDER_LT : PPN_ORDER_LE, truth};
+    case PPN_GE: return (PpnComparison){truth ? PPN_ORDER_LE : PPN_ORDER_LT, truth};
+    default: return (PpnComparison){0};
+    }
+}
+
+static inline bool ppn_compare_integers(PpnComparison test, int64_t a, int64_t b) {
+    switch (test.order) {
+    case PPN_ORDER_EQ: return a == b;
+    case PPN_ORDER_NE: return a != b;
+    case PPN_ORDER_LT: return test.swap ? b < a : a < b;
+    case PPN_ORDER_LE: return test.swap ? b <= a : a <= b;
+    default: return false;
+    }
+}
+
 typedef struct {
     uint8_t kind;   /* PpnKind */
     uint8_t op;     /* PpnOp, for BINARY and BRANCH_BINARY */
@@ -178,11 +215,9 @@ typedef struct {
     uint32_t first_code;
     uint32_t end_code;   /* exclusive body end */
     uint32_t registers;
-    /* The scalar guard over its locals, if any: a op b must be guard_truth. */
+    /* A scalar guard over the matched locals, when present. */
     bool guarded;
-    uint8_t guard_op;
-    PpnOperand guard_a, guard_b;
-    bool guard_truth;
+    PpnGuard guard;
     /* A failure-only body can still have typed callers. Join this
      * contribution with ordinary returns, never manufacture a return. */
     PpnType result_type;

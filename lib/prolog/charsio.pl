@@ -19,7 +19,8 @@ number_to_chars(Number, Codes) :- number_codes(Number, Codes).
 number_to_chars(Number, Codes, Tail) :-
     must_be(number, Number), format(codes(Codes, Tail), '~w', [Number]).
 
-read_from_chars(Codes, Term) :- read_from_codes(Codes, Term).
+read_from_chars([], end_of_file) :- !.
+read_from_chars(Codes, Term) :- atom_to_term(Codes, Term, _).
 read_term_from_chars(Codes, Term, Options) :- read_term_from_codes(Codes, Term, Options).
 open_chars_stream(Codes, Stream) :- open_codes_stream(Codes, Stream).
 

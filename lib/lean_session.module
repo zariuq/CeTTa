@@ -10,6 +10,9 @@ Module LeanSession {
       signature(Scheme);
       header(Place, Scheme);
       compareFirst(Scheme);
+      compareTarget(Expr);
+      sharedInput(Expr, Expr);
+      alongInput(Scheme);
       refuted(Scheme);
       stated(Head, Scheme) -> (Scheme);
     }
@@ -31,6 +34,24 @@ Module LeanSession {
       HeaderStep . n:Place, A:Expr, T:Expr -> Expr, v:Expr -> Expr |
         fresh x:Expr in { header(n, (Says ?T[x] (Defined ?v[x]))) }
         |- header((Next n), (Says "lean:pi"(A, ^x.?T[x]) (Defined "lean:lam"(A, ^x.?v[x]))));
+      -- When a witness repeats an endpoint, a single argument or a
+      -- pair of calls with a common operator may explain the comparison.
+      -- This only chooses a turn. It never asserts that two values differ.
+      CommonOperator . f:Expr, x:Expr, y:Expr |- sharedInput("lean:app"(f, x), "lean:app"(f, y));
+      ArgumentHere . f:Expr, x:Expr |- sharedInput("lean:app"(f, x), x);
+      ArgumentEarlier . f:Expr, x:Expr, y:Expr | sharedInput(f, y) |- sharedInput("lean:app"(f, x), y);
+      SharedRight . F:Expr, x:Expr, y:Expr, h:Expr |
+        [Expr] x /= y, sharedInput(x, y)
+        |- alongInput((Says "lean:app"("lean:app"(F, x), y) (Proved "lean:app"(h, y))));
+      SharedLeft . F:Expr, x:Expr, y:Expr, h:Expr |
+        [Expr] x /= y, sharedInput(y, x)
+        |- alongInput((Says "lean:app"("lean:app"(F, x), y) (Proved "lean:app"(h, x))));
+      SharedUnderBinder . D:Expr, B:Expr -> Expr, b:Expr -> Expr |
+        fresh x:Expr in { alongInput((Says ?B[x] (Proved ?b[x]))) }
+        |- alongInput((Says "lean:pi"(D, ^x.?B[x]) (Proved "lean:lam"(D, ^x.?b[x]))));
+      SharedUnderLevels . S:Level -> Scheme |
+        fresh u:Level in { alongInput(?S[u]) } |- alongInput((ForLevels ^u.?S[u]));
+
       -- A product can be compared under its binder. For an eta
       -- structure with exactly one field, a single projection suffices.
       -- These heads choose diagnostic order only.
@@ -52,6 +73,16 @@ Module LeanSession {
       -- Compare indices before opening a proof of accessibility.
       CompareIndexed . F:Expr, p:Expr, q:Expr, v:Expr | indexedCall(p)
         |- compareFirst((Says "lean:app"("lean:app"(F, p), q) (Proved v)));
+
+      -- Two calls of the same function can be cheaper to distinguish at
+      -- their inputs than by expanding a large numeral or another call.
+      -- For a nullary constructor the usual disproof search gets its turn
+      -- first. This choice of order supplies no evidence.
+      TargetCall . f:Expr, x:Expr |- compareTarget("lean:app"(f, x));
+      TargetLiteral . y:Expr | literal(y) |- compareTarget(y);
+      CompareInputs . F:Expr, g:Expr, x:Expr, y:Expr, h:Expr, a:Expr |
+        [Expr] x /= a, compareTarget(y)
+        |- compareFirst((Says "lean:app"("lean:app"(F, "lean:app"(g, x)), y) (Proved "lean:app"(h, "lean:app"(g, a)))));
 
       -- An earlier term can supply a candidate for a counterexample.
       NamedSample . c:Name, d:Name, v:Value |

@@ -972,7 +972,7 @@ static bool relay_link(CettaLibraryContext *ctx, Space *space, const RelayModule
  * that a function runs lets SPACE read the module, no more.  *HANDLED is
  * false for a native library that no module list names, and for a file that
  * is not MeTTa text. */
-static bool relay_import(CettaLibraryContext *ctx, const char *spec, Space *space, bool line,
+static bool relay_import(CettaLibraryContext *ctx, const char *spec, Space *space, bool line, bool standard,
                          const char *prefix, const Atom *names, Arena *eval_arena,
                          Arena *persistent_arena, Registry *registry, int fuel, bool *handled,
                          Atom **error_out) {
@@ -984,15 +984,21 @@ static bool relay_import(CettaLibraryContext *ctx, const char *spec, Space *spac
     *handled = true;
     if (build_library_path(ctx, "modules", path, sizeof path) &&
         !(all->library = relay_module_list(ctx, path, eval_arena, error_out)) && *error_out) return false;
-    int width = snprintf(path, sizeof path, "%s/modules.metta", cetta_library_relative_base_dir(ctx));
-    if (width > 0 && (size_t)width < sizeof path &&
-        !(own = relay_module_list(ctx, path, eval_arena, error_out)) && *error_out) return false;
+    if (!standard) {
+        int width = snprintf(path, sizeof path, "%s/modules.metta", cetta_library_relative_base_dir(ctx));
+        if (width > 0 && (size_t)width < sizeof path &&
+            !(own = relay_module_list(ctx, path, eval_arena, error_out)) && *error_out) return false;
+    }
     RelayModule *m = own ? relay_listed_module(all, own, spec) : NULL;
     if (!m && all->library) m = relay_listed_module(all, all->library, spec);
     if (!m) {
         CettaModuleSpec parsed;
         CettaImportPlan plan;
         *handled = !cetta_library_lookup(spec) && !cetta_native_module_lookup(spec);
+        if (standard && *handled) {
+            *error_out = relay_refusal(eval_arena, "UnknownLibraryModule", spec, NULL);
+            return false;
+        }
         if (!*handled || !parse_module_spec(spec, &parsed, eval_arena, error_out) ||
             !resolve_import_plan(ctx, &parsed, space, space, false, &plan, eval_arena, error_out))
             return false;

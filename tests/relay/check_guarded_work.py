@@ -71,6 +71,65 @@ def revocation(binary):
 """, "(UnresolvedSignature bad unknown)", "(Committed ((Stopped sample 3)))", "((Stopped sample 3))")
 
 
+def module_watch(binary):
+    source = GUARD + """!(bind! &m (module:install (quote (Source (Record (= (test) (amb first second second)))))))
+!(bind! &job (module:search &m (quote (test))))
+"""
+    stopped = "(Page () (interrupted revoked))"
+    exact(binary, source + """!(work:watch &job &g &p)
+!(work:watch &job &g &p)
+!(work:freeze &job)
+!(work:fork &job)
+!(take &job 1 1)
+!(take &job 1 1000)
+!(bind! &new (work:transfer &job))
+!(take &job 2)
+!(work:freeze &new)
+!(work:fork &new)
+!(world:revoke &hall &g)
+!(work:view &new)
+!(take &new 3 (Dispatches tree 500))
+!(take &new 3)
+!(work:transfer &new)
+!(work:cancel &new)
+!(module:query &m (quote (test)))
+""", "watching", "protected", "protected", "protected", "(Page () paused)", "(Page (first) more)",
+          "moved", "protected", "protected", "revoked", "(interrupted revoked)", stopped, stopped,
+          "(interrupted revoked)", "cancelled", "(Answers (first second second))")
+
+    # An earlier handoff of the declaration or a fork taken before the
+    # watch has separate authority. A watch narrows every alias of this job.
+    exact(binary, source + """
+!(bind! &copy (work:fork &job))
+!(bind! &alias &job)
+!(work:watch &job &g &p)
+!(work:watch &alias &g &p)
+!(commit &g &p)
+!(take &alias 2)
+!(take &copy 4)
+""", "watching", "protected", "(Committed ())", "(Page () (interrupted spent))",
+          "(Page (first second second) complete)")
+
+    # Find genuine parked visits with a nonempty private answer bank.
+    # A zero-dispatch pull observes exactly what was already there.
+    seen = set()
+    for n in range(1, 33):
+        parked = source + f"""
+!(work:watch &job &g &p)
+!(bind! &outer (work:live (take &job 3)))
+!(take &outer 1 (Dispatches tree {n}))
+"""
+        drain = "!(take &job 3 (Dispatches 0))"
+        watch, outer, ready = run(binary, parked + drain)
+        check(watch == "[watching]", watch)
+        if ready in ("[(Page (first) paused)]", "[(Page (first second) paused)]"):
+            seen.add(ready)
+            check(outer == "[(Page () paused)]", outer)
+            exact(binary, parked + "!(world:revoke &hall &g)\n" + drain + "\n!(take &job 3)",
+                  "watching", "(Page () paused)", "revoked", stopped, stopped)
+    check(len(seen) == 2, seen)
+
+
 def charges(binary):
     driver = """
 !(let* (((Launched $job) (intent:launch &w &q (New 500000)))
@@ -200,10 +259,11 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     target = parser.parse_args().binary.resolve(strict=True)
     revocation(target)
+    module_watch(target)
     charges(target)
     scheduler(target)
     confirmation(target)
-    print("PASS: guarded dispatch, nested accounting, worker transfer, idle queue and late confirmations")
+    print("PASS: guarded dispatch, module transfers, parked answers, nested accounting and late confirmations")
 
 
 if __name__ == "__main__":

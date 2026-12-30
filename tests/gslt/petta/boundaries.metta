@@ -1,0 +1,13 @@
+; What the translation refuses, with the reason and the place.
+!(import! &self (library gslt_petta))
+(= (refused $theory)
+   (let $answer (gslt:to-metta "tests/gslt/petta/Boundaries.module" $theory LNil)
+     (case $answer (((gslt:invalid $why $where) (println! ($theory $why $where))) ($other (println! ($theory translated)))))))
+!(refused "Syntax")
+!(refused "Members")
+!(refused "Parts")
+!(refused "Contradiction")
+!(refused "Pattern")
+!(refused "Entangled")
+!(refused "Circle")
+!(refused "WrongSort")

@@ -14,7 +14,7 @@
           ("a right file" 0 (PROGRAM "first.dk"))
           ("a wrong file" 1 (PROGRAM "turn.dk"))
           ("a right file after a wrong one" 1 (PROGRAM "turn.dk" "first.dk"))
-          ("a file that is left undecided" 2 (PROGRAM "undecided.dk"))
+          ("a divergent alternative at a bounded retry" 2 ("--retry-budget" "100000" PROGRAM "undecided.dk"))
           ("a budget that is enough" 0 ("--budget" "1000000" PROGRAM "first.dk"))
           ("a budget that is not enough to read" 2 ("--budget" "1" PROGRAM "first.dk"))
           ("a budget that is not enough" 2 ("--reader" "parser" "--budget" "1" PROGRAM "first.dk"))

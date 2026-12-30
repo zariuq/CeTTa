@@ -12,6 +12,11 @@
 ; If the file is admitted, there is one more line for each NAME, with the axioms on which this
 ; constant rests. The options are
 ;   --progress   say which question comes next, by its number and the line of the file
+;   --compact-input   index an immutable regular file before reading it
+;                and release unused expression entries between declarations
+;   --portable-core   additionally read pure dependent functions under a
+;                well-formed unrecognized format label. No constants, axioms,
+;                literals, inductives or release-specific rules in this fragment
 ;   --budget N   a question may take as much work as N says, before it has met the limit budget
 ;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
 ;                      also bounds the first admission attempt before a costly diagnostic
@@ -32,6 +37,10 @@
    (case $arguments
      (((cons --progress $more)
        (let $_shows (change-state! &lean-session:shows true) (check-lean:options $more)))
+      ((cons --compact-input $more)
+       (let $_index (change-state! &statement:index-input true) (check-lean:options $more)))
+      ((cons --portable-core $more)
+       (let $_core (change-state! &statement:portable-core true) (check-lean:options $more)))
       ((cons --budget (cons $n $more))
        (if (checker:option "--budget" (check-lean:text $n)) (check-lean:options $more) true))
       ((cons --retry-budget (cons $n $more))
@@ -56,7 +65,7 @@
       ($_ (check-lean:usage)))))
 (= (check-lean:usage)
    (let $_said (system:write stderr
-                 "arguments: [--progress] [--budget N] [--retry-budget N] [--reader NAME] [--policy NAME] PROGRAM FILE [NAME...]\n")
+                 "arguments: [--progress] [--compact-input] [--portable-core] [--budget N] [--retry-budget N] [--reader NAME] [--policy NAME] PROGRAM FILE [NAME...]\n")
      3))
 (= (check-lean:status $verdict)
    (case $verdict

@@ -1,0 +1,136 @@
+import "ValueCore.module" as VCore
+import "OrderedChoice.module" as MChoice
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Listing.module" as MListing
+import "Lists.module" as MLists
+
+-- Nondeterministic stream-level multiset operations (`unique`, `union`,
+-- `intersection`, `subtraction`), directly composing `Listing.ListingOf`
+-- (`collect`, `listed`, `member`) with `Lists.ListCoreOf` (`listUnique`,
+-- `listAppend`, `listIntersect`, `listSubtract`).
+--
+-- PeTTa vs HE difference expressed cleanly as a difference of modules:
+-- - `UniqueStreamOf`: `(unique a)` applies to ANY term `a` (shared by both
+--   PeTTa and HE).
+-- - `BinaryStreamPeTTaOf`: matches PeTTa's exact rule — binary `union`,
+--   `intersection`, and `subtraction` only act as stream operations when BOTH
+--   operands are syntactically written `superpose` forms (`SupArg`: either
+--   `SupLit(xs)` for `(superpose (e1 ...))` or `SupVar(t)` for `(superpose $x)`).
+--   Any other `(union a b)` (e.g. `(union a b)`, `(union (+ 1 1) 3)`,
+--   `(union (unique ...) (unique ...))`) remains an ordinary `Expr` and evaluates
+--   as data (or calls a user function if defined).
+-- - `BinaryStreamHEOf`: HE's general binary stream forms `(UnionStream a b)`,
+--   `(IntersectionStream a b)`, `(SubtractionStream a b)` over arbitrary terms.
+Module StreamOps {
+  Theory UniqueStreamOf(l: MListing.ListingOf, lc: MLists.ListCoreOf) {
+    { l \/ lc }
+    Terms {
+      UniqueStream . a:Term |- "unique" a : Term;
+    }
+    Inferences {
+      UniqueStreamEval . a:Term, vs:HashBag(Term), ts:TermList, out:TermList, v:Term |
+        collect(vs, x, value(a, x)), once listed(vs, ts),
+        listUnique(ts, (Nil), out), member(out, v)
+        |- value((UniqueStream a), v);
+    }
+  }
+
+  Theory BinaryStreamPeTTaOf(l: MListing.ListingOf, lc: MLists.ListCoreOf, ch: MChoice.OrderedChoiceOf) {
+    { l \/ lc \/ ch }
+    Types { SupArg; }
+    Terms {
+      SupLit          . xs:TermList        |- "sup-lit" xs : SupArg;
+      SupVar          . t:Term             |- "sup-var" t : SupArg;
+      UnionSup        . a:SupArg, b:SupArg |- "union-sup" a b : Term;
+      IntersectionSup . a:SupArg, b:SupArg |- "intersection-sup" a b : Term;
+      SubtractionSup  . a:SupArg, b:SupArg |- "subtraction-sup" a b : Term;
+    }
+    Judgments {
+      supValue(SupArg) -> (Term);
+    }
+    Inferences {
+      SupValLit . xs:TermList, v:Term |
+        value((Superpose xs), v)
+        |- supValue((SupLit xs), v);
+      SupValVar . t:Term, v:Term |
+        value((Members t), v)
+        |- supValue((SupVar t), v);
+
+      UnionSupEval . a:SupArg, b:SupArg, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+        collect(va, x, supValue(a, x)), collect(vb, y, supValue(b, y)),
+        once listed(va, ta), once listed(vb, tb),
+        listAppend(ta, tb, out), member(out, v)
+        |- value((UnionSup a b), v);
+
+      IntersectionSupEval . a:SupArg, b:SupArg, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+        collect(va, x, supValue(a, x)), collect(vb, y, supValue(b, y)),
+        once listed(va, ta), once listed(vb, tb),
+        listIntersect(ta, tb, out), member(out, v)
+        |- value((IntersectionSup a b), v);
+
+      SubtractionSupEval . a:SupArg, b:SupArg, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+        collect(va, x, supValue(a, x)), collect(vb, y, supValue(b, y)),
+        once listed(va, ta), once listed(vb, tb),
+        listSubtract(ta, tb, out), member(out, v)
+        |- value((SubtractionSup a b), v);
+    }
+  }
+
+  Theory BinaryStreamHEOf(l: MListing.ListingOf, lc: MLists.ListCoreOf) {
+    { l \/ lc }
+    Terms {
+      UnionStream        . a:Term, b:Term |- "union" a b : Term;
+      IntersectionStream . a:Term, b:Term |- "intersection" a b : Term;
+      SubtractionStream  . a:Term, b:Term |- "subtraction" a b : Term;
+    }
+    Inferences {
+      UnionStreamLeft . a:Term, b:Term, v:Term |
+        value(a, v)
+        |- value((UnionStream a b), v);
+      UnionStreamRight . a:Term, b:Term, v:Term |
+        value(b, v)
+        |- value((UnionStream a b), v);
+
+      IntersectionStreamEval . a:Term, b:Term, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+        collect(va, x, value(a, x)), collect(vb, y, value(b, y)),
+        once listed(va, ta), once listed(vb, tb),
+        listIntersect(ta, tb, out), member(out, v)
+        |- value((IntersectionStream a b), v);
+
+      SubtractionStreamEval . a:Term, b:Term, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+        collect(va, x, value(a, x)), collect(vb, y, value(b, y)),
+        once listed(va, ta), once listed(vb, tb),
+        listSubtract(ta, tb, out), member(out, v)
+        |- value((SubtractionStream a b), v);
+    }
+  }
+
+  Theory StreamOpsPeTTaOf(l: MListing.ListingOf, lc: MLists.ListCoreOf, ch: MChoice.OrderedChoiceOf) {
+    { UniqueStreamOf(l, lc) \/ BinaryStreamPeTTaOf(l, lc, ch) }
+  }
+
+  Theory StreamOpsHEOf(l: MListing.ListingOf, lc: MLists.ListCoreOf) {
+    { UniqueStreamOf(l, lc) \/ BinaryStreamHEOf(l, lc) }
+  }
+
+  Theory StreamOpsPeTTa() {
+    let v = VCore.Value() in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      StreamOpsPeTTaOf(MListing.ListingOf(e), MLists.ListCoreOf(e, r, t), MChoice.OrderedChoiceOf(ls))))))
+  }
+
+  Theory StreamOpsHE() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      StreamOpsHEOf(MListing.ListingOf(e), MLists.ListCoreOf(e, r, t)))))
+  }
+
+  theory StreamOpsPeTTa()
+}

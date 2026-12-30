@@ -1,0 +1,101 @@
+-- Definitions in which something is called like something else.
+Module Names {
+  Theory Syntax() {
+    Types { T; U; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : U;
+      F . x:T |- "f" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Box . label:T, ^body:[T -> T] |- "box" label body : T;
+      Bag . items:HashBag(T) |- "bag" items : T;
+    }
+  }
+  -- Two local variables, or a local and an outer one, with one name.
+  Theory Local() {
+    Syntax()
+    Judgments {
+      sameT(T, T); sameU(U, U); val(T) -> (T); src(T) -> (T);
+      siblings(T); all(T) -> (T); none(T) -> (T);
+    }
+    Inferences {
+      SameT . x:T |- sameT(x, x);
+      SameU . x:U |- sameU(x, x);
+      ValA . |- val((A), (A));
+      ValB . |- val((A), (B));
+      Src . |- src((A), (B));
+      Siblings . t:T | fresh x:T in { sameT(x, x) }, fresh x:U in { sameU(x, x) } |- siblings(t);
+      All . x:T, vs:HashBag(T) | collect(vs, x, val((A), x)) |- all((F x), (Bag {...vs}));
+      None . any1:T | not src(any1) |- none(any1, (B));
+    }
+  }
+  -- Inferences that ask one question, with a variable known or new.
+  Theory Shared() {
+    Syntax()
+    Judgments { src(T) -> (T); one(T) -> (T); other(T) -> (T); twice(T) -> (T); }
+    Inferences {
+      Src . |- src((A), (B));
+      One1 . x:T | src((A), x) |- one(x, (A));
+      One2 . x:T, y:T | src((A), y) |- one(x, y);
+      Other2 . x:T, y:T | src((A), y) |- other(x, y);
+      Other1 . x:T | src((A), x) |- other(x, (A));
+      Twice1 . x:T, y:T | src((A), y) |- twice(x, y);
+      Twice2 . x:T, y:T | src((A), y) |- twice(x, y);
+    }
+  }
+  -- Judgments called like the functions that the translation adds.
+  Theory Functions() {
+    Syntax()
+    Equations { Same . x:T |- "F"(x) = x; }
+    Judgments { normal(T) -> (T); F(T) -> (T); v(T) -> (T); v'(T) -> (T); read(T) -> (T); asked(T) -> (T); }
+    Inferences {
+      Normal . x:T |- normal(x, (B));
+      Eff . x:T |- F(x, (B));
+      V . x:T |- v(x, (A));
+      V' . x:T |- v'(x, (B));
+      Read . x:T |- read(x, x);
+      Asked . x:T, y:T | read(x, y) |- asked(x, y);
+    }
+  }
+  Theory Steps() {
+    Syntax()
+    Rewrites {
+      Key : "A" ~> "B";
+      Inside : if r ~> s then "Box"(v1, ^.r) ~> "Box"(v1, ^.s);
+    }
+  }
+  -- A bag stays the same bag when a term goes into it.
+  Theory Bags() {
+    Syntax()
+    Judgments {
+      put(T, T) -> (T); same(T, T); differ(T, T); without(T, T) -> (T);
+      left(T) -> (T); right(T) -> (T); agree(T);
+    }
+    Inferences {
+      Put . l:T, p:T -> T, v:T |- put((Box l ^x.?p[x]), v, ?p[v]);
+      Same . p:T |- same(p, p);
+      Differ . p:T, q:T | [T] p /= q |- differ(p, q);
+      Without . p:T, r:HashBag(T) |- without((Bag {p, ...r}), (Bag {...r}), p);
+      LeftA . |- left((A), (A));
+      LeftB . |- left((A), (B));
+      RightB . |- right((A), (B));
+      RightA . |- right((A), (A));
+      Agree . x:T, vs:HashBag(T) | collect(vs, v, left(x, v)), collect(vs, w, right(x, w)) |- agree(x);
+    }
+  }
+  -- A law throws a part of a term away, but not whether it was well formed.
+  Theory Dropping() {
+    Types { T; U; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : U;
+      Pair . x:T, y:T |- "pair" x y : T;
+    }
+    Equations { First . x:T, y:T |- "Pair"(x, y) = x; }
+    Judgments { good(T); }
+    Inferences { Known . x:T |- good(x); }
+  }
+  theory Local()
+}

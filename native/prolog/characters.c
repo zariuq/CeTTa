@@ -507,7 +507,8 @@ bool pl_character_type(Pl *p, const PlCall *call) {
     if (wanted == FAULT || wanted == NONE)
         return false;
     if (given && wanted != ANY)
-        return wanted == argument_of(t, c) || (t->itself && wanted == c);
+        return wanted == argument_of(t, c) || (t->itself && wanted == c) ||
+               (t->argument && t->argument <= SMALL && character_with(t, wanted) == c);
     if (!given && wanted != ANY && (t->argument <= SMALL || t->argument == WEIGHT)) {
         c = character_with(t, wanted);
         return c != NONE && meet(p, x, character(p, c, codes));

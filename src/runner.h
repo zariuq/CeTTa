@@ -245,19 +245,21 @@ static inline void run_graph_free(RunGraph *g) {
 /* What a lane says of the state it expanded. */
 typedef enum {
     RUN_EXPANDED,   /* its steps are reported (run_steps), or it has none */
+    RUN_PAUSED,     /* retained unfinished expansion at the same position */
     RUN_STOP,       /* the exploration ends here, unfinished              */
     RUN_FAILED,     /* memory ran out                                     */
 } RunExpansion;
 
 typedef RunExpansion (*RunExpand)(void *lane, uint32_t state, RunGraph *g);
 
-/* A saved breadth-first frontier advances one distinct vertex. The
- * caller owns the position, so a suspended client need not replay any
- * previous expansion to resume the same traversal. */
-static inline RunExpansion run_breadth_step(RunGraph *g, size_t position,
+/* The next unexpanded position survives growth of the queue, including
+ * a reallocation by the expansion itself. Only a complete visit moves it. */
+static inline RunExpansion run_breadth_visit(RunGraph *g, size_t *at,
                                              RunExpand expand, void *lane) {
-    if (!g->order || position >= g->len) return RUN_FAILED;
-    return expand(lane, g->order[position], g);
+    if (!g->order || *at >= g->len) return RUN_FAILED;
+    RunExpansion result = expand(lane, g->order[*at], g);
+    if (result == RUN_EXPANDED) ++*at;
+    return result;
 }
 
 /* Explores breadth first from `initial`.  The lane owns any work-budget
@@ -268,8 +270,8 @@ static inline bool run_breadth_first(RunGraph *g, uint32_t initial,
     *finished = false;
     size_t k = 0;
     if (!run_reach(g, initial)) return false;
-    for (; k < g->len; k++) {
-        RunExpansion e = run_breadth_step(g, k, expand, lane);
+    while (k < g->len) {
+        RunExpansion e = run_breadth_visit(g, &k, expand, lane);
         if (e == RUN_FAILED) return false;
         if (e == RUN_STOP) return true;
     }

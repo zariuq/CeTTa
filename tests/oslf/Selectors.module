@@ -1,0 +1,90 @@
+-- A law choosing a particular common member is stronger than existence.
+Module Selectors {
+  Theory Group {
+    Types { Member; Quorum; Answer; }
+    Terms {
+      "Yes" . |- : Answer;
+      "Has" . j:Quorum, m:Member |- : Answer;
+      "Shared" . j:Quorum, k:Quorum |- : Member;
+    }
+    Equations {
+      "LeftLaw" . j:Quorum, k:Quorum |- "Has"(j,"Shared"(j,k)) = "Yes"();
+      "RightLaw" . j:Quorum, k:Quorum |- "Has"(k,"Shared"(j,k)) = "Yes"();
+    }
+  }
+  Theory Use(g: Group) {
+    g
+    Types { Question; }
+    Terms { Ask . j:Quorum, k:Quorum |- : Question; Agree . m:Member |- : Question; }
+    Rewrites { Meet: (Ask j k) ~> (Agree (Shared j k)); }
+  }
+  Theory Facts {
+    Types { Member; Quorum; Answer; }
+    Terms {
+      "Yes" . |- : Answer;
+      "Has" . j:Quorum, m:Member |- : Answer;
+      "Shared" . j:Quorum, k:Quorum |- : Member;
+      Member ::= "Ann" | "Ben" | "Cid" | "Dan";
+      Quorum ::= "Left" | "Right";
+    }
+    Equations {
+      LA: (Has Left Ann) = Yes;
+      LB: (Has Left Ben) = Yes;
+      RB: (Has Right Ben) = Yes;
+      RC: (Has Right Cid) = Yes;
+      LR: (Shared Left Right) = Ben;
+    }
+  }
+  Theory Total {
+    Facts
+    Equations {
+      LL: (Shared Left Left) = Ann;
+      RR: (Shared Right Right) = Cid;
+      RL: (Shared Right Left) = Ben;
+    }
+  }
+  Theory PartialUse { Use(Facts) }
+  Theory ValidUse { Use(Total) }
+  Theory Stated {
+    Facts
+    Equations {
+      "LeftLaw" . j:Quorum, k:Quorum |- "Has"(j,"Shared"(j,k)) = "Yes"();
+      "RightLaw" . j:Quorum, k:Quorum |- "Has"(k,"Shared"(j,k)) = "Yes"();
+    }
+  }
+  Theory Conditional { Use(Stated) }
+
+  -- This model supplies its own total characteristic function. Absence
+  -- is read in the closed, finite extension of the member judgment.
+  Theory Table {
+    Types { Person; Panel; Flag; }
+    Terms {
+      Person ::= "Ann" | "Ben" | "Cid" | "Dan";
+      Panel ::= "Left" | "Right";
+      Flag ::= "In" | "Out";
+    }
+    Judgments {
+      member(Panel, Person);
+      test(Panel, Person, Flag);
+      choice(Panel, Panel, Person);
+    }
+    Inferences {
+      LA: member(Left,Ann);
+      LB: member(Left,Ben);
+      RB: member(Right,Ben);
+      RC: member(Right,Cid);
+      Present . p:Panel, m:Person | member(p,m) |- test(p,m,"In");
+      Missing . p:Panel, m:Person | not member(p,m) |- test(p,m,"Out");
+      LL: choice(Left,Left,Ann);
+      LR: choice(Left,Right,Ben);
+      RL: choice(Right,Left,Ben);
+      RR: choice(Right,Right,Cid);
+    }
+  }
+  Family Compliance {
+    ask valid = stage("Table"), law(models("Group",
+      sorts(["Quorum","Panel"],["Member","Person"],["Answer","Flag"]),
+      operators(["Yes","In"],["Has",graph("test")],["Shared",graph("choice")])));
+  }
+  theory Table
+}

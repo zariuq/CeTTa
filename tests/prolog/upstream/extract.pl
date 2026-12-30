@@ -1,10 +1,16 @@
 % Write every test of SWI-Prolog's own test files as one program of plain
 % clauses: the unit's helper predicates, the test, and a small runner.
 %     swipl extract.pl -- OUT FILE...
+%     swipl extract.pl -- --catalog INDEX FILE
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
 :- initialization(main).
 
+main :-
+    current_prolog_flag(argv, ['--catalog',Index,File]), !,
+    setup_call_cleanup(open(Index, write, S, [encoding(utf8)]),
+                       file(catalog(S), File), close(S)),
+    halt.
 main :-
     current_prolog_flag(argv, [Out|Files]),
     forall(member(F, Files), catch(file(Out, F), E, (print_message(error, E)))),
@@ -20,15 +26,25 @@ file(Out, File) :-
     forall(( plunit:current_unit(U, M, Super, Options), \+ memberchk(U, Before) ),
            unit(Out, Dir/Base, U, M, Super, Options, Abs)).
 
-unit(Out, Dir/Base, U, M, Super, UnitOptions, Abs) :-
+% The ordinal and sanitized name must be identical for both uses.
+entry(Dir/Base, U, M, UnitOptions, Name, Line, Options, M2:Goal) :-
+    clause(M:'unit test'(Id, Line, Options0, M2:Goal), true),
+    flag(test_number, N, N + 1),
+    append_options(UnitOptions, Options0, Options),
+    term_to_atom(Id, NameA), sane(NameA, NameS), sane(U, US),
+    format(atom(Name), '~w__~w__~w__~w__~w.pl', [Dir, Base, US, N, NameS]).
+
+unit(catalog(S), File, U, M, _, UnitOptions, _) :- !,
+    flag(test_number, _, 0),
+    forall(entry(File, U, M, UnitOptions, Name, Line, Options, _),
+           ( findall(F,(member(O, Options),functor(O,F,_)),Flags),
+             format(S,'~w\t~w\t~w\t~w~n',[Name, U, Line, Flags]) )).
+unit(Out, File, U, M, Super, UnitOptions, Abs) :-
     helpers([M, Super], Abs, Decls, Clauses),
     libraries([M, Super], Libraries),
     flag(test_number, _, 0),
-    forall(clause(M:'unit test'(Name, _Line, Options0, M2:Goal), true),
-        ( flag(test_number, N, N + 1),
-          append_options(UnitOptions, Options0, Options),
-          term_to_atom(Name, NameA), sane(NameA, NameS), sane(U, US),
-          format(atom(Path), '~w/~w__~w__~w__~w__~w.pl', [Out, Dir, Base, US, N, NameS]),
+    forall(entry(File, U, M, UnitOptions, Name, _, Options, M2:Goal),
+        ( directory_file_path(Out, Name, Path),
           findall(( Goal :- Body ), clause(M2:Goal, Body), Bodies),
           setup_call_cleanup(open(Path, write, S, [encoding(utf8)]),
               write_test(S, Libraries, Decls, Clauses, Options, Goal, Bodies), close(S)) )).

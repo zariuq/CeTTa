@@ -14,7 +14,7 @@ HE_WRAPPER = Path(__file__).resolve().with_name("he_engine.py")
 # Each component uses its own layer and the ones below it. Reading a module
 # interleaves scope, presentation and formation, and a question about a family
 # can itself be an observation, so those share a layer.
-LAYERS = (("syntax",), ("binding", "presentation", "formation"), ("compilation",), ("execution",),
+LAYERS = (("syntax",), ("binding", "presentation", "formation"), ("compilation",), ("execution", "petta"),
           ("interpretation",), ("families", "observations"))
 
 # These clients import PeTTa's live-space transaction library (tcalc §9).
@@ -105,6 +105,12 @@ FORMATION = (
 # exchange positions on the right, and the same k occurs in the premise.
 EXCHANGE = """(step one)
 (native-binder lam)
+(transform "Exchange" (take (focus "Proc" (scope. ("Start" (@apply $k scope) ("Nu" (x. ("Nu" (y. (@apply $p scope y x))))))) $resume)) (make (* (@ (lookup-row (row "Allowed" (sorts "Proc") (scope. (tuple (@apply $k scope)))) (@apply $resume (scope. ("Result" ("Nu" (y. ("Nu" (x. (@apply $p scope y x)))))))))))))
+(transform "reading.supply" (take (lookup-row (row $j $s $p) $k)) (read (row $j $s $p)) (make (* $k)))
+"""
+# The same module as numbered steps of a proof.
+EXCHANGE_PROOF = """(step one)
+(native-binder lam)
 (result-sort "Start" "Proc")
 (congruence "Start" 0 "Proc")
 (congruence "Start" 1 "Proc")
@@ -120,9 +126,36 @@ EXCHANGE = """(step one)
 (object-signature)
 """
 COMPILATION = (
-    ('(let (Compiled 1 0 $program) (gslt:compile-inferences '
+    # Refusals have a preorder. A field in a tuple may itself be the
+    # operator =, even though its suffix would be an ill-formed call.
+    ('(gslt:bad-in (prove S A = B))', 'none'),
+    ('(gslt:bad-in (LCons (prove S A = (gslt:bad first X)) '
+     '(LCons (gslt:bad second Y) LNil)))', '(some (gslt:bad first X))'),
+    ('(gslt:bad-in (gslt:bad outer (gslt:bad inner X)))',
+     '(some (gslt:bad outer (gslt:bad inner X)))'),
+    ('(gslt:bad-in (LCons () (LCons (lambda (some "z") (bvar 0)) LNil)))', 'none'),
+    ('(gslt:bad-in ((gslt:bad head X) (gslt:bad field Y)))', '(some (gslt:bad head X))'),
+    ('(gslt:bad-in (gslt:bad (gslt:bad nested X)))', '(some (gslt:bad nested X))'),
+    ('(gslt:logical-library (LCons "/" LNil))', '(".")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar "F"))', '(apply "F" LNil)'),
+    (f'(gslt:inference-pattern {DECLARATIONS} (LCons ("F" (tbase "T")) LNil) (fvar "F"))',
+     '(fvar "F")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar "unknown"))', '(fvar "unknown")'),
+    (f'(gslt:inference-pattern {DECLARATIONS} LNil (fvar (instantiated "F" LNil)))',
+     '(apply (instantiated "F" LNil) LNil)'),
+    # A non-nullary overload can come first. Preserve the binder and
+    # resolve only the free occurrence in its body.
+    ('(gslt:inference-pattern (gslt:index-terms (LCons '
+     '(grule "F" "T" (LCons (psimple "x" (tbase "T")) LNil) none bare) '
+     f'(LCons {PLAIN} LNil))) LNil (lambda (some "z") (apply "Pair" '
+     '(LCons (bvar 0) (LCons (fvar "F") LNil)))))',
+     '(lambda (some "z") (apply "Pair" (LCons (bvar 0) (LCons (apply "F" LNil) LNil))))'),
+    ('(let (Compiled 2 0 $program) (gslt:compile-transform '
      '"tests/tcalc/modules/gslt/GuardedPermutingRule.module" "" LNil) '
      f'(== $program {json.dumps(EXCHANGE)}))', 'True'),
+    ('(let (Compiled 1 0 $program) (gslt:compile-inferences '
+     '"tests/tcalc/modules/gslt/GuardedPermutingRule.module" "" LNil) '
+     f'(== $program {json.dumps(EXCHANGE_PROOF)}))', 'True'),
 )
 FRAME = (
     ('(gslt:context-port (LCons (ContextPort (repr "Box") 0 (some (tbase "T"))) LNil) "Box" 0)', 'False'),
@@ -160,8 +193,12 @@ IMAGES = (
     ('(gslt:discharge-use (LCons x (LCons y LNil)) LNil '
      '(each-at bag (hypothesis 2) (hypothesis 1)))', '(each-proof y x)'),
     ('(gslt:rigid-arguments 3)', '(^2 ^1 ^0)'),
-    ('(== (classes:write-row "test" 0 drewrite (Operands "Term" ("P") ("Q") (LCons (requires ("Mark")) LNil))) '
-     + json.dumps('(transform "0.test" (take (drewrite "Term" ("P") ("Q") (requires ("Mark")))) (make))\n') + ')', 'True'),
+    # A rewrite is asked for in its direction, an equation in both.
+    ('(== (classes:write-row "R" 2 drewrite (Operands "Term" ("P") ("Q") (LCons (requires ("Mark")) LNil))) ' +
+     json.dumps('(transform "2.R" (take (drewrite "Term" ("P") ("Q") (requires ("Mark")))) (make))\n') + ')', 'True'),
+    ('(== (classes:write-row "R" 2 dequation (Operands "Term" ("P") ("Q") LNil)) ' +
+     json.dumps('(transform "2.R" (take (dequation "Term" ("P") ("Q"))) (make))\n'
+                '(transform "3.R" (take (dequation "Term" ("Q") ("P"))) (make))\n') + ')', 'True'),
 )
 FAMILY = (
     ('(case (gslt:with-relation-providers "(step one)\\n" '
@@ -269,6 +306,8 @@ def check(binary, lang, flags, module, tests, *, also=()):
     else:
         expected = ["true"] * len(imports) + [v.replace('False', 'false').replace('True', 'true') for v in expected]
     rows = output.stdout.splitlines()
+    if len(rows) != len(code):
+        raise AssertionError((imports, lang, flags, f"{len(rows)} answers to {len(code)} questions", output.stdout, output.stderr))
     for call, got, wanted in zip(code, rows, expected, strict=True):
         if got != wanted:
             raise AssertionError((imports, lang, flags, call, got, wanted))
@@ -424,7 +463,12 @@ def check_operations(files):
         if isinstance(term, list) and term:
             for pattern in patterns(term):
                 data.update(heads(pattern))
-            if isinstance(term[0], str):
+            if term[0] == "gslt:catalog" and path == ROOT / "lib/gslt/presentation/reader.metta":
+                # The native module reader consumes this data constructor.
+                # Its four fields are the view, root, files and library.
+                if len(term) != 5:
+                    raise AssertionError(("malformed module catalog", term))
+            elif isinstance(term[0], str):
                 used.setdefault(term[0], set()).add(path)
                 kept.extend((path.name, term[0], name) for i in operands.get(term[0], ())
                             for name in heads(term[i] if i < len(term) else None))
@@ -446,6 +490,8 @@ def check_operations(files):
                     data.update(h for field in fields for h in heads(field))
                     visit(body, path)
                     closed.extend((path.name, head, name) for name in closed_branches(body, variables(fields)))
+    # The native reader takes these forms apart.
+    data.update(re.findall(r'form\(\w+,\s*"([^"]+)"', (ROOT / "native/gslt/cetta_parser.c").read_text(encoding="utf-8")))
     # The native runner and the other libraries own the remaining namespaces.
     owned = {name.split(":")[0] for name in defined if ":" in name} - {"tcalc"}
     lost = {name: sorted(p.name for p in paths) for name, paths in used.items()
@@ -463,7 +509,8 @@ def check_operations(files):
 
     layer = {component: i for i, group in enumerate(LAYERS) for component in group}
     def height(path):
-        return layer.get(path.parent.name, len(LAYERS))
+        # What a dialect says of itself lies below all of them.
+        return 0 if path.stem == "gslt_dialect" else layer.get(path.parent.name, len(LAYERS))
     crossing = sorted((name, path.name, min(defined[name], key=height).name)
                       for name in used.keys() & defined.keys() for path in used[name]
                       if min(map(height, defined[name])) > height(path))
@@ -477,14 +524,17 @@ def check_dependencies(entries):
     Several modules can extend one head. Check presence here and the
     dispatch of individual patterns with the executable cases.
     """
-    bodies = set((ROOT / "lib/gslt").rglob("*.metta"))
+    # A program that imports an entry uses the compiler and is no part of it.
+    used = {f"(import! &self (library {entry.stem}))" for entry in entries}
+    bodies = {path for path in (ROOT / "lib/gslt").rglob("*.metta") if not any(line in path.read_text(encoding="utf-8") for line in used)}
     check_operations(sorted(bodies.union(entries)))
     files = bodies.union(entries)
     imports, defines, calls = {}, {}, {}
     for path in files:
         text = path.read_text(encoding="utf-8")
         paths = re.findall(r'^!\(import! &self "([^"]+)"', text, re.M)
-        imports[path] = {(path.parent / x).resolve() for x in paths} & files
+        libraries = re.findall(r'^!\(import! &self \(library (\w+)\)\)', text, re.M)
+        imports[path] = {*((path.parent / x).resolve() for x in paths), *(ROOT / "lib" / (x + ".metta") for x in libraries)} & files
         code = re.sub(r'(?m);.*$|"(?:[^"\\]|\\.)*"', '', text)
         defines[path] = set(re.findall(r"^\(=\s+\(([^\s()]+)", code, re.M))
         calls[path] = set(re.findall(r"\(([^\s()]+)", code))
@@ -515,7 +565,7 @@ def main():
     # always belong to PeTTa, even in a run driven by the HE wrapper.
     native = Path(os.environ["CETTA_ENGINE"]).resolve(strict=True) if requested == HE_WRAPPER else requested
     modules = sorted((ROOT / "lib").glob("tcalc_gslt*.metta"))
-    check_dependencies(modules)
+    check_dependencies(modules + [ROOT / "lib" / name for name in ("gslt_dialect.metta", "gslt_petta.metta", "gslt_programs.metta")])
     for name in ("tcalc_gslt", "tcalc_gslt_read", "tcalc_gslt_transform", "tcalc_gslt_family"):
         if ROOT / "lib" / (name + ".metta") not in modules:
             raise FileNotFoundError(name)

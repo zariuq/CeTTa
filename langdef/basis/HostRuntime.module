@@ -1,0 +1,145 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Evaluation.module" as MEvaluation
+import "Numbers.module" as MNumbers
+import "ArithmeticExt.module" as MArithExt
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular plain-MeTTa host-runtime operations (all strict `Grounded` `Val`
+-- builtins requiring zero special-form reader extensions):
+-- - `ReduceOf`     : `reduce` (1-ary strict dynamic evaluation reusing
+--                    `Evaluation.program`, zero new open judgments).
+-- - `ArgvOf`       : `argv` (1-ary process-argument lookup via open `argvAt`).
+-- - `RandomOf`     : `random-int` (2-ary and 3-ary `&rng`) and `random-float`
+--                    (2-ary and 3-ary `&rng`) over `Int`/`Float` bounds.
+-- - `FormatTimeOf` : `format-time` (1-ary string format returning a `Symbol`
+--                    via open `formattedTime`).
+Module HostRuntime {
+  -- `reduce`: strict 1-ary call that evaluates its operand to data `u`, parses
+  -- `u` as a program term `p` via `Evaluation.program(u, p)`, and evaluates `p`.
+  Theory ReduceOf(ev: MEvaluation.EvaluationOf) {
+    ev
+    Terms {
+      ReduceOp . |- "reduce" : Val;
+    }
+    Inferences {
+      IsReduce . |- arity((Lit (ReduceOp)), (Operand (NoMore)));
+      CallReduce . u:Term, p:Term, v:Term |
+        program(u, p), value(p, v)
+        |- call((Lit (ReduceOp)), (Cons (Quote u) (Nil)), v);
+    }
+  }
+
+  -- `argv`: 1-ary integer-indexed process-argument projection; out-of-range
+  -- or non-integer indices yield no answer.
+  Theory ArgvOf(nc: MNumbers.NumbersCoreOf) {
+    nc
+    Terms {
+      ArgvOp . |- "argv" : Val;
+    }
+    Judgments {
+      argvAt(Z) -> (Term);
+    }
+    Inferences {
+      IsArgv . |- arity((Lit (ArgvOp)), (Operand (NoMore)));
+      CallArgv . i:Z, out:Term |
+        argvAt(i, out)
+        |- call((Lit (ArgvOp)), (Cons (Quote (Lit (Int i))) (Nil)), out);
+    }
+  }
+
+  -- `random-int` and `random-float` (both 2-ary `(lo hi)` and 3-ary `(rng lo hi)`):
+  -- accepts valid `rngHandle` (`&rng`) in 3-ary calls, inclusive integer bounds
+  -- with empty result when `lo > hi`, and numeric (`Int`/`Float`) bounds for
+  -- `random-float`.
+  Theory RandomOf(fo: MFloats.FloatOpsOf) {
+    fo
+    Terms {
+      RandomIntOp   . |- "random-int"   : Val;
+      RandomFloatOp . |- "random-float" : Val;
+    }
+    Judgments {
+      rngHandle(Term);
+      randIntBetween(Z, Z) -> (Z);
+      randFloatBetween(F64, F64) -> (F64);
+      rfToF64(Term) -> (F64);
+    }
+    Inferences {
+      IsRandomInt2   . |- arity((Lit (RandomIntOp)),   (Operand (Operand (NoMore))));
+      IsRandomInt3   . |- arity((Lit (RandomIntOp)),   (Operand (Operand (Operand (NoMore)))));
+      IsRandomFloat2 . |- arity((Lit (RandomFloatOp)), (Operand (Operand (NoMore))));
+      IsRandomFloat3 . |- arity((Lit (RandomFloatOp)), (Operand (Operand (Operand (NoMore)))));
+
+      RFToF64Int   . m:Z, fm:F64 | zToF64(m, fm) |- rfToF64((Lit (Int m)), fm);
+      RFToF64Float . f:F64                       |- rfToF64((Lit (Float f)), f);
+
+      CallRandomInt2 . lo:Z, hi:Z, out:Z |
+        zLess(hi, lo, (ff)), randIntBetween(lo, hi, out)
+        |- call((Lit (RandomIntOp)), (Cons (Quote (Lit (Int lo))) (Cons (Quote (Lit (Int hi))) (Nil))), (Lit (Int out)));
+      CallRandomInt3 . rng:Term, lo:Z, hi:Z, out:Z |
+        rngHandle(rng), zLess(hi, lo, (ff)), randIntBetween(lo, hi, out)
+        |- call((Lit (RandomIntOp)), (Cons (Quote rng) (Cons (Quote (Lit (Int lo))) (Cons (Quote (Lit (Int hi))) (Nil)))), (Lit (Int out)));
+
+      CallRandomFloat2 . a:Term, b:Term, fa:F64, fb:F64, out:F64 |
+        rfToF64(a, fa), rfToF64(b, fb), randFloatBetween(fa, fb, out)
+        |- call((Lit (RandomFloatOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Float out)));
+      CallRandomFloat3 . rng:Term, a:Term, b:Term, fa:F64, fb:F64, out:F64 |
+        rngHandle(rng), rfToF64(a, fa), rfToF64(b, fb), randFloatBetween(fa, fb, out)
+        |- call((Lit (RandomFloatOp)), (Cons (Quote rng) (Cons (Quote a) (Cons (Quote b) (Nil)))), (Lit (Float out)));
+    }
+  }
+
+  -- `format-time`: formats the current wall-clock time using `strftime` format
+  -- string `fmt`, returning a `Symbol` via open `formattedTime`.
+  Theory FormatTimeOf(repr: MRepr.ReprOf) {
+    repr
+    Terms {
+      FormatTimeOp . |- "format-time" : Val;
+    }
+    Judgments {
+      formattedTime(StrText) -> (Name);
+    }
+    Inferences {
+      IsFormatTime . |- arity((Lit (FormatTimeOp)), (Operand (NoMore)));
+      CallFormatTime . fmt:StrText, out:Name |
+        formattedTime(fmt, out)
+        |- call((Lit (FormatTimeOp)), (Cons (Quote (Lit (Str fmt))) (Nil)), (Lit (Symbol out)));
+    }
+  }
+
+  Theory HostRuntimeAllOf(
+    ev: MEvaluation.EvaluationOf,
+    nc: MNumbers.NumbersCoreOf,
+    fo: MFloats.FloatOpsOf,
+    repr: MRepr.ReprOf
+  ) {
+    { ReduceOf(ev)
+      \/ ArgvOf(nc)
+      \/ RandomOf(fo)
+      \/ FormatTimeOf(repr) }
+  }
+
+  Theory HostRuntime() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ac = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ac, MFloats.F64Arith(z)) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let ev = MEvaluation.EvaluationOf(k) in (
+    let repr = MRepr.ReprOf(e, r) in (
+      VCore.TruthValues(t)
+      \/ HostRuntimeAllOf(ev, nc, fo, repr)
+    )))))))))))
+  }
+
+  theory HostRuntime()
+}

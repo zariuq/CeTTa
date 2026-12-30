@@ -1,0 +1,8 @@
+(one-of-two (("Red")))
+(one-of-none ())
+(all-count (("Bag" ("Red") ("Red"))))
+(all-of-none (("Bag")))
+(order-is-free yes)
+(first-has-an-answer (("Red")))
+(first-has-none (("Blue")))
+(as-transforms (gslt:invalid "a judgment after not leads back to the one that asks" ("Otherwise" "value")))

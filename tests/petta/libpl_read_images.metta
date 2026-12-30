@@ -3,7 +3,8 @@
     "tests/petta/fixtures/libpl_read_images.pl"
     (cetta_image_one cetta_image_alias cetta_image_distinct cetta_image_nested
      cetta_image_open cetta_image_cycle cetta_image_answers
-     cetta_image_data cetta_image_constrained cetta_image_distinct_data))
+     cetta_image_data cetta_image_constrained cetta_image_distinct_data
+     cetta_image_private cetta_image_mixed cetta_image_resolved))
 !(size-atom (cetta_image_one))
 !(let ($left $right) (cetta_image_alias) (== $left $right))
 !(let ($left $right) (cetta_image_distinct)
@@ -32,3 +33,6 @@
    (let $left (superpose (allowed blocked other)) $right)))
 ; Equal shape does not authorize using another source's already-read image.
 !(let $value (cetta_image_distinct_data $input) ($input $value))
+!(catch (cetta_image_private))
+!(catch (cetta_image_mixed))
+!(cetta_image_resolved)

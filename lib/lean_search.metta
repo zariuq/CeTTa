@@ -62,8 +62,10 @@
 (= (search:value $goal $kind $info $e $claims $after $budget)
    (case (collapse (search:fibers $goal $budget))
      (((cons $result ()) $result)
-      (() (let $_restart (lean:allow $budget "no-evidence")
-            (search:ordinary-value $goal $kind $info $e $claims $after $budget))))))
+      (() (case (collapse (search:product $goal $budget))
+            (((cons $answer ()) $answer)
+             (() (let $_restart (lean:allow $budget "no-evidence")
+                   (search:ordinary-value $goal $kind $info $e $claims $after $budget)))))))))
 
 ; A reflexivity claim at Nat can have a small separating observation
 ; even when ordinary comparison would expand a shared computation.
@@ -77,15 +79,172 @@
      (((Pi $domain $body)
        (let (Lam $domain $value) (kernel:form $term)
          (search:natural-body $body $value)))
-      ; Look at the submitted syntax only. Expanding a definition here
-      ; could allocate nodes in the reader, even on a failed proposal.
       ((App $f $y)
-       (let* (((App $g $x) (kernel:form $f)) ((App $eq $a) (kernel:form $g))
-              ((Const $e ((Succ Zero))) (kernel:form $eq)) (("Eq") (lean:get &lean:kernel-names $e))
-              ((Const $n ()) (kernel:form $a)) (("Nat") (lean:get &lean:kernel-names $n))
-              ((App $h $point) (kernel:form $term)) ((App $refl $a) (kernel:form $h))
-              ((Const $r ((Succ Zero))) (kernel:form $refl)) (("Eq" "refl") (lean:get &lean:kernel-names $r)))
+       (let (Points $x $point ("Eq" "refl")) (search:natural-points $f $term)
          (if (== $point $x) true (== $point $y)))))))
+
+; Inspect only the submitted syntax. Expanding a definition here
+; could allocate nodes in the reader, even on a failed proposal.
+(= (search:natural-left $f)
+   (let* (((App $g $x) (kernel:form $f)) ((App $eq $a) (kernel:form $g))
+          ((Const $e ((Succ Zero))) (kernel:form $eq)) (("Eq") (lean:get &lean:kernel-names $e))
+          ((Const $n ()) (kernel:form $a)) (("Nat") (lean:get &lean:kernel-names $n)))
+     (NaturalAt $x $a)))
+
+(= (search:natural-points $f $term)
+   (let* (((NaturalAt $x $a) (search:natural-left $f))
+          ((App $h $point) (kernel:form $term)) ((App $refl $a) (kernel:form $h))
+          ((Const $r ((Succ Zero))) (kernel:form $refl)))
+     (Points $x $point (lean:get &lean:kernel-names $r))))
+
+; For a reflexivity proof the two stated endpoints and the supplied
+; point must all agree. Choose a pair, retaining the third typing where
+; it is a separate expression. A failed trial publishes no proof lines.
+(= (search:product (Value "thm" (Constant $_name () $type) $term ()) $budget)
+   (let* (((App $f $b) (kernel:form $type)) ((NaturalAt $a $_nat) (search:natural-left $f))
+          (true (if (search:recurrence $a) true
+                    (if (search:recurrence $b) true
+                        (let (App $_g $z) (kernel:form $term) (search:recurrence $z)))))
+          ($work (min $budget 4096)) ($_start (lean:allow $work "no-evidence"))
+          ((AtPoint $evidence $r) (search:submitted-point $f $term))
+          ($x (lean:from-kernel $a)) ($y (lean:from-kernel $b))
+          (false (and (lean:identical $x $y) (lean:identical $x $r)))
+          ($gap (if (and (== $evidence Bare) (or (lean:identical $x $r) (lean:identical $y $r)))
+                    (search:product-gap Direct $x $y () $work)
+                    (search:three-points $evidence $x $y $r $work))))
+     (search:say $gap Finished $budget)))
+
+; A definition may unfold to reflexivity. For a proof supplied by a
+; theorem use the two actual indices of its type and send the typing.
+(= (search:submitted-point $f $term)
+   (case (collapse
+           (let* (((Points $_x $r $op) (search:natural-points $f $term))
+                  (true (if (== $op ("Eq" "refl")) true (search:diagonal (lean:from-kernel $term)))))
+             (AtPoint Bare (lean:from-kernel $r))))
+     (((cons $found ()) $found)
+      (() (let* (((Typed $type $p) (lean:infer (lean:from-kernel $term)))
+                 ((Spine $_f (Global ("Eq") ($_u) $_t $_r) ($a $x $y)) (lean:spine $type ()))
+                 (true (lean:identical $a (lean:constant ("Nat") ())))
+                 (true (lean:identical $x $y)))
+            (AtPoint (By $p) $x))))))
+
+(= (search:three-points $evidence $x $y $r $work)
+   (let $side (|-> ($part) (if (== $evidence Bare) $part (From $part $evidence)))
+     (case (collapse (search:product-gap ($side Witness) $r $y $x $work))
+       (((cons $first ()) $first)
+        (() (case (collapse (search:product-gap ($side Statement) $x $y $r $work))
+              (((cons $second ()) $second)
+               (() (search:product-gap ($side Other) $x $r $y $work)))))))))
+
+; The recursor shape only proposes a trial. Its equation, the actual
+; major and the multiplication method are checked independently.
+(= (search:recurrence $e)
+   (== (collapse (let* (((Spine $h ($_n $_step $_seed $_motive)) (kernel:spine $e))
+                         ((Const $c $_ls) (kernel:form $h)))
+                   (lean:get &lean:kernel-names $c)))
+       (("Nat" "rec"))))
+
+(= (search:product-gap $part $x $y $other $work)
+   (let* ((false (lean:identical $x $y)) ($_start (lean:allow $work "no-evidence"))
+          ($a (search:product-view $x))
+          ($b (search:product-view $y))
+          ((Gap $left $right) (search:product-order $a $b $work)))
+     (if (== $part Direct) (Apart $left $right)
+         (let (Typed $_t $p) (lean:check $other (lean:constant ("Nat") ()))
+           (case (Pair $left $right)
+             (((Pair (Multiple $law $i $j $k) (Exact $l))
+               (Apart (Product $part $law $i $j $k) (Endpoint $l (By $p))))
+              ((Pair (Exact $i) $_) (Apart (ExactAt $part $i) (Endpoint $right (By $p))))))))))
+
+(= (search:product-view $e)
+   (case (collapse (search:written-number $e))
+     (((cons (Result $n $i) ()) (Number $n (Exact (By $i))))
+      (() (search:factor $e)))))
+
+; The smaller factor determines only the order of work. The proposed
+; mismatch always includes an equation for the actual smaller result.
+(= (search:product-order $a $b $work)
+   (case (Pair $a $b)
+     (((Pair (MultipleAt $m $_c $_x $_i) (MultipleAt $n $_d $_y $_j))
+       (if (< $m $n) (search:reverse-gap (search:check-factor $b $a $work))
+           (if (< $n $m) (search:check-factor $a $b $work) (empty))))
+      ((Pair (MultipleAt $_k $_c $_x $_i) (Number $_n $_j)) (search:check-factor $a $b $work))
+      ((Pair (Number $_m $_i) (MultipleAt $_k $_d $_y $_j))
+       (search:reverse-gap (search:check-factor $b $a $work))))))
+
+(= (search:reverse-gap (Gap $x $y)) (Gap $y $x))
+
+(= (search:check-factor $candidate $other $work)
+   (let* (((MultipleAt $k $_c $_x $proof) $candidate) (true (> $k 0))
+          ((Number $n $right) (search:product-number $other $work)) (true (> $n 0)))
+     (if (< $n $k) (Gap $proof $right)
+         (let* ((true (< $k $n)) ((Number $m $left) (search:product-number $candidate $work))
+                (false (== $m $n)))
+           (Gap $left $right)))))
+
+; Expanding a recurrence just to compare its result is optional and
+; charged against a short turn. Never attempt a huge index this way.
+(= (search:product-number $view $work)
+   (case $view
+     (((Number $_n $_proof) $view)
+      ((MultipleAt $_k $count $e $_proof)
+       (let* ((true (<= $count $work)) ($_start (lean:allow $work "no-evidence"))
+              ((Result $n $p) (search:numeric-result $e)))
+         (Number $n (Exact (By $p))))))))
+
+; Expose one transparent abbreviation. The reader also opens the actual
+; declaration and checks that the proof uses exactly this carrier and point.
+(= (search:diagonal $v)
+   (let* (((Spine $fn (Global $_name $_ls $_type (Definition $_h $_body)) ($a $x)) (lean:spine $v ()))
+          ((Reduced $u $_t $_p) (lean:applied (lean:reduce $fn) ($a $x)))
+          ((Spine $_g (Global ("Eq" "refl") $_us $_s $_role) ($b $y)) (lean:spine $u ()))
+          (true (lean:identical $a $b)))
+     (lean:identical $x $y)))
+
+; A numeral may carry an instance argument. The literal slot proposes
+; its value. Its own typed equation must establish that result.
+(= (search:written-number $v)
+   (let* (($k (case (lean:force $v)
+                (((NatValue $n) $n)
+                 ($_ (let* (((Spine $_op $_head ($a $literal $_inst)) (lean:spine $v ()))
+                            (true (lean:identical $a (lean:constant ("Nat") ())))
+                            ((NatValue $n) (lean:force $literal))) $n)))))
+          ((Result $k $p) (search:numeric-result $v)))
+     (Result $k $p)))
+
+; Reduce the major to a numeral, expand its successor and take one
+; authorized recursor step. Only the type of the recursive result is
+; needed to specialize the open step and its observed factor.
+(= (search:factor $z)
+   (let* (((Spine $_fn (Global ("Nat" "rec") $_ls $_t (Recursor 3 0 $_form)) ($_m $_init $_step $index))
+           (lean:spine $z ()))
+          ((Result $count $idx) (search:written-number $index)) (true (< 0 $count))
+          ((Some (Licensed $law $_names)) (lean:try (Family mul)))
+          ($nat (lean:constant ("Nat") ())) ((App $f $index) (lean:force $z))
+          ($major (lean:go-on (Reduced (NatValue $count) $nat $idx) (lean:expand-number $count)))
+          ((Reduced $a $s $p) (lean:change-argument $f $index $major))
+          ((Reduced $b $t $q) (lean:reduce $a)) ((App $partial $rec) (lean:force $b))
+          ($v (lean:variable 0 $nat)) ((Factor $k $under $num) (search:open-factor $partial $v $nat))
+          ((Typed $_a $j) (lean:check $rec $nat))
+          ($product (lean:specialize (Under ($v) $under) ($j)))
+          ($i (lean:specialize (Under ($v) $num) ($j)))
+          ($eq (lean:join (Typed $s $p) (lean:join (Typed $t $q) (Typed $nat $product))))
+          ((Typed $_nat $l) (lean:fit $eq $nat)))
+     (MultipleAt $k $count $z (Multiple (By $law) (By $l) (By $i) (By $j)))))
+
+; Prove the operator itself equal to multiplication. A modified instance
+; or a step inspecting the recursive argument cannot obtain a factor
+; merely from its spelling. Use a fresh variable throughout the search.
+(= (search:open-factor $partial $v $nat)
+   (let* (((Spine $_head (Lam $_dom $_body) ($_arg)) (lean:spine $partial ()))
+          ((Reduced $value $t $p) (lean:reduce (App $partial $v)))
+          ((App $left $y) (lean:force $value)) (true (lean:identical $y $v))
+          ((App $op $x) (lean:force $left))
+          ($mul (lean:constant ("Nat" "mul") ()))
+          ($same (lean:apply-equation (lean:compare $op $mul) ($x $v)))
+          ((Typed $_a $q) (lean:fit (lean:join (Typed $t $p) $same) $nat))
+          ((Result $k $i) (search:numeric-result $x)))
+     (Factor $k $q $i)))
 
 ; The short turn is a search policy. If it finds no separating
 ; evidence, restart ordinary comparison with the requested allowance.
@@ -218,14 +377,21 @@
         ($_ (search:apart-numbers $target $budget $phase))))))
 
 ; A counterexample at a closed input can be much smaller than a
-; comparison of two open programs. Try zero, false and a predicate
-; that tests the last natural argument for positivity. These are
-; proposals. Every argument and both observations need proof lines.
-(= (search:sample $domain)
+; comparison of two open programs. Try zero, false, a predicate, or
+; projection onto one argument. For a single constructor, try its
+; fields at the given indices. Every proposed argument and both
+; observations need proof lines.
+(= (search:sample $domain $body)
    (case (lean:force $domain)
      (((Global ("Nat") () $_a $_b) (NatValue 0))
       ((Global ("Bool") () $_c $_d) (lean:constant ("Bool" "false") ()))
-      ((Pi $_e $_f) (lean:statement () (search:predicate $domain))))))
+      ((Pi $_e $_f)
+       (case (collapse (search:predicate $domain))
+         (((cons $test ()) (lean:statement () $test))
+          (() (search:project-input $domain $body)))))
+      ((App $_g $_x)
+       (let (Spine $_head (Global $_family $_us $_type (FamilyOf ($ctor))) $_args) (lean:spine $domain ())
+         (lean:index-constructor (lean:indexed-fields $ctor) $domain))))))
 
 (= (search:predicate $type)
    (let* (($_work (lean:charge 1)) ((Pi $a $body) (lean:force $type))
@@ -233,6 +399,29 @@
      (case (lean:force $b)
        (((Global ("Bool") () $_c $_d) (quote (fun x Nat (Nat.ble (lit 1) x))))
         ((Pi $_e $_f) (let $rest (search:predicate $b) (fun x Nat $rest)))))))
+
+; In an equation f xs = f ys, f itself can be a quantified input.
+; Try projecting a natural coordinate where xs and ys differ in
+; syntax. Only the two checked applications at that same projection
+; can witness a difference. The syntax test makes no decision.
+(= (search:project-input $domain $body)
+   (let* (($_work (lean:charge 1)) (0 (lean:support $domain))
+          ($f (lean:variable 0 $domain))
+          ((Spine $_eq (Global ("Eq") $_ls $_ty $_r) ($a $l $r)) (lean:spine ($body $f) ()))
+          (true (lean:identical $a (lean:constant ("Nat") ())))
+          ((Spine $_g $f $xs) (lean:spine $l ())) ((Spine $_h $f $ys) (lean:spine $r ()))
+          ($n (size-atom $xs)) ($n (size-atom $ys)) ($_cost (lean:charge $n))
+          ((Binders $vars $result) (lean:open-binders $domain 0 $n ()))
+          ($n (size-atom $vars)) (true (lean:identical $result $a))
+          ($v (search:coordinate $a $vars (reverse $xs) (reverse $ys))))
+     (foldl-atom $vars $v $term $x (lean:abstract $x $term))))
+
+; The telescope opens to a list in innermost-first order.
+(= (search:coordinate $a $vars $xs $ys)
+   (let* ((false (== $vars ())) (($v $vs) (decons-atom $vars))
+          (($x $more) (decons-atom $xs)) (($y $rest) (decons-atom $ys)))
+     (if (and (lean:identical $a (lean:type-of $v)) (== (lean:identical $x $y) false))
+         $v (search:coordinate $a $vs $more $rest))))
 
 (= (search:closed-inputs $target $budget)
    (case (collapse (let* (((Window $bits) (search:window $target))
@@ -248,20 +437,32 @@
        (((Pi $domain $body)
          (let* (((Pick $x $more) (case $samples
                                    (((cons $hint $rest) (Pick $hint $rest))
-                                    (() (Pick (search:sample $domain) ())))))
+                                    (() (Pick (search:sample $domain $body) ())))))
                 ((Typed $_t $i) (lean:check $x $domain)))
            (search:at-inputs ($body $x) (cons-atom (By $i) $args) $more $budget)))
         ($_ (let* (((Spine $_eq (Global ("Eq") $_ls $_ty $_r) ($e $l $r)) (lean:spine $t ()))
-                   ($bool (lean:constant ("Bool") ())) (true (lean:identical $e $bool))
-                   ((Reduced $v $a $p) (lean:ask (Whnf $l)))
-                   ((Global ("Bool" $head) () $_u $_w) (lean:force $v))
-                   ($other (case $head (("false" "true") ("true" "false"))))
-                   ((Typed $_s $j) (lean:fit (Typed $a $p) $bool))
-                   ($_next (lean:allow $budget "no-evidence"))
-                   ($w (lean:constant ("Bool" $other) ()))
-                   ((Typed $_b $k) (lean:fit (lean:compare $r $w) $bool))
+                   ((Observed $j $k) (search:at-results $e $l $r $budget))
                    ($inputs (reverse $args)))
               (search:say (Apart (AtInputs $inputs (By $j)) (AtInputs $inputs (By $k))) Finished $budget)))))))
+
+(= (search:at-results $e $l $r $budget)
+   (case (lean:force $e)
+     (((Global ("Nat") () $_t $_role)
+       (let* (((Result $m $i) (search:numeric-result $l))
+              ($_next (lean:allow $budget "no-evidence"))
+              ((Result $n $j) (search:numeric-result $r))
+              (false (== $m $n)))
+         (Observed $i $j)))
+      ((Global ("Bool") () $_t $_role)
+       (let* (($bool (lean:constant ("Bool") ()))
+              ((Reduced $v $a $p) (lean:ask (Whnf $l)))
+              ((Global ("Bool" $head) () $_u $_w) (lean:force $v))
+              ($other (case $head (("false" "true") ("true" "false"))))
+              ((Typed $_s $i) (lean:fit (Typed $a $p) $bool))
+              ($_next (lean:allow $budget "no-evidence"))
+              ($w (lean:constant ("Bool" $other) ()))
+              ((Typed $_b $j) (lean:fit (lean:compare $r $w) $bool)))
+         (Observed $i $j))))))
 
 ; Follow a failing application. If both operands have types we may
 ; be able to show different inductive heads at the required and actual
@@ -370,8 +571,20 @@
                                    ($_next (lean:allow $budget $phase)) ($right (search:measure $y)))
                               (Apart $left $right)))))
            (search:say $apart Finished $budget)))
+        (("Bool") (search:bool-target $x $y $budget))
         (("ByteArray") (search:view-pair ByteArray s $x $y $budget))
         (("String") (search:view-pair String (quote (proj String 0 s)) $x $y $budget)))))
+
+; A closed observation still needs both typed equations. Only the
+; receiver may decide whether their endpoints separate.
+(= (search:bool-target $x $y $work)
+   (let* (($type (lean:constant ("Bool") ()))
+          ((Reduced $u $a $p) (search:head-equation $x))
+          ((Typed $_s $j) (lean:fit (Typed $a $p) $type))
+          ($_next (lean:allow $work "no-evidence"))
+          ((Reduced $v $b $q) (search:head-equation $y))
+          ((Typed $_t $k) (lean:fit (Typed $b $q) $type)))
+     (search:say (Apart (AtInputs () (By $j)) (AtInputs () (By $k))) Finished $work)))
 
 ; If normalization exhausted its allowance, try exposing just the
 ; additions and evaluating their second arguments. A common prefix
@@ -430,8 +643,15 @@
                                   (fun ih ((at List (0)) UInt8) tl))) $list))))
            (search:view-list $carrier $tail $x $y $i $j))
          (Apart (View (By $p) (By $i) (By $u)) (View (By $p) (By $j) (By $v))))))
+; A declaration can use an arithmetic name with a different body.
+; When evaluation has no result, try one ordinary typed contraction.
+; A depleted allowance supplies neither a result nor a second attempt.
+(= (search:literal-equation $e)
+   (case (lean:try (Evaluate $e))
+     (((Some $answer) $answer) (None (lean:evaluate-next $e)))))
+
 (= (search:numeric-result $e)
-   (let* (((Reduced (NatValue $n) $t $p) (lean:ask (Evaluate $e)))
+   (let* (((Reduced (NatValue $n) $t $p) (search:literal-equation $e))
           ((Typed $_u $q) (lean:fit (Typed $t $p) (lean:constant ("Nat") ()))))
      (Result $n $q)))
 ; Recognize an application only by exhibiting the base and step
@@ -469,7 +689,7 @@
             ((($bound) $bound)
              (() (case (collapse (search:iteration $e))
                    (((cons (Reduced $_v $_a $q) ()) (Exact (By $q)))
-                    ($_ (let (Reduced (NatValue $_n) $_t $p) (lean:ask (Evaluate $e)) (Exact (By $p)))))))))))))
+                    ($_ (let (Result $_n $p) (search:numeric-result $e) (Exact (By $p)))))))))))))
 
 ; A large power may have no materialized value. Reuse the already
 ; established equations of its operands and the proof of its laws.
@@ -570,12 +790,35 @@
      (((By $p) (writer:line () $p))
       ($_ (if (== (get-metatype $x) Expression) (lean:each search:in-lines $x) $x)))))
 
+; The reader installs all four quotient constants when it accepts the
+; type. Each later explicit descriptor is still checked by the reader.
+; Mirror that package once, even for an export that omits its other
+; records. An ordinary constant with the same spelling cannot enable it.
+(= (search:quotient $record)
+   (let* (($kind (lean:field $record "kind"))
+          ($owner (kernel:at "quot" "type")) ($part (kernel:at "quot" $kind))
+          ($part (kernel:at "in" (lean:field $record "name"))))
+     (if (== $kind "type")
+         (let* (($owner $part) (true (lean:quotient $record))
+                (true (search:quotient-part "ctor" ("Quot" "mk") (u)))
+                (true (search:quotient-part "lift" ("Quot" "lift") (u v))))
+           (search:quotient-part "ind" ("Quot" "ind") (u)))
+         true)))
+
+; A reference into a library statement reads its universe slots in
+; declaration order and uses the same opening operation as a file term.
+(= (search:quotient-part $kind $name $keys)
+   (let* (($arity (size-atom $keys)) (($arity $term) (library:statement $name))
+          ($slots (lean:each (|-> ($k) (UName $k)) $keys))
+          ($ref (Ref (Statement $keys $term) (Reads () $slots) ())))
+     (lean:quotient-part $kind $name $keys $ref)))
+
 ; ---- The file. Read on to the next declaration that has to be proved.
 (= (search:read $line)
    (let $next (+ $line 1)
      (case (search:record $line)
        (((JsonObject ((JsonPair "quot" $info)))
-         (let true (lean:quotient $info) (search:read $next)))
+         (let true (search:quotient $info) (search:read $next)))
         ((JsonObject ((JsonPair $kind $info))) (Declared-by $kind $info $next))
         ((JsonObject ($a $b))
          (let* ((true (lean:node $a $b)) ($_name (search:name $a $b))) (search:read $next)))))))

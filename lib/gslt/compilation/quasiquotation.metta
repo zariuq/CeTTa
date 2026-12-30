@@ -22,6 +22,7 @@
 ;     or (note:dependent VALUES) if sorts mention the arguments
 ;   (note:binders NUMBER LABEL BINDERS)   one if the notation has a binder for the argument, else none
 ;   (note:page-sort NUMBER NAME ARGUMENTS)   for each sort of the page
+;   (note:library NUMBER LIBRARY)   the library that the page was read with
 ;   (note:language-at NUMBER LANGUAGE)   the page itself, for (LangPageV1 NUMBER NAME PATH THEORY SORT), the language of a program
 ;     that calls it NAME and has its texts read at SORT, or at any sort if this is any
 
@@ -46,10 +47,12 @@
      (((gslt:theory-document $name $value $blocks)
        (case (quasi:page $name $value)
          (((note:language $n $c $sorts $mark)
-           (let* (($q (note:language $n $c $sorts $mark)) ($_ (add-atom &quasi-constructors (note:language-at $n $q)))) (LangPageV1 $n $name $path $theory any)))
+           (let* (($q (note:language $n $c $sorts $mark)) ($_ (add-atom &quasi-constructors (note:language-at $n $q))) ($_2 (add-atom &quasi-constructors (note:library $n $library))))
+             (LangPageV1 $n $name $path $theory any)))
           ($refused $refused))))
       ($refused2 $refused2))))
 (= (quasi:tables $n) (match &quasi-constructors (note:language-at $n $q) $q))
+(= (quasi:library $n) (match &quasi-constructors (note:library $n $library) $library))
 
 (= (quasi:varies LNil) False)
 (= (quasi:varies (LCons $item $items))

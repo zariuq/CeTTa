@@ -2,7 +2,10 @@
 (PARAM "A" "" 1 (TPVAR 0) 2)
 (DEF "eq" "7b0f" 1 (AR (TPVAR 0) (PROP)) (LAM (TPVAR 0) (ALL (PROP) (IMP (DB 0) (DB 0)))) 12)
 (AXIOM "ax" "11" 0 (AP (AP (TPAP (TMH "eq") (SET)) (PRIM 1)) (PRIM 2)) 13)
+WARNING: nosuch was not transparent, so not made opaque.
+WARNING: and was not opaque, so not made transparent.
 (THM "eq_ref" "11ce" "none" 1 (AP (TMH "eq") (DB 0)) 17)
+Line 18 Char 12: Use ?t:01?
 (PROOF "eq_ref" (TLAM (TPVAR 0) (PLAM (DB 0) (PPFAP (PTMAP (PTPAP (KNOWN "11") (SET)) (DB 0)) (HYP 0)))))
 (QED)
 (DELTA "eq")

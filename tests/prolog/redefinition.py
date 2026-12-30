@@ -148,7 +148,8 @@ class Runner:
         got = [line for line in out.splitlines() if line]
         if error:
             term, message = error
-            ok = (message in err) if self.swipl else (status == 2 and term in err)
+            said = message if message and profile == "swi" else term
+            ok = said in err and (self.swipl or status == 2)
         else:
             ok = status == 0 and (warning in err if warning else not err)
         if not ok or got != lines:
@@ -214,8 +215,7 @@ def check_protected_sources(r):
     status, out, err = r.run("swi", r.file("sources.pl", CONSULT + (
         f"files([{','.join(files)}]).\ngo :- files(L), load(L).\n"
         ":- initialization(go, main).\n")))
-    refused = err.count("No permission to modify static procedure" if r.swipl else
-                        "error(permission_error(modify,static_procedure,")
+    refused = err.count("No permission to modify static procedure")
     if status or refused != 157 or out.splitlines() != [f"loaded({f})" for f in files]:
         raise AssertionError(("source refusals", status, refused, out, err))
     r.checks += 1
@@ -245,10 +245,8 @@ def check_definitions(r, builtins):
     start = ["-g", "go", "-t", "halt"] if r.swipl else ["--query", "go, halt."]
     status, out, err = r.run("swi", r.file("definitions.pl", "\n".join(lines) + "\n"), *start)
     got = out.splitlines()
-    if r.swipl:
-        # SWI-Prolog notes that these tests of a fresh variable always fail.
-        err = re.sub(r"Warning: .*\nWarning: +Test is always false: "
-                     r"(?:string|rational)\(_V0\)\n", "", err)
+    # These tests of a fresh variable always fail.
+    err = re.sub(r"Warning: .*\nWarning: +Test is always false: (?:string|rational)\(_V0\)\n", "", err)
     if status or err or got != want:
         raise AssertionError(("definitions", status, err[-600:],
                               [(g, w) for g, w in zip(got, want) if g != w][:5]))
@@ -299,10 +297,8 @@ def check_imports(r):
              ":- catch(member(_, [a]), _, true).\n" + CONSULT +
              "go :- load([late_member]), member(X, [b]), writeq(X), nl.\n"
              ":- initialization(go, main).\n", ["loaded(late_member)", "b"],
-             warning="No permission to redefine imported_procedure `lists:member/2'" if r.swipl else
-             "permission_error(redefine,imported_procedure,:(lists,/(member,2)))")
-    weak = ("overrides weak import from lists" if r.swipl else
-            "warning: local definition of user:last/2 overrides weak import from lists\n")
+             warning="No permission to redefine imported_procedure `lists:member/2'")
+    weak = "Local definition of user:last/2 overrides weak import from lists"
     r.expect("weak import", "swi", ":- use_module(library(lists)).\nlast(_, user_last).\n"
              "go :- last([a,b], X), writeq(X), nl.\n:- initialization(go, main).\n", ["user_last"],
              warning=weak)

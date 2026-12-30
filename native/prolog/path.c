@@ -94,6 +94,20 @@ static bool starts_at_root(Name path) {
     return *path == '/' || scheme(path);
 }
 
+/* Preserve the original output slots and options. A hook is a normal
+ * Prolog call. It may suspend, raise an exception or itself open a file. */
+bool pl_route_iri(Pl *p, const PlCall *call, Name path) {
+    if (!pl_swi(p) || !scheme(path))
+        return false;
+    const PlSignature *sig = call->signature;
+    Atom *args[PL_CALL_ARITY];
+    for (unsigned i = 0; i < sig->arity; ++i)
+        args[i] = pl_settle(p, call->args[i]);
+    Atom *request = pl_term_of(p, sig->name, args, sig->arity);
+    Atom *hook = pl_term(p, "$iri", request);
+    return pl_replace_call(p, call, pl_term(p, ":", pl_module_atom(p, p->system), hook));
+}
+
 /* The context of the error says what it is due to. */
 bool pl_due_to(Pl *p, Term *why) {
     if (!p->error)
@@ -131,6 +145,10 @@ bool pl_refused(Pl *p, Name operation, Name type, Atom *file) {
     Name tells = pl_swi(p) ? pl_flag_atom(p, "fileerrors") : NULL;
     errno = why;
     return !(tells && !strcmp(tells, "false")) && told(p, operation, type, file);
+}
+bool pl_may_change_process(Pl *p, Name operation, Name type, Atom *culprit) {
+    return !p->guest || pl_atom_permission(p, operation, type, culprit) ||
+           pl_because(p, "the process belongs to a program that does not allow it");
 }
 /* The text of an argument that names a file. */
 static Name path_of(Pl *p, Atom *x) {
@@ -199,7 +217,7 @@ static bool extension(Pl *p, const PlCall *call) {
         if (!gives(p, ext, dot ? dot + 1 : ""))
             return false;
     } else {
-        Name end = pl_system_text(p, ext, allow, NULL);
+        Name end = cetta_term_is_nil(pl_value(p, ext), p->lists) ? "[]" : pl_system_text(p, ext, allow, NULL);
         if (!end || (dot ? strcmp(dot + 1, end + (*end == '.')) : *end))
             return false;
     }
@@ -275,6 +293,8 @@ static bool absolute_path(Pl *p, const PlCall *call) {
 
 static bool exists(Pl *p, const PlCall *call) {
     Name path = path_of(p, call->args[0]);
+    if (path && pl_route_iri(p, call, path))
+        return true;
     struct stat s;
     return path && !stat(path, &s) &&
            (call->signature->variant == DIRECTORY ? S_ISDIR(s.st_mode) : S_ISREG(s.st_mode));
@@ -297,7 +317,7 @@ static bool access_file(Pl *p, const PlCall *call) {
         return pl_atom_domain(p, "io_mode", call->args[1]);
     int mode = modes[i].mode;
     /* A file that does not exist can be written where its directory can. */
-    return mode == NONE || !access(path, mode) ||
+    return mode == NONE || pl_route_iri(p, call, path) || !access(path, mode) ||
            (mode == W_OK && errno == ENOENT && !access(directory(p, path), W_OK));
 }
 enum { DELETE_FILE, DELETE_DIRECTORY, MAKE_DIRECTORY, ENTER_DIRECTORY };
@@ -309,7 +329,8 @@ static bool change_one(Pl *p, const PlCall *call) {
         [ENTER_DIRECTORY] = {"chdir", "directory"}};
     unsigned what = call->signature->variant;
     Name path = path_of(p, call->args[0]);
-    if (!path)
+    if (!path || (what == ENTER_DIRECTORY &&
+                  !pl_may_change_process(p, "chdir", "directory", call->args[0])))
         return false;
     int failed = what == DELETE_FILE        ? remove(path)
                  : what == DELETE_DIRECTORY ? rmdir(path)
@@ -344,6 +365,8 @@ static bool file_fact(Pl *p, const PlCall *call) {
     struct stat s;
     if (!path)
         return false;
+    if (pl_route_iri(p, call, path))
+        return true;
     if (stat(path, &s))
         return pl_refused(p, size ? "size" : "time", "file", call->args[0]);
     return meet(p, call->args[1], size ? pl_integer_atom(p, s.st_size) : pl_time_atom(p, s.st_mtim));
@@ -562,7 +585,7 @@ static bool set_environment(Pl *p, const PlCall *call) {
     bool set = call->signature->arity == 2;
     Name name = pl_system_text(p, call->args[0], allow, "string");
     Name value = name && set ? pl_system_text(p, call->args[1], allow, "string") : name;
-    if (!value)
+    if (!value || !pl_may_change_process(p, set ? "setenv" : "unsetenv", "variable", call->args[0]))
         return false;
     return !(set ? setenv(name, value, 1) : unsetenv(name)) || pl_because(p, strerror(errno));
 }
@@ -588,16 +611,17 @@ const PlSignature pl_file_operations[] = {
     {"file_base_name", 2, PL_COMMAND, .holds = path_part},
     {"file_name_extension", 3, PL_COMMAND, .holds = extension},
     {"directory_file_path", 3, PL_COMMAND, .holds = directory_file},
-    {"exists_file", 1, PL_COMMAND, .holds = exists},
-    {"exists_directory", 1, PL_COMMAND, .holds = exists, .variant = DIRECTORY},
-    {"access_file", 2, PL_COMMAND, .holds = access_file},
+    {"exists_file", 1, PL_PAUSES, .holds = exists},
+    {"exists_directory", 1, PL_PAUSES, .holds = exists, .variant = DIRECTORY},
+    {"access_file", 2, PL_PAUSES, .holds = access_file},
     {"delete_file", 1, PL_COMMAND, .holds = change_one, .variant = DELETE_FILE},
     {"delete_directory", 1, PL_COMMAND, .holds = change_one, .variant = DELETE_DIRECTORY},
     {"make_directory", 1, PL_COMMAND, .holds = change_one, .variant = MAKE_DIRECTORY},
     {"rename_file", 2, PL_COMMAND, .holds = two_files, .variant = RENAME},
+    {"win_rename_file", 2, PL_COMMAND, .holds = two_files, .variant = RENAME},
     {"same_file", 2, PL_COMMAND, .holds = two_files},
-    {"size_file", 2, PL_COMMAND, .holds = file_fact, .variant = SIZE},
-    {"time_file", 2, PL_COMMAND, .holds = file_fact},
+    {"size_file", 2, PL_PAUSES, .holds = file_fact, .variant = SIZE},
+    {"time_file", 2, PL_PAUSES, .holds = file_fact},
     {"directory_files", 2, PL_COMMAND, .holds = directory_files},
     {"read_link", 3, PL_COMMAND, .holds = read_link},
     {"tmp_file", 2, PL_COMMAND, .holds = temporary_name},

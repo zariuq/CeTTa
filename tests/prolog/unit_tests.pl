@@ -379,4 +379,23 @@ law(( with_files(['prog.pl'-["prog(1)."], 'prog.plt'-[":- begin_tests(beside).",
                         said(run_tests(beside), R, _), said(load_test_files([]), yes, Said2) )) ), Said-R-Said2,
     [[informational-"Found 1 .plt test files, loaded 1"]-yes-[informational-"Found 1 .plt test files, loaded 0"]]).
 
+/* ----- Answers that are not settled ----- */
+
+:- use_module(library(wfs)).
+:- table unsettled/0, partly/1.
+unsettled :- tnot(unsettled).
+partly(1).
+partly(2) :- unsettled.
+:- begin_tests(unsettled_answers).
+test(holds) :- unsettled.
+test(all, all(X == [1,2])) :- partly(X).
+test(each, forall(member(X, [1,2]))) :- partly(X).
+:- end_tests(unsettled_answers).
+:- begin_tests(after_unsettled).
+test(settled, D == true) :- call_delays(partly(1), D).
+:- end_tests(after_unsettled).
+% The conditions of a test's answer stay with the test.
+law(said(call_delays(run_tests(unsettled_answers), D), yes, _), D, [true]).
+law(said(call_delays(run_tests([unsettled_answers, after_unsettled]), D), yes, _), D, [true]).
+
 :- initialization(( check_laws('unit tests'), halt )).

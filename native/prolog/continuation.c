@@ -118,7 +118,8 @@ enum { WORK_QUANTUM = 1024 };
  * opened the text. Closing a nested query must not pop that load. */
 #define PL_JOB_STATE(X)                                                                           \
     X(run) X(heap) X(saved) X(local) X(heads) X(active) X(error) X(labels) X(borrowed_epoch)         \
-    X(owned) X(journal) X(load_mark) X(collect_after) X(context) X(context_arity) X(collections) X(globals) X(tables)   \
+    X(owned) X(journal) X(load_mark) X(collect_after) X(context) X(context_arity) X(collections) X(globals) \
+    X(table_run) X(stacks)                                                                        \
     X(loading) X(load_status) X(load_ended) X(opening) X(reload) X(waiting) X(last_waiting)         \
     X(source_directory) X(source_origin) X(source_unit) X(source_line)
 
@@ -139,7 +140,7 @@ typedef struct PlJob {
     PlWaiters *subscription;
     struct PlIOWait *io_wait;
     struct PlJob *next, **previous;
-    bool occupied;
+    bool occupied, independent_stack;
 } Job;
 
 /* In SWI, engine_create takes the main thread's flag environment,
@@ -180,20 +181,30 @@ static size_t exchange(Pl *p, Job *job, bool retain) {
 }
 #undef PL_JOB_STATE
 
-/* A nested request can spend the remaining grant, even if it changes
- * its own limit while running. Neither a yield nor a nested invocation
- * can raise the enclosing limit. */
+/* A nested request can only spend the remaining grant. A thread
+ * owns its stack even when it borrows a scheduler turn. The prefix
+ * outside that stack includes the caller and is already accounted for. */
 void pl_set_stack_limit(Pl *p, size_t limit) {
     p->requested_stack = limit;
+    if (p->stacks.active)
+        limit = pl_stack_grant(p, limit);
     /* Even a tiny request needs the fixed entry and unwind workspace.
      * The caller's actual remaining grant still bounds that workspace. */
     if (p->run.self && p->run.self->thread && limit < (1u << 14))
         limit = 1u << 14;
     if (p->caller) {
         size_t local = cetta_gc_budget_add(p->caller->outside, limit);
-        limit = local < p->caller->ceiling ? local : p->caller->ceiling;
+        limit = p->caller->independent_stack || local < p->caller->ceiling
+                    ? local : p->caller->ceiling;
     }
     p->stack_limit = limit;
+}
+
+const PlTask *pl_running_thread(const Pl *p) {
+    const PlTask *self = p->run.self;
+    for (const Job *frame = p->caller; self && !self->thread && frame; frame = frame->caller)
+        self = frame->run.self;
+    return self && self->thread ? self : NULL;
 }
 
 /* Borrow only the suffix above the caller's temporary allocations.
@@ -206,6 +217,9 @@ static void enter_job(Pl *p, Job *job) {
     p->caller = job;
     job->ceiling = p->stack_limit;
     exchange(p, job, true);
+    p->run.enclosed = !(p->run.self && p->run.self->thread) && pl_signals_wait(&job->run);
+    if (p->profiler)
+        pl_profile_switch(p);
     job->outside = p->parked;
     pl_set_stack_limit(p, p->requested_stack);
 }
@@ -213,9 +227,19 @@ static void enter_job(Pl *p, Job *job) {
 static size_t leave_job(Pl *p, Job *job, bool retain) {
     assert(p->caller == job);
     size_t held = exchange(p, job, retain);
+    /* A suspended thread's terms remain owned by that thread. Its
+     * control descriptor stays in the session, while a nested
+     * producer's held terms still count against its parent. */
+    if (job->independent_stack) {
+        assert(job->charge <= p->parked);
+        p->parked -= job->charge;
+        job->charge = 0;
+    }
     p->stack_limit = job->ceiling;
     p->caller = job->caller;
     job->root = job->caller = NULL;
+    if (p->profiler)
+        pl_profile_switch(p);
     arena_reset(&p->scratch, job->scratch);
     return held;
 }
@@ -238,7 +262,8 @@ static size_t group_size(size_t slots) {
 }
 
 static size_t job_bytes(const Job *j) {
-    return j ? sizeof(*j) + arena_accounted_live_bytes(j->local) + pl_tables_bytes(j->tables) + j->journal.capacity * sizeof(PlChange) +
+    return j ? sizeof(*j) + arena_accounted_live_bytes(j->local) + pl_table_run_bytes(&j->table_run) +
+                   j->journal.capacity * sizeof(PlChange) +
                    cetta_u64_index_bytes(&j->journal.touched) +
                    control_bytes(&j->run, j->labels.capacity, j->heap, j->saved, j->globals)
              : 0;
@@ -272,13 +297,13 @@ bool pl_task_debug(const Pl *p, const PlTask *t) {
 void pl_set_task_debug(Pl *p, PlTask *t, bool on) {
     Job *job = task_state(p, t);
     if (job) {
-        job->options.debug = on;
+        pl_debug_mode(&job->options.debug, &job->options.trace, on);
         if (!on)
             job->run.tracing = false;
     } else if (t && !t->job) {
-        t->options.debug = on;
+        pl_debug_mode(&t->options.debug, &t->options.trace, on);
     } else {
-        p->debug = on;
+        pl_debug_mode(&p->debug, &p->trace, on);
         if (!on)
             p->run.tracing = false;
     }
@@ -294,7 +319,7 @@ PlRunStorage pl_task_storage(const Pl *p, const PlTask *t) {
 }
 
 size_t pl_task_bytes(const Pl *p, const PlTask *t) {
-    size_t bytes = t ? sizeof(*t) : sizeof(*p);
+    size_t bytes = t ? pl_task_size(t->thread) : sizeof(*p);
     if (t) {
         if (t->request.storage)
             bytes += arena_accounted_live_bytes(&t->request.storage->arena);
@@ -306,7 +331,9 @@ size_t pl_task_bytes(const Pl *p, const PlTask *t) {
         bytes += job_bytes(job);
     else if (!t || t->job)
         bytes += control_bytes(&p->run, p->labels.capacity, p->heap, p->saved, p->globals) +
-                 pl_tables_bytes(p->tables);
+                 pl_table_run_bytes(&p->table_run);
+    if (!t)
+        bytes += pl_tables_bytes(p->tables);
     return bytes;
 }
 
@@ -319,7 +346,7 @@ static size_t work_bytes(const Pl *p) {
             total += job_bytes(w->jobs[i]);
     }
     for (const PlTask *t = p->tasks; t; t = t->next)
-        total += sizeof(*t) + job_bytes(t->job);
+        total += pl_task_size(t->thread) + job_bytes(t->job);
     return total;
 }
 
@@ -348,6 +375,8 @@ static uint64_t held_epoch(const Job *job) {
     return job->globals ? later(job->borrowed_epoch, job->globals->epoch) : job->borrowed_epoch;
 }
 uint64_t pl_work_epoch(const Pl *p, uint64_t epoch) {
+    if (p->views)
+        epoch = later(epoch, pl_view_epoch(p));
     if (p->globals)
         epoch = later(epoch, p->globals->epoch);
     for (Job *caller = p->caller; caller; caller = caller->caller)
@@ -669,6 +698,7 @@ static void start_task(Pl *p, PlTask *task) {
         pl_exhausted();
     }
     Job *job = new_job(p, &task->job);
+    job->independent_stack = task->thread;
     pl_drop_flags(&job->options.local_flags);
     pl_release_ports(&job->options.ports);
     job->options = task->options;
@@ -1350,6 +1380,8 @@ bool pl_schedule_worker(Pl *p, PlTask *t) {
     team->slots[i].task = t;
     if (!p->workers++)
         p->next_turn = 0;
+    if (p->workers > p->statistics.most_threads)
+        p->statistics.most_threads = p->workers;
     return true;
 }
 
@@ -1373,7 +1405,7 @@ void pl_remove_worker(Pl *p, PlTask *t) {
 
 /* A worker uses the ordinary retained query, with its own mailbox,
  * private state and completion. Publication happens after cleanup. */
-static void worker_slice(Pl *p, PlTask *t, int64_t *budget) {
+static void advance_worker(Pl *p, PlTask *t, int64_t *budget) {
     PlGuard guard;
     pl_enter(p, &guard);
     if (setjmp(guard.jump)) {
@@ -1388,7 +1420,9 @@ static void worker_slice(Pl *p, PlTask *t, int64_t *budget) {
         t->system_id = pl_system_thread_id();
         Job *job = t->job;
         unsubscribe(job);
+        uint64_t steps = p->run.steps;
         Turn r = run_job(p, job, budget, WORK_QUANTUM, NULL);
+        p->run.others += p->run.steps - steps;
         pl_leave(&guard);
         if (r.status == PL_PENDING) {
             /* The requesting scope owns the refusal. A borrowed worker
@@ -1404,6 +1438,20 @@ static void worker_slice(Pl *p, PlTask *t, int64_t *budget) {
         }
         t->status = r.status == PL_PENDING ? PL_EXCEPTION : r.status;
     }
+}
+
+static void worker_slice(Pl *p, PlTask *t, int64_t *budget) {
+    if (pl_enter_cpu(p, t)) {
+        advance_worker(p, t, budget);
+        if (!pl_leave_cpu(p))
+            t->status = PL_EXCEPTION;
+        if (t->status == PL_PENDING)
+            return;
+    } else
+        t->status = PL_EXCEPTION;
+    const PlControl *run = pl_task_storage(p, t).run;
+    t->steps = run ? run->steps - run->others : 0;
+    p->statistics.finished_cpu += t->cpu;
     if (t->detached)
         pl_destroy_task(p, t);
     else
@@ -1419,13 +1467,27 @@ typedef struct PlHandoff {
     pthread_cond_t changed;
     Pl *session;
     PlTask *task;
+    PlCollector collect;
+    void *collection;
     PlHostRequest *request;
     int64_t budget, coordinator;
-    bool stop, failed;
+    bool stop, failed, refused, collector_started, retire_collector;
 } Handoff;
 
 int64_t pl_coordinator_id(const Pl *p) {
     return p->handoff ? p->handoff->coordinator : pl_system_thread_id();
+}
+
+/* Allocation recovery is thread-local. Release this guard before
+ * reporting a refusal to the suspended owner of the collection. */
+static void run_collection(Handoff *h) {
+    PlGuard guard;
+    pl_enter(h->session, &guard);
+    if (setjmp(guard.jump))
+        h->refused = true;
+    else
+        h->collect(h->session, h->collection);
+    pl_leave(&guard);
 }
 
 static bool worker_loop(CettaParallelWorker *worker, void *token, void *user) {
@@ -1434,7 +1496,7 @@ static bool worker_loop(CettaParallelWorker *worker, void *token, void *user) {
     Handoff *h = user;
     pthread_mutex_lock(&h->lock);
     for (;;) {
-        while (!h->stop && !h->task &&
+        while (!h->stop && !h->task && !h->collect &&
                (!h->request || atomic_load_explicit(&h->request->done, memory_order_acquire)))
             pthread_cond_wait(&h->changed, &h->lock);
         PlHostRequest *r = h->request;
@@ -1456,12 +1518,17 @@ static bool worker_loop(CettaParallelWorker *worker, void *token, void *user) {
         pthread_mutex_unlock(&h->lock);
         CettaTermDomainScope domain = {0};
         if (cetta_term_domain_enter(h->session->domain, &domain)) {
-            worker_slice(h->session, h->task, &h->budget);
+            if (h->collect)
+                run_collection(h);
+            else
+                worker_slice(h->session, h->task, &h->budget);
             cetta_term_domain_leave(&domain);
         } else
             h->failed = true;
         pthread_mutex_lock(&h->lock);
         h->task = NULL;
+        h->collect = NULL;
+        h->collection = NULL;
         pthread_cond_signal(&h->changed);
     }
     pthread_mutex_unlock(&h->lock);
@@ -1510,6 +1577,41 @@ static bool settle_request(Pl *p) {
         r->is.type->release(r);
     }
     return available;
+}
+
+/* A whole collection turn has exclusive access to the session. A
+ * running provider keeps its own lease. A collection requested by a
+ * worker already has a turn and must never wait for itself. */
+void pl_collection_turn(Pl *p, PlCollector collect, void *state) {
+    if (p->gc_thread && p->threading == PL_THREAD_ENABLED && p->exclusive_writer &&
+        p->active && p->run.scan && !p->caller && !cetta_parallel_worker_active()) {
+        Handoff *h = p->handoff ? p->handoff : open_handoff(p);
+        if (h && settle_request(p)) {
+            pthread_mutex_lock(&h->lock);
+            h->collector_started = true;
+            h->refused = h->failed = false;
+            h->collection = state;
+            h->collect = collect;
+            pthread_cond_signal(&h->changed);
+            while (h->collect)
+                pthread_cond_wait(&h->changed, &h->lock);
+            pthread_mutex_unlock(&h->lock);
+            if (h->refused || h->failed)
+                pl_exhausted();
+            return;
+        }
+    }
+    collect(p, state);
+}
+
+void pl_stop_collector(Pl *p) {
+    Handoff *h = p->handoff;
+    if (!h || !h->collector_started)
+        return;
+    if (p->caller || cetta_parallel_worker_active() || !settle_request(p))
+        h->retire_collector = true;
+    else
+        pl_workers_stop(p);
 }
 
 bool pl_host_slot(Pl *p) {
@@ -1615,7 +1717,10 @@ static void lend_turn(Pl *p, int64_t *budget, PlTask *t) {
             pthread_cond_wait(&h->changed, &h->lock);
         *budget = h->budget;
         pthread_mutex_unlock(&h->lock);
-        if (!h->failed)
+        bool success = !h->failed;
+        if (h->retire_collector)
+            pl_stop_collector(p);
+        if (success)
             return;
     }
     /* A refused lease cannot lose the next runnable task. */
@@ -1632,7 +1737,7 @@ void pl_worker_turn(Pl *p, int64_t *budget) {
         idle(p, 0);
     double now = pl_seconds();
     p->next_turn = p->run.steps + WORK_QUANTUM;
-    if ((pl_waiting_event(p) && !p->run.closing && !pl_atomic_context(p, p->run.todo)) ||
+    if ((pl_waiting_event(p) && !p->run.closing && !pl_signals_wait(&p->run)) ||
         (p->run.wake_at && p->run.wake_at <= now)) {
         pl_drop_io_wait(p);
         p->run.wake_at = 0;

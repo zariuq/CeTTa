@@ -40,6 +40,18 @@ law(text("~w~t~@~t~20||", [a, p(2)], T), T, ["a       p(2)        |"]).
 law(text("abc~@", [format("~t~w~10|", [x])], T), T, ["abc      x"]).
 law(text("α~`猫tβ~`😀tγ~10|", [], T), T, ["α猫猫猫β😀😀😀😀γ"]).
 law(text("x~`_t~`-t~7+q~t~3+", [], T), T, ["x___---q  "]).
+% Overflow keeps the full text. Subsequent fields still begin at
+% the requested stop, including an explicit zero. A bare ~| remembers
+% the current column instead.
+law(text("abcdefghij~8|~`-t~20|x", [], T), T, ["abcdefghij------------x"]).
+law(text("abcdefghij~t~8|~t~w~20|x", [q], T), T, ["abcdefghij           qx"]).
+law(text("abcdef~2|~4+q~t~9|x", [], T), T, ["abcdef    q  x"]).
+law(text("abcdef~0|~N~3|x", [], T), T, ["abcdef   x"]).
+law(text("abcdef~|~8|x", [], T), T, ["abcdef  x"]).
+law(text("abcdef~2|~N~4+x", [], T), T, ["abcdef\n    x"]).
+law(text("~8|~2|~`Xt~7|Y", [], T), T, ["        XXXXXY"]).
+law(text("abcdef~2|~`猫tα~`-t~8|Z", [], T), T, ["abcdef猫猫α---Z"]).
+law(with_output_to(string(T), (format("abcdef~2|"),format("~8|x"))), T, ["abcdef  x"]).
 law((text("a~3c~3s~2n", [0, "x"], T), string_codes(T, Codes)), Codes,
     [[97,0,0,0,120,32,32,10,10]]).
 law((text("a~0t~4|b", [], T), string_codes(T, Codes)), Codes, [[97,0,0,0,98]]).

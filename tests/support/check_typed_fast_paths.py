@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Types never slow a fast path: each typed probe against its untyped twin.
+"""Types never slow a fast path, nor does what no call reaches: each probe with
+more declarations against its twin without them.
 
 Usage: check_typed_fast_paths.py CETTA_BINARY [--open] [--only PATTERN]
 
 Each family pairs an untyped program with typed variants that add only
-declarations consistent with it, in the PeTTa lane, the HE lane or both.
+declarations consistent with it, in the PeTTa, HE or Relay lane.
+The unused families put a statement beside the program that none of its calls
+can reach: a type, an equality (=e), a weighted equation (=w).
 A typed variant passes when its user-mode instruction count is at most
 1.25 times its twin's plus 3,000,000, it answers what its twin answers,
 and, for a family measured at two sizes, its cost above an empty program
@@ -37,7 +40,7 @@ OPEN = {(f'hoflet_{variant}', 'petta'):
 
 
 def probes():
-    """name -> (lanes, text); lanes: p PeTTa, h HE."""
+    """name -> (lanes, text); lanes: p PeTTa, h HE, r Relay."""
     p = {}
 
     def add(name, lanes, text):
@@ -188,10 +191,29 @@ def probes():
         add(f'tree_Tctor_{n}', 'ph', tctor + body)
         add(f'tree_T_{n}', 'ph', tctor + '(: mk (-> Number Tree))\n(: tsize (-> Tree Number))\n'
             + body)
+
+    unused = {'Ttype': '(: other (-> Number Number))\n',
+              'Tequal': '(=e (aa) (bb))\n',
+              'Tweight': '(=w (heads $x) 1/2 H)\n(=w (heads $x) 1/2 T)\n'}
+    walk = ''.join(f'(road {i} {i})\n' for i in range(1, 3001)) + (
+        '(= (walk $k) (if (== $k 0) 0\n'
+        '  (let $y (match &self (road $k $z) $z) (walk (- $y 1)))))\n!(walk 3000)\n')
+    derive = ('(= (d x) 1)\n(= (d (plus $a $b)) (plus (d $a) (d $b)))\n'
+              '(= (d (times $a $b)) (plus (times (d $a) $b) (times $a (d $b))))\n'
+              '(= (tower $n) (if (== $n 0) x (times x (tower (- $n 1)))))\n'
+              '(= (width x) 1)\n(= (width 1) 1)\n'
+              '(= (width (plus $a $b)) (+ (width $a) (width $b)))\n'
+              '(= (width (times $a $b)) (+ (width $a) (width $b)))\n!(width (d (tower 60)))\n')
+    for family, size, body in (('unusedloop', 100000, loop), ('unusedfib', 20, fib),
+                               ('unusedlist', 400, lst.replace('@N@', '400')),
+                               ('unusedwalk', 3000, walk), ('unusedderive', 60, derive)):
+        add(f'{family}_U_{size}', 'phr', body)
+        for variant, statement in unused.items():
+            add(f'{family}_{variant}_{size}', 'phr', statement + body)
     return p
 
 
-LANES = {'p': 'petta', 'h': 'he'}
+LANES = {'p': 'petta', 'h': 'he', 'r': 'relay'}
 
 
 def measure(binary, directory, name, lang, text):
@@ -299,7 +321,7 @@ def main():
                 cache[key] = measure(binary, directory, name, lang, table[name][1])
             return cache[key]
 
-        for lang in ('petta', 'he'):
+        for lang in LANES.values():
             base = measure(binary, directory, 'empty', lang, '!(+ 1 1)\n')[2] or 0
             for name, (lanes, _) in table.items():
                 parts = name.split('_')

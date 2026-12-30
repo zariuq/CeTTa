@@ -216,9 +216,15 @@ static TcTerm typed_entry(TcTerms *terms, const TcJudgments *program, TcTerm cla
     return entry;
 }
 
-static bool typed_registry(TcJudgmentSession *session, const JudgmentLemma *query) {
-    if (!session->nlines && !query->ncontext) return true;
+static bool typed_registry(TcJudgmentSession *session, const JudgmentLemma *query, bool in_order) {
     TcTerms *terms = tc_program_terms(session->store);
+    /* Judgment keys are strings. An order request uses a distinct symbol
+     * key and leaves the registry with the other local assumptions. */
+    if (in_order) {
+        TcTerm order = typed_pair(terms, "registry", typed_symbol(terms, "order"), typed_symbol(terms, "in-order"));
+        if (!order || !tc_program_add_atom(session->executor, order)) return false;
+    }
+    if (!session->nlines && !query->ncontext) return true;
     TcJudgments *program = session->program;
     TcTerm *entries = calloc(program->nmodes, sizeof *entries);
     if (!entries) return false;
@@ -393,7 +399,7 @@ static bool typed_replies(TcJudgmentSession *session, Reader *r, const Form *tab
 }
 
 static bool typed_answer(TcJudgmentSession *session, Reader *r, const Form *table, const Form *form,
-                         JudgmentLemma *asked, const SessionNames *names, uint64_t remaining, FILE *out) {
+                         JudgmentLemma *asked, const SessionNames *names, uint64_t remaining, bool in_order, FILE *out) {
     TcJudgments *program = &session->view;
     tr_ctx *context = program->context;
     JudgmentConclusion claim = asked->conclusion;
@@ -410,7 +416,7 @@ static bool typed_answer(TcJudgmentSession *session, Reader *r, const Form *tabl
     TcTerm task = typed_goal(r->terms, port, args, expected, answer);
     free(args);
     size_t before = session->executor->atoms;
-    if (!typed_registry(session, asked)) {
+    if (!typed_registry(session, asked, in_order)) {
         session->executor->atoms = before;
         return no_memory(r);
     }
@@ -468,7 +474,7 @@ static bool typed_answer(TcJudgmentSession *session, Reader *r, const Form *tabl
 }
 
 static bool typed_ask_form(TcJudgmentSession *tables, Reader *r, const Form *name, const Form *form,
-                           uint64_t budget, FILE *out) {
+                           uint64_t budget, bool in_order, FILE *out) {
     JudgmentLemma asked = {0};
     SessionNames names = {0};
     JudgmentQuery unknown = {0};
@@ -482,7 +488,7 @@ static bool typed_ask_form(TcJudgmentSession *tables, Reader *r, const Form *nam
         if (asked.context[i].family != JUDGMENT_BINDING && asked.context[i].judgment >= tables->program->nmodes)
             ok = fail(r, form->line, form->column, "a local fact must have a declared judgment");
     if (ok) ok = session_small_names(tables, &asked, &names) || no_memory(r);
-    if (ok) ok = typed_answer(tables, r, name, form, &asked, &names, budget, out);
+    if (ok) ok = typed_answer(tables, r, name, form, &asked, &names, budget, in_order, out);
     session_free_names(&names);
     free((void *)asked.context);
     return ok;

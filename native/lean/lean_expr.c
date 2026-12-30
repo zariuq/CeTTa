@@ -266,6 +266,7 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     }
     k->graph.size = k->graph.input_count = 0;
     k->graph.support_only = false;
+    k->graph.place_admitted = false;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     if (k->graph.history) {
@@ -288,6 +289,8 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     k->hidden = false;
     clear(&k->graph.head);
     clear(&k->graph.reusable);
+    clear(&k->graph.unshifted);
+    clear(&k->graph.place_closed);
 }
 
 void lean_reset_graph(LeanKernel *k, LeanTerm parameters) {
@@ -328,7 +331,8 @@ static bool admissible_prefix(const LeanKernel *k, const LeanGraph *g, LeanTerm 
         h->declarations && h->declarations <= k->count && h->checked &&
         h->checked <= k->checked &&
         same_member(h, &k->decls[h->declarations-1]) &&
-        (g->witness || h->member_kind == LD_AXIOM) && g->formation && g->size <= HISTORY_LIMIT &&
+        (((g->witness || h->member_kind == LD_AXIOM) && g->formation) ||
+         (k->verdict_only && g->place_admitted)) && g->size <= HISTORY_LIMIT &&
         g->input_count <= HISTORY_LIMIT && !g->replay;
 }
 
@@ -415,6 +419,7 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
     else {
         lean_end_evaluation(k);
         g->formation = g->witness = 0;
+        g->place_admitted = false;
         clear_triple(&g->blocked);
         clear_triple(&g->unfinished);
         if (g->weak_dirty) { clear(&g->weak); g->weak_dirty = false; }
@@ -434,6 +439,7 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
         h->parameters = next->params;
         h->collection = k->terms->collections;
         h->before = g->size;
+        h->work_before = k->work;
     }
 }
 
@@ -464,6 +470,8 @@ void lean_graph_free(LeanGraph *g) {
     free(g->weak.slots);
     free(g->head.slots);
     free(g->reusable.slots);
+    free(g->unshifted.slots);
+    free(g->place_closed.slots);
     free(g->reads.masks);
     free(g->reads.indices);
     *g = (LeanGraph){0};
@@ -489,11 +497,25 @@ static void clear_wave_memo(TcTermMemo *memo) {
 
 /* Lightweight wave-boundary reset for worker kernels: clears overlay-dependent
  * scratch tables and resets graph/paused validity in place without freeing or
- * reallocating arenas (avoiding cross-thread allocator/munmap contention). */
+ * reallocating arenas (avoiding cross-thread allocator/munmap contention).
+ * Base-only caches (k->valid, k->base_inst, place_state->base_closed) persist
+ * across waves whenever master neither collected nor rolled back. */
 void lean_reset_wave_scratch(LeanKernel *k, bool clear_decl) {
-    if (clear_decl) clear_decl_cache(k);
-    else if (k->decl_cache && k->terms) k->decl_cache_gen = k->terms->collections;
-    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
+    if (clear_decl) {
+        clear_decl_cache(k);
+        clear_wave_memo(&k->valid);
+        lean_place_invalidate_base(k);
+        if (k->base_inst) {
+            if (!++k->base_inst_gen) {
+                memset(k->base_inst, 0, LEAN_BASE_INST_CACHE * sizeof *k->base_inst);
+                ++k->base_inst_gen;
+            }
+        }
+    } else if (k->decl_cache && k->terms) {
+        k->decl_cache_gen = k->terms->collections;
+        if (k->valid.used > 65536u) clear_wave_memo(&k->valid);
+    }
+    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->head_cache, &k->positions,
                             &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) clear_wave_memo(tables[i]);
     lean_begin(k, k->nil);
@@ -502,7 +524,14 @@ void lean_reset_wave_scratch(LeanKernel *k, bool clear_decl) {
 
 void lean_release_scratch(LeanKernel *k) {
     if (k->decl_cache) clear_decl_cache(k);
+    if (k->base_inst) {
+        if (!++k->base_inst_gen) {
+            memset(k->base_inst, 0, LEAN_BASE_INST_CACHE * sizeof *k->base_inst);
+            ++k->base_inst_gen;
+        }
+    }
     lean_end_evaluation(k);
+    lean_place_free(k);
     TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
                             &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
@@ -522,9 +551,121 @@ void lean_destroy(LeanKernel *k) {
     free(k->names.slots);
     free(k->decl_cache); k->decl_cache = NULL;
     free(k->inst_rows); k->inst_rows = NULL;
+    free(k->base_inst); k->base_inst = NULL;
     lean_release_scratch(k);
     tc_binder_free(k->binder);
     if (k->terms && !k->borrowed_terms) tc_terms_free(k->terms);
+}
+
+static uint64_t compute_prop_args(LeanKernel *k, LeanTerm type) {
+    if (!type) return 0;
+    uint64_t mask = 0;
+    LeanTerm doms[64];
+    LeanTerm ty = type;
+    for (uint32_t i = 0; i < 64 && tag(k, ty) == L_PI; ++i) {
+        LeanTerm dom = domain(k, ty);
+        doms[i] = dom;
+        uint32_t inner = 0;
+        for (unsigned hops = 0; hops < 8; ++hops) {
+            while (tag(k, dom) == L_PI) {
+                dom = body_of(k, dom);
+                ++inner;
+            }
+            uint32_t ac = 0;
+            LeanTerm h = lean_spine(k, dom, &ac);
+            LeanTag op = tag(k, h);
+            if (op == L_CONST) {
+                const LeanDecl *dd = lean_find(k, first(k, h));
+                if (!dd) break;
+                if (dd->kind == LD_FAMILY && dd->level == k->zero &&
+                    ac == dd->num_params + dd->indices) {
+                    mask |= UINT64_C(1) << i;
+                    break;
+                }
+                /* Any declaration whose declared type is Π^{ac} -> Prop yields
+                 * a Prop at every well-typed instantiation (Sort 0 is invariant
+                 * under universe and term substitution, and imax(u, 0) = 0). */
+                {
+                    LeanTerm pty = dd->type;
+                    bool ok = true;
+                    for (uint32_t j = 0; j < ac; ++j) {
+                        if (tag(k, pty) != L_PI) { ok = false; break; }
+                        pty = body_of(k, pty);
+                    }
+                    if (ok && tag(k, pty) == L_SORT && first(k, pty) == k->zero) {
+                        mask |= UINT64_C(1) << i;
+                        break;
+                    }
+                }
+                /* Unwrap pure identity wrappers (e.g. autoParam, optParam, outParam):
+                 * a definition whose body is λ x_0 ... x_{m-1}. x_k returning argument k. */
+                if (dd->kind == LD_DEF && dd->value && ac > 0) {
+                    LeanTerm b = dd->value;
+                    uint32_t lams = 0;
+                    while (lams < ac && tag(k, b) == L_LAM) {
+                        b = body_of(k, b);
+                        ++lams;
+                    }
+                    if (lams == ac && tag(k, b) == L_VAR) {
+                        uint32_t ix = index_of(k, first(k, b));
+                        if (ix < lams) {
+                            /* Argument position from right (0 = outermost arg, lams-1 = first). */
+                            LeanTerm cur = dom;
+                            for (uint32_t step = 0; step < ix; ++step) cur = first(k, cur);
+                            dom = second(k, cur);
+                            continue;
+                        }
+                    }
+                }
+                break;
+            } else if (op == L_VAR) {
+                uint32_t ix = index_of(k, first(k, h));
+                if (ix >= inner && ix - inner < i) {
+                    LeanTerm pty = doms[i - 1u - (ix - inner)];
+                    bool ok = true;
+                    for (uint32_t j = 0; j < ac; ++j) {
+                        if (tag(k, pty) != L_PI) { ok = false; break; }
+                        pty = body_of(k, pty);
+                    }
+                    if (ok && tag(k, pty) == L_SORT && first(k, pty) == k->zero)
+                        mask |= UINT64_C(1) << i;
+                }
+                break;
+            } else break;
+        }
+        ty = body_of(k, ty);
+    }
+    return mask;
+}
+
+static bool install_data_result(LeanKernel *k, LeanTerm type, uint32_t *pi_arity_out) {
+    if (!type) { *pi_arity_out = 0; return false; }
+    LeanTerm end = type;
+    uint32_t count = 0;
+    while (tag(k, end) == L_PI) {
+        end = body_of(k, end);
+        ++count;
+    }
+    *pi_arity_out = count;
+    if (tag(k, end) == L_SORT) return true;
+    uint32_t arguments = 0;
+    LeanTerm head = lean_spine(k, end, &arguments);
+    if (tag(k, head) == L_VAR) {
+        uint32_t slot = index_of(k, first(k, head));
+        if (slot >= count) return false;
+        for (uint32_t j = count - 1u - slot; j; --j) type = body_of(k, type);
+        type = domain(k, type);
+    } else if (tag(k, head) == L_CONST) {
+        const LeanDecl *d = lean_find(k, first(k, head));
+        if (!d) return false;
+        if (lean_data_family(k, d)) return true;
+        type = d->type;
+    } else return false;
+    for (uint32_t j = 0; j < arguments; ++j) {
+        if (tag(k, type) != L_PI) return false;
+        type = body_of(k, type);
+    }
+    return tag(k, type) == L_SORT && tag(k, first(k, type)) == L_SUCC;
 }
 
 bool lean_install(LeanKernel *k, const LeanDecl *decl) {
@@ -535,6 +676,24 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     LeanDecl copy = *decl;
     copy.stored = NULL;
     copy.hidden = k->hidden || copy.kind == LD_AXIOM || copy.kind == LD_OPAQUE;
+    copy.prop_args = compute_prop_args(k, copy.type);
+    copy.visible_data = install_data_result(k, copy.type, &copy.pi_arity);
+    copy.lam_arity = 0;
+    copy.lam_body = 0;
+    copy.body_head = 0;
+    if (copy.kind == LD_DEF && copy.value) {
+        LeanTerm b = copy.value;
+        uint32_t la = 0;
+        while (tag(k, b) == L_LAM && la < 255u) {
+            b = body_of(k, b);
+            ++la;
+        }
+        copy.lam_arity = la;
+        copy.lam_body = b;
+        uint32_t ac = 0;
+        LeanTerm bh = lean_spine(k, b, &ac);
+        if (tag(k, bh) == L_CONST) copy.body_head = first(k, bh);
+    }
     if (copy.rule_count) {
         size_t bytes = copy.rule_count * sizeof(*copy.rules);
         copy.rules = malloc(bytes);
@@ -774,6 +933,19 @@ LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm l
     if (width(k, params) != width(k, levels)) return 0;
     uint8_t tmask = tc_node_param_mask_fast(k->terms, t);
     if (params == k->nil || !tmask) return t;
+    bool base_inputs = k->wave_worker && t < k->terms->base_nodes &&
+                       params < k->terms->base_nodes && levels < k->terms->base_nodes;
+    uint32_t bslot = 0u;
+    if (base_inputs) {
+        uint64_t bh = ((uint64_t)t * UINT64_C(0x9e3779b97f4a7c15)) ^
+                      ((uint64_t)params * UINT64_C(0xbf58476d1ce4e5b9)) ^
+                      ((uint64_t)levels * UINT64_C(0x94d049bb133111eb));
+        bslot = (uint32_t)((bh ^ (bh >> 32)) & (LEAN_BASE_INST_CACHE - 1u));
+        if (k->base_inst && k->base_inst[bslot].gen == k->base_inst_gen &&
+            k->base_inst[bslot].t == t && k->base_inst[bslot].params == params &&
+            k->base_inst[bslot].levels == levels)
+            return k->base_inst[bslot].out;
+    }
     LeanPositiveHistory *h = k->graph.history;
     LeanLevelKey *cached = NULL;
     if (h && h->active && h->owner == k && h->terms == k->terms &&
@@ -794,7 +966,21 @@ LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm l
         if (cached && key) *cached = (LeanLevelKey){k->graph.stamp, params, levels, key, cmask};
     }
     if (!(tmask & cmask)) return t;
-    return key ? instantiate_root(k, t, params, levels, key, cmask, false) : 0;
+    LeanTerm out = key ? instantiate_root(k, t, params, levels, key, cmask, false) : 0;
+    if (out && base_inputs && out < k->terms->base_nodes) {
+        if (!k->base_inst) {
+            k->base_inst = calloc(LEAN_BASE_INST_CACHE, sizeof *k->base_inst);
+            if (k->base_inst) k->base_inst_gen = 1u;
+        }
+        if (k->base_inst) {
+            k->base_inst[bslot].t = t;
+            k->base_inst[bslot].params = params;
+            k->base_inst[bslot].levels = levels;
+            k->base_inst[bslot].out = out;
+            k->base_inst[bslot].gen = k->base_inst_gen;
+        }
+    }
+    return out;
 }
 
 LeanTerm lean_container_type(LeanKernel *k, const LeanDecl *decl, LeanTerm levels) {
@@ -836,5 +1022,7 @@ bool lean_well_scoped(LeanKernel *k, LeanTerm t) {
         for (uint32_t i = op != L_NONE; i < children.count; ++i)
             if (!lean_well_scoped(k, tc_child(children, i))) return false;
     }
-    return lean_put(k, &k->valid, key, t);
+    if (!k->wave_worker || (k->parameters < k->terms->base_nodes && t < k->terms->base_nodes))
+        return lean_put(k, &k->valid, key, t);
+    return true;
 }

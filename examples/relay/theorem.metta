@@ -1,0 +1,6 @@
+!(import! &self develop (by-refl))
+(: twice (-> Nat Nat))
+(= (twice $n) (+ $n $n))
+!(by-refl &self (quote (twice_add ((n Nat)) (== (twice n) (+ n n)))))
+!(twice 21)
+!(car-atom (type:check (Ref twice_add 3) (Id Nat (twice 3) 6)))

@@ -108,6 +108,8 @@
                          (LCons (hyp:fact $p (judgment $head $values)) (LCons $g LNil))) $g)
            (gslt:append (hyp:premises $p $live $inner $inside) $tail)))
         ((absent $asked) (LCons (absent (hyp:route $p $live $g $asked)) $tail))
+        ((onceof $asked2) (LCons (onceof (hyp:route $p $live $g $asked2)) $tail))
+        ((collecting $all $each $asked3) (LCons (collecting $all $each (hyp:route $p $live $g $asked3)) $tail))
         ((RuleTest $form)
          (if (== (gslt:shared-names $live (obligation:asked $form LNil)) LNil)
              (LCons $first $tail)
@@ -256,7 +258,7 @@
 
 ; Formation equations have already been split from structural equations.
 ; They ask the diagonal judgments and their guards just like other rules.
-(= (hyp:lower (CheckedJudgments (language $name $types $terms $equations $rules) $forms $ports
+(= (hyp:lower $layers (CheckedJudgments (language $name $types $terms $equations $rules) $forms $ports
                               $goals $laws $ordinary $sig $used $projected)
               (gvalue $items $ex $os $cs $nt) $observations)
    (let* (($p (hyp:prefix "Local_" (hyp:labels $items)))
@@ -275,20 +277,20 @@
                   (let $language (gslt:language-of $name (gvalue $value $ex $os $cs $nt))
                     (case (gslt:bad-in $language)
                       (((some $bad) (gslt:diagnostic $bad))
-                       (none (hyp:emit $p $live $value
-                               (gslt:check-declarations (gslt:supported $language $support)
+                       (none (hyp:goals $p $live $value
+                               (gslt:check-declarations-in $layers (gslt:supported $language $support)
                                  $value (hyp:observations $p $live $observations))))))))
                  ($bad (gslt:diagnostic $bad)))))))))
 
 ; Only the executable compiler needs the local calling convention.
 ; The source declarations and their checked observations keep their names.
-(= (hyp:emit $p $live $items $checked)
+(= (hyp:goals $p $live $items $checked)
    (case $checked
      (((CheckedJudgments $reading $forms $ports $clauses $laws $ordinary $sig LNil $projected)
        (let* (($formed (hyp:declarations $p LNil $live $laws))
               ($page (if (gslt:member "~>" $live)
                        (LCons (item assumptions (lbl local-context $p) (LocalContext $p $live)) $items)
                        $items)))
-         (gslt:emit-checked-declarations $reading $ports $clauses $formed
+         (gslt:checked-goals $reading $ports $clauses $formed
            (LCons (item assumptions (lbl guard-context $p) (LocalContext $p $live)) $page) $ordinary)))
       ($bad $bad))))

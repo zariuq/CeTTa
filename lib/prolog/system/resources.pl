@@ -10,7 +10,10 @@ open_resource(Name, Stream) :- open_resource(Name, Stream, []).
 /* The third argument is a list of options for open/4. Anything else is the stream: the
  * second argument was once the class of the resource. */
 open_resource(Name, Stream, Options) :-
-    (   is_list(Options) -> opened(Name, Stream, Options) ; opened(Name, Options, [])   ).
+    (   is_list(Options) -> opened(Name, Stream, Options)
+    ;   is_dict(Options) -> '$options'(Options, List), opened(Name, Stream, List)
+    ;   opened(Name, Options, [])
+    ).
 
 opened(Module:Name, Stream, Options) :-
     (   ( current_resource(Module:Name, File) ; current_resource(user:Name, File) )
@@ -24,9 +27,9 @@ opened(Module:Name, Stream, Options) :-
  * resource(Name, File), and so does the older resource(Name, Class, File). */
 current_resource(Module:Name, File) :-
     current_module(Module),
-    (   visible(Module:resource(_, _)), Module:resource(Name, File)
-    ;   visible(Module:resource(_, _, _)), Module:resource(Name, Second, Third),
+    (   declared(Module:resource(_, _)), Module:resource(Name, File)
+    ;   declared(Module:resource(_, _, _)), Module:resource(Name, Second, Third),
         (   is_list(Third) -> File = Second ; File = Third   )
     ).
 
-visible(Goal) :- predicate_property(Goal, defined), !.
+declared(Goal) :- predicate_property(Goal, defined), !.

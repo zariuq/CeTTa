@@ -1,0 +1,68 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Repr.module" as MRepr
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Atom-text and parsing operations extending `Numbers.NumbersCoreOf` and
+-- `Repr.ReprOf` over open host ports:
+-- - `atom_concat`: concatenates two atomic operands into a `Symbol`.
+-- - `atom_chars`: splits an atomic operand into a list of single-codepoint `Symbol`s.
+-- - `parse` and `sread`: parses written text (or renders and parses an atom)
+--   back into a `Term` via shared open port `textParse(Term) -> (Term)`.
+-- - `repra`: renders a `Term` into a PeTTa `Symbol` (SWI `term_to_atom`) via
+--   open port `termRepra(Term) -> (Name)`.
+Module Text {
+  Theory TextOf(nc: MNumbers.NumbersCoreOf, repr: MRepr.ReprOf) {
+    { nc \/ repr }
+    Terms {
+      AtomConcatOp . |- "atom_concat" : Val;
+      AtomCharsOp  . |- "atom_chars"  : Val;
+      ParseOp      . |- "parse"       : Val;
+      SreadOp      . |- "sread"       : Val;
+      RepraOp      . |- "repra"       : Val;
+    }
+    Judgments {
+      -- Open host-answered text conversion judgments (no inferences here).
+      textConcat(Term, Term) -> (Name);
+      textChars(Term) -> (TermList);
+      textParse(Term) -> (Term);
+      termRepra(Term) -> (Name);
+    }
+    Inferences {
+      IsAtomConcat . |- arity((Lit (AtomConcatOp)), (Operand (Operand (NoMore))));
+      IsAtomChars  . |- arity((Lit (AtomCharsOp)),  (Operand (NoMore)));
+      IsParse      . |- arity((Lit (ParseOp)),      (Operand (NoMore)));
+      IsSread      . |- arity((Lit (SreadOp)),      (Operand (NoMore)));
+      IsRepra      . |- arity((Lit (RepraOp)),      (Operand (NoMore)));
+
+      CallAtomConcat . a:Term, b:Term, s:Name |
+        textConcat(a, b, s)
+        |- call((Lit (AtomConcatOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), (Lit (Symbol s)));
+      CallAtomChars . a:Term, cs:TermList |
+        textChars(a, cs)
+        |- call((Lit (AtomCharsOp)), (Cons (Quote a) (Nil)), (Expr cs));
+      CallParse . a:Term, out:Term |
+        textParse(a, out)
+        |- call((Lit (ParseOp)), (Cons (Quote a) (Nil)), out);
+      CallSread . a:Term, out:Term |
+        textParse(a, out)
+        |- call((Lit (SreadOp)), (Cons (Quote a) (Nil)), out);
+      CallRepra . a:Term, s:Name |
+        termRepra(a, s)
+        |- call((Lit (RepraOp)), (Cons (Quote a) (Nil)), (Lit (Symbol s)));
+    }
+  }
+
+  Theory Text() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in
+      TextOf(MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()), MRepr.ReprOf(e, r)))))
+  }
+
+  theory Text()
+}

@@ -1,0 +1,32 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `return-scope` (`function` / `return`):
+-- Evaluates its body and unwraps `(Return v)` without re-evaluating `v`.
+-- A non-`Return` result produces a `NoReturn` error value.
+Module ReturnScope {
+  Theory ReturnScopeOf(v: VCore.Value) {
+    v
+    Terms {
+      Function . body:Term |- "function" body : Term;
+      Return . v:Term |- "return" v : Term;
+      NoReturn . body:Term, got:Term |- "no-return" body got : Term;
+    }
+    Judgments {
+      isReturn(Term);
+    }
+    Inferences {
+      ReturnHeld . v:Term |- value((Return v), (Return v));
+      MarkReturn . v:Term |- isReturn((Return v));
+      FunctionReturn . body:Term, v:Term |
+        value(body, (Return v))
+        |- value((Function body), v);
+      FunctionMissingReturn . body:Term, u:Term |
+        value(body, u), not isReturn(u)
+        |- value((Function body), (NoReturn body u));
+    }
+  }
+
+  Theory ReturnScope() { ReturnScopeOf(VCore.Value()) }
+
+  theory ReturnScope()
+}

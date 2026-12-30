@@ -422,7 +422,9 @@ JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise
 JPFreshWith . JudgmentPremise ::= Ident Ident ":" TypeExpr Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 -- not J(a): J has no answer at these inputs. Its outputs are left out. In a spelling of its own they are _:  not a ∈ _
+-- once J(a, v): one answer of J. collect(vs, v, J(a, v)): the bag of answers of J.
 JPAbsent . JudgmentPremise ::= Ident JudgmentCall ;
+JPCollect . JudgmentPremise ::= "collect" "(" Ident "," Ident "," JudgmentCall ")" ;
 JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
 JPApart . JudgmentPremise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;
 JPStep . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>" Pattern ;

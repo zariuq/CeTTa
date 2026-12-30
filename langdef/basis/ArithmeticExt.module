@@ -1,0 +1,142 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Extended integer comparisons, floored modulo, extrema, absolute value, and
+-- non-negative integer exponentiation over `Numbers.module` and `BinArithText`:
+--   `<=`, `>=`, `!=`, `%`, `min`, `max`, `min-atom`, `max-atom`, `abs-math`, `pow-math`.
+Module ArithmeticExt {
+  -- Extended integer arithmetic (`<=`, `>=`, `%`, `min`, `max`, `min-atom`,
+  -- `max-atom`, `abs-math`, `pow-math`) without structural `!=`, so
+  -- float-enabled languages can join `Floats.NumEqualOf` cleanly.
+  Theory ArithmeticCoreOf(n: MNumbers.NumbersCoreOf) {
+    n
+    Terms {
+      LessEq    . |- "<="       : Val;
+      GreaterEq . |- ">="       : Val;
+      ModOp     . |- "%"        : Val;
+      MinOp     . |- "min"      : Val;
+      MaxOp     . |- "max"      : Val;
+      MinAtom   . |- "min-atom" : Val;
+      MaxAtom   . |- "max-atom" : Val;
+      AbsMath   . |- "abs-math" : Val;
+      PowMath   . |- "pow-math" : Val;
+    }
+    Judgments {
+      zMin(Z, Z) -> (Z);
+      zMax(Z, Z) -> (Z);
+      zMinList(Z, TermList) -> (Z);
+      zMaxList(Z, TermList) -> (Z);
+      zAbs(Z) -> (Z);
+      zPowDigits(Z, Digits) -> (Z);
+    }
+    Inferences {
+      IsLessEq    . |- arity((Lit (LessEq)),    (Operand (Operand (NoMore))));
+      IsGreaterEq . |- arity((Lit (GreaterEq)), (Operand (Operand (NoMore))));
+      IsMod       . |- arity((Lit (ModOp)),     (Operand (Operand (NoMore))));
+      IsMin       . |- arity((Lit (MinOp)),     (Operand (Operand (NoMore))));
+      IsMax       . |- arity((Lit (MaxOp)),     (Operand (Operand (NoMore))));
+      IsMinAtom   . |- arity((Lit (MinAtom)),   (Operand (NoMore)));
+      IsMaxAtom   . |- arity((Lit (MaxAtom)),   (Operand (NoMore)));
+      IsAbsMath   . |- arity((Lit (AbsMath)),   (Operand (NoMore)));
+      IsPowMath   . |- arity((Lit (PowMath)),   (Operand (Operand (NoMore))));
+
+      -- Helpers over `Z` and `Digits`
+      ZMinLeft  . m:Z, n:Z | zLess(n, m, (ff)) |- zMin(m, n, m);
+      ZMinRight . m:Z, n:Z | zLess(n, m, (tt)) |- zMin(m, n, n);
+
+      ZMaxLeft  . m:Z, n:Z | zLess(m, n, (ff)) |- zMax(m, n, m);
+      ZMaxRight . m:Z, n:Z | zLess(m, n, (tt)) |- zMax(m, n, n);
+
+      ZMinListNil  . cur:Z |- zMinList(cur, (Nil), cur);
+      ZMinListCons . cur:Z, x:Z, xs:TermList, cur1:Z, out:Z |
+        zMin(cur, x, cur1), zMinList(cur1, xs, out)
+        |- zMinList(cur, (Cons (Lit (Int x)) xs), out);
+
+      ZMaxListNil  . cur:Z |- zMaxList(cur, (Nil), cur);
+      ZMaxListCons . cur:Z, x:Z, xs:TermList, cur1:Z, out:Z |
+        zMax(cur, x, cur1), zMaxList(cur1, xs, out)
+        |- zMaxList(cur, (Cons (Lit (Int x)) xs), out);
+
+      ZAbsZero . |- zAbs((zZero), (zZero));
+      ZAbsPos  . d:Digits |- zAbs((zPos d), (zPos d));
+      ZAbsNeg  . d:Digits |- zAbs((zNeg d), (zPos d));
+
+      ZPowZero . base:Z |- zPowDigits(base, (Zero), (zPos (Odd (Zero))));
+      ZPowEven . base:Z, d:Digits, half:Z, sq:Z |
+        zPowDigits(base, d, half), zMul(half, half, sq)
+        |- zPowDigits(base, (Even d), sq);
+      ZPowOdd  . base:Z, d:Digits, half:Z, sq:Z, out:Z |
+        zPowDigits(base, d, half), zMul(half, half, sq), zMul(sq, base, out)
+        |- zPowDigits(base, (Odd d), out);
+
+      -- Public `call` rules matching PeTTa
+      CallLessEqTrue . m:Z, n:Z |
+        zLess(n, m, (ff))
+        |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      CallLessEqFalse . m:Z, n:Z |
+        zLess(n, m, (tt))
+        |- call((Lit (LessEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+
+      CallGreaterEqTrue . m:Z, n:Z |
+        zLess(m, n, (ff))
+        |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (True));
+      CallGreaterEqFalse . m:Z, n:Z |
+        zLess(m, n, (tt))
+        |- call((Lit (GreaterEq)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (False));
+
+      CallMod . m:Z, n:Z, r:Z |
+        zMod(m, n, (zSome r))
+        |- call((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+
+      CallMin . m:Z, n:Z, r:Z |
+        zMin(m, n, r)
+        |- call((Lit (MinOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+      CallMax . m:Z, n:Z, r:Z |
+        zMax(m, n, r)
+        |- call((Lit (MaxOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int r)));
+
+      CallMinAtom . x:Z, xs:TermList, out:Z |
+        zMinList(x, xs, out)
+        |- call((Lit (MinAtom)), (Cons (Quote (Expr (Cons (Lit (Int x)) xs))) (Nil)), (Lit (Int out)));
+      CallMaxAtom . x:Z, xs:TermList, out:Z |
+        zMaxList(x, xs, out)
+        |- call((Lit (MaxAtom)), (Cons (Quote (Expr (Cons (Lit (Int x)) xs))) (Nil)), (Lit (Int out)));
+
+      CallAbsMath . m:Z, out:Z |
+        zAbs(m, out)
+        |- call((Lit (AbsMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int out)));
+
+      CallPowZero . m:Z |-
+        call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), (Lit (Int (zPos (Odd (Zero))))));
+      CallPowPos . m:Z, d:Digits, out:Z |
+        zPowDigits(m, d, out)
+        |- call((Lit (PowMath)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zPos d)))) (Nil))), (Lit (Int out)));
+    }
+  }
+
+  Theory ArithmeticExtOf(n: MNumbers.NumbersCoreOf) {
+    ArithmeticCoreOf(n)
+    Terms {
+      NotEqual . |- "!=" : Val;
+    }
+    Inferences {
+      IsNotEqual . |- arity((Lit (NotEqual)), (Operand (Operand (NoMore))));
+      CallNotEqualTrue . a:Term, b:Term |
+        [Term] a /= b
+        |- call((Lit (NotEqual)), (Cons (Quote a) (Cons (Quote b) (Nil))), (True));
+      CallNotEqualFalse . a:Term |-
+        call((Lit (NotEqual)), (Cons (Quote a) (Cons (Quote a) (Nil))), (False));
+    }
+  }
+
+  Theory ArithmeticExt() {
+    let v = VCore.Value() in
+      ArithmeticExtOf(MNumbers.NumbersOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))), MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText()))
+  }
+
+  theory ArithmeticExt()
+}

@@ -1,0 +1,87 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "MatchBranches.module" as MCase
+
+-- Patterns in `let` and `case`: a value is taken apart, and its parts are the
+-- values of new variables.
+--
+-- A pattern is a new variable, a term whose value has to be the same, or an
+-- expression of patterns, the last of which can be for all elements that are
+-- left. What follows a pattern waits for the values of its variables, one
+-- after the other as they stand there: `With ^x.With ^y.Now t`.
+-- So `takes(p, v, s, s')` says that p takes v apart, and that s' is s with the
+-- values that p gives to its variables. A variable that stands twice in a
+-- pattern is two variables, and `When a b s` goes on if they have one value.
+-- `fits(p, v, s, t)` says all of it: p fits v, and t is what follows.
+Module Patterns {
+  Theory PatternsOf(e: MExpr.CallsOf) {
+    e
+    Types { Pattern; Patterns; Scoped; }
+    Terms {
+      New . |- "new" : Pattern;
+      Is . t:Term |- "is" t : Pattern;
+      Parts . ps:Patterns |- "parts" ps : Pattern;
+      NoPatterns . |- "none" : Patterns;
+      MorePatterns . p:Pattern, ps:Patterns |- "more" p ps : Patterns;
+      Rest . p:Pattern |- "rest" p : Patterns;
+      Now . t:Term |- "now" t : Scoped;
+      With . ^x.s:[Term -> Scoped] |- "with" x s : Scoped;
+      When . a:Term, b:Term, s:Scoped |- "when" a b s : Scoped;
+      Match . p:Pattern, e:Term, s:Scoped |- "match" p e s : Term;
+    }
+    Judgments {
+      takes(Pattern, Term, Scoped) -> (Scoped);
+      takesAll(Patterns, TermList, Scoped) -> (Scoped);
+      continues(Scoped) -> (Term);
+      fits(Pattern, Term, Scoped) -> (Term);
+    }
+    Inferences {
+      TakesNew . v:Term, s:Term -> Scoped |-
+        takes((New), v, (With ^x.?s[x]), ?s[(Quote v)]);
+      TakesSame . t:Term, v:Term, s:Scoped |
+        value(t, v) |- takes((Is t), v, s, s);
+      TakesParts . ps:Patterns, vs:TermList, s:Scoped, then:Scoped |
+        takesAll(ps, vs, s, then) |- takes((Parts ps), (Expr vs), s, then);
+      TakesNone . s:Scoped |- takesAll((NoPatterns), (Nil), s, s);
+      TakesMore . p:Pattern, ps:Patterns, v:Term, vs:TermList, s:Scoped, mid:Scoped, then:Scoped |
+        takes(p, v, s, mid), takesAll(ps, vs, mid, then)
+        |- takesAll((MorePatterns p ps), (Cons v vs), s, then);
+      TakesRest . p:Pattern, vs:TermList, s:Scoped, then:Scoped |
+        takes(p, (Expr vs), s, then) |- takesAll((Rest p), vs, s, then);
+      ContinuesNow . t:Term |- continues((Now t), t);
+      ContinuesWhen . a:Term, b:Term, s:Scoped, v:Term, t:Term |
+        value(a, v), value(b, v), continues(s, t) |- continues((When a b s), t);
+      Fits . p:Pattern, v:Term, s:Scoped, then:Scoped, t:Term |
+        takes(p, v, s, then), continues(then, t) |- fits(p, v, s, t);
+      MatchFits . p:Pattern, e:Term, s:Scoped, u:Term, t:Term, v:Term |
+        value(e, u), fits(p, u, s, t), value(t, v)
+        |- value((Match p e s), v);
+    }
+  }
+
+  -- `case` with such patterns: the first that takes the value is the only one.
+  Theory PatternArmsOf(p: PatternsOf, c: MCase.MatchBranchesCommon) {
+    { p \/ c }
+    Terms {
+      PatternArm . p:Pattern, s:Scoped, rest:Arms |- "pattern-arm" p s rest : Arms;
+    }
+    Inferences {
+      ArmTakes . u:Term, p:Pattern, s:Scoped, rest:Arms, t:Term, v:Term |
+        fits(p, u, s, t), value(t, v)
+        |- selectArm(u, (PatternArm p s rest), v);
+      ArmLeaves . u:Term, p:Pattern, s:Scoped, rest:Arms, v:Term |
+        not fits(p, u, s), selectArm(u, rest, v)
+        |- selectArm(u, (PatternArm p s rest), v);
+      EmptySkipPattern . p:Pattern, s:Scoped, rest:Arms, v:Term |
+        selectEmpty(rest, v)
+        |- selectEmpty((PatternArm p s rest), v);
+    }
+  }
+
+  Theory Patterns() {
+    let v = VCore.Value() in
+      PatternArmsOf(PatternsOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v))))), MCase.MatchBranchesCommon(v))
+  }
+  theory Patterns()
+}

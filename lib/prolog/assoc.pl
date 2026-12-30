@@ -7,7 +7,9 @@
 
 % A persistent AVL tree: t, or t(Key,Value,Lean,Left,Right), where Lean is <, - or > as the left
 % side is higher, the sides are level, or the right side is higher. An update shares the branches
-% that it doesn't touch. An unknown tree is an error: no rule matches it.
+% that it doesn't touch. An unknown tree is an error: no rule matches it. The error names the
+% predicate that the program calls, not the one that walks through the tree.
+no_rule(Goal) :- existence_error(matching_rule, assoc:Goal).
 empty_assoc(t).
 
 get_assoc(Key, Assoc, Value) :- tree(Assoc), look_up(Assoc, Key, Value).
@@ -34,6 +36,7 @@ put(t(K0,V0,B,L,R), K, V, New, Higher) =>
     ; K == K0 -> New = t(K,V,B,L,R), Higher = no
     ; put(R, K, V, X, H), right_grown(H, B, K0, V0, L, X, New, Higher) ).
 put(t, K, V, New, Higher) => New = t(K,V,-,t,t), Higher = yes.
+put(Assoc, K, V, New, _) => no_rule(put_assoc(K, Assoc, V, New)).
 
 left_grown(no, B, K, V, L, R, t(K,V,B,L,R), no).
 left_grown(yes, B, K, V, L, R, New, Higher) :- left_higher(B, K, V, L, R, New, Higher).
@@ -66,6 +69,7 @@ del(t(K0,V0,B,L,R), K, V, New, Lower) =>
     ; K == K0 -> V = V0, without_root(L, R, B, New, Lower)
     ; del(R, K, V, X, S), right_shrunk(S, B, K0, V0, L, X, New, Lower) ).
 del(t, _, _, _, _) => fail.
+del(Assoc, K, V, New, _) => no_rule(del_assoc(K, Assoc, V, New)).
 without_root(t, R, _, New, Lower) => New = R, Lower = yes.
 without_root(L, t, _, New, Lower) => New = L, Lower = yes.
 without_root(L, R, B, New, Lower) =>  % the higher side gives the new root
@@ -102,6 +106,7 @@ gen_assoc(Key, Assoc, Value) :-
 in_order(t(K,V,_,L,R), Key, Value) =>
     ( in_order(L, Key, Value) ; Key = K, Value = V ; in_order(R, Key, Value) ).
 in_order(t, _, _) => fail.
+in_order(Assoc, Key, Value) => no_rule(gen_assoc(Key, Assoc, Value)).
 
 assoc_to_list(Assoc, Pairs) :- given(Assoc), pairs(Assoc, Pairs, []).
 given(Assoc) :- ( var(Assoc) -> instantiation_error(Assoc) ; true ).
@@ -118,13 +123,12 @@ list_to_assoc(List, Assoc) :-
     keysort(List, Pairs),
     ( ascending(Pairs) -> level_tree(Pairs, Assoc) ; domain_error(unique_key_pairs, List) ).
 ord_list_to_assoc(Pairs, Assoc) :-
-    given(Pairs),
-    ( is_list(Pairs), ascending(Pairs) -> level_tree(Pairs, Assoc)
-    ; domain_error(key_ordered_pairs, Pairs) ).
+    ( ascending(Pairs) -> level_tree(Pairs, Assoc) ; domain_error(key_ordered_pairs, Pairs) ).
+% The first solution for a list with an unbound end is the list that stops there.
+ascending([K-_|Pairs]) :- ascending(Pairs, K).
 ascending([]).
-ascending([P|Pairs]) :- nonvar(P), P = K-_, ascending(Pairs, K).
 ascending([], _).
-ascending([P|Pairs], J) :- nonvar(P), P = K-_, J @< K, ascending(Pairs, K).
+ascending([K-_|Pairs], J) :- J @< K, ascending(Pairs, K).
 
 % The left side gets the odd one, so it is higher only where the size is a power of two.
 level_tree(Pairs, Tree) :- length(Pairs, N), level_tree(N, Pairs, [], Tree).
@@ -137,9 +141,11 @@ level_tree(N, Pairs, End, t(K,V,B,L,R)) :-
 map_assoc(P, Assoc) :- each(Assoc, P).
 each(t(_,V,_,L,R), P) => each(L, P), call(P, V), each(R, P).
 each(t, _) => true.
+each(Assoc, P) => no_rule(map_assoc(P, Assoc)).
 map_assoc(P, Assoc, New) :- each(Assoc, P, New).
 each(t(K,V,B,L,R), P, New) => New = t(K,W,B,X,Y), each(L, P, X), call(P, V, W), each(R, P, Y).
 each(t, _, New) => New = t.
+each(Assoc, P, New) => no_rule(map_assoc(P, Assoc, New)).
 
 % A tree with its keys in order and every node as level as it says.
 is_assoc(Assoc) :- nonvar(Assoc), height(Assoc, _), keys(Assoc, Keys, []), sort(Keys, Sorted), Keys == Sorted.

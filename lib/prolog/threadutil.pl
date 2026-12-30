@@ -82,7 +82,8 @@ tspy(Spec,T) :- thread_property(T,id(Id)),install(Spec,Id),tdebug(T).
 
 install(Spec,Scope) :-
     use_module(library(prolog_breakpoints),[]),
-    prolog_breakpoints:'$spy_spec'(Spec,Scope).
+    prolog_debug_tools:predicates(Spec,Heads),
+    forall(member(Head,Heads),'$spy_point'(Head,Scope)).
 
 tbacktrace(T) :- tbacktrace(T,[]).
 tbacktrace(T,Options) :-

@@ -190,10 +190,12 @@ def boundaries(binary):
 !(syntax:goals Unknown)
 !(let (Ready $send) (syntax:goals DependentProofs) ($send (quote (Infer (has $input) 5000))))
 !(let (Ready $send) (syntax:goals DependentProofs) ($send (quote (Infer (has zero Nat) 5000))))
+!(let (Ready $send) (syntax:goals DependentProofs)
+   ($send (quote ($action (has (proof:AtHome (proof:Initial Here)) zero Nat) 5000))))
 """, '(Rejected (Scope widens 0 "Term"))', '(Rejected (Scope widens 0 "Proof"))',
           '(Rejected (Scope has 2 "Term"))', '(Pending (Scope has 0 "Proof" search))',
           '(Pending budget)', '(Outside open)', '(Outside judgment)', '(Outside judgment)', '(Outside theory)',
-          '(Outside open)', '(Outside judgment)')
+          '(Outside open)', '(Outside judgment)', '(Outside open)')
 
 
 def invalid_pages(folder, script):
@@ -238,15 +240,48 @@ def compile_pages(machine, folder, pages, lang="petta"):
 
 
 def judge(machine, image, job, budget, work=None):
-    code = ('!(transform:outcomes (str:concat (document:text &image) '
-            + json.dumps(job) + f') "budget={budget}")')
+    # Keep the original named rendering for the independent source oracle.
+    # The frontier exports the receiver's index notation. Compare every
+    # state, including open failed branches, at the same allowance.
+    code = f"""
+!(bind! &text (str:concat (document:text &image) {json.dumps(job)}))
+!(transform:outcomes &text "budget={budget}")
+!(bind! &stream (transform:frontier &text {budget} Outcomes))
+!(bind! &probes (transform:frontier &text {budget} Probes))
+!(let* (($early (take &stream 1 1))
+        ($cut (work:view &stream))
+        ($last (if (== $early (quote (Page () paused))) (take &stream 1) $early))
+        ((Page ($report) $status) $last)
+        ($probe (take &probes 1 1))
+        ($inside (work:view &probes))
+        ((Page ($again) $end) (if (== $probe (quote (Page () paused))) (take &probes 1) $probe))
+        ($direct (transform:outcomes &text "budget={budget},binders=indices")))
+   (Compared (=alpha $report $direct) $cut (work:view &stream) $status
+             (=alpha $again $direct) $inside (work:view &probes) $end))
+!(work:cancel &stream)
+!(work:cancel &probes)
+"""
     p = subprocess.run([machine, "--quiet", "--lang", "relay", "--relay-text", "image", image, "-e", code],
                        cwd=ROOT, text=True, capture_output=True, timeout=90)
     if p.returncode or p.stderr:
         raise AssertionError((image.name, p.returncode, p.stderr[:300]))
-    [trace] = forms(p.stdout.strip()[1:-1])
+    named, compared, cancelled, released = p.stdout.splitlines()
+    [trace] = forms(named[1:-1])
     summary = trace[-1]
     assert summary[0] == "explored", (image.name, job[:85], str(summary)[:90])
+    [(tag, same, first, final, status, equivalent, inside, end, verdict)] = forms(compared[1:-1])
+    assert (tag, same, cancelled) == ("Compared", "True", "[cancelled]"), (image.name, compared)
+    assert (equivalent, released, verdict) == ("True", "[cancelled]", status), (image.name, compared)
+    assert inside[0] == end[0] == "ProbeFrontier" and int(inside[2]) == 1, compared
+    assert int(inside[3]) + int(inside[4]) == budget and int(inside[6]) + int(inside[7]) <= 1, compared
+    assert end[1] == final[1] and end[3:6] == final[3:6] and end[-1] == final[-1], compared
+    assert int(end[6]) + int(end[7]) <= int(end[2]), compared
+    result = dict(summary[1:])
+    assert first[0] == final[0] == "OutcomeFrontier" and int(first[2]) == 1, compared
+    assert int(first[3]) + int(first[4]) == int(final[3]) + int(final[4]) == budget, compared
+    assert final[3] == result["work"] and final[5] == result["states"], (compared, summary)
+    assert int(final[1]) == sum(row[0] == "outcome" for row in trace), compared
+    assert status == final[-1] == ("complete" if result["finished"] == "true" else "incomplete"), compared
     if ("finished", "true") not in summary or ("cycle", "false") not in summary:
         return None
     if work is not None:
@@ -291,12 +326,62 @@ def installed(machine):
           '(Pending (Scope has 0 "Proof" search)) (Outside open) (Outside judgment) '
           '(Rejected (Scope has 0 "Proof")) (Rejected (Scope has 2 "Term")) '
           f'(Outside budget) {first})')
+    # Do not let a logical variable choose the operation, issue a reader
+    # or switch an ordinary request into a different kind of question.
+    check(machine, """
+!(import! &self checker)
+!(import! &self guest)
+!(let (Ready $ask) (checker:open DependentProofs)
+   (map-atom (quote (
+     ($action (has (proof:AtHome (proof:Initial Here)) zero Nat) 5000)
+     ($outer (For (has (proof:AtHome (proof:Initial Here)) zero Nat) 5000))
+     (Search ($inner (has (proof:AtHome (proof:Initial Here)) zero Nat) 5000))
+     (Search (Infer (has $proof) 5000))
+     (Search (Infer (has (proof:AtHome (proof:Initial Here))) $budget))
+     (Search (Other (has (proof:AtHome (proof:Initial Here))) 5000))
+     (Search (Infer (has Bogus) 5000))
+     (Search (For (has (proof:AtHome (proof:Initial Here)) zero Nat) 0))))
+     $q ($ask $q)))
+!(let* (((Ready $ask) (checker:open DependentProofs))
+        ($yes ($ask (quote (Search (For (has (proof:AtHome (proof:Initial Here)) zero Nat) 5000)))))
+        ($no ($ask (quote (Search (For (has (proof:AtHome (proof:Initial Here)) zero Bool) 5000))))))
+   (Verdicts (guest:visit $yes 1) (guest:visit $yes 500) (guest:visit $no 500)
+             (work:cancel $yes) (work:cancel $no)))
+""", '(' + '(Outside open) ' * 5 + '(Outside request) (Rejected (Scope has 0 "Proof")) (Pending budget))',
+          '(Verdicts (Page () paused) (Report ((accepted)) (Unproved 0) (Withheld 0) (Waiting 0)) '
+          '(Report () (Unproved 1) (Withheld 0) (Waiting 0)) cancelled cancelled)')
     examples = ROOT / "examples/relay/observations"
     reader = Relay(machine)
     paired_presentations(reader, examples, "received_proofs",
         "(Result (Pending budget) (Has (Lam Nat (Lam Nat (Refl (idx 1)))) "
         "(Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1))))) (SameProof True) "
         "(NotDerived DependentProofs))", args=("--quiet",))
+    cuts = [
+        "Checked", "(Page () paused)", "(Page () paused)", "(OutcomeFrontier 0 1 36 249964 2 more)",
+        "watching", "protected", "moved", "(Page () paused)", "(OutcomeFrontier 0 2 62 249938 3 more)",
+        "Rejected", "(Page () (interrupted changed-theory))", "changed-theory", "((Waiting))", "cancelled",
+        "(Recovered (Has (Lam Nat (Lam Nat (Refl (idx 1)))) (Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1))))) "
+        "(Checked DependentProofs) (NotDerived DependentProofs))",
+        "(OutcomeFrontier 5 33 1616 248384 33 complete)", "cancelled"]
+    paired_presentations(reader, examples, "resumable_proof", *cuts, args=("--quiet",))
+    for syntax, ending in (("sexpr", ".metta"), ("indent", ".indent.metta")):
+        program = examples / ("resumable_proof" + ending)
+        p = subprocess.run([machine, "--quiet", "--lang", "relay", "--syntax", syntax,
+                            program, "probes"], cwd=ROOT, capture_output=True, text=True, timeout=90)
+        assert not p.returncode and not p.stderr, (syntax, p.returncode, p.stderr[:300])
+        replies = p.stdout.splitlines()
+        assert len(replies) == len(cuts), replies
+        # A match has been made but no decision taken. One more tick
+        # decides the firing without publishing the unfinished row.
+        first, second, done = [forms(replies[i][1:-1])[0] for i in (3, 8, 15)]
+        assert first[:2] == second[:2] == ("ProbeFrontier", "0"), replies
+        assert first[5:] == ("1", "1", "0", "more") and second[5:] == ("1", "1", "1", "more"), replies
+        assert int(second[2]) == int(first[2]) + 1 and int(first[3]) <= int(second[3]) <= 36
+        assert all(int(v[3]) + int(v[4]) == 250000 for v in (first, second, done))
+        assert done[:2] == ("ProbeFrontier", "5") and done[3:6] == ("1616", "248384", "33")
+        assert done[-1] == "complete" and int(done[6]) >= int(done[7]) >= 1
+        assert all(row == f"[{wanted}]" for i, (row, wanted) in enumerate(zip(replies, cuts))
+                   if i not in (3, 8, 15)), replies
     paired_presentations(reader, examples, "proof_after_edit",
         "(Page ((Typed Nat)) more)", "(Page ((Typed Nat)) more)",
         "(Extended invalidated (Typed Nat) (Page ((Elaborated Nat (Ann Nat zero))) complete) "
@@ -305,6 +390,68 @@ def installed(machine):
         "(SameType True) (OldProof (NotDerived DependentProofs)) (NewProof (Checked DependentProofs)))",
         args=("--quiet",))
     print("PASS: prepared checkers, changed endpoint, bad fields, cuts, restored work, edits and both syntaxes")
+
+
+def reviews(machine):
+    """Check both phases independently. Only the receiver can start replay."""
+    commands = Path(__file__).with_name("proof_reviews.metta").read_text()
+    view = "(OutcomeFrontier 0 0 0 5000 1 more)"
+    pause = "(Page () paused)"
+    proof = "(proof:AtHome (proof:Initial Here))"
+    for profile in ("DependentProofs", "ExplicitPathsProofs"):
+        check(machine, commands.replace("DependentProofs", profile),
+              f"(At {view} {pause} (Outside advances) (Outside open) (Outside request) "
+              f"{view} (Checked {profile}) cancelled)",
+              f"(Fail {pause} (NotDerived {profile}) cancelled)",
+              f"(Stop cancelled {view} {pause} cancelled cancelled)",
+              '((Rejected (Scope has 0 "Proof")) (Outside open) (Pending budget) '
+              '(Outside observation) (Outside budget) (Outside request) (Outside judgment) '
+              '(Pending (Scope has 0 "Proof" search)))',
+              "(Total (Pending 2 40 false) cancelled)",
+              f"(Second cancelled {pause} {pause} (Inferred {profile} (has {proof} zero Nat)) cancelled)",
+              f"(Probe {pause} (NotDerived {profile}) cancelled)",
+              f"(Pinned (Checked {profile}) (NotDerived {profile}) (Outside revision) "
+              f"(Outside revision) (Outside revision) (Outside open) (Checked {profile}))")
+    # A missing rule is different from a well-formed proof of the wrong body.
+    check(machine, """!(import! &self checker)
+!(import! &self article)
+!(bind! &q (quote (fits Here (fn x x) (Pi z Nat Nat))))
+!(bind! &answer
+    (let $q &q (article:certify ExplicitPaths $q 300000)))
+!(let* (((Certified $name (fits $e $s $x $t)) &answer)
+        ((Ready $ask) (checker:open ExplicitPathsProofs))
+        ((Reviewing Infer $first) ($ask (quote (Review (Infer (fits $e) 250000) Outcomes))))
+        ((Reviewing Replay $last) ($first (Visit 250000)))
+        ((Inferred $name $claim) ($last (Visit 250000)))
+        ($same ($ask (quote (For (fits $e $s $x $t) 250000))))
+        ($other ($ask (quote (For (fits $e $s (fn x zero) $t) 250000))))
+        ($core (checker:check DependentProofs (quote (fits $e $s $x $t)) 250000)))
+  (Results (== $claim (quote (fits $e $s $x $t))) $same $other $core))""",
+          '(Results True (Checked ExplicitPathsProofs) (NotDerived ExplicitPathsProofs) '
+          '(Rejected (Scope fits 0 "Proof")))')
+    examples = ROOT / "examples/relay/observations"
+    expected = [pause, "cancelled", f"(Paused Infer {pause})", f"(Paused Replay {pause})",
+                "(Live 0 42 Checked)", "(Live 0 21 Rejected)",
+                "(Result (Original True True True Checked) (Revised False (NotDerived ExplicitPathsProofs)))"]
+    # Replacing the body after discovery leaves a correct historical proof.
+    # Comparing at zero alone would fail to detect the change.
+    atoms = []
+    for syntax, ending in (("sexpr", ".metta"), ("indent", ".indent.metta")):
+        path = examples / ("twice_checked" + ending)
+        def output(*args):
+            p = subprocess.run([machine, "--quiet", "--lang", "relay", "--syntax", syntax, *args],
+                               cwd=ROOT, timeout=120, text=True, capture_output=True)
+            if p.returncode or p.stderr:
+                raise AssertionError((syntax, p.returncode, p.stderr[:200]))
+            return p.stdout.splitlines()
+        atoms.append(output("--print-syntax", "atoms", path))
+        for mode in ([], ["probes"]):
+            got = output(path, *mode)
+            if got != [f"[{row}]" for row in expected]:
+                raise AssertionError((syntax, mode, got[:8]))
+    if not atoms[0] or atoms[0] != atoms[1]:
+        raise AssertionError("different source terms for the two theorem examples")
+    print("PASS: checked inference, replay, suspension, cancelled and forged replies, revised double")
 
 
 def field_order(machine):
@@ -473,6 +620,10 @@ def authored_proof(machine):
     source = ROOT / "examples/relay/observations/defined_proofs.metta"
     expected = [
         "[(Pending 1 1 false)]",
+        "[(Page () paused)]",
+        "[(OutcomeFrontier 0 1 36 249964 2 more)]",
+        "[(OutcomeFrontier 5 33 1616 248384 33 complete)]",
+        "[cancelled]",
         "[(Has (Lam Nat (Lam Nat (Refl (idx 1)))) (Pi Nat (Pi Nat (Id Nat (idx 1) (idx 1)))))]",
         "[(Program Checked (Proof ((accepted))))]",
         "[(Program Checked (Proof ()))]",
@@ -492,7 +643,20 @@ def authored_proof(machine):
         rows = relay(syntax, "--relay-text", "source", SOURCE, program)
         if rows != expected:
             raise AssertionError((syntax, str(rows)[:480]))
-    print("PASS: Relay built and ran the proof checker in both syntaxes, including a cut and a changed binder")
+    print("PASS: Relay built, paused and resumed its generated checker in both syntaxes and refused a changed binder")
+    # Keep every proof constructor and the supplied proof unchanged.
+    # Only the conclusion of one source rule changes in the guest.
+    edit = Path(__file__).with_name("changed_type_rule.metta")
+    for args, expected_claims in (
+        (["original"], "(Installed zero Nat (Checked DependentProofs) (Checked DependentProofs)) "
+         "(Guest zero Nat ((accepted)) ((accepted))) (AtGuestEdition (Checked DependentProofs))"),
+        ([], "(Installed zero Nat (Checked DependentProofs) (NotDerived DependentProofs)) "
+         "(Guest zero Bool () ((accepted))) (AtGuestEdition (Outside revision))"),
+    ):
+        rows = relay("sexpr", "--relay-text", "source", SOURCE, edit, *args)
+        if rows != [f"[(Claims {expected_claims})]"]:
+            raise AssertionError(("source rule edit", args, rows[:3]))
+    print("PASS: identical proof, changed rule conclusion and receiver edition")
 
 
 def main():
@@ -505,6 +669,7 @@ def main():
     print(f"{boundaries(binary)} checks at the public signature", flush=True)
     field_order(binary)
     installed(binary)
+    reviews(binary)
     cases = requests(binary)
     machine = args.direct.resolve(strict=True) if args.direct else binary
     exercise(machine, cases, args.from_source)

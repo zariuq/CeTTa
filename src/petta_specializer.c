@@ -4272,6 +4272,38 @@ static bool petta_specializer_calls_directly(
     return direct;
 }
 
+/* A call through a parameter is decided when its operands are done, unless
+ * the callee has a declared type. If it takes another number of operands and
+ * one of them still runs, that one can add the equation the call needs.
+ * Naming the callee would decide it before, as a partial call or as an
+ * error, so the call stays a dispatch. */
+typedef struct {
+    PettaSpecializerContext *context;
+    VarId parameter;
+    Atom *callee;
+} PettaWaitingCall;
+
+static bool petta_specializer_call_waits(const Atom *atom, void *context) {
+    const PettaWaitingCall *call = context;
+    if (atom->kind != ATOM_EXPR || atom->expr.len < 2u ||
+        atom->expr.elems[0]->kind != ATOM_VAR ||
+        !var_id_eq(atom->expr.elems[0]->var_id, call->parameter) ||
+        petta_specializer_named_arity(call->context, call->callee,
+                                      atom->expr.len - 1u).exact)
+        return false;
+    for (CettaExprIndex index = 1u; index < atom->expr.len; index++)
+        if (atom->expr.elems[index]->kind == ATOM_EXPR &&
+            atom->expr.elems[index]->expr.len > 0u)
+            return true;
+    return false;
+}
+
+static bool petta_specializer_is_quoted(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
+           atom_head_symbol_id(atom) == g_builtin_syms.quote;
+}
+
 /* Equations can arrive by a path that does not report each atom, an import
  * among them, so a specialization reused after the program changed has its
  * direct calls checked again: every head they relied on must still be one
@@ -4740,7 +4772,16 @@ static bool petta_materialize_specialization(
             Atom *formal = petta_atom_at_path(
                 lhs, candidates->items[binding_index].path,
                 candidates->items[binding_index].path_len);
-            if (formal && formal->kind == ATOM_VAR &&
+            if (!formal || formal->kind != ATOM_VAR)
+                continue;
+            PettaWaitingCall waiting = {
+                context, formal->var_id, candidates->items[binding_index].value};
+            if ((waiting.callee->kind == ATOM_SYMBOL &&
+                 !space_head_declares_type(
+                     context->space, atom_symbol_current_id(waiting.callee)) &&
+                 atom_shared_any(source_equation->expr.elems[2],
+                                 petta_specializer_call_waits,
+                                 petta_specializer_is_quoted, &waiting)) ||
                 !petta_specializer_calls_directly(
                     context, record,
                     candidates->items[binding_index].value))

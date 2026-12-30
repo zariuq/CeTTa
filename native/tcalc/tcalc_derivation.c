@@ -530,7 +530,8 @@ TcDecision tc_check_relation_definition(TcTerms *terms, const ProgramView *progr
             tc_item(terms, collection, 1) == tc_item(terms, sorts, 2) ?
             TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     }
-    if (!tc_form_head(terms, definition, "relation-table")) return TC_DECIDED_DECLINED;
+    if (!tc_form_head(terms, definition, "relation-table") && !tc_form_head(terms, definition, "relation-facts"))
+        return TC_DECIDED_DECLINED;
     for (uint32_t i = 3; i < tc_length(terms, definition); ++i) {
         TcTerm tuple = tc_item(terms, definition, i);
         if (!tc_form_head(terms, tuple, "tuple") || tc_length(terms, tuple) != tc_length(terms, sorts))
@@ -564,7 +565,8 @@ TcDecision tc_check_relation_fact(TcTerms *terms, const ProgramView *program, Tc
     if (!tc_form_head(terms, sorts, "sorts") || !tc_form_head(terms, tuple, "tuple") ||
         tc_length(terms, sorts) != tc_length(terms, tuple)) return TC_DECIDED_DECLINED;
     TcTerm table = tc_relation_table(terms, program, tc_item(terms, fact, 1), sorts);
-    if (!tc_form_head(terms, table, "relation-table")) return TC_DECIDED_DECLINED;
+    if (!tc_form_head(terms, table, "relation-table") && !tc_form_head(terms, table, "relation-facts"))
+        return TC_DECIDED_DECLINED;
     for (uint32_t i = 3; i < tc_length(terms, table); ++i) {
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;

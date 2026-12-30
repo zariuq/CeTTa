@@ -504,6 +504,8 @@
      (((gslt:theory-document $name $value $blocks)
        (gslt:apply-view $view $name $value $blocks $theory $strategy none))
       ($other $other))))
+(= (gslt:compile-using $path $theory $library $base $owner $strategy)
+   (gslt:compile-computing $path $theory $library (StrategyFrom $base $owner $library $strategy)))
 (= (gslt:computation-reading $name $value $blocks $theory $strategy $owner)
    (gslt:apply-view actions $name $value $blocks $theory $strategy $owner))
 ; A theory extension borrows just the question strategy. The selected

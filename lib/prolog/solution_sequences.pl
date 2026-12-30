@@ -16,11 +16,12 @@ counted(Goal, N) :-
 
 limit(Max, Goal) :- Max == infinite, !, call(Goal).
 limit(Max, Goal) :-
-    Max > 0, counted(Goal, I), ( I >= Max -> ! ; true ).
+    Max >= 1, counted(Goal, I), ( I+1 > Max -> ! ; true ).
 offset(Skip, Goal) :-
-    must_be(integer, Skip),
-    ( Skip < 0 -> domain_error(not_less_than_zero, Skip) ; true ),
-    counted(Goal, I), I > Skip.
+    (   Skip > 0 -> counted(Goal, I), I-1 >= Skip
+    ;   Skip =:= 0 -> call(Goal)
+    ;   domain_error(not_less_than_zero, Skip)
+    ).
 call_nth(Goal, N) :-
     ( var(N) -> counted(Goal, N)
     ; must_be(integer, N),
@@ -32,21 +33,20 @@ distinct(Pattern, Goal) :-
     empty_nb_set(Set), call(Goal), add_nb_set(Pattern, Set, true).
 
 /* As distinct/2, but what it remembers is limited: the number of answers by
- * size_limit(N), and that of the parts in them by node_limit(N). At the limit
- * it forgets all but the last answer. */
+ * size_limit(N), and that of the parts in them by node_limit(N). Beyond the
+ * limit it forgets all but the last answer. */
 reduced(Goal) :- reduced(Goal, Goal, []).
 reduced(Pattern, Goal, Options) :-
-    option(size_limit(Size), Options, 10000), must_be(integer, Size),
+    option(size_limit(Size), Options, 10000),
     option(node_limit(Nodes), Options, infinite),
-    ( Nodes == infinite -> true ; must_be(integer, Nodes) ),
     empty_nb_set(Set), Seen = seen(Set, 0, 0),
     call(Goal),
     arg(1, Seen, Set1), add_nb_set(Pattern, Set1, true),
     arg(2, Seen, N0), N is N0+1,
-    ( Nodes == infinite -> M = 0 ; parts(Pattern, P), arg(3, Seen, M0), M is M0+P ),
-    (   ( N >= Size ; Nodes \== infinite, M >= Nodes )
+    ( Nodes == infinite -> P = 0 ; parts(Pattern, P) ), arg(3, Seen, M0), M is M0+P,
+    (   ( N > Size ; Nodes \== infinite, M > Nodes )
     ->  empty_nb_set(Set2), add_nb_set(Pattern, Set2),
-        nb_setarg(1, Seen, Set2), nb_setarg(2, Seen, 1), nb_setarg(3, Seen, 0)
+        nb_setarg(1, Seen, Set2), nb_setarg(2, Seen, 1), nb_setarg(3, Seen, P)
     ;   nb_setarg(2, Seen, N), nb_setarg(3, Seen, M)
     ).
 
@@ -106,24 +106,32 @@ findnsols(N, Template, Goal, List, Tail) :-
     ( N < 0 -> domain_error(not_less_than_zero, N)
     ; N =:= 0 -> List = Tail
     ; copy_term(Template-Goal, Item-Generator),
-      functor(Buffer, items, N),
-      chunks(Generator, Item, N, Buffer, count(0), List, Tail)
+      chunks(Generator, Item, N, List, Tail)
     ).
 
-% The generator's bindings stay local. Save independent answers in slots
-% and return each full chunk immediately, even for an infinite generator.
-chunks(Goal, Item, Max, Buffer, Count, List, Tail) :-
-    functor(Buffer, items, Max), Count = count(_),
+% The generator's bindings stay local. Its answers are copied into the places of a term. If a
+% chunk has more than that has places, full terms are put aside as lists. A full chunk comes at
+% once, even from an infinite generator.
+chunks(Goal, Item, Max, List, Tail) :-
+    Size is min(Max, 65535), functor(Items, items, Size), Count = count(0),
+    Lists is min((Max-1)//Size, 65535), functor(Aside, lists, Lists),
     ( call_cleanup(call(Goal), Last = true),
-      arg(1, Count, K), I is K+1, nb_setarg(I, Buffer, Item),
+      arg(1, Count, N0), N is N0+1, Place is N0 mod Size + 1, nb_setarg(Place, Items, Item),
       ( Last == true -> !
-      ; I == Max -> nb_setarg(1, Count, 0)
-      ; nb_setarg(1, Count, I), fail
+      ; N == Max -> nb_setarg(1, Count, 0)
+      ; nb_setarg(1, Count, N), Place == Size,
+        kept(Size, Items, [], Full), At is N//Size, nb_setarg(At, Aside, Full), fail
       )
-    ; arg(1, Count, I)
+    ; arg(1, Count, N)
     ),
-    answers(I, Buffer, Tail, List).
+    ( N =:= 0 -> List = Tail
+    ; Rest is (N-1) mod Size + 1, kept(Rest, Items, Tail, Last1),
+      Before is (N-1)//Size, put_before(Before, Aside, Last1, List)
+    ).
 
-answers(0, _, L, L) :- !.
-answers(I, Buffer, L, List) :-
-    arg(I, Buffer, A), K is I-1, answers(K, Buffer, [A|L], List).
+kept(0, _, L, List) :- !, List = L.
+kept(I, Items, L, List) :-
+    arg(I, Items, A), K is I-1, kept(K, Items, [A|L], List).
+put_before(0, _, L, List) :- !, List = L.
+put_before(I, Aside, L, List) :-
+    arg(I, Aside, Full), append(Full, L, L1), K is I-1, put_before(K, Aside, L1, List).

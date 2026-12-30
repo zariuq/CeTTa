@@ -168,9 +168,14 @@ unwrap_predicate(Qualified, Wrapper) :-
     ;   ( atom(Wrapper) ; Wrapper == [] ) -> true
     ;   refuse(type_error(atom, Wrapper), '$wrapped_implementation'/3)
     ),
-    wrapped(Predicate, Layers), memberchk(layer(Wrapper, _), Layers),
-    closure(Predicate, Wrapper, Closure, _, _),
-    goal(Closure, Args, Goal), Under = Goal.
+    wrapped(Predicate, Layers),
+    (   memberchk(layer(Wrapper, _), Layers)
+    ->  closure(Predicate, Wrapper, Closure, _, _),
+        goal(Closure, Args, Goal), Under = Goal
+    ;   Wrapper == (table),
+        '$table_descriptor'(Qualified, Handle, _),
+        Under = '$table_clauses'(Handle,Qualified)
+    ).
 
 predicate(Qualified, Module:Name/Arity, Args, Predicate) :-
     strip_module(Qualified, Module, Head),

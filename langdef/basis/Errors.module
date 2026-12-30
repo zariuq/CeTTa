@@ -1,0 +1,91 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Wrong.module" as MWrong
+import "Ends.module" as MEnds
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Errors in PeTTa. A wrong call, see Wrong.module, stops the run, and `catch` has
+-- the error for its answer.
+--
+-- Three questions go to the outside. `stop(e, v)` has no answer: it ends the run
+-- with the error e. `excess(f, us, v)` ends it because f got more operands than it
+-- takes. That error has the name of f in it, and only the run knows the name of a
+-- lambda. `attempted(t, o)` evaluates t as a run of its own and says how that came
+-- out, `Answered v` or `Stopped e`. If t has several answers, those that the run
+-- gives before the error count too.
+Module Errors {
+  Theory StopsOf(w: MWrong.WrongBaseOf) {
+    w
+    Terms {
+      Excess . f:Term, ts:TermList |- "excess" f ts : Term;
+    }
+    Judgments {
+      stop(Term) -> (Term);
+      excess(Term, TermList) -> (Term);
+    }
+    Inferences {
+      ApplyStops . f:Term, us:TermList, qs:TermList, e:Term, v:Term |
+        callable(f, us), quoted(us, qs), wrong(f, qs, e), stop(e, v)
+        |- apply(f, us, v);
+      -- In a call by name PeTTa sees that before it evaluates an operand.
+      ExcessStops . f:Term, ts:TermList, v:Term |
+        excess(f, ts, v) |- value((Excess f ts), v);
+      ApplyExcess . f:Term, us:TermList, n:Arity, v:Term |
+        not callable(f, us), not awaits(f, us), once arity(f, n), excess(f, us, v)
+        |- apply(f, us, v);
+    }
+  }
+
+  -- In PeTTa an error comes out of a call if its head shows which function it is, see
+  -- Ends.module. A call through a variable, or through an `if` that yields a function,
+  -- has no answer instead: `(let $f boom (catch ($f 0)))`.
+  --
+  -- `quietly(f, us, v)` goes to the outside: the answers of f applied to us. An error
+  -- inside takes away the answer that it happens in, and no other one. Only the error
+  -- for too many operands of f itself comes out.
+  Theory QuietCallsOf(n: MEnds.EndsOf) {
+    n
+    Judgments {
+      direct(Term);
+    }
+    Inferences {
+      DirectWord . w:Val |- direct((Lit w));
+      DirectFunction . h:Term, n:Arity | missing(h, n) |- direct(h);
+      QuietCall . h:Term | not direct(h) |- quiet(h);
+      ExprQuiet . h:Term, ts:TermList, f:Term, us:TermList, v:Term |
+        quiet(h), value(h, f), given(h, ts, us), quietly(f, us, v)
+        |- value((Expr (Cons h ts)), v);
+    }
+  }
+
+  Theory CatchOf(e: MExpr.CallsOf) {
+    e
+    Types { Outcome; }
+    Terms {
+      Catch . t:Term |- "catch" t : Term;
+      Answered . v:Term |- "answered" v : Outcome;
+      Stopped . e:Term |- "stopped" e : Outcome;
+    }
+    Judgments {
+      attempted(Term) -> (Outcome);
+    }
+    Inferences {
+      CatchAnswer . t:Term, v:Term |
+        attempted(t, (Answered v)) |- value((Catch t), v);
+      CatchError . t:Term, e:Term |
+        attempted(t, (Stopped e)) |- value((Catch t), e);
+    }
+  }
+
+  Theory Errors() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+      StopsOf(MWrong.WrongBaseOf(MNumbers.NumbersCoreOf(e, MRetVal.ReturnValueOf(v), VCore.Truth(v), MDigits.ArithText())))
+      \/ CatchOf(e)
+    ))
+  }
+  theory Errors()
+}

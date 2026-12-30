@@ -14,6 +14,10 @@ Exercises:
   D:  non-Prop axiom arguments must not be erased by proof-only mentions()
   F:  distinct closed Pi/Sort type arguments in shared() closures
   G2: open closures nested inside data constructor fields
+  H:  locally-nameless let-bound observation mismatch (under outer lambda)
+  I:  locally-nameless let-alias of open lambda variable must stay stuck
+  J:  same_data(Nat.succ t, t) compaction must not free a borrowed slot or damage
+      the observation freelist for subsequent computations in the same declaration
 """
 import json
 import os
@@ -22,6 +26,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inductive_blocks as blocks
 from perf_ladder import NDJSONBuilder
 
 
@@ -211,6 +216,21 @@ def case_positive_quot_family_fn() -> bytes:
         "all": [b.name("pos_fn_struct")], "levelParams": [], "name": b.name("pos_fn_struct"),
         "type": b.apps(eq_1, nat, warmed(b, eq_rec_diag(b, l1, fn_ty, cf0, cf1, b.const("h_fn_struct"))), b.nat_val(0)),
         "value": b.apps(refl_1, nat, b.nat_val(0)),
+    }})
+
+    # 6. Locally-nameless observation under outer lambda + nested let-chain:
+    #    spin 500000 0 would blow up symbolic WHNF if place_observe_ctx skipped fvars.
+    let_call = b.apps(spin, b.bvar(0), b.const("Nat.zero"))
+    let_body = b.let_e("a", nat, b.nat_val(500000),
+               b.let_e("b", nat, b.bvar(0),
+                     b.apps(eq_1, nat, let_call, b.const("Nat.zero"))))
+    let_val = b.let_e("a", nat, b.nat_val(500000),
+              b.let_e("b", nat, b.bvar(0),
+                    b.apps(refl_1, nat, b.const("Nat.zero"))))
+    b._emit({"thm": {
+        "all": [b.name("pos_ln_let_observe")], "levelParams": [], "name": b.name("pos_ln_let_observe"),
+        "type": b.pi("c", nat, let_body),
+        "value": b.lam("c", nat, let_val),
     }})
     return ("\n".join(b.lines) + "\n").encode()
 
@@ -447,6 +467,210 @@ def case_pair_G2_pair_fn_open() -> bytes:
     return ("\n".join(b.lines) + "\n").encode()
 
 
+def case_pair_H_ln_let_mismatch() -> bytes:
+    """Pair H: locally-nameless let-bound observation yielding 1 must reject against 0."""
+    b = NDJSONBuilder()
+    add_prelude(b)
+    l1 = b.lsucc(0)
+    nat = b.const("Nat")
+    eq_1 = b.const("Eq", [l1])
+    refl_1 = b.const("Eq.refl", [l1])
+    spin = b.const("spin")
+    let_call = b.apps(spin, b.bvar(0), b.nat_val(1))
+    let_body = b.let_e("a", nat, b.nat_val(500000),
+               b.let_e("b", nat, b.bvar(0),
+                     b.apps(eq_1, nat, let_call, b.const("Nat.zero"))))
+    let_val = b.let_e("a", nat, b.nat_val(500000),
+              b.let_e("b", nat, b.bvar(0),
+                    b.apps(refl_1, nat, b.const("Nat.zero"))))
+    b._emit({"thm": {
+        "all": [b.name("bad_H")], "levelParams": [], "name": b.name("bad_H"),
+        "type": b.pi("c", nat, let_body),
+        "value": b.lam("c", nat, let_val),
+    }})
+    return ("\n".join(b.lines) + "\n").encode()
+
+
+def case_pair_I_ln_let_open_var() -> bytes:
+    """Pair I: locally-nameless let-alias of an open lambda var must remain stuck."""
+    b = NDJSONBuilder()
+    add_prelude(b)
+    l1 = b.lsucc(0)
+    nat = b.const("Nat")
+    eq_1 = b.const("Eq", [l1])
+    refl_1 = b.const("Eq.refl", [l1])
+    spin = b.const("spin")
+    # fun (c : Nat) => let b := c; (Eq.refl 0 : Eq Nat (spin b 0) 0)
+    # spin c 0 is stuck on neutral c and MUST NOT reduce to 0.
+    let_call = b.apps(spin, b.bvar(0), b.const("Nat.zero"))
+    let_body = b.let_e("b", nat, b.bvar(0), b.apps(eq_1, nat, let_call, b.const("Nat.zero")))
+    let_val = b.let_e("b", nat, b.bvar(0), b.apps(refl_1, nat, b.const("Nat.zero")))
+    b._emit({"thm": {
+        "all": [b.name("bad_I")], "levelParams": [], "name": b.name("bad_I"),
+        "type": b.pi("c", nat, let_body),
+        "value": b.lam("c", nat, let_val),
+    }})
+    return ("\n".join(b.lines) + "\n").encode()
+
+
+def _same_data_compact_doc(d: blocks.Library):
+    """Build trigger_h forcing t = succ^3 0 to HEAD before Eq.rec runs same_data(succ t, t)."""
+    nat, succ = blocks.NAT, blocks.const("Nat.succ")
+    eq1, eq_rec, nat_rec = blocks.const("Eq", blocks.ONE), blocks.const("Eq.rec", blocks.ONE, blocks.ONE), blocks.const("Nat.rec", blocks.ONE)
+    t_body = blocks.call(succ, blocks.call(succ, blocks.call(succ, blocks.const("Nat.zero"))))
+    d.define(
+        "trigger_h",
+        blocks.every(nat, body=lambda t: blocks.arrow(blocks.call(eq1, nat, blocks.call(succ, t), t), nat)),
+        blocks.fun(
+            nat,
+            lambda t: blocks.call(eq1, nat, blocks.call(succ, t), t),
+            body=lambda t, h: blocks.call(
+                nat_rec,
+                blocks.fun(nat, body=lambda _: nat),
+                blocks.numeral(0),
+                blocks.fun(
+                    nat, nat,
+                    body=lambda *_: blocks.call(
+                        eq_rec, nat, blocks.call(succ, t),
+                        blocks.fun(nat, lambda y: blocks.call(eq1, nat, blocks.call(succ, t), y), body=lambda *_: nat),
+                        blocks.numeral(0), t, h,
+                    ),
+                ),
+                t,
+            ),
+        ),
+    )
+    return t_body
+
+
+def case_positive_same_data_compact_freelist() -> bytes:
+    """Zero-axiom theorem: same_data(succ t, t) followed by a 64-leaf Nat.add tree in the same decl.
+
+    If same_data borrows b across compact(force(a)), the released HEAD cell is resurrected
+    and forms a cycle in o->available; allocating the subsequent Nat.add tree then crashes
+    or corrupts the observation verdict. Also checks the positive twin same_data(succ t, succ t).
+    """
+    nat, succ = blocks.NAT, blocks.const("Nat.succ")
+    eq1, refl1 = blocks.const("Eq", blocks.ONE), blocks.const("Eq.refl", blocks.ONE)
+    eq_rec, nat_rec = blocks.const("Eq.rec", blocks.ONE, blocks.ONE), blocks.const("Nat.rec", blocks.ONE)
+    d = blocks.Library().need("Nat", "Bool", "Eq")
+    d.define(
+        "Nat.add",
+        blocks.arrow(nat, nat, nat),
+        blocks.fun(
+            nat, nat,
+            body=lambda x, y: blocks.call(
+                nat_rec, blocks.fun(nat, body=lambda _: nat), x,
+                blocks.fun(nat, nat, body=lambda _, r: blocks.call(succ, r)), y,
+            ),
+        ),
+    )
+    d.define(
+        "spin",
+        blocks.arrow(nat, nat, nat),
+        blocks.fun(
+            nat, nat,
+            body=lambda n, x: blocks.call(
+                nat_rec, blocks.fun(nat, body=lambda _: nat), x,
+                blocks.fun(nat, nat, body=lambda _, ih: ih), n,
+            ),
+        ),
+    )
+    t_body = _same_data_compact_doc(d)
+    d.define(
+        "wrap_first",
+        blocks.arrow(nat, nat, nat),
+        blocks.fun(nat, nat, body=lambda x, _: blocks.call(blocks.const("Nat.add"), blocks.numeral(0), x)),
+    )
+
+    def add_tree(depth: int, seed: int):
+        if depth == 0:
+            val = (10**40) + seed
+            return blocks.call(blocks.const("spin"), blocks.numeral(5), blocks.numeral(val)), val
+        le, lv = add_tree(depth - 1, seed * 2 + 1)
+        re, rv = add_tree(depth - 1, seed * 2 + 2)
+        return blocks.call(blocks.const("Nat.add"), le, re), lv + rv
+
+    tree_e, tree_v = add_tree(6, 1)
+    big_lhs = blocks.call(
+        blocks.const("Nat.add"),
+        tree_e,
+        blocks.call(blocks.const("spin"), blocks.numeral(2000), blocks.numeral(0)),
+    )
+    # Positive twin: same_data(succ t, succ t) succeeds and returns 42.
+    d.define(
+        "trigger_pos",
+        blocks.every(nat, body=lambda t: blocks.arrow(blocks.call(eq1, nat, blocks.call(succ, t), blocks.call(succ, t)), nat)),
+        blocks.fun(
+            nat,
+            lambda t: blocks.call(eq1, nat, blocks.call(succ, t), blocks.call(succ, t)),
+            body=lambda t, h: blocks.call(
+                nat_rec, blocks.fun(nat, body=lambda _: nat), blocks.numeral(0),
+                blocks.fun(
+                    nat, nat,
+                    body=lambda *_: blocks.call(
+                        eq_rec, nat, blocks.call(succ, t),
+                        blocks.fun(nat, lambda y: blocks.call(eq1, nat, blocks.call(succ, t), y), body=lambda *_: nat),
+                        blocks.numeral(42), blocks.call(succ, t), h,
+                    ),
+                ),
+                t,
+            ),
+        ),
+    )
+    d.theorem(
+        "pos_same_data_succ_eq",
+        blocks.every(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), blocks.call(succ, t_body)),
+            body=lambda h: blocks.call(eq1, nat, blocks.call(blocks.const("trigger_pos"), t_body, h), blocks.numeral(42)),
+        ),
+        blocks.fun(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), blocks.call(succ, t_body)),
+            body=lambda h: blocks.call(refl1, nat, blocks.numeral(42)),
+        ),
+    )
+    # Main freelist-preservation check: congruence runs trigger_h (arg 1) first, then wrap_first unfolds
+    # and computes big_lhs (64-leaf bignum tree + 2000-step spin) in the same Observation instance.
+    d.theorem(
+        "pos_same_data_compact_freelist",
+        blocks.every(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), t_body),
+            body=lambda h: blocks.call(
+                eq1, nat,
+                blocks.call(blocks.const("wrap_first"), big_lhs, blocks.call(blocks.const("trigger_h"), t_body, h)),
+                blocks.call(blocks.const("wrap_first"), blocks.numeral(tree_v), blocks.numeral(0)),
+            ),
+        ),
+        blocks.fun(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), t_body),
+            body=lambda h: blocks.call(
+                refl1, nat, blocks.call(blocks.const("wrap_first"), blocks.numeral(tree_v), blocks.numeral(0)),
+            ),
+        ),
+    )
+    return d.encode()
+
+
+def case_pair_J_same_data_compact_chain() -> bytes:
+    """Pair J: zero-axiom same_data(Nat.succ t, t) on a shared successor chain must refuse cleanly."""
+    nat, succ = blocks.NAT, blocks.const("Nat.succ")
+    eq1, refl1 = blocks.const("Eq", blocks.ONE), blocks.const("Eq.refl", blocks.ONE)
+    d = blocks.Library().need("Nat", "Eq")
+    t_body = _same_data_compact_doc(d)
+    d.theorem(
+        "bad_J",
+        blocks.every(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), t_body),
+            body=lambda h: blocks.call(eq1, nat, blocks.call(blocks.const("trigger_h"), t_body, h), blocks.numeral(0)),
+        ),
+        blocks.fun(
+            blocks.call(eq1, nat, blocks.call(succ, t_body), t_body),
+            body=lambda h: blocks.call(refl1, nat, blocks.numeral(0)),
+        ),
+    )
+    return d.encode()
+
+
 def run_case(cetta: str, data: bytes, jobs: int = 1, explain: bool = True, env_extra=None):
     env = dict(os.environ)
     env.pop("CETTA_LEAN_THREADS", None)
@@ -495,6 +719,21 @@ def main():
         else:
             assert checked == ref_checked, (ref_checked, checked)
 
+    # Positive same_data + compact freelist preservation (serial, explain & verdict-only, forced relocation)
+    freelist_data = case_positive_same_data_compact_freelist()
+    for jobs, explain, env_extra in (
+        (1, True, None),
+        (1, False, None),
+        (1, True, {"CETTA_LEAN_REGION": "8", "CETTA_TCALC_INDEX": "bucket10"}),
+    ):
+        rc, out, err = run_case(cetta, freelist_data, jobs=jobs, explain=explain, env_extra=env_extra)
+        assert rc == 0 and not err, f"freelist positive failed ({jobs}, {explain}, {env_extra}): rc={rc} out={out} err={err}"
+        if explain:
+            row = json.loads(out)
+            assert row["verdict"] == "accepted", row
+        else:
+            assert out.startswith("(lean:accepted "), out
+
     # Negative separating pairs: every case MUST reject specifically on its target bad_* theorem!
     # Include forced relocation (CETTA_LEAN_REGION=8 + bucket10) on open closures with identical bodies.
     neg_cases = [
@@ -505,6 +744,9 @@ def main():
         ("pair_D_axiom_erasure", "bad_D", case_pair_D_axiom_erasure()),
         ("pair_F_closed_pi", "bad_F", case_pair_F_closed_pi()),
         ("pair_G2_pair_fn_open", "bad_G2", case_pair_G2_pair_fn_open()),
+        ("pair_H_ln_let_mismatch", "bad_H", case_pair_H_ln_let_mismatch()),
+        ("pair_I_ln_let_open_var", "bad_I", case_pair_I_ln_let_open_var()),
+        ("pair_J_same_data_compact_chain", "bad_J", case_pair_J_same_data_compact_chain()),
     ]
     neg_configs = [
         (1, True, None),

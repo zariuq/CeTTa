@@ -26,6 +26,7 @@ struct PlModule {
     Name unknown;  /* the flag of this name, or NULL: what its bases have */
     size_t limit;  /* of the space for its clauses, or 0 */
     size_t filled; /* at least so much of it is used */
+    PlModuleWatch *watch;
 };
 static const char *const classes[] = {"user",        "system", "library", "test",
                                       "development", "temporary"};
@@ -99,6 +100,29 @@ PlModule *pl_module(Pl *p, Name name) {
         pl_exhausted();
     m->next = p->modules;
     return *at = p->modules = m;
+}
+
+PlModuleWatch *pl_module_watch(Pl *p, Name name, bool create) {
+    PlModule *m = create ? pl_module(p, name) : known(p, name);
+    if (m && !m->watch && create) {
+        m->watch = pl_alloc(&p->db, sizeof(*m->watch));
+        m->watch->module = m->name ? m->name : "user";
+    }
+    return m ? m->watch : NULL;
+}
+
+/* Notifications need no storage on the publication path. A direction
+ * stamp survives compaction of the clauses, including the last one. */
+void pl_module_changed(Pl *p, Pred *pred, uint64_t generation, bool added) {
+    PlModuleWatch *watch = pl_module_watch(p, pred->module, false);
+    if (!watch)
+        return;
+    if (added)
+        pred->added_at = generation;
+    else
+        pred->removed_at = generation;
+    watch->changed = generation;
+    pl_work_notify(&watch->readers);
 }
 /* Syntax is visible through a module even when a different query
  * changes it. A reader takes a copy at the start of each sentence. */
@@ -323,11 +347,13 @@ bool pl_inherits(const Pl *p, Name module, Name from) {
     return false;
 }
 
-/* The space of a module's program: its predicates and their clauses. */
+/* A local declaration owns a slot in the module's name table even
+ * after abolish/1 clears its definition. A later definition reuses
+ * that slot. Only the live clauses contribute their bodies. */
 static size_t program_size(const Pl *p, Name module) {
     size_t bytes = 0;
     for (const Pred *pred = p->predicates.first; pred; pred = pred->later) {
-        if (pred->module != module || pred->imported || !pred->defined)
+        if (pred->module != module || pred->imported)
             continue;
         bytes += sizeof(*pred);
         for (const Link *l = pred->all.first; l; l = l->next)
@@ -466,6 +492,17 @@ bool pl_set_module(Pl *p, const PlCall *call) {
         return pl_atom_type(p, "module_property", property);
     Atom *value = pl_part(p, property, 0);
     bool class = pl_has(property, "class", 1), space = pl_has(property, "program_space", 1);
+    if (pl_has(property, "$text", 1) && pl_has(value, ":", 2)) {
+        Atom *file = pl_part(p, value, 0), *line = pl_part(p, value, 1);
+        if (file->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", file);
+        if (!pl_is_int64(line))
+            return pl_atom_type(p, "integer", line);
+        PlModule *m = pl_module(p, module);
+        m->file = pl_symbol_spelling(p, atom_symbol_current_id(file));
+        m->line = line->ground.ival;
+        return true;
+    }
     if (!class && !space && !pl_has(property, "base", 1))
         return pl_atom_domain(p, "module_property", property);
     if (space) {

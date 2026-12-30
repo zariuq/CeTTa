@@ -79,6 +79,33 @@ static void truth_tables(void) {
     drop(&s);
 }
 
+/* For each position of the existence query the possible answers are
+ * exactly the valuations satisfying every instance => existence. */
+static void families(void) {
+    Store s = {0};
+    CettaConditionGraph g = {.context = &s, .allocate = allocate};
+    for (unsigned first = 0; first <= 4; ++first) {
+        CettaConditionFamily family = {0};
+        CettaCondition values[4], present = CETTA_NEVER;
+        for (unsigned i = 0; i <= 4; ++i) {
+            if (i == first)
+                present = cetta_condition_family(&g, &family, cetta_condition_question(&g, 5));
+            if (i < 4)
+                values[i] = cetta_condition_instance(&g, &family, cetta_condition_question(&g, i+1));
+        }
+        assert(cetta_condition_family(&g, &family, present) == present);
+        for (unsigned bits = 0; bits < 32; ++bits) {
+            unsigned result = observe(&g, present, bits) << 4;
+            for (unsigned i = 0; i < 4; ++i)
+                result |= observe(&g, values[i], bits) << i;
+            assert((result & 16) || !result);
+            if ((bits & 16) || !bits)
+                assert(result == bits);
+        }
+    }
+    drop(&s);
+}
+
 static size_t chain(unsigned depth, size_t refusal) {
     Store s = {.refuse = refusal};
     CettaConditionGraph g = {.context = &s, .allocate = allocate};
@@ -109,6 +136,7 @@ static size_t chain(unsigned depth, size_t refusal) {
 
 int main(void) {
     truth_tables();
+    families();
     chain(40000, 0);
     size_t n = chain(512, 0);
     for (size_t i = 1; i <= n; ++i)

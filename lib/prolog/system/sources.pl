@@ -1,7 +1,7 @@
 /* The texts of a program: which are loaded and how that came about, and the
  * goals that wait for its start. */
 :- module(system_sources,
-          [source_file/1, source_file_property/2, unload_file/1, compiling/0, initialize/0,
+          [source_file/1, source_file_property/2, unload_file/1, initialize/0,
            '$time_source_file'/3, '$load_context_module'/3, '$init_goal'/3]).
 :- autoload(library(lists)).
 
@@ -21,10 +21,11 @@ source_file_property(File, Property) :-
     ),
     property(Property, Path, Facts).
 
-/* A file is named as for load_files/2, or by the name of its text. */
+/* A loaded text has an identity even if its name looks like an IRI.
+ * Consult the source directory before asking a file handler for access. */
+named(File, File) :- atom(File).
 named(File, Path) :- absolute_file_name(File, Path, [file_type(prolog), access(read), file_errors(fail)]).
 named(File, Path) :- ( atom(File) ; string(File) ), absolute_file_name(File, Path).
-named(File, File) :- atom(File).
 
 property(modified(Time), _, Facts) :- the(modified(Time), Facts).
 property(source(file), _, _).
@@ -59,9 +60,6 @@ unload_file(Spec) :-
     ;   named(Spec, File), '$source_file'(File, _) -> '$unload_file'(File)
     ;   true
     ).
-
-/* No text is ever compiled into a file of another kind. */
-compiling :- fail.
 
 /* '$init_goals'(-Goals) has all goals of initialization/1,2 as init(When, Goal,
  * Where). Those for the program run here. */

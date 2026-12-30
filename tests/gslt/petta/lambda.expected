@@ -1,0 +1,5 @@
+(beta (("Ok")))
+(nothing-to-do ())
+(under-a-binder (("Lam" (binding:scope ("App" (idx 0) (idx 0))))))
+(no-capture (("Lam" (binding:scope ("Lam" (binding:scope (idx 1)))))))
+(two-places 2)

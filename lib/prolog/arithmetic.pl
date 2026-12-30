@@ -76,7 +76,9 @@ without(Expression, _, _, _, _) :- type_error(evaluable, Expression).
 as_it_is(Expression) :- var(Expression), !.
 as_it_is(Expression) :- number(Expression), !.
 as_it_is(Expression) :- string(Expression), !, string_length(Expression, 1).
-as_it_is([_|Rest]) :- ( var(Rest) -> true ; Rest == [] ).
+as_it_is([_|Rest]) :- !, ( var(Rest) -> true ; Rest == [] ).
+/* A value that is taken from a dict is asked for before the goal. */
+as_it_is(Expression) :- compound(Expression), functor(Expression, '.', 2).
 
 numeric(roundtoward, [Expression, How], Module, [Rest, How], Goals, End) :- !,
     without(Expression, Module, Rest, Goals, End).

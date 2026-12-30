@@ -3,7 +3,7 @@
                   list_trivial_fails/1, list_format_errors/0, list_format_errors/1, list_redefined/0,
                   list_void_declarations/0, list_autoload/0, list_cross_module_calls/0,
                   list_cross_module_calls/1, list_strings/0, list_strings/1, list_rationals/0,
-                  list_rationals/1]).
+                  list_rationals/1, list_confusable_identifiers/0, list_confusable_identifiers/1]).
 :- autoload(library(apply), [foldl/4, partition/4]).
 :- autoload(library(error), [must_be/2]).
 :- autoload(library(lists), [append/3, member/2, memberchk/2, reverse/2]).
@@ -218,6 +218,38 @@ arithmetic_goal(Module:Goal) :-
     memberchk(Goal, [_ is _, _ =:= _, _ =\= _, _ < _, _ > _, _ =< _, _ >= _]),
     predicate_property(Module:Goal, built_in).
 
+/* ----- Names that look alike ----- */
+
+/* list_confusable_identifiers(+Options): names in the clauses that need no quotes and mix scripts, or
+ * that look like another one. The tables for that (UTS #39) are not part of this library. They come
+ * with library(unicode_security), if there is one: unicode_restriction_level/2 says how freely a name
+ * mixes scripts, and unicode_skeleton/2 gives those that look alike the same skeleton. */
+list_confusable_identifiers :- list_confusable_identifiers([]).
+list_confusable_identifiers(Options0) :-
+    scope(Options0, Options),
+    (   exists_source(library(unicode_security))
+    ->  use_module(library(unicode_security), []),
+        findall(Name-clause(Reference),
+                ( prolog_program_clause(Reference, Options), clause(Head, Body, Reference),
+                  name_in(Head-Body, Name), plain_name(Name) ), Found0),
+        sort(1, @<, Found0, Found),
+        forall(( member(Name-Place, Found), unicode_security:unicode_restriction_level(Name, Level),
+                 \+ memberchk(Level, [ascii_only, single_script]) ),
+               print_message(warning, check(mixed_script_identifier(Name, Level, Place)))),
+        findall(Skeleton-Named, ( member(Named, Found), Named = Name-_,
+                                  unicode_security:unicode_skeleton(Name, Skeleton) ), Skeletons),
+        by_key(Skeletons, Groups),
+        forall(( member(Skeleton-Names, Groups), Names = [_,_|_] ),
+               print_message(warning, check(confusable_identifier_collision(Skeleton, Names))))
+    ;   print_message(warning, check(no_library(unicode_security)))
+    ).
+name_in(Term, Name) :- atom(Term), !, Name = Term.
+name_in(Term, Name) :-
+    compound(Term), ( compound_name_arity(Term, Name, _) ; arg(_, Term, Argument), name_in(Argument, Name) ).
+plain_name(Name) :-
+    atom(Name), sub_atom(Name, 0, 1, _, First), char_type(First, prolog_atom_start),
+    format(atom(Shown), '~q', [Name]), Shown == Name.
+
 /* constants(+Kind, +Without, +Options, -Found): the constants of a kind in the clauses, a pair
  * Constant-Place for each, in the order of the texts. */
 constants(Kind, Without, Options0, Found) :-
@@ -362,6 +394,12 @@ message(autoload(Module, Files)) -->
     [ 'Loaded into module ~q when they are called:'-[Module] ], files(Files).
 message(string_in_clause(String, Place)) --> place(Place), [ 'String ~q'-[String] ].
 message(rational_in_clause(Number, Place)) --> place(Place), [ 'Rational ~q'-[Number] ].
+message(mixed_script_identifier(Name, Level, Place)) -->
+    place(Place), [ 'Mixed-script identifier ~w (~w)'-[Name, Level] ].
+message(confusable_identifier_collision(Skeleton, Names)) -->
+    [ 'Distinct identifiers with the same UTS #39 skeleton ~w:'-[Skeleton] ], names_at(Names).
+message(no_library(Name)) -->
+    [ 'library(~w) is not installed, so names are not compared by their look'-[Name] ].
 
 error(format_argc(Needed, Given)) --> [ 'Template requires ~w arguments, got ~w'-[Needed, Given] ].
 error(format_argv(Arguments)) --> [ 'Arguments are not in a list (deprecated): ~p'-[Arguments] ].
@@ -379,6 +417,8 @@ undefined([(Module:Name/Arity)-Places|Groups]) -->
 files([]) --> [].
 files([Indicator-File|Files]) --> [ nl, '    ~q from ~w'-[Indicator, File] ], files(Files).
 
+names_at([]) --> [].
+names_at([Name-Place|Names]) --> [ nl, '    ' ], place(Place), [ '~w'-[Name] ], names_at(Names).
 places([]) --> [].
 places([Place|Places]) -->
     { called_by(Place, Text) }, [ '\t' ], place(Place), [ '~w'-[Text], nl ], places(Places).

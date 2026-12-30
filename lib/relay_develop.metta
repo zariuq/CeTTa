@@ -3,7 +3,10 @@
 ; found here and written into full terms, which Relay's checker judges.
 ; Nothing in this file is trusted.
 !(import! &self relay (reverse))
-!(import! &self family-equations (tel:spine tel:split tel:apply tel:fresh tel:cut tel:forall tel:discharge))
+!(import-as! &self numerals nat)
+!(import! &self str)
+!(import-as! &self family-equations ind)
+!(import! &self family-equations (tel:spine tel:split tel:apply tel:fresh tel:cut tel:take tel:clauses tel:forall tel:discharge))
 
 ; Names kept for generated binders: p.1 y.1 h.1 z.1 and so on, code, ?e.
 
@@ -31,10 +34,13 @@
 (= (dev:entry (Dev $ctx $sig $eqs $n) $name)
    (case (match $sig (entry $name $e) $e) ((Empty none) ($e $e))))
 (= (dev:given (Dev $ctx $sig $eqs $n)) $ctx)
-(= (dev:declare (Dev $ctx $sig $eqs $n) $name $entry)
-   (let* (($atom (entry $name $entry)) ($ok (add-atom $sig $atom))
-          ($place (rank $name $n)) ($ok2 (add-atom $sig $place)))
+(= (dev:order (Dev $ctx $sig $eqs $n) $name)
+   (let $_ (add-atom $sig (quote (rank $name $n)))
      (Dev $ctx $sig $eqs (+ $n 1))))
+(= (dev:declare $G $name $entry)
+   (let* (((Dev $_ctx $sig $_eqs $_n) $G)
+          ($_ (add-atom $sig (quote (entry $name $entry)))))
+     (dev:order $G $name)))
 (= (dev:needs $G $name)
    (case (dev:entry $G $name)
      (((Data $deps $own $ctors) $deps)
@@ -89,14 +95,25 @@
        (case (dev:entry $G $h)
          (((Ctor $D $fields) (dev:construct $G $env $h $D $fields $args $want))
           ((Def $deps $type) (dev:call $G $env $h $deps $type $args))
-          ($other (let (Got $f $ft) (dev:infer $G $env $h none) (dev:apply $G $env $f $ft $args))))))
+          ($other (dev:application $G $env $h $args)))))
      (let $T (dev:get $env $e none)
        (if (== $T none)
          (case (dev:entry $G $e)
            (((Ctor $D $fields) (dev:construct $G $env $e $D $fields () $want))
             ((Def $deps $type) (Got (ref $e $deps) $type))
-            ($other (Unknown $e))))
+            ($other (if (nat:integer? $e) (Got $e Nat) (Unknown $e)))))
          (Got $e $T)))))
+; Preserve the primitive operator for the ordinary type checker. Its
+; natural-number elaboration uses a different eliminator from a named
+; binary recursion. A declared head still goes through dev:call.
+(= (dev:application $G $env $h $args)
+   (if (and (or (== $h +) (== $h *)) (== (size-atom $args) 2))
+     (let* ((($l $r) $args)
+            ($a (dev:check $G $env $l Nat))
+            ($b (dev:check $G $env $r Nat)))
+       (Got (primitive $h $a $b) Nat))
+     (let (Got $f $ft) (dev:infer $G $env $h none)
+       (dev:apply $G $env $f $ft $args))))
 (= (dev:check $G $env $e $T)
    (case $e
      (((\ $x $b) (let (all $y $A $B) $T
@@ -152,9 +169,11 @@
    (case $T (((all $x $A $B) (let (Spine $As $R) (dev:spine $B) (Spine (cons-atom $A $As) $R)))
              ($R (Spine () $R)))))
 (= (dev:names $pool $n) (map-atom (range-atom 0 $n) $i (index-atom $pool $i)))
-(= (dev:params $n) (dev:names (quote (p.1 p.2 p.3 p.4 p.5 p.6 p.7 p.8)) $n))
-(= (dev:parts $n) (dev:names (quote (y.1 y.2 y.3 y.4 y.5 y.6 y.7 y.8)) $n))
-(= (dev:hyps $n) (dev:names (quote (h.1 h.2 h.3 h.4 h.5 h.6 h.7 h.8)) $n))
+(= (dev:labels $form $n)
+   (map-atom (range-atom 1 (+ $n 1)) $i (str:string->symbol (format-args $form ($i)))))
+(= (dev:params $n) (dev:labels "p.{}" $n))
+(= (dev:parts $n) (dev:labels "y.{}" $n))
+(= (dev:hyps $n) (dev:labels "h.{}" $n))
 (= (dev:asks (Dev $ctx $sig $eqs $n) $lhs)
    (let $f (car-atom $lhs) (case (match $eqs (rule $f $lhs $r) $r) ((Empty none) ($r (Says $r))))))
 (= (dev:at $xs $i $v) (map-atom (range-atom 0 (size-atom $xs)) $k (if (== $k $i) $v (index-atom $xs $k))))
@@ -206,10 +225,14 @@
             (dev:close $Gf $f $deps $T
               (dev:over $rows (foldl-atom $more (dev:induction $G $S (dev:over $more $R all) $cases (index-atom $ps $j))
                                 $g ($p $A) (app $g $p)) lam))))))))
+; The source reader returns a function of every argument after the
+; split. Carry that same telescope in the induction even when a recursive
+; call passes these arguments unchanged. Otherwise the two eliminators
+; can agree on closed values yet disagree on a variable list.
 (= (dev:varying $f $j $ps $As $bodies)
    (let $calls (foldl-atom $bodies () $all $b (union-atom $all (dev:calls $f $b)))
      (foldl-atom (range-atom 0 (size-atom $ps)) () $vary $i
-       (if (if (== $i $j) True
+       (if (if (>= $i $j) (== $i $j)
              (foldl-atom $calls True $same $c (if $same (== (index-atom $c (+ $i 1)) (index-atom $ps $i)) False)))
          $vary (union-atom $vary (dev:one ($i (index-atom $As $i))))))))
 (= (dev:calls $f $t)
@@ -246,7 +269,8 @@
 ; that the user names. A law is used in the direction that makes the term
 ; smaller, so that every search ends, also from a false statement. Later
 ; declarations count as larger (the lexicographic path order).
-(= (dev:slots $n) (let $vs (quote ($a $b $c $d $e $f $g $h)) (map-atom (range-atom 0 $n) $i (index-atom $vs $i))))
+(= (dev:slots $n)
+   (map-atom (range-atom 0 $n) $i (scope:fresh (Contextual 1 (lam (idx 0))))))
 (= (dev:rank (Dev $ctx $sig $eqs $n) $env $x)
    (case (match $sig (rank $x $r) $r)
      ((Empty (foldl-atom (range-atom 0 (size-atom $env)) 0 $r $i
@@ -313,29 +337,88 @@
                 (case $by (((Ahead $law) (dev:reason $G $env $law $vs))
                            ((Back $law) (path $A $b1 z.1 (idt $A z.1 $b1) (rfl $b1) $a1 (dev:reason $G $env $law $vs)))))))))
         (none (To $u $proof))))))
+; Rewriting can stop at two spellings of the same term, such as a
+; decimal and its constructor form. Test conversion under the actual
+; local telescope. A successful attempt still needs the complete proof.
+(= (dev:convert $G $env $A $l $r)
+   (let* (($x (dev:check $G $env $l $A))
+          ($y (dev:check $G $env $r $A))
+          ($T (dev:spell (dev:over $env (idt $A $x $y) all)))
+          ($t (dev:spell (dev:over $env (rfl $x) lam)))
+          ((Contextual 0 (Candidate $claim $proof)) (dev:scope (quote (Candidate $T $t)))))
+     (type:check $proof $claim)))
+(= (dev:agree $G $env $A $l $r)
+   (if (== $l $r) True
+     (case (dev:convert $G $env $A $l $r)
+       (((Checked $_) True) ($_ False)))))
+
+; A decreasing rewrite can leave an induction hypothesis facing
+; the other way. Use a fully instantiated hypothesis once, only if
+; conversion then closes the branch. Never restart simplification
+; from the larger expression.
+(= (dev:finish-step $G $env $T $start $p $u $v $a $b $h)
+   (let* (($C (dev:put $a z.1 $u))
+          (False (== $C $u))
+          (True (== (dev:put z.1 $a $C) $u))
+          (True (dev:agree $G $env $T (dev:put z.1 $b $C) $v))
+          ((Got $x $A) (dev:infer $G $env $a none))
+          ($y (dev:check $G $env $b $A))
+          ($target (dev:check $G (union-atom $env (dev:one (z.1 $A))) $C $T)))
+     (Closed (path $A $x z.1 (idt $T $start $target) $p $y $h))))
+
+(= (dev:finish $G $env $laws $T $L $p $u $v)
+   (if (dev:agree $G $env $T $u $v) (Closed $p)
+     (foldl-atom $laws Missing $result $rule
+       (if (== $result Missing)
+         (case $rule
+           (((Law () $a $b (Hypothesis $h))
+             (case (dev:finish-step $G $env $T $L $p $u $v $a $b $h)
+               ((Empty Missing) ($answer $answer))))
+            ($_ Missing)))
+         $result))))
+
 (= (dev:same $G $env $laws $l $r $T)
    (let* (($L (dev:check $G $env $l $T)) ($R (dev:check $G $env $r $T))
           ((To $l1 $p) (dev:simplify $G $env $laws $l $T $L (rfl $L)))
           ((To $r1 $q) (dev:simplify $G $env $laws $r $T $R (rfl $R))))
-     (if (== $l1 $r1)
-       (if (== $q (rfl $R)) $p
-         (app (path $T $R z.1 (all h.0 (idt $T $L z.1) (idt $T $L $R)) (lam h.0 (idt $T $L $R) h.0)
-                    (dev:check $G $env $r1 $T) $q) $p))
-       (left $l1 $r1))))
+     (case (dev:finish $G $env $laws $T $L $p $l1 $r1)
+       (((Closed $left)
+          (if (== $q (rfl $R)) $left
+             (app (path $T $R z.1 (all h.0 (idt $T $L z.1) (idt $T $L $R)) (lam h.0 (idt $T $L $R) h.0)
+                        (dev:check $G $env $r1 $T) $q) $left)))
+        (Missing (left $l1 $r1))))))
 
-(= (dev:theorem-law $G $name)
-   (let (Thm $deps $xs $l $r) (dev:entry $G $name) (Law $xs $l $r (Theorem $name $deps))))
+(= (dev:typed-rows $G $binders)
+   (map-atom $binders (: $x $T) ($x (dev:type $G $T))))
+; A supplied proof is applied at each use, like a local hypothesis.
+; Its proposed equation guides rewriting. The final type check sees
+; the proof itself, even when the caller supplied a misleading label.
+(= (dev:theorem-law $G $hint)
+   (case $hint
+     (((by $claim $proof)
+       (let (Claim $name $binders $l $r $_on $_using) (dev:read-claim $claim)
+         (Law (dev:typed-rows $G $binders) $l $r (Hypothesis $proof))))
+      ($name (let (Thm $deps $xs $l $r) (dev:entry $G $name)
+               (Law $xs $l $r (Theorem $name $deps)))))))
 (= (dev:prove $G $name $binders $l $r $on $using)
-   (let* (($rows (map-atom $binders (: $x $T) ($x (dev:type $G $T))))
+   (case (dev:derive $G $name $binders $l $r $on $using)
+     (((Proof $deps $rows $conclusion $body)
+       (let $G1 (dev:declare $G $name (Thm $deps $rows $l $r))
+         (dev:close $G1 $name $deps (dev:over $rows $conclusion all) $body)))
+      ($open $open))))
+
+; Trying an induction does not declare a theorem. The same producer is
+; used by a written induction and by a resumable search over binders.
+(= (dev:derive $G $name $binders $l $r $on $using)
+   (let* (($rows (dev:typed-rows $G $binders))
           ($env (union-atom (dev:given $G) $rows)) ($deps (dev:uses $G ($binders $l $r)))
           ((Got $l1 $T) (dev:infer $G $env $l none)) ($r1 (dev:check $G $env $r $T))
           ($laws (map-atom $using $u (dev:theorem-law $G $u)))
-          ($G1 (dev:declare $G $name (Thm $deps $rows $l $r)))
-          ($goal (dev:over $rows (idt $T $l1 $r1) all)))
+          ($goal (idt $T $l1 $r1)))
      (if (== $on ())
        (let $p (dev:same $G $env $laws $l $r $T)
          (case $p (((left $a $b) (Open $name (dev:one (to-show $a $b))))
-                   ($o (dev:close $G1 $name $deps $goal (dev:over $rows $p lam))))))
+                   ($o (Proof $deps $rows $goal (dev:over $rows $p lam))))))
        (let* (($c (car-atom $on)) ($every (cdr-atom $on)) ($S (dev:get $rows $c none))
               ($more (map-atom $every $x ($x (dev:get $rows $x none))))
               ($cases (map-atom (dev:arms $G $S) (Arm $k $pat $parts $smaller)
@@ -349,7 +432,7 @@
                  (case $p (((left $a $b) (union-atom $all (dev:one ($k (to-show $a $b))))) ($o $all))))))
          (if (== $open ())
            (let $motive (dev:over $more (idt $T (dev:put $c code $l1) (dev:put $c code $r1)) all)
-             (dev:close $G1 $name $deps $goal
+             (Proof $deps $rows $goal
                (dev:over $rows (foldl-atom $every
                   (dev:induction $G $S $motive
                     (map-atom $cases (Case $k $ps $sm $p) (dev:arm $k $ps $sm (dev:over $more $p lam))) $c)
@@ -371,7 +454,10 @@
                 (union-atom $fs
                   (if (dev:binder $f) (map-atom (dev:typed $f) (: $x $T) ($x (dev:type $G1 $T)))
                     (dev:one (_ (dev:type $G1 $f)))))))))
-          ($G2 (foldl-atom $rows $G1 $g ($c $fields) (dev:declare $g $c (Ctor $D $fields))))
+          ($ctors-added (foldl-atom $rows $G1 $g ($c $fields) (dev:declare $g $c (Ctor $D $fields))))
+          ; Order primitive arithmetic after the constructors it
+          ; eliminates. This gives no equations or typing privileges.
+          ($G2 (if (== $D Nat) (dev:order (dev:order $ctors-added +) *) $ctors-added))
           ($all (union-atom (dev:rows $G $deps) $params))
           ($self (dev:app $D (union-atom $deps $own))))
      (MadeData $G2 $D (size-atom $all) (dev:over $all (srt 0) all)
@@ -383,8 +469,11 @@
      (((lam $x $A $b) (dev:tuple fn ($x (dev:spell $A) (dev:spell $b))))
       ((abs $x $b) (dev:tuple fn ($x (dev:spell $b))))
       ((all $x $A $B) (dev:tuple Pi ($x (dev:spell $A) (dev:spell $B))))
-      ((app $f $a) (dev:tuple App ((dev:spell $f) (dev:spell $a))))
+      ; The first element can itself be a lambda. Build the two
+      ; operands as data without applying it to the second element.
+      ((app $f $a) (dev:tuple App (dev:pair (dev:spell $f) (dev:spell $a))))
       ((ref $f $args) (dev:tuple Ref (cons-atom $f (map-atom $args $a (dev:spell $a)))))
+      ((primitive $op $a $b) (dev:tuple $op (dev:pair (dev:spell $a) (dev:spell $b))))
       ((srt $n) (dev:tuple Sort (dev:one $n)))
       ((idt $T $a $b) (dev:tuple Id ((dev:spell $T) (dev:spell $a) (dev:spell $b))))
       ((rfl $a) (dev:tuple Refl (dev:one (dev:spell $a))))
@@ -402,7 +491,10 @@
           ((Lam $t) (Pi $t) (Sigma $t) ($_ (map-atom $t $u (dev:spell $u)))))
         $t)))))
 (= (dev:tuple $h $args) (cons-atom $h $args))
-(= (dev:admit $sp $name $row) (let $atom (dev:tuple : ($name $row)) (let $ok (add-atom $sp $atom) $name)))
+; A contract can be published after its equation. Construct its fields
+; as data so the new unary function is never called on its own type.
+(= (dev:admit $sp $name $row)
+   (let $atom (dev:tuple : (dev:pair $name $row)) (let $ok (add-atom $sp $atom) $name)))
 
 ; An indexed case definition. The last argument of each row is its
 ; body. Names before it bind fields, induction hypotheses and any
@@ -454,19 +546,18 @@
 ; binders afresh against the whole declaration before resolving the
 ; surrounding generated binders.
 (= (dev:scope $form)
-   (module:scoped (module:install (__cetta_abt_print (AbtSignatures)
-                   (quote (Source (Record $form)))))))
+   (scope:read (__cetta_abt_print (AbtSignatures) $form)))
 (= (dev:publish $sp $name $type $value)
-   (case (in $sp (type:check $value $type))
-     (((Checked $judged)
-       (let $_ (dev:admit $sp $name (dev:tuple Definition ($type $value))) ()))
+   (case (in $sp (type:check $value $type Definition))
+     (((Checked $declaration)
+       (let $_ (dev:admit $sp $name $declaration) ()))
       ($wrong $wrong))))
 
 (= (dev:submit $sp $name $inputs $result $body)
    (let* (($T (dev:spell (dev:over $inputs $result all)))
           ($t (dev:spell $body)))
      (case (dev:scope (quote (Candidate $T $t)))
-       (((ScopedRecords (Contextual 0 (Candidate $type $value)))
+       (((Contextual 0 (Candidate $type $value))
           (dev:publish $sp $name $type $value))
         ($bad (Rejected invalid-binders))))))
 
@@ -507,7 +598,7 @@
      ((Empty (Rejected malformed-family))
       ($spec
        (case (dev:scope $spec)
-         (((ScopedRecords (Contextual 0 $scoped))
+         (((Contextual 0 $scoped)
             (case (in $sp (type:induction $D $scoped))
               (((Induction $name $rule) (dev:publish-family $sp $name $rule))
                ($wrong $wrong))))
@@ -556,11 +647,139 @@
 
 (= (by-term $sp ($name $written $result $body))
    (dev:present $sp $name $written (quote (Body $result $body))))
+(= (by-refl $sp $claim)
+   (case $claim
+     ((($name $written (== $left $right))
+       (dev:present $sp $name $written (quote (Reflexivity $left $right))))
+      ($other (Rejected expected-equation)))))
+
+; A search over proof terms. Checking the candidate is the only way to
+; obtain a declaration. A rejected candidate tells us nothing about the
+; remaining candidates. Hand the caller the cursor to control the budget.
+(= (dev:reflexive $goal)
+   (let* (((Telescope $types $end) (tel:spine (Contextual 0 $goal)))
+          ($xs (tel:fresh (size-atom $types))))
+     (case (tel:apply $end $xs)
+       (((Id $_A $_left $right) (tel:discharge () (tel:cut $xs (quote (Refl $right)))))
+        ($_ (empty))))))
+(= (dev:verdict $result)
+   (case $result
+     (((Checked $decl) (Proved $decl))
+      ((Rejected $why $question) (empty))
+      ($open $open))))
+(= (dev:try-proof $goal $proof)
+   (dev:verdict (type:check $proof $goal Definition)))
+(= (auto $goal $hints)
+   (search
+     (let $proof (amb (dev:reflexive $goal)
+                   (let* (($indices (range-atom 0 (size-atom $hints)))
+                          ($i (superpose $indices)))
+                      (index-atom $hints $i)))
+       (dev:try-proof $goal $proof))))
+
+; In g(x) = x the last input supplies the equality carrier.
+; Reopen the telescope once so parameter names cannot capture indices.
+(= (dev:constructor-goal $request)
+   (if (== (dev:head $request) theorem)
+     (let* ((True (foldl-atom (dev:drop $request 2) True $ok $part
+                     (and $ok (or (dev:binder $part) (== (dev:head $part) ==)))))
+            ((Equation $types $lhs $rhs) (equation-scope $request))
+            ((Bound 0) (scope:view $rhs))
+            (($last $_) (decons-atom (reverse $types)))
+            ($xs (tel:fresh (size-atom $types)))
+            ($A (tel:apply $last (tel:take $xs (- (size-atom $xs) 1))))
+            ($l (tel:apply $lhs $xs)) ($r (tel:apply $rhs $xs)))
+       (tel:forall $types (tel:cut $xs (quote (Id $A $l $r)))))
+     $request))
+
+(= (dev:constructor-proof $m $request)
+   (case (let* (((Contextual 0 $q) (scope:generalize $request))
+                ($T (dev:constructor-goal $q))
+                ($proof (ind:congruence $m $T)))
+           (quote (Has $proof $T)))
+     ((Empty (Residual outside-congruence))
+      ((Has $p $T)
+        (case (module:query $m (quote (type:check $p $T Definition)))
+          (((Answers ($verdict)) (dev:verdict $verdict))
+           ($other (Residual $other))))))))
+
+; The development suggests proofs. Read the actual written claim in
+; the receiving space. No candidate installs a theorem.
+(= (auto $sp $development $claim)
+   (case $development
+     ((ByConstructors (search (dev:constructor-proof $sp $claim)))
+      ((Development $log $G True)
+       (if (== (dev:head $claim) theorem)
+         (case (dev:read-claim $claim)
+           (((Claim $name $binders $l $r $on $using)
+             (if (dev:distinct (map-atom $binders (: $x $type) $x))
+               (in $sp (search (dev:seek $G $name $binders $l $r $on $using)))
+               (Rejected ambiguous-inputs)))
+            (Empty (Rejected expected-equation))))
+         (Rejected expected-theorem)))
+      ((Development $log $G False) (Rejected $log))
+      ($other (Rejected expected-development)))))
+(= (dev:plan $G $binders $on)
+   (if (== $on ())
+     (amb () (let (: $x $type) (superpose $binders)
+               (case (dev:entry $G (dev:head (dev:type $G $type)))
+                 (((Data $deps $params $ctors) (dev:one $x)) ($other (empty))))))
+     $on))
+; Only the types have the internal spelling of the development.
+; A user call called app or ref must keep its ordinary head.
+(= (dev:bind-written $head $rows $term)
+   (foldl-atom (reverse $rows) $term $inner ($x $A)
+     (dev:tuple $head (cons-atom $x (dev:pair (dev:spell $A) $inner)))))
+(= (dev:seek $G $name $binders $l $r $on $using)
+   (let* (($plan (dev:plan $G $binders $on))
+          ((Proof $deps $rows (idt $A $_l $_r) $body)
+           (dev:derive $G $name $binders $l $r $plan $using)))
+     (if (== $deps ())
+       (let* (($carrier (dev:spell $A))
+              ($goal (dev:bind-written Pi $rows (quote (Id $carrier $l $r))))
+              ($proof (dev:spell $body)))
+         (case (dev:scope (quote (Candidate $goal $proof)))
+           (((Contextual 0 (Candidate $type $p)) (dev:try-proof $type $p))
+            ($bad (Rejected invalid-binders)))))
+       (Residual given-parameters $name))))
 (= (by-cases $sp ($name $written $major $result $rows))
    (dev:present $sp $name $written (quote (Split $major $result $rows))))
 
 (= (dev:prepare $sp $name $inputs $vars (Body $result $body))
    (dev:submit $sp $name $inputs $result (dev:abstract $vars $body)))
+; Infer the carrier under the written binders. Peel only those binders:
+; equality of functions can itself have a Pi as its carrier.
+(= (dev:body-at $term $xs)
+   (let $body (foldl-atom $xs (Contextual 0 $term) $site $_
+                (let (Children ($_op $_A $body)) (scope:view $site) $body))
+     (tel:apply $body $xs)))
+(= (dev:refl-claim $count $T $left $right)
+   (let* (((Telescope $types $end) (tel:split $count (Contextual 0 $T)))
+          ($xs (tel:fresh $count))
+          ($A (tel:apply $end $xs))
+          ($l (dev:body-at $left $xs))
+          ($r (dev:body-at $right $xs))
+          ($goal (tel:forall $types (tel:cut $xs (quote (Id $A $l $r)))))
+          ($proof (tel:discharge () (tel:cut $xs (quote (Refl $r))))))
+     (quote (Candidate $goal $proof))))
+(= (dev:carrier $sp $l $r)
+   (case (in $sp (type:infer $l))
+     (((Residual $why $q)
+       (case (in $sp (type:infer $r))
+         (((Typed $T) (Typed $T)) ($other (quote (Residual $why $q))))))
+      ($first $first))))
+(= (dev:prepare $sp $name $inputs $vars (Reflexivity $a $b))
+   (let* (($left (dev:bind-written fn $inputs $a))
+          ($right (dev:bind-written fn $inputs $b)))
+     (case (dev:scope (quote (Sides $left $right)))
+       (((Contextual 0 (Sides $l $r))
+         (case (dev:carrier $sp $l $r)
+           (((Typed $T)
+             (let (Candidate $goal $proof) (dev:refl-claim (size-atom $inputs) $T $l $r)
+               (case (dev:publish $sp $name $goal $proof)
+                 ((() (Proved $name)) ($wrong $wrong)))))
+            ($open $open))))
+        ($bad (Rejected invalid-binders))))))
 (= (dev:prepare $sp $name $inputs $vars (Split $major $result $rows))
    (case (dev:split $sp $inputs False $major $result $rows)
      (((Ok $body) (dev:submit $sp $name $inputs $result $body))
@@ -576,9 +795,7 @@
           (if (== (scope:view $op) (Leaf Lam)) (dev:peel-lams (- $k 1) $body) InvalidScope))
         ($bad InvalidScope)))))
 (= (dev:bind-cut $xs $term)
-   (case (dev:scope (dev:spell (dev:abstract $xs $term)))
-     (((ScopedRecords $cut) (dev:peel-lams (size-atom $xs) $cut))
-      ($bad InvalidScope))))
+   (dev:peel-lams (size-atom $xs) (dev:scope (dev:spell (dev:abstract $xs $term)))))
 (= (dev:subst $xs $vs $term)
    (if (== $xs ()) $term
      (let $cut (dev:bind-cut $xs $term)
@@ -586,7 +803,7 @@
 (= (dev:close-pi $rows $body)
    (if (== $rows ()) $body
      (case (dev:scope (dev:spell (dev:over $rows $body all)))
-       (((ScopedRecords (Contextual 0 $t)) $t) ($bad InvalidScope)))))
+       (((Contextual 0 $t) $t) ($bad InvalidScope)))))
 
 ; Build a Child or arbitrarily nested (Each ... Child) induction-hypothesis
 ; type directly via tel:split, tel:fresh, tel:cut and tel:forall.
@@ -723,6 +940,8 @@
 ; Accepted is the checker's own verdict on the full term. Left lists what
 ; is still to be shown, case by case.
 (= (develop $sp $items)
+   (let (Development $log $G $ok) (develop $sp $items Context) $log))
+(= (develop $sp $items Context)
    (let* (($eqs (new-space)) ($sig (new-space))
           ($stored (map-atom $items $i
              (case $i (((= $l $r) (let* (($f (car-atom $l)) ($ok (add-atom $eqs (rule $f $l $r)))) stored)) ($o other)))))
@@ -731,10 +950,12 @@
                (let (State $G $log $going) $state
                  (if $going (dev:item $sp $G $log $item) $state))))
           ($program (map-atom $items $i
-             (case $i (((= $l $r) (dev:run-as-written $sp $log $l $r)) ($o other))))))
-     (reverse $log)))
-; The equations of an accepted function are also ordinary equations of the
-; Space, so that the function runs as it was written, without types.
+             (case $i (((= $l $r) (dev:run-as-written $sp $log $l $r)) ($o other)))))
+          ($result (reverse $log))
+          ($_ (map-atom $result ($name $verdict)
+                (if (== $verdict Accepted) (dev:contract $sp $G $name) ()))))
+     (Development $result $G $going)))
+; The equations keep their ordinary operational reading.
 (= (dev:run-as-written $sp $log $l $r)
    (if (== (dev:get $log (car-atom $l) none) Accepted)
      (let* (($body (dev:runnable $r)) ($equation (dev:tuple = ($l $body))) ($ok (add-atom $sp $equation))) added)
@@ -744,7 +965,94 @@
      (case $t (((\ $x $b) (dev:tuple fn ($x (dev:runnable $b))))
                ($o (map-atom $t $u (dev:runnable $u)))))
      $t))
+; Read an ordinary program under fresh inputs. The source checker
+; sees every constructor case and checks structural descent before
+; any equations enter the development's private search Space.
+(= (dev:source $sp $f $T $n)
+   (let* (($xs (tel:fresh $n))
+          ($call (cons-atom $f $xs))
+          ($body (tel:discharge () (tel:cut $xs $call))))
+     (in $sp (type:check $body $T Definition))))
+
+; Reopen each clause separately for the existing equation compiler.
+; Its candidate must agree with the live function on open arguments.
+; No declaration has been added to the caller at this point.
+(= (dev:from-rows $sp $G $f $signature $n $T $live)
+   (let* (((Dev $_ctx $sig $eqs $_rank) $G)
+          ($rows (tel:clauses $sp $f $n))
+          (False (== $rows ()))
+          ($given (map-atom (dev:given $G) ($x $_type) $x))
+          ($width (foldl-atom $rows 0 $w (Contextual $k $_) (if (> $k $w) $k $w)))
+          ($reserved (union-atom (union-atom $given (dev:params $n))
+                                 (union-atom (dev:parts $width) (dev:hyps $width))))
+          (False (foldl-atom $rows False $bad $site
+            (or $bad (dev:mentions $site $reserved))))
+          ($_ (map-atom $rows $site
+                 (let (Clause $lhs $rhs) (scope:fresh $site)
+                   (add-atom $eqs (quote (rule $f $lhs $rhs))))))
+          ($made (dev:define $G $f $signature))
+          ((Made $_g $head $result $value) $made)
+          (True (== $head $f))
+          ((Contextual 0 (Candidate $computed $candidate))
+           (dev:scope (dev:tuple Candidate (dev:pair (dev:spell $result) (dev:spell $value)))))
+          (True (== $computed $T))
+          ((Equal $_T) (in $sp (type:equal $T $live $candidate)))
+          ($_record (add-atom $sig (contract $f))))
+     $made))
+
+(= (dev:existing $sp $G $f)
+   (let (Dev $_ctx $_sig $eqs $_rank) $G
+     (if (and (== (get-metatype $f) Symbol)
+              (and (== (count (reify (match $sp (: $f $_decl) yes))) 1)
+                   (== (count (reify (match $eqs (rule $f $_lhs $_rhs) yes))) 0)))
+       (match $sp (: $f $signature)
+         (let* ((True (dev:expr $signature))
+                ((Contextual 0 $_closed) (scope:generalize $signature))
+                (-> (car-atom $signature))
+                ($type (dev:type $G $signature))
+                ((Spine $args $_result) (dev:spine $type))
+                ($n (size-atom $args))
+                ((Contextual 0 $T) (dev:scope (dev:spell $type))))
+           (case (dev:source $sp $f $T $n)
+             (((Checked (Definition $_T $live))
+                (dev:from-rows $sp $G $f $signature $n $T $live))
+              ((Rejected $why $_asked) (Unbuilt (Rejected $why)))
+              ((Residual $why $_asked) (Unbuilt (Residual $why)))
+              ($_ (empty))))))
+       (empty))))
+
+; A closed family with ordinary, nondependent fields already tells
+; the development the names and types of its constructors. Read the
+; telescope under its own binders. Never erase a dependent field.
+(= (dev:known-row $D ($key $T $_fields))
+   (let* (((Telescope $types $end) (tel:spine (Contextual 0 $T)))
+          (True (== (scope:view $end) (Leaf $D)))
+          ($args (map-atom $types $site
+                   (let (Leaf $A) (scope:view $site) $A)))
+          (True (== (size-atom $types) (size-atom $args))))
+     (dev:app $key $args)))
+
+(= (dev:known $sp $D)
+   (let* (((Induction $family (Inductive 0 (Sort 0) $ctors)) (in $sp (type:induction $D)))
+          (True (== $family $D))
+          ($rows (cdr-atom $ctors))
+          ($shapes (map-atom $rows $row (dev:known-row $D $row)))
+          (True (== (size-atom $rows) (size-atom $shapes))))
+     (cons-atom known (cons-atom $D $shapes))))
+
 (= (dev:item $sp $G $log $written)
+   (case $written
+      (((known $D)
+        (case (dev:known $sp $D)
+          ((Empty (State $G (cons-atom (quote ($D (Residual family-description))) $log) False))
+           ($description (dev:written $sp $G $log $description)))))
+       ((existing $name)
+        (case (dev:existing $sp $G $name)
+          ((Empty (State $G (cons-atom (quote ($name NoDefinition)) $log) False))
+           ((Unbuilt $why) (State $G (cons-atom (quote ($name $why)) $log) False))
+           ($made (dev:judge $sp $log $made)))))
+       ($_ (dev:written $sp $G $log $written)))))
+(= (dev:written $sp $G $log $written)
    (let* (($first (car-atom $written))
           ($item (if (dev:has (quote (given data known : = theorem)) $first) $written (car-atom (dev:typed $written))))
           ($kind (car-atom $item)))
@@ -760,21 +1068,52 @@
      (if (== $kind :)
        (let $f (index-atom $item 1)
          (case (dev:define $G $f (index-atom $item 2))
-           ((Empty (State $G (cons-atom ($f NoDefinition) $log) False)) ($made (dev:judge $sp $log $made)))))
+           ((Empty (State $G (cons-atom (quote ($f NoDefinition)) $log) False)) ($made (dev:judge $sp $log $made)))))
      (if (== $kind theorem)
-       (let* (($name (index-atom $item 1)) ($ps (dev:drop $item 2))
-              ($binders (dev:binders (filter-atom $ps $p (dev:binder $p))))
-              ((== $l $r) (car-atom (filter-atom $ps $p (== (car-atom $p) ==))))
-              ($on (foldl-atom $ps () $o $p (if (== (car-atom $p) induction) (cdr-atom $p) $o)))
-              ($using (foldl-atom $ps () $o $p (if (== (car-atom $p) using) (cdr-atom $p) $o))))
+       (let (Claim $name $binders $l $r $on $using) (dev:read-claim $item)
          (case (dev:prove $G $name $binders $l $r $on $using)
-           ((Empty (State $G (cons-atom ($name NoProof) $log) False))
-            ((Open $n $left) (State $G (cons-atom ($name (Left $left)) $log) False))
+           ((Empty (State $G (cons-atom (quote ($name NoProof)) $log) False))
+            ((Open $n $left) (State $G (cons-atom (quote ($name (Left $left))) $log) False))
             ($made (dev:judge $sp $log $made)))))
        (State $G $log True)))))))
+(= (dev:read-claim $item)
+   (let* (($name (index-atom $item 1)) ($ps (dev:drop $item 2))
+          ($binders (dev:binders (filter-atom $ps $p (dev:binder $p))))
+          (((== $l $r)) (filter-atom $ps $p (== (dev:head $p) ==)))
+          ($on (foldl-atom $ps () $o $p (if (== (car-atom $p) induction) (cdr-atom $p) $o)))
+          ($using (foldl-atom $ps () $o $p (if (== (car-atom $p) using) (cdr-atom $p) $o))))
+     (Claim $name $binders $l $r $on $using)))
+; Read the written theorem once under its named binders. Consumers
+; inspect slots in the resulting telescope, independent of spelling.
+(= (equation-scope $item)
+   (let* (((Contextual 0 $claim) (scope:generalize $item))
+          (theorem (car-atom $claim))
+          ((Claim $_name $binders $lhs $rhs $_on $_using) (dev:read-claim $claim))
+          ($names (map-atom $binders (: $x $_) $x))
+          (True (dev:distinct $names))
+          ($raw (foldl-atom (reverse $binders) (quote (Sides $lhs $rhs)) $inner (: $x $T)
+                  (dev:tuple Pi (cons-atom $x (dev:pair $T $inner)))))
+          ((Telescope $types $end) (tel:split (size-atom $binders) (dev:scope $raw)))
+          ((Children ($_tag $a $b)) (scope:view $end)))
+     (Equation $types $a $b)))
+
+; Closed functions have exactly the written arguments. A function over
+; given parameters has additional inputs in its mathematical telescope.
+(= (dev:contract $sp $G $name)
+   (case (dev:entry $G $name)
+     (((Def () (all $x $A $B))
+       (let (Dev $_ctx $sig $_eqs $_rank) $G
+         (case (match $sig (contract $name) declared)
+           ((Empty (dev:admit $sp $name (dev:spell (all $x $A $B))))
+            (declared ())))))
+      ($other ()))))
+; Validate the candidate before adding the declaration. An invalid
+; signature would prevent even unrelated later questions from checking.
 (= (dev:judge $sp $log (Made $G $name $T $t))
-   (let* (($ok (dev:admit $sp $name (dev:tuple Definition ((dev:spell $T) (dev:spell $t)))))
-          ($verdict (in $sp (type:infer (Ref $name)))))
+   (let* (((Dev $_ctx $sig $_eqs $_rank) $G)
+          ($fresh (case (match $sig (contract $name) declared)
+                    ((declared True) (Empty (dev:vacant $sp $name)))))
+          ($verdict (if $fresh (dev:submit $sp $name () $T $t) (Rejected already-declared))))
      (case $verdict
-       (((Typed $S) (State $G (cons-atom ($name Accepted) $log) True))
-        ($other (State $G (cons-atom ($name $other) $log) False))))))
+       ((() (State $G (cons-atom (quote ($name Accepted)) $log) True))
+        ($other (State $G (cons-atom (quote ($name $other)) $log) False))))))

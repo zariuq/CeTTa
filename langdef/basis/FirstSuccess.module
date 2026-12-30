@@ -1,0 +1,21 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `first-success` (`once`):
+-- Yields a single answer from the evaluation of `a` and tries nothing after it.
+Module FirstSuccess {
+  Theory FirstSuccessOf(v: VCore.Value) {
+    v
+    Terms {
+      Once . a:Term |- "once" a : Term;
+    }
+    Inferences {
+      FirstAnswer . a:Term, v:Term |
+        once value(a, v)
+        |- value((Once a), v);
+    }
+  }
+
+  Theory FirstSuccess() { FirstSuccessOf(VCore.Value()) }
+
+  theory FirstSuccess()
+}

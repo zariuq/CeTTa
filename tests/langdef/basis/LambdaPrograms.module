@@ -1,0 +1,74 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/ListHigherOrder.module" as MLHO
+import "../../../langdef/basis/Lambda.module" as MLambda
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language for `Lambda` (`|->`, `foldall`, `forall`, `hyperpose`,
+-- and binder-form `map-atom`/`filter-atom`/`foldl-atom`), plus an exchanged
+-- control where `forall` swaps `True` and `False`.
+Module LambdaPrograms {
+  Theory LambdaLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let l = MListing.ListingOf(e) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+    let ho = MLHO.ListHigherOrderOf(e, r, t) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MSequence.SequenceOf(q)
+        \/ MQuoting.QuotingOf(e, r, t)
+        \/ MLists.ListsOf(e, r, t, n)
+        \/ MLHO.ListUtilOf(e, r, t)
+        \/ MExpr.LoudCallsOf(e)
+        \/ MLambda.LambdaAllOf(e, l, ho) }
+    )))))))))
+  }
+
+  -- Exchanged control: `Forall` flips `True` and `False`.
+  Theory ExchangedForall() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let ho = MLHO.ListHigherOrderOf(e, r, t) in (
+      { VCore.TruthValues(t) \/ MFailure.FailureOf(v) \/ ho }
+      Terms { Forall . gen:Term, pred:Term |- "forall" gen pred : Term; }
+      Judgments {
+        forallFails(Term, Term);
+        forallFailHit(Term, Term);
+      }
+      Inferences {
+        ForallCounterexample . gen:Term, p:Term, u:Term |
+          value(gen, u), not predHit(p, u)
+          |- forallFails(gen, p);
+        ForallFailOne . gen:Term, p:Term |
+          once forallFails(gen, p)
+          |- forallFailHit(gen, p);
+        ForallEvalNo . gen:Term, pred:Term, p:Term |
+          value(pred, p), forallFailHit(gen, p)
+          |- value((Forall gen pred), (True));
+        ForallEvalYes . gen:Term, pred:Term, p:Term |
+          value(pred, p), not forallFailHit(gen, p)
+          |- value((Forall gen pred), (False));
+      }
+    ))))))
+  }
+
+  theory LambdaLang()
+}

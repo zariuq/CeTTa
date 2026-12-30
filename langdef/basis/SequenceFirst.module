@@ -1,0 +1,29 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `sequence-first` (`prog1`):
+-- Evaluates a nonempty series of expressions and yields the first expression's value,
+-- multiplied across the bags of all later expressions. The empty series fails.
+Module SequenceFirst {
+  Theory SequenceFirstOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      Prog1 . xs:TermList |- "prog1" xs : Term;
+    }
+    Judgments {
+      discard(TermList);
+    }
+    Inferences {
+      DiscardNil . |- discard((Nil));
+      DiscardCons . x:Term, xs:TermList, u:Term |
+        value(x, u), discard(xs)
+        |- discard((Cons x xs));
+      Prog1Step . first:Term, rest:TermList, v:Term |
+        value(first, v), discard(rest)
+        |- value((Prog1 (Cons first rest)), v);
+    }
+  }
+
+  Theory SequenceFirst() { SequenceFirstOf(VCore.TermLists(VCore.Value())) }
+
+  theory SequenceFirst()
+}

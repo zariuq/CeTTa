@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { NEAR = 5, LEAVES = 24, TERMS = 64, WEIGHT = 48, HANDS = 2, ROW = 40, ENVIRONMENT = 70, WIDE = 10 };
 
@@ -2910,7 +2911,273 @@ static void ordered_scope_generation(bool compact) {
     tc_terms_free(terms);
 }
 
+static void test_binder_places_agree_controls(void) {
+    TcTerms *t = tc_terms_new();
+    TcBinder *b = tc_binder_new(t);
+    assert(t && b);
+    TcTerm f = word(t, "f"), g = word(t, "g"), a = word(t, "a"), c = word(t, "c");
+    TcTerm v0 = index_at(t, 0), v1 = index_at(t, 1), v2 = index_at(t, 2), v3 = index_at(t, 3);
+    TcTerm pair01 = tc_expression(t, (TcTerm[]){f, v0, v1}, 3);
+    TcTerm lam_body = bind(t, tc_expression(t, (TcTerm[]){f, v0, v1}, 3));
+    TcTerm args1[] = {a};
+    TcTerm args2[] = {a, c};
+    /* Positive: lifted variable reference matches explicit shifted variable. */
+    TcBinderPlace p1 = {v0, NULL, 0, 0, 2};
+    TcBinderPlace p2 = {v2, NULL, 0, 0, 0};
+    assert(tc_binder_places_agree(b, p1, p2));
+    assert(tc_binder_materialize_place(b, p1) == v2);
+    /* Positive: cut=1 protects Var 0 while substituting Var 1 -> a and lifting Var 2 -> Var 3. */
+    TcBinderPlace p_cut = {pair01, args1, 1, 1, 2};
+    TcTerm mat_cut = tc_binder_materialize_place(b, p_cut);
+    assert(mat_cut == tc_expression(t, (TcTerm[]){f, v0, a}, 3));
+    assert(tc_binder_places_agree(b, p_cut, (TcBinderPlace){mat_cut, NULL, 0, 0, 0}));
+    /* Negative separating pair: cut=0 vs cut=1 on (f Var0 Var1) with args=[a] MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){pair01, args1, 1, 0, 0}, p_cut));
+    /* Positive: peeling a binder inside a lifted substitution matches materialized body. */
+    TcBinderPlace p_lam = {lam_body, args2, 2, 0, 1};
+    TcTerm mat_lam = tc_binder_materialize_place(b, p_lam);
+    assert(tc_binder_places_agree(b, p_lam, (TcBinderPlace){mat_lam, NULL, 0, 0, 0}));
+    /* Negative: different outer lift on open body MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){v1, args1, 1, 0, 1},
+                                      (TcBinderPlace){v1, args1, 1, 0, 2}));
+    /* Negative: different head symbol MUST disagree! */
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){tc_expression(t, (TcTerm[]){f, v0, a}, 3), args1, 1, 0, 0},
+                                      (TcBinderPlace){tc_expression(t, (TcTerm[]){g, a, a}, 3), NULL, 0, 0, 0}));
+    /* Randomized soundness sweep: whenever places_agree returns true, materialized terms MUST be identical! */
+    TcTerm pool[16];
+    pool[0] = a; pool[1] = c; pool[2] = v0; pool[3] = v1; pool[4] = v2; pool[5] = v3;
+    pool[6] = pair01; pool[7] = lam_body;
+    pool[8] = tc_expression(t, (TcTerm[]){f, v1, v2}, 3);
+    pool[9] = tc_expression(t, (TcTerm[]){f, v0, v2}, 3);
+    pool[10] = bind(t, tc_expression(t, (TcTerm[]){f, v1, v2}, 3));
+    pool[11] = tc_expression(t, (TcTerm[]){g, a, v0}, 3);
+    pool[12] = tc_expression(t, (TcTerm[]){f, a, c}, 3);
+    pool[13] = bind(t, v0);
+    pool[14] = bind(t, v1);
+    pool[15] = tc_expression(t, (TcTerm[]){f, pool[10], v0}, 3);
+    uint64_t rng = UINT64_C(0x9e3779b97f4a7c15);
+    unsigned true_hits = 0, false_hits = 0;
+    for (unsigned step = 0; step < 2000; ++step) {
+        rng = rng * UINT64_C(6364136223846793005) + 1u;
+        TcTerm b1 = pool[(rng >> 32) & 15u], b2 = pool[(rng >> 36) & 15u];
+        uint32_t c1 = (uint32_t)((rng >> 40) % 3u), c2 = (uint32_t)((rng >> 42) % 3u);
+        uint32_t cut1 = (uint32_t)((rng >> 44) % 3u), cut2 = (uint32_t)((rng >> 46) % 3u);
+        uint32_t l1 = (uint32_t)((rng >> 48) % 3u), l2 = (uint32_t)((rng >> 50) % 3u);
+        TcTerm r1[2] = {pool[(rng >> 52) & 7u], pool[(rng >> 55) & 7u]};
+        TcTerm r2[2] = {pool[(rng >> 58) & 7u], pool[(rng >> 28) & 7u]};
+        TcBinderPlace pa = {b1, c1 ? r1 : NULL, c1, cut1, l1};
+        TcBinderPlace pb = (step & 1u)
+            ? (TcBinderPlace){tc_binder_materialize_place(b, pa), NULL, 0, 0, 0}
+            : (TcBinderPlace){b2, c2 ? r2 : NULL, c2, cut2, l2};
+        TcTerm ma = tc_binder_materialize_place(b, pa);
+        TcTerm mb = tc_binder_materialize_place(b, pb);
+        bool eq = tc_binder_places_agree(b, pa, pb);
+        if (eq) {
+            assert(ma && mb && ma == mb);
+            ++true_hits;
+        } else {
+            ++false_hits;
+        }
+        if (step & 1u) assert(eq); /* every small place agrees with its own materialization */
+    }
+    assert(true_hits > 1000 && false_hits > 500);
+    /* Shared exponential DAG (> 2^18 tree nodes, 20 distinct DAG nodes):
+     * DAG memo must confirm agreement under substitution in O(DAG size),
+     * and reject a single-leaf mismatch at the bottom of the DAG. */
+    TcTerm dag_open = doubled(t, 18, index_at(t, 6), index_at(t, 7));
+    TcTerm dag_closed_ok = doubled(t, 18, a, c);
+    TcTerm dag_closed_bad = doubled(t, 18, a, a);
+    TcTerm dag_args[2] = {c, a};
+    assert(tc_binder_materialize_place(b, (TcBinderPlace){dag_open, dag_args, 2, 0, 0}) == dag_closed_ok);
+    assert(tc_binder_places_agree(b, (TcBinderPlace){dag_open, dag_args, 2, 0, 0},
+                                     (TcBinderPlace){dag_closed_ok, NULL, 0, 0, 0}));
+    assert(tc_binder_places_agree_live(b, (TcBinderPlace){dag_open, dag_args, 2, 0, 0},
+                                          (TcBinderPlace){dag_closed_ok, NULL, 0, 0, 0}));
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){dag_open, dag_args, 2, 0, 0},
+                                      (TcBinderPlace){dag_closed_bad, NULL, 0, 0, 0}));
+    assert(!tc_binder_places_agree_live(b, (TcBinderPlace){dag_open, dag_args, 2, 0, 0},
+                                           (TcBinderPlace){dag_closed_bad, NULL, 0, 0, 0}));
+    /* Deep distinct-node spine (> 64 nodes, <= 256 nodes) must agree without
+     * falling back to materialization. */
+    {
+        TcTerm spine_open = index_at(t, 0);
+        TcTerm spine_closed = a;
+        for (int i = 1; i <= 90; ++i) {
+            TcTerm k = tc_integer(t, i);
+            spine_open = tc_expression(t, (TcTerm[]){f, spine_open, k}, 3);
+            spine_closed = tc_expression(t, (TcTerm[]){f, spine_closed, k}, 3);
+        }
+        TcTerm one_arg[1] = {a};
+        assert(tc_binder_places_agree(b, (TcBinderPlace){spine_open, one_arg, 1, 0, 0},
+                                         (TcBinderPlace){spine_closed, NULL, 0, 0, 0}));
+        assert(tc_binder_places_agree_live(b, (TcBinderPlace){spine_open, one_arg, 1, 0, 0},
+                                              (TcBinderPlace){spine_closed, NULL, 0, 0, 0}));
+        TcTerm wrong_arg[1] = {c};
+        assert(!tc_binder_places_agree_live(b, (TcBinderPlace){spine_open, wrong_arg, 1, 0, 0},
+                                               (TcBinderPlace){spine_closed, NULL, 0, 0, 0}));
+    }
+    /* Unused invalid/recycled argument must still be rejected by the public API
+     * even when body is closed. */
+    TcTerm bad_args[2] = {0, a};
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){a, bad_args, 2, 0, 0},
+                                      (TcBinderPlace){a, NULL, 0, 0, 0}));
+    assert(!tc_binder_places_agree(b, (TcBinderPlace){a, bad_args, 2, 0, 0},
+                                      (TcBinderPlace){a, bad_args, 2, 0, 0}));
+    assert(tc_binder_materialize_place(b, (TcBinderPlace){a, bad_args, 2, 0, 0}) == 0);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+/* Controls for locally-nameless TC_BINDER_NAME capture pruning (S3),
+ * origin_bloom shift-origin invalidation across rollover/collection (S2),
+ * and left-first places_agree_live with TC_BINDER_NAME arguments (P1). */
+static void test_locally_nameless_binder_controls(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t && tc_terms_enable_inline_small(t));
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm f = word(t, "f"), g = word(t, "g"), a = word(t, "a"), c = word(t, "c");
+    TcTerm v0 = index_at(t, 0), v1 = index_at(t, 1);
+    TcTerm k1 = tc_integer(t, 1), k2 = tc_integer(t, 2);
+    TcTerm n1 = tc_binding_form(t, TC_BINDER_NAME, &k1, 1);
+    TcTerm n2 = tc_binding_form(t, TC_BINDER_NAME, &k2, 1);
+    assert(n1 && n2 && n1 != n2);
+
+    /* 1. places_agree_live with TC_BINDER_NAME arguments (positive + separating negatives). */
+    TcTerm pair01 = tc_expression(t, (TcTerm[]){f, v0, v1}, 3);
+    TcTerm args_n[2] = {n1, n2};
+    TcTerm mat_n = tc_expression(t, (TcTerm[]){f, n2, n1}, 3);
+    assert(tc_binder_materialize_place(b, (TcBinderPlace){pair01, args_n, 2, 0, 0}) == mat_n);
+    assert(tc_binder_places_agree_live(b, (TcBinderPlace){pair01, args_n, 2, 0, 0},
+                                          (TcBinderPlace){mat_n, NULL, 0, 0, 0}));
+    /* Distinct binder names, name vs symbol/int/bvar MUST disagree. */
+    TcTerm wrong_swap = tc_expression(t, (TcTerm[]){f, n1, n2}, 3);
+    TcTerm wrong_int = tc_expression(t, (TcTerm[]){f, k2, n1}, 3);
+    TcTerm wrong_sym = tc_expression(t, (TcTerm[]){f, a, n1}, 3);
+    assert(!tc_binder_places_agree_live(b, (TcBinderPlace){pair01, args_n, 2, 0, 0},
+                                           (TcBinderPlace){wrong_swap, NULL, 0, 0, 0}));
+    assert(!tc_binder_places_agree_live(b, (TcBinderPlace){pair01, args_n, 2, 0, 0},
+                                           (TcBinderPlace){wrong_int, NULL, 0, 0, 0}));
+    assert(!tc_binder_places_agree_live(b, (TcBinderPlace){pair01, args_n, 2, 0, 0},
+                                           (TcBinderPlace){wrong_sym, NULL, 0, 0, 0}));
+
+    /* 2. capture_body binding-free subtree pruning (S3): positive + 3 negative controls. */
+    TcTerm big_closed = doubled(t, 40, a, c);
+    TcTerm mixed = tc_expression(t, (TcTerm[]){f, big_closed, tc_expression(t, (TcTerm[]){g, n1, n2}, 3)}, 3);
+    TcTerm cap_names[2] = {n1, n2};
+    TcTerm captured = tc_binder_capture(t, cap_names, 2, mixed);
+    TcTerm expected = bind(t, bind(t, tc_expression(t, (TcTerm[]){f, big_closed, tc_expression(t, (TcTerm[]){g, v1, v0}, 3)}, 3)));
+    assert(captured && captured == expected);
+    /* Wide (> 8 names -> ranks map) capture with binding-free subtree. */
+    TcTerm many_n[12];
+    TcTerm wide_subj = big_closed;
+    TcTerm wide_exp = big_closed;
+    for (uint32_t i = 0; i < 12; ++i) {
+        TcTerm ki = tc_integer(t, (int64_t)(100 + i));
+        many_n[i] = tc_binding_form(t, TC_BINDER_NAME, &ki, 1);
+        wide_subj = tc_expression(t, (TcTerm[]){f, wide_subj, many_n[i]}, 3);
+        wide_exp = tc_expression(t, (TcTerm[]){f, wide_exp, index_at(t, 11u - i)}, 3);
+    }
+    TcTerm wide_res = wide_subj;
+    assert(tc_binder_capture_prefixes(t, many_n, 12, NULL, &wide_res));
+    assert(wide_res == wide_exp);
+    /* Negative S3 #1: symbol name MUST NOT be skipped inside a ground binding-free expression. */
+    TcTerm sym_in_ground = tc_expression(t, (TcTerm[]){f, a, c}, 3);
+    assert(tc_binder_capture(t, &a, 1, sym_in_ground) == bind(t, tc_expression(t, (TcTerm[]){f, v0, c}, 3)));
+    /* Negative S3 #2: bare TC_BINDING or TC_LOCAL leaf MUST still fail capture (return 0). */
+    TcTerm bare_bind = tc_binding(t, TC_BINDER_NAME);
+    TcTerm bad_bind_expr = tc_expression(t, (TcTerm[]){f, bare_bind, n1}, 3);
+    TcTerm bad_local_expr = tc_expression(t, (TcTerm[]){f, tc_local(t, 0), n1}, 3);
+    assert(tc_binder_capture(t, &n1, 1, bad_bind_expr) == 0);
+    assert(tc_binder_capture(t, &n1, 1, bad_local_expr) == 0);
+    /* Negative S3 #3: bounded abstract_within MUST honor tight fuel even on ground subtrees. */
+    uint64_t tight = 2;
+    assert(tc_binder_abstract_within(t, n1, mixed, &tight) == 0 && tight == 0);
+
+    /* 3. origin_bloom + previous_shift across normal use, epoch rollover, and collection (S2).
+     * Warm up >= 128 edits so lazy binder->tuples and binder->origins allocate and activate. */
+    for (int i = 0; i < 130; ++i) {
+        TcTerm w = tc_expression(t, (TcTerm[]){f, v0, tc_integer(t, 200 + i)}, 3);
+        assert(tc_binder_shift(b, w, 1) == tc_expression(t, (TcTerm[]){f, v1, tc_integer(t, 200 + i)}, 3));
+    }
+    TcTerm open_expr = tc_expression(t, (TcTerm[]){f, v0, a}, 3);
+    TcTerm shifted = tc_binder_shift(b, open_expr, 2);
+    assert(shifted == tc_expression(t, (TcTerm[]){f, index_at(t, 2), a}, 3));
+    uint32_t amt = 0;
+    assert(tc_binder_shift_origin(b, t, shifted, &amt) == open_expr && amt == 2);
+    assert(tc_binder_substitute(b, shifted, c) == tc_expression(t, (TcTerm[]){f, v1, a}, 3));
+    assert(tc_binder_instantiate(b, shifted, (TcTerm[]){a, c}, 2) == open_expr);
+    /* Rollover invalidates bloom & origins cleanly without stale hits. */
+    tc_binder_set_epoch_for_rollover(b, UINT32_MAX);
+    assert(tc_binder_shift_origin(b, t, shifted, &amt) == 0);
+    tc_binder_forget_recycled(b);
+    assert(tc_binder_shift_origin(b, t, shifted, &amt) == 0);
+    assert(tc_binder_shift(b, open_expr, 2) == shifted);
+    assert(tc_binder_shift_origin(b, t, shifted, &amt) == open_expr && amt == 2);
+
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+static uint64_t thread_cpu_ns(void) {
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t measure_live_let_chain(uint32_t n) {
+    TcTerms *t = tc_terms_new();
+    TcBinder *b = tc_binder_new(t);
+    TcTerm f = tc_symbol(t, "f", 1);
+    TcTerm base = tc_symbol(t, "base", 4);
+    TcTerm v0 = index_at(t, 0);
+    TcTerm *vals = malloc((size_t)n * sizeof(*vals));
+    assert(vals != NULL);
+
+    /* Preserve strict zero-argument contract on tc_binder_instantiate, while
+     * tc_binder_instantiate_live stays O(1) on closed/shallow bodies. */
+    assert(tc_binder_instantiate(b, base, (TcTerm[]){f, 0}, 2) == 0);
+    assert(tc_binder_instantiate_live(b, base, (TcTerm[]){f, base}, 2) == base);
+
+    /* Simulate a chain of n consecutive let-bindings where alternating entries
+     * are closed or depend only on the immediately preceding binding (#0). */
+    vals[0] = base;
+    TcTerm expected = base;
+    uint64_t t0 = thread_cpu_ns();
+    for (uint32_t i = 1; i < n; ++i) {
+        TcTerm k = tc_integer(t, (int64_t)i);
+        TcTerm rhs = (i & 1u) ? tc_expression(t, (TcTerm[]){f, v0, k}, 3)
+                              : tc_expression(t, (TcTerm[]){f, base, k}, 3);
+        vals[i] = tc_binder_instantiate_live(b, rhs, vals, i);
+        TcTerm want = (i & 1u) ? tc_expression(t, (TcTerm[]){f, expected, k}, 3)
+                               : rhs;
+        assert(vals[i] == want);
+        expected = want;
+    }
+    TcTerm final_body = tc_expression(t, (TcTerm[]){f, v0, base}, 3);
+    TcTerm out = tc_binder_instantiate_live(b, final_body, vals, n);
+    uint64_t dt = thread_cpu_ns() - t0;
+    assert(out == tc_expression(t, (TcTerm[]){f, expected, base}, 3));
+
+    free(vals);
+    tc_binder_free(b);
+    tc_terms_free(t);
+    return dt;
+}
+
+static void test_instantiate_live_linear_growth(void) {
+    /* Warm up once, then compare 16,384 against 65,536 lets (4x length).
+     * Quadratic O(N^2) scanning would take ~16x; linear O(N) stays well under 8x. */
+    (void)measure_live_let_chain(1024);
+    uint64_t t16 = measure_live_let_chain(16384);
+    uint64_t t64 = measure_live_let_chain(65536);
+    assert(t64 <= t16 * 8u + UINT64_C(50000000));
+}
+
 int main(void) {
+    test_binder_places_agree_controls();
+    test_locally_nameless_binder_controls();
+    test_instantiate_live_linear_growth();
     for (unsigned i = 0; i < 8; ++i) captured_prefixes(i & 1, i & 2, i & 4);
     for (unsigned i = 0; i < 8; ++i) captured_marks(i & 1, i & 2, i & 4);
     ordered_scope_images(false);

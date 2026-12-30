@@ -114,6 +114,78 @@ class ProcessBoundary(unittest.TestCase):
                 self.assertEqual(stopped.returncode, 2)
                 self.assertFalse(stopped.stdout)
 
+    def test_opaque_mode_is_selected_by_the_caller(self):
+        runner = kernel.ROOT / 'examples/lean_petta_swi/run_lean_petta.sh'
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            source, proof, cetta = folder / 'export.ndjson', folder / 'witnesses', folder / 'cetta'
+            source.write_text('{}\n')
+            proof.write_text('(proof)\n')
+            for host in ('swi', 'cetta'):
+                exe = folder / 'run.sh' if host == 'swi' else cetta
+                command = 'cat "$2"' if host == 'swi' else 'echo "$*"'
+                exe.write_text(
+                    '#!/bin/sh\n'
+                    f"if {command} | grep -qF '(OpaqueByDeclaration \"standard\")'; then\n"
+                    f"  {command} | grep -q 'search:main-with' && echo '(proof)'\n"
+                    "  echo '(Refused 1 End)'\n  exit 1\nfi\n"
+                    "echo '(Unproved 1 \"thm\" (\"claim\"))'\nexit 2\n")
+                exe.chmod(0o700)
+
+            def run(*options):
+                return subprocess.run(['sh', runner, '--runtime', 'both', '--petta-dir', folder,
+                                       '--cetta', cetta, '--policy', 'standard', *options, source],
+                                      capture_output=True, text=True)
+
+            default = run()
+            self.assertEqual(default.returncode, 2)
+            self.assertEqual(default.stdout.count('(Unproved '), 2)
+            explicit = run('--opaque-by-declaration')
+            self.assertEqual(explicit.returncode, 1, explicit)
+            self.assertEqual(explicit.stdout.count('(Refused 1 End)'), 4)
+            self.assertEqual(explicit.stdout.count('Cross-replay '), 2)
+            saved = run('--opaque-by-declaration', '--witnesses', proof)
+            self.assertEqual(saved.returncode, 1, saved)
+            self.assertEqual(saved.stdout.count('(Refused 1 End)'), 2)
+            repeated = run('--opaque-by-declaration', '--opaque-by-declaration')
+            self.assertEqual(repeated.returncode, 2)
+            self.assertFalse(repeated.stdout)
+
+    def test_release_is_an_explicit_conversion_choice(self):
+        runner = kernel.ROOT / 'examples/lean_petta_swi/run_lean_petta.sh'
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            source, cetta = folder / 'export.ndjson', folder / 'cetta'
+            source.write_text('{}\n')
+            for host in ('swi', 'cetta'):
+                exe = folder / 'run.sh' if host == 'swi' else cetta
+                command = 'cat "$2"' if host == 'swi' else 'echo "$*"'
+                exe.write_text(
+                    '#!/bin/sh\n'
+                    f"if {command} | grep -qF '(ByRelease (OpaqueByDeclaration \"sealed\"))'; then\n"
+                    f"  {command} | grep -q 'search:main-with' && echo '(proof)'\n"
+                    "  echo '(Declined 2 (Conversion ProofMajor))'\n  exit 2\nfi\n"
+                    "echo '(Verified 3)'\n")
+                exe.chmod(0o700)
+
+            def run(*options):
+                return subprocess.run(['sh', runner, '--runtime', 'both', '--petta-dir', folder,
+                                       '--cetta', cetta, '--policy', 'sealed', '--opaque-by-declaration',
+                                       *options, source], capture_output=True, text=True)
+
+            default = run()
+            self.assertEqual(default.returncode, 0)
+            self.assertEqual(default.stdout, run('--conversion', 'derivable').stdout)
+            result = run('--conversion', 'release')
+            self.assertEqual(result.returncode, 2, result)
+            self.assertEqual(result.stdout.count('Cross-replay '), 2)
+            self.assertEqual(result.stdout.count('(Declined 2 (Conversion ProofMajor))'), 4)
+            self.assertFalse(result.stderr)
+            for args in [('--conversion', 'other'), ('--conversion', 'release', '--conversion', 'derivable')]:
+                stopped = run(*args)
+                self.assertEqual(stopped.returncode, 2)
+                self.assertFalse(stopped.stdout)
+
     def test_selected_theorem_uses_standard_policy(self):
         # A proof with no axioms would pass under either policy. Inspect
         # the policy of the call even on that path.

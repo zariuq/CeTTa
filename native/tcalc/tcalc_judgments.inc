@@ -54,6 +54,7 @@ typedef struct {
     bool only_answers; /* nobody reads the steps on which the answers rest */
     uint32_t unknowns; /* the locals 0, 1, ... in the input and in what is expected */
     tr_term asked;     /* a tuple with the names that they have in the question */
+    bool in_order; /* keep first-answer premises in source order for this question */
     TcRefusedQuestions *refused; /* for what the search refuses, or NULL */
 } JudgmentQuery;
 /* An entry in its two forms. `shows` says that its text has the parts of the
@@ -1630,6 +1631,56 @@ static bool receipt_variable(Reader *r, tr_ctx *context, ReceiptTable *table, co
     return made->value != TR_NONE;
 }
 
+/* A contiguous prefix of earlier entries, in binding order. Only
+ * positions actually used by the body are read. Like at, instantiation
+ * consumes closed values and never inherits an unchecked sort. */
+typedef struct {
+    Reader *reader;
+    tr_ctx *context;
+    TcTerm table;
+    uint64_t first;
+} ReceiptScope;
+
+static TcTerm receipt_image(const void *data, uint32_t position) {
+    const ReceiptScope *row = data;
+    Reader *r = row->reader;
+    EntryTerm entry;
+    if (!r->work) return 0;
+    --r->work;
+    if (!r->outside->entry(r->outside->data, row->table, row->first + position, &entry) || !entry.value)
+        return 0;
+    return tr_value_written(row->context, entry.value);
+}
+
+static bool receipt_instantiate(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *made) {
+    const Form *name = item_of(r, form, 1);
+    uint64_t first, count;
+    if (name->kind != F_SYMBOL || !receipt_count(item_of(r, form, 2), INT64_MAX, &first) ||
+        !receipt_count(item_of(r, form, 3), UINT32_MAX, &count) || first > INT64_MAX - count)
+        return fail(r, form->line, form->column, "expected (instantiate TABLE FIRST COUNT BODY)");
+    EntryTerm body;
+    if (!receipt_part(r, context, table, item_of(r, form, 4), &body)) return false;
+    TcTerm source = tr_term_written(context, body.value), result = 0;
+    if (!source || !r->work) return receipt_unfinished(r, form);
+    --r->work;
+    ReceiptScope row = {r, context, tc_symbol(r->terms, name->text, name->length), first};
+    TcBinder *binder = tc_binder_new(r->terms);
+    if (!binder || !row.table) { tc_binder_free(binder); return no_memory(r); }
+    TcDecision status = tc_binder_substitute_projection(binder, source, (uint32_t)count, receipt_image, &row, &result);
+    tc_binder_free(binder);
+    if (status != TC_DECIDED_ADMITTED) {
+        if (!r->work || tc_memory_short() || r->terms->failed) return receipt_unfinished(r, form);
+        return fail(r, form->line, form->column, "a loose index needs a previous closed entry");
+    }
+    if (r->collections) {
+        r->open_collections = true;
+        if (tc_normalize_value(r->terms, result, false, &r->value_laws, &result, &r->work) != TC_DECIDED_ADMITTED)
+            return receipt_unfinished(r, form);
+    }
+    made->written = made->value = tr_term_of(context, result);
+    return made->value != TR_NONE;
+}
+
 /* What a sort is, at most so many bytes of it. */
 static void receipt_print_sort(const Reader *r, FILE *out, TcTerm sort, size_t most) {
     char *text = NULL;
@@ -1784,6 +1835,8 @@ static bool receipt_one(Reader *r, tr_ctx *context, ReceiptTable *table, const F
     if (form->kind == F_STRING) return receipt_word(entry, tr_string(context, word_text(r, form), form->length));
     if (form->kind != F_LIST || form->count < 2) return false;
     if (r->outside && form_head(r, form, "of")) return outside_entry(r, form, entry);
+    if (r->outside && form->count == 5 && form_head(r, form, "instantiate"))
+        return receipt_instantiate(r, context, table, form, entry);
     if (r->outside && (form_head(r, form, "construct") || form_head(r, form, "construct-at")))
         return receipt_construct(r, context, table, form, entry);
     if (form->count == 3 && (form_head(r, form, "abstract") || form_head(r, form, "at")))
@@ -1880,6 +1933,7 @@ static bool receipt_shows(const Reader *r, const Form *entry, TcTerm term) {
     if (form_head(r, entry, "construct")) return tc_length(r->terms, term) == entry->count - 1;
     if (form_head(r, entry, "construct-at")) return tc_length(r->terms, term) == entry->count - 2;
     return !form_head(r, entry, "of") && !form_head(r, entry, "abstract") && !form_head(r, entry, "at") &&
+           !form_head(r, entry, "instantiate") &&
            !(entry->count == 3 && (form_head(r, entry, "name") || form_head(r, entry, "bound") || form_head(r, entry, "lam")));
 }
 
@@ -3003,6 +3057,7 @@ typedef struct {
     const JudgmentEntry *set;   /* the store, if it is a set and commands change it */
     const bool *instances_at;   /* the steps of a derivation that have to hold at all values of their names, if some do */
     JudgmentAsking asking;
+    tc_call_evidence *checked;
 } JudgmentSites;
 
 static void judgment_asking_free(JudgmentAsking *asking) {
@@ -5068,8 +5123,19 @@ static bool judgment_record_premise(void *data, const tc_premise_instance_view *
 typedef struct {
     JudgmentObservationRecord observations;
     JudgmentComputation *computations;
+    tc_call_evidence *checked;
     size_t count;
 } JudgmentReading;
+
+static bool judgment_record_absence(void *data, size_t at, const tc_call_absence *absence) {
+    JudgmentSites *sites = data;
+    tc_call_evidence *step = sites->checked + at;
+    tc_call_absence *more = tc_memory(step->absences, step->nabsences + 1, sizeof(*more));
+    if (!more) return false;
+    step->absences = more;
+    more[step->nabsences++] = *absence;
+    return true;
+}
 
 static void judgment_reading_free(JudgmentReading *reading) {
     JudgmentObservationRecord *record = &reading->observations;
@@ -5485,7 +5551,7 @@ static const TcArgumentStream judgment_values = {
     .domain = judgment_domain, .at = judgment_candidate, .some = judgment_some_value,
     .finite = judgment_finite_values, .restart = judgment_restart_values};
 
-static TcInputViews judgment_views(JudgmentSites *sites) {
+static TcInputViews judgment_views(JudgmentSites *sites, bool in_order) {
     TcJudgments *program = sites->program;
     TcInputViews views = {.data = sites, .computation = (uint32_t)program->nmodes, .sorts = judgment_sorts,
                           .parameter_sorts = judgment_parameter_sorts, .held = sites->set ? judgment_held : NULL,
@@ -5516,7 +5582,7 @@ static TcInputViews judgment_views(JudgmentSites *sites) {
         views.first = judgment_wants_first;
         views.again = again < SIZE_MAX ? (size_t)again : SIZE_MAX;
     }
-    if (program->allowances) views.allowance = judgment_allowance;
+    if (program->allowances && !in_order) views.allowance = judgment_allowance;
     if (program->ncomputed) {
         views.computed = judgment_computed;
         views.computes = judgment_computes;
@@ -5524,8 +5590,10 @@ static TcInputViews judgment_views(JudgmentSites *sites) {
     views.own_names = true;
     views.room = sites->room;
     if (!views.step_by_step) views.index = sites->index;
-    /* once a free atom has been met, the outermost question decides where it can stand */
-    if (views.index && !tc_free_atoms_met(sites->formation.terms)) views.edition = sites->edition;
+    /* Once a free atom has been met, the outermost question decides where
+     * it can stand. First answers can also observe the order of alternatives.
+     * A different schedule must neither borrow nor save a kept answer. */
+    if (views.index && !in_order && !tc_free_atoms_met(sites->formation.terms)) views.edition = sites->edition;
     return views;
 }
 
@@ -5579,7 +5647,7 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
                                        const tc_assumption *scope, size_t nscope, uint64_t *budget,
                                        JudgmentReading *reading) {
     tc_replay_observer observer = {0};
-    if (reading) {
+    if (reading && !reading->checked) {
         reading->count = count;
         reading->observations.instances = judgment_room(terms, count, sizeof(*reading->observations.instances));
         if (program->computations) reading->computations = judgment_room(terms, count, sizeof(*reading->computations));
@@ -5601,10 +5669,15 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     for (size_t i = 0; marked && status == TR_ADMITTED && i < count; ++i)
         if (marked[i]) status = judgment_structural_body(program, terms, formation, rules, nsites, &proof[i], 1, true, true);
     sites.instances_at = marked;
+    TcInputViews views = judgment_views(&sites, false);
+    if (reading && reading->checked) {
+        sites.checked = reading->checked;
+        views.checked_absence = judgment_record_absence;
+    }
     if (status == TR_ADMITTED)
         status = tc_replay_with_views(frame, rules, nsites, proof, table, contexts, names, count, scope, nscope,
                           tc_set_providers, tc_set_nproviders, judgment_replay_computation,
-                          &replay, &work, &observer, judgment_views(&sites), true);
+                          &replay, &work, &observer, views, true);
     free(marked);
     *budget = work;
     judgment_asking_free(&sites.asking);
@@ -6161,7 +6234,7 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
      * prefix and checking it, so even an infinite producer can return
      * checked edges. Replay receives all unspent work as well. */
     if (sites->program->listing.source) budget -= budget / 2;
-    TcInputViews views = judgment_views(sites);
+    TcInputViews views = judgment_views(sites, query.in_order);
     views.own_names = query.own_names;
     /* A strategy belongs to the entry point. Explicit suggestions,
      * schematic inputs and ranked derivations retain their own search. */

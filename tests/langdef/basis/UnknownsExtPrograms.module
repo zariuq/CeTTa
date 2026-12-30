@@ -1,0 +1,64 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
+import "../../../langdef/basis/UnknownsExt.module" as MUnknownsExt
+import "../../../langdef/basis/Testing.module" as MTesting
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language for `UnknownsExt.module` (`is-var`, `is-alpha-member`,
+-- `sealed`, `#+`..`#\=`) and `Testing.module` (`test`, `assert`), plus an
+-- exchanged control where `#div` truncates instead of flooring (`-7 #div 2 -> -3`).
+Module UnknownsExtPrograms {
+  Theory UnknownsExtLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let u = MUnknowns.UnknownsOf(ql) in (
+      VCore.TruthValues(t)
+      \/ MSequence.SequenceOf(q)
+      \/ MNumbers.EqualOf(e, r, t)
+      \/ MUnknownsExt.UnknownsExtAllOf(u, nc, e, r, t)
+      \/ MTesting.TestingOf(e, r, t)
+    )))))))))
+  }
+
+  -- Exchanged control: `#div` truncates toward zero instead of flooring, so
+  -- `(#div -7 2)` answers `-3` instead of `-4` and disagrees under `basis:same-theory`.
+  Theory ExchangedClpDiv() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+      { VCore.TruthValues(t) \/ nc }
+      Terms {
+        ClpDivOp . |- "#div" : Val;
+      }
+      Judgments {
+        badTruncDiv(Z, Z) -> (ZOpt);
+      }
+      Inferences {
+        IsClpDiv . |- arity((Lit (ClpDivOp)), (Operand (Operand (NoMore))));
+        BadNP . a:Digits, b:Digits, q:Digits, r:Digits, qz:Z |
+          divModDigits(a, b, q, r), mkNeg(q, qz) |- badTruncDiv((zNeg a), (zPos b), (zSome qz));
+        CallBadClpDiv . m:Z, n:Z, q:Z |
+          badTruncDiv(m, n, (zSome q))
+          |- call((Lit (ClpDivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int q)));
+      }
+    ))))))))
+  }
+
+  theory UnknownsExtLang()
+}

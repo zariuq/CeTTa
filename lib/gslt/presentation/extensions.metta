@@ -307,6 +307,8 @@
       ((assuming $fact $body) (assuming (gslt:edit-judgment-premise $edit $fact)
                                   (gslt:edit-judgment-premises $edit $body)))
       ((absent $call) (absent (gslt:edit-judgment-premise $edit $call)))
+      ((onceof $call2) (onceof (gslt:edit-judgment-premise $edit $call2)))
+      ((collecting $xs $x $call3) (collecting $xs $x (gslt:edit-judgment-premise $edit $call3)))
       ((proving $op $a $b $lhs $rhs)
        (proving $op (gslt:edit-annotation $edit $a) (gslt:edit-annotation $edit $b)
                 (gslt:edit-pattern $edit 0 $lhs) (gslt:edit-pattern $edit 0 $rhs)))

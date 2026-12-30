@@ -105,7 +105,7 @@ static bool replay_premise(run *r, frame *f, replayed_derivation *d, size_t at, 
   return matches;
 }
 
-static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_derivation *d);
+static bool replay_absence(run *r, frame *f, const tc_call_goal *g, replayed_derivation *d, size_t at);
 
 /* The value that a step records for a local. On a branch the local is a variable that stands for a function. */
 static bool take_binding(run *r, frame *f, tc_call_binding binding) {
@@ -143,7 +143,7 @@ static bool replay_rule(run *r, frame *f, replayed_derivation *d, size_t at, con
       if (!replay_premise(r, f, d, at, &parent, g, observer)) return false;
       break;
     case TC_CALL_ABSENT:
-      if (!replay_absence(r, f, g, d)) return false;
+      if (!replay_absence(r, f, g, d, at)) return false;
       break;
     case TC_CALL_EACH: {
       uint32_t local = g->as.each.member;

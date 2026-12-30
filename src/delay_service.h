@@ -42,6 +42,9 @@ typedef struct {
     uint32_t var_len;
     /* Suspended, and not yet woken. */
     bool suspended;
+    /* A child starts with the parent's active occurrences. A new
+     * suspension or a replacement in the child belongs to its proof. */
+    bool inherited;
 } CettaDelayGoal;
 
 typedef struct CettaDelayService CettaDelayService;
@@ -197,6 +200,13 @@ void cetta_delay_commit(CettaDelayService *service);
  * longer be undone. */
 void cetta_delay_rebase(CettaDelayService *service, const uint32_t *kept,
                         uint32_t kept_len);
+/* Visit each goal that has a change recorded after MARK, in the order in which
+ * they were suspended: as it is now, and as it was THEN, or NULL if it did not
+ * wait at that time. */
+typedef bool (*CettaDelayChangeVisit)(void *context, const CettaDelayGoal *now,
+                                      const CettaDelayGoal *then);
+bool cetta_delay_visit_changes(const CettaDelayService *service, uint32_t mark,
+                               CettaDelayChangeVisit visit, void *context);
 /* The states at MARKS, which do not descend, are numbered from 0 on, and the
  * last one has every change so far. A goal can be another VERSION in a later
  * state, with another payload or fewer variables. Visit each version that
@@ -234,6 +244,12 @@ bool cetta_delay_visit_live(const CettaDelayService *service,
 bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
                        uint32_t var_len, const CettaDelayGoal ***goals,
                        uint32_t *count);
+/* An answer carries the same closure, with one additional root for
+ * each local obligation. A constant projection can still be open.
+ * The ownership and ordering are the same as for cetta_delay_reach. */
+bool cetta_delay_answer_goals(const CettaDelayService *service, const VarId *vars,
+                              uint32_t var_len, const CettaDelayGoal ***goals,
+                              uint32_t *count);
 
 /* The live goals suspended on `var`, for a client that must carry them into
  * a foreign call; returns the total count, writing up to capacity entries.

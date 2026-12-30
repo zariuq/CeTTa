@@ -1,45 +1,46 @@
 /* Base32: bytes written with 32 signs, eight signs for five bytes. */
 :- module(base32, [base32/2, base32//1]).
-:- autoload(library(error), [instantiation_error/1]).
-:- autoload(library(lists), [append/3]).
+:- autoload(library(error), [instantiation_error/1, representation_error/1]).
 
 /* base32(?Plain, ?Encoded): each character of the plain text is a byte. */
 base32(Plain, Encoded) :-
     (   nonvar(Plain)
-    ->  atom_codes(Plain, Bytes), encoded(Bytes, Codes), atom_codes(Encoded, Codes)
+    ->  atom_codes(Plain, Bytes), encoded(Bytes, Codes, []), atom_codes(Encoded, Codes)
     ;   nonvar(Encoded)
     ->  atom_codes(Encoded, Codes), decoded(Codes, Bytes, []), atom_codes(Plain, Bytes)
     ;   instantiation_error(Plain)
     ).
 
-/* The same for lists of bytes and codes. */
+/* The same for lists of bytes and codes, which are never the same list. */
 base32(Bytes, Codes, Rest) :-
-    (   nonvar(Bytes) -> encoded(Bytes, Codes0), append(Codes0, Rest, Codes)
+    (   nonvar(Bytes) -> encoded(Bytes, Codes, Rest)
     ;   nonvar(Codes) -> decoded(Codes, Bytes, Rest)
-    ;   instantiation_error(Bytes)
+    ;   Bytes \== Codes, instantiation_error(Bytes)
     ).
 
 /* ----- Encoding ----- */
 
-encoded(Bytes, Codes) :- signs(Signs), encode(Bytes, Signs, Codes).
+encoded(Bytes, Codes, Rest) :- signs(Signs), encode(Bytes, Signs, Codes, Rest).
 
-encode([], _, []).
-encode([A|Bytes], Signs, Codes) :- encode(Bytes, A, Signs, Codes).
+encode([A|Bytes], Signs, Codes, Rest) :- encode(Bytes, A, Signs, Codes, Rest).
+encode([], _, Rest, Rest).
 
-encode([B, C, D, E|Bytes], A, Signs, [S1, S2, S3, S4, S5, S6, S7, S8|Codes]) :- !,
-    V is ((A /\ 255)<<32) \/ ((B /\ 255)<<24) \/ ((C /\ 255)<<16) \/ ((D /\ 255)<<8) \/ (E /\ 255),
+encode([B, C, D, E|Bytes], A, Signs, [S1, S2, S3, S4, S5, S6, S7, S8|Codes], Rest) :- !,
+    (   (A\/B\/C\/D\/E) /\ \255 =:= 0 -> V is (A<<32) \/ (B<<24) \/ (C<<16) \/ (D<<8) \/ E
+    ;   representation_error(encoding) % one is no byte, as in library(base64)
+    ),
     I1 is (V>>35)+1, arg(I1, Signs, S1), I2 is ((V>>30) /\ 31)+1, arg(I2, Signs, S2),
     I3 is ((V>>25) /\ 31)+1, arg(I3, Signs, S3), I4 is ((V>>20) /\ 31)+1, arg(I4, Signs, S4),
     I5 is ((V>>15) /\ 31)+1, arg(I5, Signs, S5), I6 is ((V>>10) /\ 31)+1, arg(I6, Signs, S6),
     I7 is ((V>>5) /\ 31)+1, arg(I7, Signs, S7), I8 is (V /\ 31)+1, arg(I8, Signs, S8),
-    encode(Bytes, Signs, Codes).
-encode(End, A, Signs, Codes) :-
+    encode(Bytes, Signs, Codes, Rest).
+encode(End, A, Signs, [S1, S2, S3, S4, S5, S6, S7, S8|Rest], Rest) :-
     (   End = [] -> Full = [0, 0, 0, 0], Count = 2
     ;   End = [B] -> Full = [B, 0, 0, 0], Count = 4
     ;   End = [B, C] -> Full = [B, C, 0, 0], Count = 5
     ;   End = [B, C, D], Full = [B, C, D, 0], Count = 7
     ),
-    encode(Full, A, Signs, Codes0), filled(Codes0, Count, Codes).
+    encode(Full, A, Signs, Codes, []), filled(Codes, Count, [S1, S2, S3, S4, S5, S6, S7, S8]).
 filled([], _, []).
 filled([Code0|Codes0], Count, [Code|Codes]) :-
     ( Count > 0 -> Code = Code0 ; Code = 0'= ),

@@ -1,0 +1,56 @@
+-- A small piece of PeTTa, written like a logic: it says which value a term
+-- has, not how a machine finds it. value(t, v): one of the values of t is v.
+-- A term can have several values, one, or none. As in PeTTa, if takes its
+-- second branch for every value but True.
+Module SmallPeTTa {
+  Theory Small() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c "then" a "else" b : Term;
+      Either . a:Term, b:Term |- "either" a "or" b : Term;
+      None . |- "none" : Term;
+      Loop . |- "loop" : Term;
+      Quote . a:Term |- "quote" a : Term;
+      Eval . a:Term |- "eval" a : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      ValueTrue . |- value((True), (True));
+      ValueFalse . |- value((False), (False));
+      ValueRed . |- value((Red), (Red));
+      ValueBlue . |- value((Blue), (Blue));
+      IfThen . | value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+      Left . | value(a, v) |- value((Either a b), v);
+      Right . | value(b, v) |- value((Either a b), v);
+      Forever . | value((Loop), v) |- value((Loop), v);
+      Held . |- value((Quote a), a);
+      Again . | value(a, t), value(t, v) |- value((Eval a), v);
+    }
+  }
+  -- The same with the two branches exchanged. Nothing else is different.
+  Theory Exchanged() {
+    Types { Term; }
+    Terms {
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c "then" a "else" b : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      ValueTrue . |- value((True), (True));
+      ValueFalse . |- value((False), (False));
+      ValueRed . |- value((Red), (Red));
+      ValueBlue . |- value((Blue), (Blue));
+      IfThen . | value(c, (True)), value(b, v) |- value((If c a b), v);
+      IfElse . | value(c, u), [Term] u /= (True), value(a, v) |- value((If c a b), v);
+    }
+  }
+  theory Small()
+}

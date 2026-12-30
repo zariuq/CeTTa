@@ -15,7 +15,8 @@
       (Row CETTA_SYNTAX_NDJSON 7 "ndjson")
       (Row CETTA_SYNTAX_MMB 8 "mmb")
       (Row CETTA_SYNTAX_MEGALODON 9 "mg")
-      (Row CETTA_SYNTAX_PROLOG 10 "prolog")))
+      (Row CETTA_SYNTAX_PROLOG 10 "prolog")
+      (Row CETTA_SYNTAX_DEDUKTI 11 "dk")))
   (Table Languages
     (Columns (Column code Identifier) (Column id Nat) (Column name Text) (Column implemented Bool)
              (Column note Text) (Column syntax (Ref Syntaxes code)) (Column relational Bool)
@@ -49,12 +50,14 @@
       (Row CETTA_LANGUAGE_LEAN 21 "lean" true "Check Lean 4 declaration histories" CETTA_SYNTAX_NDJSON false false false false)
       (Row CETTA_LANGUAGE_MM0 22 "mm0" true "MM0 proof streams checked against a specification" CETTA_SYNTAX_MMB false false false false)
       (Row CETTA_LANGUAGE_MEGALODON 23 "megalodon" true "Megalodon documents with theorem dependencies" CETTA_SYNTAX_MEGALODON false false false false)
-      (Row CETTA_LANGUAGE_AI 26 "ai" true "Experimental AI dialect based on extended PeTTa" CETTA_SYNTAX_METTA false false true true)
-      (Row CETTA_LANGUAGE_PROLOG 24 "prolog" true "Native Prolog with ordered, resumable queries" CETTA_SYNTAX_PROLOG false false false false)))
+      (Row CETTA_LANGUAGE_PROLOG 24 "prolog" true "Native Prolog with ordered, resumable queries" CETTA_SYNTAX_PROLOG false false false false)
+      (Row CETTA_LANGUAGE_DEDUKTI 26 "dedukti" true "Dedukti files, types modulo their own rewrite rules" CETTA_SYNTAX_DEDUKTI false false false false)
+      (Row CETTA_LANGUAGE_AI 27 "ai" true "Experimental AI dialect based on extended PeTTa" CETTA_SYNTAX_METTA false false true true)))
   (Table LanguageAliases
     (Columns (Column name Text) (Column language (Ref Languages code)))
     (Key name)
     (Rows
+      (Row "dk" CETTA_LANGUAGE_DEDUKTI)
       (Row "hol" CETTA_LANGUAGE_HOL_LIGHT)
       (Row "lean4" CETTA_LANGUAGE_LEAN)
       (Row "mg" CETTA_LANGUAGE_MEGALODON)
@@ -74,7 +77,8 @@
       (Row CETTA_LANGUAGE_LEAN CETTA_SYNTAX_NDJSON ".ndjson")
       (Row CETTA_LANGUAGE_MM0 CETTA_SYNTAX_MMB ".mmb")
       (Row CETTA_LANGUAGE_MEGALODON CETTA_SYNTAX_MEGALODON ".mg")
-      (Row CETTA_LANGUAGE_PROLOG CETTA_SYNTAX_PROLOG ".pl")))
+      (Row CETTA_LANGUAGE_PROLOG CETTA_SYNTAX_PROLOG ".pl")
+      (Row CETTA_LANGUAGE_DEDUKTI CETTA_SYNTAX_DEDUKTI ".dk")))
   (Table Versions
     (Columns (Column code Identifier) (Column id Nat))
     (Key code)

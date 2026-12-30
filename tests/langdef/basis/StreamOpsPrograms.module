@@ -1,0 +1,85 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/StreamOps.module" as MStream
+
+-- Composed test languages for `StreamOps.module`:
+-- - `StreamPeTTaLang`: PeTTa's exact syntax-gated binary stream ops (`SupArg`,
+--   so non-`superpose` `(union a b)` remains an ordinary data expression), plus
+--   unrestricted `(unique a)`.
+-- - `StreamHELang`: HE's unrestricted binary stream ops over arbitrary terms.
+-- - `ExchangedStreamSub`: flips `SubtractionSup` operands (`tb \ ta`).
+Module StreamOpsPrograms {
+  Theory StreamPeTTaLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let l = MListing.ListingOf(e) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let ch = MChoice.OrderedChoiceOf(ls) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MStream.StreamOpsPeTTaOf(l, lc, ch) }
+    )))))))))
+  }
+
+  Theory StreamHELang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let l = MListing.ListingOf(e) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+      { VCore.TruthValues(t)
+        \/ MFailure.FailureOf(v)
+        \/ MChoice.OrderedChoiceOf(ls)
+        \/ MStream.StreamOpsHEOf(l, lc) }
+    ))))))))
+  }
+
+  Theory ExchangedStreamSub() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let l = MListing.ListingOf(e) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let ch = MChoice.OrderedChoiceOf(ls) in (
+      { VCore.TruthValues(t) \/ MFailure.FailureOf(v) \/ l \/ lc \/ ch }
+      Types { SupArg; }
+      Terms {
+        SupLit         . xs:TermList        |- "sup-lit" xs : SupArg;
+        SupVar         . t:Term             |- "sup-var" t : SupArg;
+        SubtractionSup . a:SupArg, b:SupArg |- "subtraction-sup" a b : Term;
+      }
+      Judgments { supValue(SupArg) -> (Term); }
+      Inferences {
+        SupValLit . xs:TermList, v:Term |
+          value((Superpose xs), v)
+          |- supValue((SupLit xs), v);
+        SupValVar . t:Term, v:Term |
+          value((Members t), v)
+          |- supValue((SupVar t), v);
+        SubtractionSupEval . a:SupArg, b:SupArg, va:HashBag(Term), vb:HashBag(Term), ta:TermList, tb:TermList, out:TermList, v:Term |
+          collect(va, x, supValue(a, x)), collect(vb, y, supValue(b, y)),
+          once listed(va, ta), once listed(vb, tb),
+          listSubtract(tb, ta, out), member(out, v)
+          |- value((SubtractionSup a b), v);
+      }
+    )))))))))
+  }
+
+  theory StreamPeTTaLang()
+}

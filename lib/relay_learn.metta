@@ -2,6 +2,109 @@
 ; The free term comes first. Coefficients multiply a window in time
 ; order. Division of exact inputs stays rational throughout.
 !(import-as! &self probability dm)
+!(import-as! &self evidence ev)
+
+; A finite class with revisable evidence. A trial carries one positive
+; explanation and a value for the caller's pure comparison. Keep a
+; decision per model and trial. Querying the resulting closure changes
+; only the live sources, never the meaning of the recorded comparisons.
+(= (learn:verdict $judge $model $sample)
+   (let $votes (reify ($judge $model $sample))
+     (if (== $votes (reify True)) Fits
+       (if (== $votes (reify False)) Refutes Pending))))
+
+(= (learn:assess $judge $prior $trials)
+   (foldl-atom $trials $prior $prev (Trial $why $sample)
+     (let (Candidate $m $against $open) $prev
+       (case (learn:verdict $judge $m $sample)
+         ((Fits $prev)
+          (Refutes (Candidate $m (cons-atom $why $against) $open))
+          (Pending (Candidate $m $against (cons-atom $why $open))))))))
+
+(= (learn:available $proofs $live)
+   (foldl-atom $proofs False $ok $proof
+     (if $ok True (ev:test ev:available $live $proof))))
+
+; The rivals have to be excluded together. One source may eliminate
+; several rivals. Enumerate supports only when a client asks Why.
+(= (learn:reasons $rejected $live)
+   (foldl-atom $rejected (quote (())) $basis (Candidate $model $against $open)
+     (ev:combine $basis $against $live)))
+
+(= (learn:choose $rows $live $why)
+   (let* (($left (filter-atom $rows (Candidate $m $against $open)
+                    (not (learn:available $against $live))))
+          ($pending (filter-atom $left (Candidate $m $against $open)
+                       (learn:available $open $live))))
+     (if (not (== $pending ())) (Pending evidence)
+       (case $left
+         ((() Inconsistent)
+          (((Candidate $term $no $wait))
+            (if $why
+              (let $others (filter-atom $rows (Candidate $m $a $b) (not (== $term $m)))
+                 (Selected $term (Supports (learn:reasons $others $live))))
+              (Selected $term)))
+          ($many (Ambiguous (map-atom $many (Candidate $m $a $b) $m))))))))
+
+(= (learn:review (Table $rows $keys) $judge $reads $request)
+   (case $request
+     (((More $trials) (learn:record $rows $keys $judge $reads $trials))
+      (($op $live)
+       (if (and (or (== $op At) (== $op Why)) (== (get-metatype $live) Expression))
+          (if (ev:subset $live $keys)
+             (learn:choose $rows $live (== $op Why))
+             (Outside sources))
+          (Outside request)))
+      ($other (Outside request)))))
+
+; Evaluate only new columns. Carry the reasons for earlier rejections
+; even for candidates that no longer fit the latest observations.
+(= (learn:matrix $prior $keys $judge $trials)
+   (if (not (== (get-metatype $trials) Expression)) (Outside inputs)
+     (if (not (foldl-atom $trials True $ok $trial
+                (and $ok (case $trial
+                  (((Trial $why $sample) (ev:formed $why)) ($bad False))))))
+       (Outside trial)
+       (let* (($all (foldl-atom $trials $keys $ks (Trial $why $sample)
+                      (ev:union $ks (ev:tokens $why))))
+              ($rows (map-atom $prior $row (learn:assess $judge $row $trials))))
+         (Table $rows $all)))))
+
+; A child borrows earlier comparison results. Closing it releases
+; only its own reads. Closing a parent also prevents reuse below it.
+(= (learn:current $reads)
+   (foldl-atom $reads current $state $job
+     (if (== $state current)
+       (case (work:revalidate $job)
+         ((revalidated current) ($other $other)))
+       $state)))
+
+(= (learn:consult $reads $table $judge $request)
+   (if (not (ev:closed $request)) (Outside open)
+     (if (== $request Close) (let $job (car-atom $reads) (work:cancel $job))
+       (case (learn:current $reads)
+         ((current (learn:review $table $judge $reads $request))
+          ($other (Outside $other)))))))
+
+(= (learn:record $prior $keys $judge $parents $trials)
+   (let $job (search (learn:matrix $prior $keys $judge $trials))
+     (case (take $job 2)
+       (((Page ((Table $rows $all)) complete)
+          (let* (($reads (cons-atom $job $parents))
+                 ($table (quote (Table $rows $all))))
+            (Ready (fn request (learn:consult $reads $table $judge request)))))
+        ((Page ($bad) complete) (let $_ (work:cancel $job) $bad))
+        ((Page $xs (fault (Error $call $reason)))
+          (let $_ (work:cancel $job) (Outside (Comparison $reason))))
+        ((Page $xs $state)
+          (let $_ (work:cancel $job) (Pending (Study $state))))
+        ($other (let $_ (work:cancel $job) (Pending study)))))))
+
+(= (learn:study $models $trials $judge)
+   (if (not (ev:closed (quote ($models $trials $judge)))) (Outside open)
+     (if (not (== (get-metatype $models) Expression)) (Outside inputs)
+       (let $prior (map-atom $models $m (Candidate $m () ()))
+         (learn:record $prior () $judge () $trials)))))
 
 (= (learn:slice $xs $start $end)
    (map-atom (range-atom $start $end) $i (index-atom $xs $i)))

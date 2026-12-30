@@ -19,7 +19,7 @@
  * for the option subterm_positions. */
 expand_term(Term, Expanded) :- expand_term(Term, _, Expanded, _).
 expand_term(Term, Place, Expanded, NewPlace) :-
-    (   acyclic_term(Term)
+    (   nonvar(Term), acyclic_term(Term)
     ->  '$expansion_hooks'(Module, Hooks, Goals),
         (   nb_current('$term', Outer) -> true ; Outer = []   ),
         b_setval('$term', Term),
@@ -41,7 +41,7 @@ expand_term(Term, Place, Expanded, NewPlace) :-
         ;   List = [Terms]
         )
     ),
-    '$load_terms'(Load, List).
+    '$load_terms'(Load, List, Names).
 
 /* A clause that no hook has rewritten stands as it is, where its module has
  * no hooks for goals and no goal of it names another module. */
@@ -89,9 +89,9 @@ rewritten([Hooks|More], Term0, Place0, Term, Place) :-
     ).
 
 sentence_hook([h(Module, 4)|_], Term0, Place0, Term, Place) :-
-    Module:term_expansion(Term0, Place0, Term, Place), !.
+    asked(Module:term_expansion(Term0, Place0, Term, Place)), !.
 sentence_hook([h(Module, 2)|_], Term0, Place, Term, Place) :-
-    Module:term_expansion(Term0, Term), !.
+    asked(Module:term_expansion(Term0, Term)), !.
 sentence_hook([_|Hooks], Term0, Place0, Term, Place) :-
     sentence_hook(Hooks, Term0, Place0, Term, Place).
 
@@ -113,22 +113,38 @@ complete(List) :- ( is_list(List) -> true ; type_error(list, List) ).
 /* The clauses and directives that sentences stand for. */
 clauses(Term, Place, Term, Place, _) :- var(Term), !.
 clauses([], Place, [], Place, _) :- !.
-clauses([Term|Terms], _, Clauses, _, In) :- !,
+clauses([Term|Terms], Place0, Clauses, Place, In) :- !,
     complete([Term|Terms]),
-    each([Term|Terms], Clauses, In).
+    places(Place0, Places0, Place, Places),
+    each([Term|Terms], Places0, Clauses, Places, In).
 clauses(Grammar, Place0, Clauses, Place, In) :- grammar(Grammar), !,
     dcg_translate_rule(Grammar, Place0, Rule, Place1),
     clause(Rule, Place1, Clause, Place, In),
     nonterminal(Rule, In, Clause, Clauses).
 clauses(Term, Place0, Clause, Place, In) :- clause(Term, Place0, Clause, Place, In).
 
-each([], [], _).
-each([Term|Terms], Clauses, In) :-
-    clauses(Term, _, Some, _, In),
-    (   nonvar(Some), Some = [_|_] -> joined(Some, Rest, Clauses) ; Clauses = [Some|Rest]   ),
-    each(Terms, Rest, In).
+/* Each clause has the place of the term in the list that it stands for. */
+places(Place, _, _, unknown) :- var(Place), !.
+places(list_position(From, To, Places0, Tail), Places0, list_position(From, To, Places, Tail), Places) :- !.
+places(Place, all(Place), Places, Places).
+each([], _, [], Places, _) :- ( Places == unknown -> true ; Places = [] ).
+each([Term|Terms], Places0, Clauses, Places, In) :-
+    (   nonvar(Places0), ( Places0 = [Place0|Next] ; Places0 = all(Place0), Next = Places0 ) -> true ; true   ),
+    clauses(Term, Place0, Some, Place1, In),
+    (   nonvar(Some), Some = [_|_]
+    ->  joined(Some, Rest, Clauses),
+        (   nonvar(Term), Term = [_|_] -> Place = Place0 ; Place = Place1   )
+    ;   Clauses = [Some|Rest], Place = Place1
+    ),
+    (   Places == unknown -> More = unknown
+    ;   nonvar(Some), Some = [_|_] -> same_place(Some, Place, More, Places)
+    ;   Places = [Place|More]
+    ),
+    each(Terms, Next, Rest, More, In).
 joined([], List, List).
 joined([X|Xs], List, [X|Ys]) :- joined(Xs, List, Ys).
+same_place([], _, List, List).
+same_place([_|Xs], Place, List, [Place|Places]) :- same_place(Xs, Place, List, Places).
 
 grammar((_-->_)).
 grammar((_==>_)).
@@ -139,7 +155,8 @@ nonterminal(Rule, in(Module, _, _), Clause, Clauses) :-
     (   Rule = (Head:-_) -> true ; Rule = (Head,_=>_) -> true ; Rule = (Head=>_)   ),
     owner(Head, Module, Owner, Plain),
     functor(Plain, Name, Arity),
-    (   ( current_prolog_flag(xref, true) ; '$nonterminal'(Owner, Name, Arity) )
+    (   ( current_prolog_flag(xref, true) ; '$nonterminal'(Owner, Name, Arity)
+        ; Owner \== Module, current_prolog_flag(sandboxed_load, true) )
     ->  Clauses = Clause
     ;   (   Head = _:_ -> Indicator = Module:Owner:Name/Arity
         ;   Indicator = Module:Name/Arity
@@ -155,7 +172,8 @@ dcg_translate_rule(Rule, Clause) :- dcg_translate_rule(Rule, _, Clause, _).
 dcg_translate_rule(Rule, Place, Clause, NewPlace) :-
     (   nonvar(Rule), grammar(Rule)
     ->  '$dcg_clause'(Rule, Translated),
-        rule_place(Rule, Place, NewPlace),
+        % A hook may have made the rule from something else, whose place says nothing of it.
+        ( rule_place(Rule, Place, NewPlace) -> true ; true ),
         Clause = Translated
     ;   throw(error(existence_error(matching_rule,
                                     dcg_translate_rule(Rule, Place, Clause, NewPlace)), _))
@@ -261,7 +279,13 @@ goal((A0*->B0), Place0, (A*->B), Place, In, Done, Seen, [NewB|NewA]) :- !,
     goal(B0, PlaceB0, B, PlaceB, In, Done, [NewA|Seen], NewB).
 goal((A0;B0), Place0, (A;B), Place, In, Done, Seen, [NewB|NewA]) :- !,
     within(Place0, [PlaceA0,PlaceB0], [PlaceA,PlaceB], Place),
-    goal(A0, PlaceA0, A, PlaceA, In, Done, Seen, NewA),
+    goal(A0, PlaceA0, Left, LeftPlace, In, Done, Seen, NewA),
+    % A conditional introduced by a hook belongs to the left goal.
+    % It cannot commit the disjunction that surrounds the source call.
+    (   nonvar(Left), Left = (_->_), \+ (nonvar(A0), A0 = (_->_))
+    ->  A = (Left,true)
+    ;   A = Left, PlaceA = LeftPlace
+    ),
     goal(B0, PlaceB0, B, PlaceB, In, Done, Seen, NewB).
 goal(\+A0, Place0, \+A, Place, In, Done, Seen, []) :- !,
     within(Place0, [PlaceA0], [PlaceA], Place),
@@ -292,9 +316,9 @@ of_module(_, Module, Rewriting) :-
     ).
 
 goal_hook([h(Module, 4)|_], Goal0, Place0, Goal, Place) :-
-    Module:goal_expansion(Goal0, Place0, Goal, Place), Goal \== Goal0, !.
+    asked(Module:goal_expansion(Goal0, Place0, Goal, Place)), Goal \== Goal0, !.
 goal_hook([h(Module, 2)|_], Goal0, Place, Goal, Place) :-
-    Module:goal_expansion(Goal0, Goal), Goal \== Goal0, !.
+    asked(Module:goal_expansion(Goal0, Goal)), Goal \== Goal0, !.
 goal_hook([_|Hooks], Goal0, Place0, Goal, Place) :-
     goal_hook(Hooks, Goal0, Place0, Goal, Place).
 same_member(Term, [Other|Terms]) :- ( Term == Other -> true ; same_member(Term, Terms) ).
@@ -502,7 +526,7 @@ within(_, _, _, _).
 
 expand_goal(Goal, Expanded) :- expand_goal(Goal, _, Expanded, _).
 expand_goal(Goal0, Place, Expanded, NewPlace) :-
-    (   acyclic_term(Goal0)
+    (   nonvar(Goal0), acyclic_term(Goal0)
     ->  '$expansion_hooks'(Module, _, Hooks),
         goal(Goal0, Place, Goal, NewPlace, in(Module, Hooks, true), [], [], _)
     ;   Goal = Goal0, NewPlace = Place
@@ -512,7 +536,12 @@ expand_goal(Goal0, Place, Expanded, NewPlace) :-
 /* The condition of a part of a text. */
 '$condition'(Module, Hooks, Goal0) :-
     goal(Goal0, _, Goal, _, in(Module, Hooks, true), [], [], _),
-    call(Module:Goal).
+    (   current_prolog_flag(sandboxed_load, true) -> '$safely'(Module:Goal) ; call(Module:Goal)   ).
+
+/* Nothing rewrites a sandboxed text that is not safe itself. */
+asked(Hook) :-
+    (   current_prolog_flag(sandboxed_load, true) -> '$safe_hook'(Hook) ; true   ),
+    call(Hook).
 
 /* Clauses that an expansion needs besides what it returns belong to the text
  * that is being loaded. */

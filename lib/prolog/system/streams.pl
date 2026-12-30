@@ -40,7 +40,10 @@ use(read, Stream) :- !, set_input(Stream).
 use(_, Stream) :- set_output(Stream).
 
 seeing(Stream) :- current_input(Now), named(Now, user_input, Stream).
-telling(Stream) :- current_output(Now), named(Now, user_output, Stream).
+telling(Stream) :-
+    (   var(Stream) -> current_output(Now), named(Now, user_output, Stream)
+    ;   uninstantiation_error(Stream)
+    ).
 
 named(Now, Alias, Stream) :- stream_property(Now, alias(Alias)), !, Stream = user.
 named(Now, _, Now).
@@ -60,7 +63,7 @@ get0(Stream, Code) :- get_code(Stream, Code).
 get(Code) :- current_input(Stream), get(Stream, Code).
 get(Stream, Code) :- peek_code(Stream, Next), Next > 0, code_type(Next, space), !,
     get_code(Stream, _), get(Stream, Code).
-get(Stream, Code) :- get_code(Stream, Code).
+get(Stream, Code) :- get_code(Stream, Next), Code = Next.
 
 skip(Char) :- current_input(Stream), skip(Stream, Char).
 skip(Stream, Char) :- code(Char, Code), skip_to(Stream, Code).
@@ -68,7 +71,11 @@ skip(Stream, Char) :- code(Char, Code), skip_to(Stream, Code).
 skip_to(Stream, Code) :- repeat, get_code(Stream, Next), ( Next == Code ; Next == -1 ), !.
 
 code(Char, _) :- var(Char), !, throw(error(instantiation_error, _)).
-code(Char, Code) :- integer(Char), !, Code = Char.
+code(Char, Code) :- integer(Char), !,
+    (   Char > 0x10ffff -> type_error(character, Char)
+    ;   Char < 0 -> type_error(character_code, Char)
+    ;   Code = Char
+    ).
 code(Char, Code) :- char_code(Char, Code).
 
 put(Char) :- put_char(Char).
@@ -77,6 +84,8 @@ put(Stream, Char) :- put_char(Stream, Char).
 ttyflush :- flush_output(user_output).
 
 /* The fields of the term that stream_property/2 gives as a position. */
+stream_position_data(_, Position, _) :- \+ compound(Position), !,
+    ( var(Position) -> instantiation_error(Position) ; type_error(compound, Position) ).
 stream_position_data(Field, Position, Value) :- nonvar(Field), !,
     ( field(Field, Position, Found) -> Value = Found
     ; throw(error(domain_error(stream_position_data, Field), _)) ).

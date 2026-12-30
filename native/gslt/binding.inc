@@ -21,6 +21,11 @@ static bool anonymous_position(RuleBinder *scope) {
     return false;
 }
 
+static bool supplied_scope(RuleBinder *scope) {
+    for (RuleBinder *b=scope;b;b=b->outer) if (b->supplied) return true;
+    return false;
+}
+
 static Member *member_named(Frame *f, const char *name) {
     for (Member *m=f->members;m;m=m->outer) if (same(m->name,name)) return m;
     return NULL;
@@ -57,6 +62,51 @@ static bool bound_term(Frame *f, CeTree *at, RuleBinder *binder, const char *exp
     if (!binder || (expected && !same(expected,binder->sort)))
         return ce_error(f->o->error,at->offset,"unbound or ill-sorted local in %s",f->rule);
     *out=(Term){.text=binder->token,.sort=binder->sort};
+    if (f->o->declared && f->equation && f->scope && !binder->reopened &&
+        binder->depth && binder->depth<=f->scope->depth) {
+        out->view=ce_alloc(f->o->arena,sizeof(*out->view));
+        out->view->local=f->scope->depth-binder->depth+1;
+    }
+    return true;
+}
+
+/* During source elaboration a supplied slot still has a name. On the
+ * Transform side its value occupies a position. If the two readings
+ * disagree, abstract the dependencies and pass the chosen ports in
+ * their original order. This also handles two slots of the same sort. */
+static bool supplied_arguments(Frame *f, Var *v, RuleBinder **ports, size_t count,
+                               const char **text) {
+    size_t nearest=0;
+    for (RuleBinder *b=f->scope;b && b->supplied;b=b->outer) ++nearest;
+    RuleBinder *value=f->scope, *dep=v->capture;
+    bool different=false;
+    for (size_t i=0;i<count;++i,dep=dep->outer) {
+        RuleBinder *slot=NULL;
+        if (nearest<count && dep->hint) {
+            for (RuleBinder *b=f->scope;b;b=b->outer)
+                if (!b->supplied && same(b->hint,dep->hint)) { slot=b; break; }
+            if (!slot && tested_binder(f,dep->hint)) slot=tested_binder(f,dep->hint)->place;
+        }
+        if (!slot) {
+            while (value && !value->supplied) value=value->outer;
+            slot=value;
+            if (value) value=value->outer;
+        }
+        if (!slot || !same(slot->token,ports[i]->token)) { different=true; break; }
+    }
+    if (!different) return true;
+    if (v->collection || v->local) return false;
+    CeArena *a=f->o->arena;
+    RuleBinder *outside=f->scope;
+    for (size_t i=count;i--;) f->scope=local_binder(f,ports[i]->sort,NULL,NULL);
+    const char *s=ce_format(a,"(@apply $%s",v->token?v->token:v->name);
+    for (RuleBinder *b=f->scope;b!=outside;b=b->outer) s=ce_format(a,"%s %s",s,b->token);
+    s=ce_format(a,"%s)",s);
+    for (size_t i=0;i<count;++i) {
+        s=ce_format(a,"(@apply (%s. %s) %s)",f->scope->token,s,ports[i]->token);
+        f->scope=f->scope->outer;
+    }
+    *text=s;
     return true;
 }
 
@@ -64,7 +114,7 @@ static bool bound_term(Frame *f, CeTree *at, RuleBinder *binder, const char *exp
  * root, weakening past any new slots. Explicitly shared names can instead
  * select a permutation. A substitution consumes one dependency. */
 static bool application(Frame *f, CeTree *at, Var *v, const char *expected,
-                        RuleBinder *eliminate, const char *actual, Term *out) {
+                        RuleBinder *eliminate, const char *actual, RuleBinder *unmasked, Term *out) {
     GsltReader *o=f->o;
     CeArena *arena=o->arena;
     if (!v || !v->bound || (expected && !same(v->sort,expected)))
@@ -133,9 +183,21 @@ static bool application(Frame *f, CeTree *at, Var *v, const char *expected,
             return ce_error(o->error,at->offset,"a value per member needs the surrounding binders in order");
     }
     if (count>shared) text=ce_format(arena,"%s)",text);
+    if (count && !dummy && supplied_scope(unmasked)) {
+        Frame full=*f;
+        full.scope=unmasked;
+        if (!supplied_arguments(&full,v,ports,count,&text))
+            return ce_error(o->error,at->offset,"a collection or local variable moves under substitution in %s",f->rule);
+    }
+    if (dummy && o->declared && f->scope && tag(o,at,"PInstantiate")) {
+        Frame full=*f;
+        dummy->supplied=true;
+        full.scope=dummy;
+        if (!supplied_arguments(&full,v,ports,count,&text)) return false;
+    }
     if (dummy) text=ce_format(arena,"(@apply (%s. %s) %s)",dummy->token,text,actual);
     *out=(Term){.sort=v->sort,.text=text,.variable=v};
-    if (!spine && (!f->equation || o->declared) && !f->inference) {
+    if (!spine && (!f->equation || o->declared || f->theory->explicit_equations) && !f->inference) {
         if (!v->port) v->port=++f->ports;
         out->view=ce_alloc(arena,sizeof(*out->view));
         *out->view=(RuleView){.port=v->port};
@@ -177,6 +239,7 @@ static RuleBinder *dependencies(Frame *f, const char *name, RuleBinder *b) {
     for (Exclusion *x=f->exclusions;x;x=x->next)
         if (b->depth>x->inside && same(x->variable,name) && same(x->binder,b->hint)) {
             x->seen=true;
+            if (!b->supplied) x->lexical=true;
             excluded=true;
         }
     if (excluded) return outer;
@@ -213,7 +276,10 @@ static bool variable(Frame *f, CeTree *n, const char *sort, bool bind, Term *out
     if (!name) return false;
     Var *v=lookup(f,name);
     if (v && v->equal) v=v->equal;
-    if (v && v->formal && v->formal->levels)
+    if (!v && f->guard && f->request && !f->members && f->row && !scope_name(f->scope,name) &&
+        under_binder(o,f->row->declaration,name))
+        return ce_error(o->error,n->offset,"premise uses %s outside its binding scope in %s",name,f->rule);
+    if (v && v->formal && v->formal->levels && !f->whole_function)
         return ce_error(o->error,n->offset,"missing arguments to %s in %s",name,f->rule);
     Support *fresh=tested_value(f,v);
     if (fresh) return bound_term(f,n,fresh->place,sort,out);
@@ -231,9 +297,11 @@ static bool variable(Frame *f, CeTree *n, const char *sort, bool bind, Term *out
             pending=true;
         }
     }
-    if (offer && ((v && v->collection) || (sort && !known_sort(f->theory,sort))))
+    bool declared_index=v && v->declared && f->theory->universe && same(v->sort,sort);
+    if (offer && ((v && v->collection) || (sort && !known_sort(f->theory,sort) && !declared_index &&
+                                           !function_sort(f->theory,sort))))
         return ce_error(o->error,n->offset,"a collection remainder requires a capture in %s",f->rule);
-    bool side=f->equation && o->declared && !f->guard;
+    bool side=f->equation && (o->declared || f->theory->explicit_equations) && !f->guard;
     if (!v && (bind || offer || f->request || side) && sort) {
         v=ce_alloc(o->arena,sizeof(*v));
         *v=(Var){.name=name,.sort=sort,.pending_sort=pending,.next=f->vars};
@@ -248,6 +316,8 @@ static bool variable(Frame *f, CeTree *n, const char *sort, bool bind, Term *out
     if (!v || (!v->bound && !bind && !offer && !f->request && !side) || (sort && !same(v->sort,sort)))
         return ce_error(o->error,n->offset,"%s has an unbound or inconsistently sorted variable %s",f->rule,name);
     if (v->one_sided && f->guard) require_shared(f,v);
+    if (n->spelling.len && n->spelling.data[0]=='"' && !v->token &&
+        !(v->token=variable_token(o,name))) return false;
     RuleBinder *scope=f->scope;
     f->scope=dependencies(f,name,scope);
     if (!v->bound) {
@@ -256,13 +326,13 @@ static bool variable(Frame *f, CeTree *n, const char *sort, bool bind, Term *out
         RuleBinder *local=v->declared?scope_name(f->scope,name):NULL;
         v->capture=site?site->scope:f->scope;
         if ((local && local->reopened) || tested_name(f,name) ||
-            (f->request && !site && !f->members)) v->capture=NULL;
+            (f->request && !bind && !site && !f->members)) v->capture=NULL;
         v->offered=offer;
         if (f->members && !member_value(f,n,v)) return false;
     }
     ++v->uses;
     if (!bind) v->used=true;
-    bool ok=application(f,n,v,sort,NULL,NULL,out);
+    bool ok=application(f,n,v,sort,NULL,NULL,scope,out);
     f->scope=scope;
     return ok;
 }

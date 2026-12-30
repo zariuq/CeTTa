@@ -1,0 +1,68 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/Lists.module" as MLists
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/Unknowns.module" as MUnknowns
+import "../../../langdef/basis/UnknownsExt.module" as MUnknownsExt
+import "../../../langdef/basis/PlainWords.module" as MPlain
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test language for `PlainWords.module`, plus an exchanged control
+-- where `nop` returns `(True)` instead of `(Expr (Nil))` so `basis:same-theory`
+-- rejects the swap.
+Module PlainWordsPrograms {
+  Theory PlainWordsLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let ql = VCore.QuotedLists(q, ls) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(ql)) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+    let le = MLists.ListExcludeOf(lc) in (
+    let iv = MUnknownsExt.IsVarOf(e, r, t) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+    let sp = MSpaces.SpacesOf(k, p) in (
+    let repr = MRepr.ReprOf(e, r) in (
+      VCore.TruthValues(t)
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MSequence.SequenceOf(q)
+      \/ MUnknowns.UnknownsOf(ql)
+      \/ MPlain.PlainWordsAllOf(e, r, t, nc, lc, le, iv, k, p, sp, repr)
+    )))))))))))))))
+  }
+
+  -- Exchanged control: `nop` returns `(True)` instead of `(Expr (Nil))`.
+  Theory ExchangedNop() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+      { VCore.TruthValues(t) \/ e \/ r }
+      Terms {
+        NopOp . |- "nop" : Val;
+      }
+      Inferences {
+        IsNop . |- arity((Lit (NopOp)), (Operand (NoMore)));
+        CallNopBad . x:Term |- call((Lit (NopOp)), (Cons (Quote x) (Nil)), (True));
+      }
+    ))))))
+  }
+
+  theory PlainWordsLang()
+}

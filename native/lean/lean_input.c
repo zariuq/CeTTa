@@ -151,6 +151,16 @@ static bool admit_block(Stream *s, const LeanBlockForm *form) {
         .size=form->size, .decls=calloc(form->size, sizeof *block.decls)};
     if (!block.decls) return lean_fail(k, LEAN_RESOURCE, "block");
     bool ok = true, inside = true;
+    if (form->size > 1) {
+        LeanSafety first_safety = form->decls[0].safety;
+        for (uint32_t i = 1; i < form->size; ++i) {
+            if (form->decls[i].safety != first_safety) {
+                s->source->attempted = form->decls[i].name;
+                ok = lean_fail(k, LEAN_REFUSE, "inconsistent inductive safety");
+                break;
+            }
+        }
+    }
     for (uint32_t i = 0; ok && inside && i < form->size; ++i) {
         const LeanDeclForm *d = &form->decls[i];
         ok = declaration(k, form, d, &block.decls[i]);
@@ -737,6 +747,7 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
         /* Only the direct untraced checker consumes conclusions without
          * exporting their proofs. Library histories retain replay data. */
         k->support_only = h.checking && h.per_declaration && !opts->emit_leanb && !k->trace;
+        k->verdict_only = k->support_only;
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
         else if (input == stdin && opts->check_mmb && !strcmp(opts->check_mmb, "-"))

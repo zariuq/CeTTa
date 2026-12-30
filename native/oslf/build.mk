@@ -3,16 +3,16 @@
 OSLF_DIR = runtime/oslf-build/$(BUILD_OBJ_TAG)
 SRC += native/oslf/cetta_module.c
 OSLF_SOURCES = native/oslf/presentation.c native/oslf/check.c native/oslf/cli.c \
-	native/oslf/evidence.c native/oslf/quorum.c native/oslf/protocol.c native/oslf/vocabulary.c
+	native/oslf/evidence.c native/oslf/protocol.c native/oslf/vocabulary.c
 OSLF_OBJ = $(patsubst %.c,$(OSLF_DIR)/%.o,$(OSLF_SOURCES))
 OSLF_LIB = $(OSLF_DIR)/liboslf.a
 OSLF_INCLUDES = $(GSLT_MODULE_INCLUDES) -Inative/tcalc -I$(OSLF_DIR)
 
-$(OSLF_DIR)/language.h: native/oslf/Logic.module native/oslf/quorum.metta native/gslt/embed.py
+$(OSLF_DIR)/language.h: native/oslf/Logic.module native/gslt/embed.py native/oslf/build.mk
 	@mkdir -p $(@D)
-	python3 native/gslt/embed.py logic_module=$< quorum_logic=native/oslf/quorum.metta >$@
+	python3 -B native/gslt/embed.py logic_module=$< >$@.new && mv $@.new $@
 
-$(OSLF_DIR)/native/oslf/presentation.o $(OSLF_DIR)/native/oslf/quorum.o: $(OSLF_DIR)/language.h
+$(OSLF_DIR)/native/oslf/presentation.o: $(OSLF_DIR)/language.h
 $(OSLF_OBJ): $(OSLF_DIR)/%.o: %.c native/oslf/build.mk | $(if $(filter 1,$(CESTA_BUILD)),$(CESTA))
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(OSLF_INCLUDES) -ffunction-sections -fdata-sections -MMD -MP -c $< -o $@
@@ -39,11 +39,30 @@ bench-oslf-reader: $(BIN) runtime/oslf benchmarks/oslf/modules.metta
 runtime/oslf: native/oslf/main.c native/oslf/oslf.h runtime/liboslf.a
 	$(CC) $(CFLAGS) $< runtime/liboslf.a -Wl,--gc-sections -o $@
 
+$(OSLF_DIR)/predicate-roundtrip: tests/oslf/roundtrip.c native/oslf/oslf.h runtime/liboslf.a
+	$(CC) $(TCALC_TEST_CFLAGS) -Inative/oslf $< runtime/liboslf.a -Wl,--gc-sections -o $@
+
+.PHONY: test-oslf-vocabulary test-oslf-applications oslf-roundtrip
+test-oslf-vocabulary: $(BIN) $(OSLF_DIR)/predicate-roundtrip tests/gslt/agreement.metta tests/gslt/declarations.metta test-oslf-applications
+	@set -e -o pipefail; $(GSLT_AGREEMENT) | $(OSLF_DIR)/predicate-roundtrip
+OSLF_TEST_LIBRARY = $(OSLF_CALLERS) tests/tcalc/modules/gslt tests/tcalc/modules/oslf native/tcalc/reference \
+	$(wildcard $(TCALC_GSLT_SOURCE)/module $(TCALC_GSLT_SOURCE)/examples)
+test-oslf-applications: $(BIN) $(OSLF_DIR)/predicate-roundtrip tests/gslt/linked.metta tests/gslt/declarations.metta check-oslf-callers
+	@set -e -o pipefail; { \
+		$(BIN) --no-results --lang petta tests/gslt/linked.metta; \
+		find $(GSLT_MODULE_PAGES) $(OSLF_CALLERS)/Callers.module -name '*.module' -type f -print0 \
+		  | LC_ALL=C sort -z | xargs -0 -r -n 12 $(BIN) --no-results --lang petta tests/gslt/linked.metta \
+			    $(foreach d,$(OSLF_TEST_LIBRARY),--library "$(d)"); \
+	} | $(OSLF_DIR)/predicate-roundtrip $(foreach d,$(OSLF_TEST_LIBRARY),"$(d)")
+oslf-roundtrip: $(OSLF_DIR)/predicate-roundtrip
+	$<
+
 $(OSLF_DIR)/client: tests/oslf/client.c native/oslf/oslf.h runtime/liboslf.a
 	$(CC) $(TCALC_TEST_CFLAGS) -Inative/oslf $< runtime/liboslf.a \
 		-Wl,--gc-sections -Wl,--wrap=pthread_create -o $@
 
 OSLF_EVIDENCE_INCLUDES = native/mam/cetta_mam_postings.h native/mam/cetta_mam_row_index.h \
+	native/oslf/dependencies.inc native/mam/cetta_mam_slot_order.h \
 	native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_bucket10.h \
 	native/oslf/evidence.h native/oslf/evidence_io.h native/oslf/order.inc \
 	native/oslf/key_order.inc native/oslf/parallel_domains.inc native/oslf/parallel_order.inc
@@ -71,6 +90,13 @@ test-oslf-client: $(OSLF_DIR)/client $(OSLF_DIR)/evidence-alloc $(OSLF_DIR)/evid
 include examples/oslf/Callers.mk
 test-oslf: runtime/oslf $(CESTA) test-oslf-client test-gslt-syntax check-oslf-callers
 	python3 -B tests/oslf/check.py $< $(CESTA)
+	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
+	python3 -B tests/oslf/interpretations.py $<
+	python3 -B tests/oslf/indexed.py $<
+	python3 -B tests/oslf/layers.py $<
+	python3 -B tests/oslf/consensus.py $<
+	python3 -B tests/oslf/proof.py $<
 	python3 -B tests/oslf/predicates.py $<
 	python3 -B tests/oslf/labels.py $<
 	python3 -B tests/oslf/invariants.py $<
@@ -87,6 +113,7 @@ test-oslf: runtime/oslf $(CESTA) test-oslf-client test-gslt-syntax check-oslf-ca
 
 test-oslf-corpus: runtime/oslf $(TCALC_TEST_DIR)/tcalc_main
 	python3 -B tests/oslf/corpus.py $< "$(TCALC_OSLF_SOURCE)" --require-settled
+	python3 -B tests/oslf/proof.py $< --corpus "$(TCALC_OSLF_SOURCE)"
 	python3 -B tests/oslf/replay.py $< $(TCALC_TEST_DIR)/tcalc_main "$(TCALC_OSLF_SOURCE)"
 	python3 -B tests/oslf/structural.py $< --corpus "$(TCALC_OSLF_SOURCE)" --runner $(TCALC_TEST_DIR)/tcalc_main
 	python3 -B tests/oslf/vocabulary.py $< "$(TCALC_OSLF_SOURCE)"
@@ -99,6 +126,14 @@ test-oslf-compiler: $(BIN) tests/oslf/compiled.metta
 
 test-oslf-host: $(BIN) $(CESTA) test-oslf-compiler check-oslf-policy test-gslt-reader test-gslt-observations
 	python3 -B tests/oslf/check.py $< $(CESTA) --host
+	python3 -B tests/oslf/laws.py $< --host
+	python3 -B tests/oslf/small_languages.py $< --host
+	python3 -B tests/oslf/interpretations.py $< --host
+	python3 -B tests/oslf/indexed.py $< --host
+	python3 -B tests/oslf/layers.py $< --host
+	python3 -B tests/oslf/proof.py $< --host --corpus "$(TCALC_OSLF_SOURCE)"
+	python3 -B tests/oslf/consensus.py $< --host --relay $<
+	python3 -B tests/oslf/relay.py $<
 	python3 -B tests/oslf/predicates.py $< --host
 	python3 -B tests/oslf/labels.py $< --host
 	python3 -B tests/oslf/invariants.py $< --host
@@ -113,14 +148,22 @@ test-oslf-host: $(BIN) $(CESTA) test-oslf-compiler check-oslf-policy test-gslt-r
 	python3 -B tests/oslf/structural.py $< --host --corpus "$(TCALC_OSLF_SOURCE)"
 	python3 -B tests/oslf/vocabulary.py $< "$(TCALC_OSLF_SOURCE)" --host
 
-runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES) native/oslf/internal.h native/oslf/oslf.h \
+runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES) native/oslf/internal.h native/oslf/oslf.h src/utf8.h \
 		$(OSLF_EVIDENCE_INCLUDES) \
-		native/gslt/imports.inc native/gslt/exports.inc native/gslt/laws.inc native/gslt/constructors.inc native/gslt/clauses.inc native/gslt/priorities.inc \
-		native/oslf/process.inc native/oslf/spatial.inc native/oslf/definitions.inc \
+		native/gslt/imports.inc native/gslt/inquiries.inc native/gslt/exports.inc native/gslt/replacements.inc \
+		native/gslt/laws.inc native/gslt/constructors.inc native/gslt/clauses.inc native/gslt/priorities.inc \
+		native/gslt/indexed.inc native/gslt/schemes.inc native/gslt/actuals.inc native/gslt/sections.inc \
+		native/gslt/inferred_scope.inc native/gslt/handed.inc \
+		native/gslt/indexed_exports.inc native/gslt/conversion.inc native/gslt/fold.inc \
+		native/gslt/context_lines.inc native/gslt/layers.inc native/gslt/abstraction.inc \
+		native/oslf/fibres.inc native/oslf/sentences.inc native/oslf/words.inc \
+		native/oslf/process.inc native/oslf/spatial.inc native/oslf/definitions.inc native/oslf/query.inc \
+		native/oslf/conversions.inc native/oslf/authored.inc native/oslf/models.inc native/oslf/values.inc native/oslf/memo.inc \
+		native/oslf/proof.inc native/oslf/verify.inc native/oslf/sessions.inc native/oslf/trees.inc \
 		native/oslf/allocation.inc native/gslt/binding.inc native/gslt/reservation.inc native/oslf/tables.inc native/oslf/invariant.inc native/oslf/predicates.inc \
 		native/gslt/judgments.inc native/gslt/collection_rules.inc native/gslt/guards.inc native/gslt/sites.inc native/gslt/lowering.h native/oslf/observed_judgments.inc \
 		native/oslf/modal.inc native/oslf/predecessors.inc native/oslf/reachability.inc native/oslf/progress.inc \
-		$(OSLF_DIR)/language.h $(GSLT_MODULE_DIR)/module_grammar.h $(GSLT_MODULE_DIR)/structural.h \
+		$(OSLF_DIR)/language.h $(GSLT_MODULE_DIR)/module_grammar.h $(GSLT_MODULE_DIR)/structural.h $(GSLT_MODULE_DIR)/token_rules.h \
 		native/gslt/source.h native/gslt/presentation.h native/gslt/parse.h native/gslt/value.h native/gslt/endpoints.inc native/gslt/formation.inc \
 		native/gslt/gslt.h $(call tcalc_whole,sanitized)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(OSLF_INCLUDES) -ffunction-sections -fdata-sections \
@@ -128,6 +171,13 @@ runtime/oslf-sanitized: native/oslf/main.c $(OSLF_SOURCES) $(GSLT_MODULE_SOURCES
 
 test-oslf-sanitized: runtime/oslf-sanitized $(CESTA)
 	python3 -B tests/oslf/check.py $< $(CESTA)
+	python3 -B tests/oslf/laws.py $<
+	python3 -B tests/oslf/small_languages.py $<
+	python3 -B tests/oslf/interpretations.py $<
+	python3 -B tests/oslf/indexed.py $<
+	python3 -B tests/oslf/layers.py $<
+	python3 -B tests/oslf/proof.py $<
+	python3 -B tests/oslf/consensus.py $<
 	python3 -B tests/oslf/predicates.py $<
 	python3 -B tests/oslf/labels.py $<
 	python3 -B tests/oslf/invariants.py $<

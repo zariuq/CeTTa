@@ -2,6 +2,7 @@
 % ordinary tables or rebuilding after a lost input.
 :- use_module(laws).
 :- use_module(library(lists)).
+:- use_module(library(aggregate)).
 :- dynamic row/1 as monotonic.
 :- dynamic event/1.
 :- table (low/1,mid/1,high/1,other/1,twin/1,partial/1,shared_rows/1) as monotonic.
@@ -42,6 +43,22 @@ unlisten([Name|Names],Closure) :- prolog_unlisten(Name/1,Closure),unlisten(Names
 during(Names,Closure,Goal) :-
     setup_call_cleanup(listen(Names,Closure),once(Goal),unlisten(Names,Closure)).
 
+% A relation without direction, closed over chains. N separate pairs have 4*N*N tables, and
+% twice as many pairs cost about four times as much, not sixteen times.
+:- dynamic pair/2 as monotonic.
+:- table joined/2 as monotonic.
+joined(X,Y) :- joined(Y,X).
+joined(X,Y) :- joined(X,Z), joined(Z,Y).
+joined(X,Y) :- pair(X,Y).
+pairs(N,Count) :-
+    abolish_all_tables, retractall(pair(_,_)), ignore(joined(_,_)),
+    forall(between(1,N,I),(J is -I, assertz(pair(I,J)))),
+    aggregate_all(count,joined(_,_),Count).
+last_pair(N,Work) :-
+    pairs(N,_), garbage_collect, J is -N-1, I is N+1,
+    statistics(inferences,A), assertz(pair(I,J)), statistics(inferences,B), Work is B-A.
+law((pairs(3,A),pairs(7,B)),A-B,[12-28]).
+law((last_pair(5,A),last_pair(10,B),B<8*A),ok,[ok]).
 law((init,during([low],put,(assertz(row(a)),answers(low,[a]),events(A),
      assertz(row(b)),events(B),answers(low,[a,b]),assertz(row(b)),events(C)))),
     [A,B,C],[[[],[new_answer-(user:low(b))],[]]]).

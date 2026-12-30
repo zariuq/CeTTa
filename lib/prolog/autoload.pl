@@ -16,6 +16,7 @@ library(option).
 library(occurs).
 library(error).
 library(random).
+library(random_terms).
 library(ugraphs).
 library(rbtrees).
 library(nb_rbtrees).
@@ -31,12 +32,17 @@ library(prolog_source).
 library(prolog_xref).
 library(prolog_clause).
 library(prolog_colour).
+library(prolog_debug).
+library(prolog_trace).
 library(prolog_breakpoints).
 library(prolog_stack).
 library(prolog_versions).
 library(prolog_evaluable).
+library(prolog_profile).
 library(prolog_wrap).
 library(filesex).
+library(files).
+library(iostream).
 library(readutil).
 library(pure_input).
 library(lazy_lists).
@@ -104,6 +110,7 @@ library(system/queues).
 library(system/database).
 library(system/continuations).
 library(system/tables).
+library(system/table_wrappers).
 library(tableutil).
 library(tables).
 library(wfs).
@@ -117,7 +124,9 @@ library(system/streams).
 library(system/numbers).
 library(system/attributes).
 library(system/files).
+library(system/iris).
 library(system/sources).
+library(system/quick_files).
 library(system/modules).
 library(system/halting).
 library(system/wrapping).
@@ -126,6 +135,7 @@ library(system/packs).
 library(system/resources).
 library(system/libraries).
 library(system/reading).
+library(system/tracing).
 library(system/input_contexts).
 library(system/predicates).
 library(system/query_text).
@@ -140,6 +150,7 @@ library(system/corrections).
 library(system/prompt_variables).
 library(system/prompt_messages).
 library(system/dicts).
+library(system/dict_changes).
 library(system/locales).
 library(system/tries).
 library(system/options).

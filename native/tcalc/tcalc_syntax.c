@@ -2115,9 +2115,10 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
     bool typed_body = entry && entry->kind == F_LIST && entry->count == 2 &&
                       is_word(r, item_of(r, entry, 0), "body");
     bool body = typed_body || (entry && is_word(r, entry, "body"));
-    const Form *head = form->count == base || body ? item_of(r, form, 1) : NULL;
+    bool once = !equational && entry && is_word(r, entry, "once") && is_word(r, item_of(r, form, 2), "each");
+    const Form *head = form->count == base || body || once ? item_of(r, form, 1) : NULL;
     if (!head)
-        return fail(r, form->line, form->column, "a frame is declared by (context HEAD PORT [body]) or (congruence HEAD PORT SORT [body])");
+        return fail(r, form->line, form->column, "a frame is declared by (context HEAD PORT [body]), (context HEAD each once) or (congruence HEAD PORT SORT [body])");
     const Form *port = item_of(r, form, 2);
     bool any = is_word(r, port, "each");
     if (!any && (port->kind != F_INTEGER || port->value < 0 || port->value >= UINT32_MAX))
@@ -2132,7 +2133,8 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
     if (equational && !sort) return false;
     TcTerm symbol = abstraction ? tc_binding(terms, TC_BINDER_LAMBDA) : declaration_term(r, terms, head);
     if (symbol && tc_sort_tag(terms, symbol, 0) && !(symbol = tc_sort_form(terms, symbol))) return no_memory(r);
-    TcContextPort frame = {symbol, any ? UINT32_MAX : (uint32_t)port->value, body, binder_sort, equational, sort};
+    TcContextPort frame = {.head = symbol, .port = any ? UINT32_MAX : (uint32_t)port->value, .body = body,
+                           .binder_sort = binder_sort, .equational = equational, .once = once, .sort = sort};
     if (!symbol) return false;
     TcDecision status = tc_program_add_context_port(program, frame);
     if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
@@ -2143,7 +2145,8 @@ static bool read_shared_claim(Reader *r, TcTerms *terms, const Form *form, TcTer
 
 static bool listing_form(Reader *r, const Form *goal) {
     return form_head(r, goal, "successors") || form_head(r, goal, "outgoing") ||
-           form_head(r, goal, "derivations") || form_head(r, goal, "reachable");
+           form_head(r, goal, "derivations") || form_head(r, goal, "reachable") ||
+           form_head(r, goal, "representatives");
 }
 
 static bool proof_form(Reader *r, const Form *goal) {
@@ -2232,7 +2235,8 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     bool outgoing = (derivations && !between) || form_head(r, form, "outgoing");
     bool successors = outgoing || form_head(r, form, "successors");
     bool reachable = form_head(r, form, "reachable");
-    bool unary = reachable || successors || form_head(r, form, "canonical");
+    bool representatives = form_head(r, form, "representatives");
+    bool unary = reachable || successors || representatives || form_head(r, form, "canonical");
     bool readback = reread || form_head(r, form, "read-proof");
     bool check = form_head(r, form, "check-proof");
     if (goal->sort || declarations->proof_claim)
@@ -2267,7 +2271,7 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     bool listed_inputs = (reachable || successors) && form->count == 4 &&
                          form_head(r, item_of(r, form, 3), "suggest");
     if (unary ? form->count != 3 && !listed_inputs : form->count != 5 && form->count != 6)
-        return fail(r, form->line, form->column, "expected a prove, read-proof, canonical, successors, outgoing, derivations, or reachable goal");
+        return fail(r, form->line, form->column, "expected a prove, read-proof, canonical, successors, outgoing, derivations, representatives, or reachable goal");
     if (readback && form->count != 6)
         return fail(r, form->line, form->column, "read-proof needs a witness");
     if (between && form->count == 6 && !form_head(r, item_of(r, form, 5), "suggest"))
@@ -2327,7 +2331,8 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
                      .path = path, .witness = suggest || avoid ? 0 : extra, .target_sort = target_sort,
                      .avoiding = avoid ? extra : 0,
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
-                     .observation = between ? TC_PROOF_WITNESSES : derivations ? TC_PROOF_DERIVATIONS :
+                     .observation = representatives ? TC_PROOF_REPRESENTATIVES :
+                                    between ? TC_PROOF_WITNESSES : derivations ? TC_PROOF_DERIVATIONS :
                                     outgoing ? TC_PROOF_OUTGOING : TC_PROOF_ENDPOINTS};
     return true;
 }
@@ -2433,7 +2438,8 @@ static const Form *word_arg(Reader *r, const Form *f, const char *what, bool *ma
 
 void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonical,
                           const char *answer, uint64_t used) {
-    const char *name = canonical ? "canonical" : tc_observe_proofs(goal.observation) ? "derivations" :
+    const char *name = goal.observation == TC_PROOF_REPRESENTATIVES ? "representatives" :
+        canonical ? "canonical" : tc_observe_proofs(goal.observation) ? "derivations" :
         !tc_goal_listing(goal) ? "proof" : goal.path ? "reachable" :
         goal.observation == TC_PROOF_OUTGOING ? "outgoing" : "successors";
     fprintf(out, "(%s%s%s %s (work %" PRIu64 "))\n",
@@ -2675,7 +2681,8 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = read_presentations(&r, t, f, d);
         }
         else if (head && (is_word(&r, head, "result-sort") || is_word(&r, head, "telescope"))) ok = read_constructor(&r, t, p, f);
-        else if (head && (is_word(&r, head, "relation-table") || is_word(&r, head, "collection-members") ||
+        else if (head && (is_word(&r, head, "relation-table") || is_word(&r, head, "relation-facts") ||
+                          is_word(&r, head, "collection-members") ||
                           is_word(&r, head, "relation-step"))) {
             ok = read_relation_definition(&r, t, p, f);
             relation = f;

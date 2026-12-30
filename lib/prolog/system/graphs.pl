@@ -6,11 +6,12 @@
  * a walk through the term from left to right, then the leaves in the order in
  * which the compound states mention them. */
 :- module(system_graphs, [term_automaton/2, automaton_minimal/2, automaton_minimal/3,
-                          term_minimal/2, term_factorized/3, term_factorized/4,
+                          term_minimal/2, term_factorized/3, term_factorized/4, variant_sha1/2,
                           '$factorize_term'/3,
                           partial_compare/3]).
 :- autoload(library(lists)).
 :- autoload(library(apply)).
+:- autoload(library(sha)).
 :- meta_predicate with_cycles(0).
 
 term_automaton(Term, Automaton) :-
@@ -40,6 +41,24 @@ term_minimal(Term, Minimal) :-
     minimal(States, States1, _),
     denoted(States1, Minimal0),
     Minimal = Minimal0.
+
+/* A term with cycles is known by its minimal graph, which has one ordered list
+ * of states for every unfolding, including a cycle written with extra
+ * turns. Edges are positive state numbers. Negative variable numbers
+ * therefore cannot be mistaken for an edge of a user compound named
+ * '$variable'. */
+variant_sha1(Term, Hash) :-
+    ( term_attvars(Term, []) -> true ; wrong(type_error(free_of_attvar, Term), variant_sha1/2) ),
+    '$term_digest'(Term, Digest), !, Hash = Digest.
+variant_sha1(Term, Hash) :-
+    '$term_graph'(Term, States),
+    minimal(States, Ordered, _),
+    copy_term_nat(Ordered, Copy),
+    term_variables(Copy, Vars), length(Vars, N), Start is -N,
+    numbervars(Copy, Start, 0, [functor_name('$variable')]),
+    format(string(Text), "~k", [Copy]),
+    sha_hash(Text, Bytes, [encoding(utf8)]),
+    hash_atom(Bytes, Hash).
 
 wrong(Error, PI) :- throw(error(Error, context(system:PI, _))).
 

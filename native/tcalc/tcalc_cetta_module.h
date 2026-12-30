@@ -21,8 +21,11 @@ const struct TcalcPlanner *cetta_tcalc_host_planner(void) __attribute__((weak));
 
 /* Retained contextual proof discovery, with the same spelling of
  * returned terms as tcalc:outcomes. The caller owns the reader. */
+typedef enum {
+    CETTA_FRONTIER_CLAIMS, CETTA_FRONTIER_OUTCOMES, CETTA_FRONTIER_PROBES
+} CettaFrontierMode;
 struct TcalcProofStream *cetta_tcalc_frontier_open(Arena *a, const Atom *source,
-                                                   uint64_t budget, Atom **refused);
+                                                   uint64_t budget, CettaFrontierMode mode, Atom **refused);
 Atom *cetta_tcalc_frontier_page(Arena *a, struct TcalcProofStream *reader,
                                 uint64_t count, uint64_t advances);
 

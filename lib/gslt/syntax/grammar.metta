@@ -361,9 +361,8 @@
                         (mlambda $arity LNil (gslt:pattern (gslt:replicate $arity "" $b) (gslt:child $atom 1)))))
         ("PIndex" (bvar (gslt:parse-index (gslt:token (gslt:child $atom 0)))))
         ("PInstantiate"
-          (if (== (gslt:token (gslt:child $atom 1)) "0")
-              (subst (gslt:pattern (LCons "" $b) (gslt:child $atom 2)) (gslt:pattern $b (gslt:child $atom 0)))
-              (gslt:bad "a substitution replaces the bound variable #0 of its body" (gslt:token (gslt:child $atom 1)))))
+          (gslt:instantiate-at $b (gslt:parse-index (gslt:token (gslt:child $atom 1)))
+            (gslt:pattern (LCons "" $b) (gslt:child $atom 2)) (gslt:pattern $b (gslt:child $atom 0))))
         ("PCall" (apply (gslt:token (gslt:child $atom 0)) (gslt:call-arguments $b (gslt:items (gslt:child $atom 1)))))
         ("PInstance" (apply (instantiated (gslt:token (gslt:child $atom 0))
                                           (gslt:scope-types (gslt:items (gslt:child $atom 1))))
@@ -373,6 +372,18 @@
         ("PConst" (apply (gslt:token (gslt:child $atom 0)) LNil))
         ("PNotation" (note:written $atom))
         ($other (gslt:bad "a pattern form" $l))))))
+; The chosen dependency belongs to the captured body. Mark it until
+; the declaration supplies the capture order. The value is evaluated
+; outside this new binder, with exactly the original lexical names.
+(= (gslt:instantiate-at $scope $i $body $value)
+   (if (and (== $i 0) (== $scope LNil)) (subst $body $value)
+       (case $body
+         (((fvar $name)
+           (if (and (>= $i 0) (<= $i (gslt:length $scope)))
+               (apply open-body (LCons (lambda (some (place:selected $i)) $body) (LCons $value LNil)))
+               (gslt:bad "a substitution selects a dependency outside its scope" $i)))
+          ($_ (if (== $i 0) (subst $body $value)
+                  (gslt:bad "a nonzero substitution index requires a captured body" $i)))))))
 (= (gslt:name-at $b $name)
    (case (gslt:index-of $name $b 0) (((some $i) (bvar $i)) (none (fvar $name)))))
 (= (gslt:parse-index $text) (parse $text))

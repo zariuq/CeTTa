@@ -1,0 +1,513 @@
+Checking a native type answer
+=============================
+
+Supply a language, a question and one settled answer. A checker should
+obtain the language and expected question independently of the answer.
+The caller also selects relation tables, definition files and the reading
+of allocation and reflection, just as when asking a question.
+
+    make BUILD=core oslf
+    p=tests/tcalc/modules/oslf/Coins.module
+    q='(box (is H))'
+    runtime/oslf "$p" "$q" Toss 1 > runtime/toss.json
+    runtime/oslf --replay "$p" "$q" Toss runtime/toss.json
+
+The reply is {"checked":"refuted"}. One legal outcome is T. Asking the
+checker to use (box top) with this same file fails. A refuted formula
+has a valid proof of refutation. A damaged proof or a suspension presented
+as a proof has exit status 2. A mismatch with an optional expect= argument
+has exit status 1.
+
+When the presentation declares equations, both the proof record and
+the checked reply carry assuming, the full list of equation labels
+with their declaring theories. The receiver reconstructs this list from
+the installation. Removing a premise or changing its origin invalidates
+the submitted record. The labels identify declarations relative to the
+receiver's presentation. They are not content identifiers.
+
+A closed statement supplies its own subjects. Use --ask to pose one and
+omit the subject on replay. The evidence file can be a pipe.
+
+    q='(forall c Coin (at (var c) (dia top)))'
+    runtime/oslf --ask "$p" "$q" 1 | runtime/oslf --replay "$p" "$q" -
+
+The same commands work after cetta --oslf. In a batch, leave the term
+field empty for a closed statement. Each line of output is separate.
+A suspended line includes the reason for suspension and has no proof.
+For example a bounded judgment search that runs out of steps reports
+both judgment-search and work. The separate nesting, term-size,
+number-size and memory limits reflect the corresponding Transform
+limits. A judgment left undecided can report judgment-search alone.
+
+The evidence graph
+------------------
+
+input.formula and input.subject preserve the query strings, including
+the spelling of binder names. Batch separators discard outer spaces and
+tabs. The record uses a fixed order of fields, as for scheduling evidence.
+Indentation and equivalent JSON escapes inside displayed strings can vary.
+
+proof.format is oslf-proof/1. Its nodes are arrays of natural numbers
+
+    [formula, term, rounds, truth, premise0, premise1, ...]
+
+The last row asserts the overall answer. A premise is the zero-based
+index of an earlier row. The same row can serve several parents. Each
+visit checks it in the requesting formula's actual lexical environment.
+No row can justify itself. A recurrence needs an earlier visit of the
+appropriate binder at the same state and open-object depth.
+
+Formula and term numbers start at one, in order of first use. Operators
+index formula occurrences, so equal spellings at distinct positions
+can have different numbers. The terms table displays each subject's
+sort and internal spelling. The checker derives the subjects from the
+expected question and language. Display strings do not supply code.
+
+Truth numbers are 0 for refuted, 1 for unresolved and 2 for established.
+A subgoal may be unresolved in a valid proof. For instance a disjunction
+can have one unresolved side and a witness on the other. The root must
+settle. These numbers concern the search, independently of any truth
+values supplied by the language.
+
+proof.walk gives edge indices in order. A lasso closes at the stated
+earlier position of the walk. proof.ranks gives a rank for each reached
+state in traversal order. The checker accepts any ranks meeting the
+progress obligations, including nonminimal ranks. proof.height is zero
+unless an inductive prefix was used. A positive height directs the
+checker to that single prefix. The rule and closure checks still apply.
+
+proof.work is the original allowance for a finite listing or formula
+pass. The checking caller sets a ceiling using work=N. The default is
+100000. Each raw step claim and each submitted judgment derivation gets
+its own check allowance. A negative judgment requires coverage using
+the original search allowance. Increasing the checking ceiling leaves
+the original listing limit in effect. A refused check establishes no
+negative fact.
+
+Finite observations of recursive constructor sorts
+--------------------------------------------------
+
+On a free sort, a state records its sort, matches with literal subterms
+in the question and the answers to its constructor tests. Two terms in
+one state give the same state when inserted into any constructor field.
+For a return to the original subject, the table includes both possible
+answers to that return, including when a recursive call occurs in a field.
+
+The optional proof.bases contains a sequence of finite bases in check
+order. A basis starts with its size plus one. Zero indicates an exhausted
+attempt and establishes no conclusion. Each row gives the zero-based
+constructor position in the installed theory followed by one earlier
+row number per argument. No proposed term text or sort is trusted.
+
+For a threshold k the receiver constructs the distinct witnesses and
+checks the counts by a separate calculation. For each constructor and
+tuple of input states, multiply the numbers of witnesses in the inputs.
+Add these products by output state, stopping each count at k. Nullary
+constructors contribute one each. An empty input contributes zero. The
+counts must agree with the proposed basis. By induction on the tree,
+each value then either occurs in the basis or lies in a state with k
+distinct witnesses. Ordinary formula proofs check the representatives
+used by the answer. Universal and existential tests take k equal to one.
+
+constructor_bases reports the threshold, state count, witness count and
+planning work. Examples supporting a count and counterexamples to a
+universal refer to the quantified sort. The witness count also includes
+the other sorts needed to construct those examples.
+
+What is checked
+---------------
+
+The proof reader traverses the supplied graph from its root. It checks
+the logical rule at each row, with the expected number of premises and
+their typed subjects. It rejects unidentified terms, altered conclusions,
+missing or surplus premises, forward references and unused rows. It
+also verifies all accompanying observations against the reconstructed
+evidence. The separation is testable. Another valid topological order,
+a different lasso through two parallel edges, and a larger valid ranking
+can all pass.
+
+The checker shares the language reader, atomic equality, constructor and
+spatial interpretation, domain enumeration and Transform kernel with
+the producer. It reconstructs the needed one-step listings in the actual
+language. It checks the raw arrows and conversions against the selected
+program, including their premises.
+
+For an established closed judgment, the checker reads the derivation in
+judgment_observations. It reconstructs the expected inputs and outputs
+from the question and supplies them separately to Transform. It checks
+the submitted derivation directly, then reconstructs the answer, labels
+and citations from the checked rules. A different valid derivation of
+the same closed goal can pass. Neither a changed result nor a changed
+rule name can pass on the strength of the displayed answer alone.
+
+An absence premise requires fresh coverage at its effective local
+context. Likewise a negative judgment can require repeating the finite
+enumeration for that goal. The checker shares this operation with the
+Transform search engine. It does not treat the absence of a witness
+in the supplied file as a negative fact.
+
+A single witness can prove a possibility despite an incomplete listing.
+A successful universal needs every relevant alternative covered or a
+separate invariant. Counts range over distinct target classes. An
+unsettled equality can prevent proving that two targets are different.
+Progress at a non-stopping state requires coverage, a smaller rank at
+every successor and, where requested, at least one successor.
+
+The checker proves a claim relative to the supplied declarations and
+providers. It does not certify external implementations of those
+declarations. The evidence is specific to the reading and the format.
+Applying an old proof to an edited theory requires a fresh check.
+
+C interface and resumption
+--------------------------
+
+Include native/oslf/oslf.h and link runtime/liboslf.a. Pass "" as the term
+for a closed statement. cetta_oslf_decide accepts increasing round counts
+and can write a line of evidence at each one. cetta_oslf_replay checks one
+line given its bytes and length. It returns CETTA_OSLF_ESTABLISHED or
+CETTA_OSLF_REFUTED on success and CETTA_OSLF_ERROR on refusal.
+
+A C caller can stop between rounds and replace the installed presentation.
+
+    CettaOslfSearch *s = cetta_oslf_search("(dia (dia top))", "Low");
+    if (!s) return 1;
+    CettaOslfReuse reuse;
+    CettaOslfVerdict first = cetta_oslf_advance(
+        s, language, 1, 1000, NULL, &reuse, stdout, stderr);
+    CettaOslfVerdict next = cetta_oslf_advance(
+        s, language, 2, 2000, NULL, &reuse, stdout, stderr);
+    cetta_oslf_search_close(s);
+
+On Levels.module the first result is suspended. The next establishes
+the formula, reusing the completed Low listing and computing the Mid
+listing. The caller must keep language alive for each individual advance.
+The search copies both strings. It retains no pointers into language.
+Round and work limits are nondecreasing. Distinct searches can run at
+the same time, with a single owner for each search.
+
+Only raw observations can survive a round. Direct reuse requires equality of
+the Transform declarations and request, including the relevant provider
+and parameter data. Changed work can reuse complete listings. Incomplete
+listings are recomputed when their allowance increases. The new round
+type-checks the question again and recomputes classifications, coverage
+and proof obligations under the new reading. It drops unused entries.
+A failed advance does not publish a new cache.
+
+reuse reports the counts of reused, computed and dropped observations.
+It distinguishes changes to the forward and inverse programs and the
+definitions snapshot. A replacement installation can load a new relation
+table. A definition file is read once per public advance.
+
+A change to a Transform program invalidates its listings and its negative
+judgments. A completed positive judgment can be retained if its proof
+checks in the replacement program, including any absence tests. This
+counts as reuse. Revalidation has the current checking allowance. If
+it fails, the search uses the current query allowance to compute the
+answer again. The allowance applies per operation. An edit that leaves
+the visible theory name unchanged is treated just like any other edit.
+
+Selected steps across edits
+---------------------------
+
+Suppose Low steps to Mid and Mid steps to High. Two applications of
+dia establish that some path from Low has length two. An edit that
+adds a step from High can invalidate an old exhaustive listing while
+leaving both of these witnesses valid.
+
+An established round can keep closed derivations from covered listings
+used by dia, before and atLeast. Forward and inverse proofs at the same
+point are kept separately. After a declaration or definition edit, the next
+round first offers these proofs to the current step checker. It checks
+the source, sort, rule, positions, guard derivations and scopes anew.
+The answer is relative to the current presentation, including its
+reported assumptions. An unchanged body used under a binder can
+survive an edit to another definition in the same file.
+
+A successful attempt writes proof.selected = true. Each corresponding
+observation records its source_sort, status "selected witnesses" and
+complete = false. Its edges field carries the proof terms once. Replay
+checks the supplied edges directly against the current question and
+declarations. The graph must establish a positive conclusion. A list
+of examples cannot supply an upper bound or prove that a box has no
+counterexample. For instance, adding a new successor that violates a
+box requires examining the new listing even if a diamond at the same
+source retained its witness.
+
+This route does not use a partial listing to infer exhaustion. A
+changed derivation, a missing premise, an unmet coverage obligation,
+an incomplete inverse or an explicit conversion search can require an
+ordinary round. Even an unrelated edit can move a numbered rule out
+of its old position and cause a fresh search. No tentative verdict or
+stale proof row from a declined attempt is published.
+
+In CettaOslfReuse, attempted_steps counts the individual step checks
+and rechecked_steps counts those which passed, including checks before
+a decline. witness_declined marks a retry by ordinary search. The other
+counts describe the published round. A source established by checked
+steps counts once as reused, regardless of how many targets were needed.
+
+Hosted calls
+------------
+
+The host receives module texts or a closed catalog of texts. Here source
+is the text of Coins.module and goal is the closed statement above.
+
+    (oslf:ask source "" goal 1 ())
+    (oslf:evidence source "" goal "" 1 ())
+    (oslf:replay source "" goal "" evidence ())
+
+Supply a term string in the fourth position of evidence and replay for
+a pointed question. The checker returns the verified verdict. A malformed
+record or a failure to verify returns an error. The source supplies all
+declarations. A proof cannot open a path or install another language.
+
+HE, PeTTa and Relay can advance a search through a series of edits in
+one pure call. For instance, take two versions of Levels.module and ask
+about two consecutive steps from Low.
+
+    (oslf:refine "(dia (dia top))" "Low"
+       ((first "" 1 ((work 1000)))
+        (first "" 2 ((work 2000)))
+        (edited "" 2 ((work 2000)))))
+
+Here first and edited stand for the corresponding module texts. Each
+stage contains a source, theory, round limit and options. Limits must
+be nondecreasing. All stages must be valid before any are returned.
+The result has one entry for each stage in order.
+
+    (oslf:round verdict json
+       (oslf:reuse reused computed dropped)
+       (oslf:changes forward inverse definitions)
+       (oslf:steps attempted rechecked declined))
+
+Each verdict keeps the assumptions of its own stage. The JSON string
+can be submitted to oslf:replay with that stage's source and options
+if the answer settled. The change flags concern the programs used by
+the search and its definition snapshot. No search handle escapes.
+
+For guarded calls the option (definitions "TEXT") supplies the body
+table directly. The string contains declarations, never a file name.
+This option works with queries, replay, refinement and program emission.
+The C equivalent is CettaOslfReading.definition_text, copied by the
+installation. A caller using that field leaves the operation's file
+argument NULL.
+
+An independent finite check in Relay
+------------------------------------
+
+Lamp has three buttons. A can light red or blue, B lights blue and
+C has no outgoing step. Two different labels connect A to red. The
+receiver asks whether every step from every button leads to a colour.
+
+    runtime/oslf --ask examples/oslf/Lamp.module \
+      '(forall x Button (at (var x) (box (typed Color))))' 4 >runtime/lamp.json
+    ./cetta --quiet --lang relay \
+      --relay-fs expect examples/oslf/Lamp.expect \
+      --relay-fs article runtime/lamp.json examples/oslf/finite-replay.metta
+
+The receiver gets its own finite frame, endpoint sorts and question
+from Lamp.expect. It reads no declaration from the producer. The result
+is (Checked "established"). Changing A's blue edge in the receiving
+frame to point to a button invalidates that evidence.
+
+    !(import-as! &self oslf-evidence proof)
+    (proof:replay frame request json)
+    (proof:propose frame request json)
+    (proof:check frame request term)
+
+The frame has the form (Frame name sorts points steps). A point is
+(name sort), a step is (label source target). All names are strings.
+The frame lists every point of each sort and every transition. A request
+is (Expect formula subject rounds verdict). An empty subject string
+selects a closed question. Supply the intended verdict independently.
+
+Relay translates the requested statement into a dependent type. For
+example, a box needs evidence at every distinct target. The family
+Picks takes a predicate on positions, the first available position, the
+remaining length and how many witnesses are required. Taking a position
+requires evidence of its predicate. Both taking and skipping consume
+the position. Thus two arrows to red can contribute only one position.
+Refuting a lower bound k among n candidates needs n-k+1 failures when
+k <= n. A bound above n already fails by size.
+
+The supplied graph selects branches. Each use of a row is checked in
+its enclosing scope. The receiver reconstructs both forward and reverse
+listings from its own frame and compares every supplied edge. It uses
+Relay's type:check on the resulting terms, independent of the native
+replay operation. In this spelling box tests successors, corresponding
+to modal:forward-box. The predecessor universal is alwaysBefore.
+
+The command's emit argument returns (Evidence term). With term as the
+command argument, supply that term alone in the article file. The
+receiver checks it against its own question in a fresh process. Another
+term choosing different valid witnesses may also check.
+
+Recognizing two by its smaller values
+-------------------------------------
+
+In examples/oslf/Smaller.module a step offers a smaller value. Zero
+offers none. One offers zero and only zero. Two must offer both and
+may offer nothing else. The formulas use only steps.
+
+    zero='(box bot)'
+    one="(and (dia $zero) (box $zero))"
+    required="(and (dia $zero) (dia $one))"
+    two="(and $required (box (or $zero $one)))"
+    ./cetta --oslf examples/oslf/Smaller.module "$two" Pair 4
+
+Try Copy, Gap and Extra in place of Pair. Copy passes despite its
+second route to zero. Gap lacks zero. Extra offers both required
+values and a loop, so it passes the required test and fails the full
+test. The receiver checks the positive and negative answers against
+its own definition in tests/oslf/relay.py. Changing Pair's right
+step invalidates the saved proof.
+
+    ./cetta --quiet --lang he --profile extended --syntax indent examples/oslf/observed_numbers.indent.metta
+
+The same file works in PeTTa extended. It collects the replies from
+three terminating calls to smaller, including one through an =e alias,
+then asks OSLF for evidence and replays it. Adding a self-loop changes
+established to refuted. Removing the loop restores established.
+An answer outside the three declared positions gives Outside. This
+observation depends on having all the replies from each call.
+
+A finite frame from a module
+----------------------------
+
+Instead of maintaining a second table of points and edges, grant the
+receiver its own copy of the definition. For example, reuse lamp.json
+from above with this request.
+
+    q='(forall x Button (at (var x) (box (typed Color))))'
+    printf '(Receive (Page "" Closed) (Expect "%s" "" 4 "established"))\n' \
+      "$q" >runtime/lamp-page.expect
+    ./cetta --quiet --lang relay \
+      --relay-fs page examples/oslf/Lamp.module \
+      --relay-fs expect runtime/lamp-page.expect \
+      --relay-fs article runtime/lamp.json examples/oslf/finite-replay.metta
+
+The page grant supplies the text. An empty entry selects the module's
+default theory. Closed selects the free model with precisely the given
+constructors and ground steps. The receiver must make this choice.
+The article cannot supply it. The page and explicit Frame routes are
+exclusive. Both accept the same optional question grant, emit and term.
+
+In the library, use (Page source entry Closed) as the first argument
+of proof:replay, proof:propose or proof:check. Source is a string or a
+closed import catalog (Bundle text (("file.module" importedText) ...)).
+No import is opened from a search path. The receiver asks the Relay
+guest for Presentation and Compile from one resolved book. It checks
+the declarations against the origin-bearing entries, retaining sorts
+with no constructors, and reconstructs the expected compiler records.
+Every record, rule name, sort, argument position and endpoint must
+match. The graph comes from the declaration side. No native listing
+supplies the domain of a universal or the possible steps at a point.
+
+The page reader accepts nominal sorts, free constructors with plain
+typed fields, and unconditional ground rewrites between such terms.
+It closes the sorts in dependency order. A nullary constructor adds
+one value. A constructor with arguments adds their Cartesian product,
+including repeated arguments in different positions. An empty factor
+makes the product empty. The query can refer to an application such
+as (P A B) or (P (var x) B). In this free model built checks the head
+and every field predicate. Its dual everyBuilt holds for a different
+head or a successful predicate at any field.
+
+Before expanding the carrier the receiver counts all constructor
+occurrences in all its terms. Two constants and all four ordered pairs
+of them cost 2 + 4*3 = 14. The default allowance is 256. To choose a
+different allowance append (Expand n) after Closed, for example
+(Page "" Closed (Expand 14)) in the file request. The receiver declines
+an excessive expansion without taking a prefix of a sort. This bounds
+carrier expansion only. Nested quantifiers can still require many
+proof obligations.
+
+Recursive sorts, open interpretations, equations, binders, schematic
+or guarded rules and additional operational directives fall outside
+this page reading. The trust boundary includes the authored reader,
+the translation of its declarations and the question into a Relay
+type, and Relay's type checker. Success establishes the claim for this
+model. It does not prove a separate implementation realizes the model.
+
+Fixed points on the receiving frame
+-----------------------------------
+
+A can reach Blue, but its path to Red stops there. Use a second
+question with the same frame to check the counterexample.
+
+    law='(mu X (or (is Blue) (and (dia top) (box X))))'
+    runtime/oslf examples/oslf/Lamp.module "$law" A 4 >runtime/lamp-progress.json
+    printf '(Expect "%s" "A" 4 "refuted")\n' "$law" >runtime/lamp-progress.expect
+    ./cetta --quiet --lang relay \
+      --relay-fs expect examples/oslf/Lamp.expect \
+      --relay-fs question runtime/lamp-progress.expect \
+      --relay-fs article runtime/lamp-progress.json examples/oslf/finite-replay.metta
+
+The optional question grant replaces only the Expect entry. A diamond
+would need one path. Here dia top requires a step at every point short
+of Blue, and box X demands progress at all its successors. Omitting
+dia top would also allow a dead end where Blue was never reached.
+
+For a positive fixed-point body F, Relay checks a dependent pair.
+The first component assigns each point a natural number. Zero leaves
+the point outside the proof. A positive number marks it. The second
+component proves that the start is marked and discharges one local
+obligation for every marked point in the full receiving frame.
+
+  Claim                       Evidence required at a recursive use
+  mu established, nu refuted  a marked point with strictly lower number
+  nu established, mu refuted  a marked point, possibly the same one
+
+For a refutation the local body is the dual, using the complement of
+the marked set for the original variable and reversing the requested
+truth. Strict descent proves membership by induction. Closure proves
+that a marked region can sustain the property indefinitely. A cycle
+can refute mandatory progress even when an exit is available. The
+same cycle cannot establish eventual arrival.
+
+The reader checks the supplied path against the exact edge positions,
+the entry of any loop and the test at each visited point. A progress
+table must cover the reached points and decrease at every required
+edge. Its ranks may be nonminimal. In uncompressed proofs, a recursive
+call closes only at an earlier occurrence on the active path. Relay
+checks the resulting marks against the original body in every case.
+The recorded modal depth must match the request and its premises. An
+exhausted depth proves no closure. At a purported dead end the reader
+checks the frame itself for outgoing edges.
+
+This interpretation covers finite points, constructor tests, equality,
+Boolean connectives, quantified and guarded finite domains, thresholds,
+forward and reverse modalities with optional rule labels, and positive
+mu and nu. Separate fixed points can occur under Boolean operations,
+modalities and object quantifiers. Each such subproof uses the actual
+outer assignment and an unfolded proof graph. A fixed point at the
+root also accepts the compressed paths, rankings and invariants above.
+The reader requires settled rows and complete supplied listings.
+Nesting one fixed point inside another, simultaneous fixed points,
+scoped guest terms, equations, selected partial listings and ambient
+assumptions require other evidence. Rejected proves neither verdict.
+With a manual Frame the correspondence to a particular module remains
+a separate obligation.
+
+Checks and measurements
+-----------------------
+
+    make BUILD=core test-oslf-client
+    python3 -B tests/oslf/proof.py runtime/oslf
+    python3 -B tests/oslf/proof.py ./cetta --host
+    python3 -B tests/oslf/relay.py ./cetta
+    ./cetta --no-results --lang petta benchmarks/oslf/replay.metta
+
+The Relay controls compare 18 fixed-point formulas against direct
+iteration to stability on all 16 directed two-point relations. Add
+--three to the relay.py command to check all 512 three-point relations.
+The page tests cover closed catalogs, changes to declarations,
+omitted edges, nested products, empty arguments, exact expansion
+costs, cycles, and independent checking of the exported terms.
+
+The benchmark reports medians of five end-to-end calls in one process,
+including installation in each column. It times program emission,
+decision without serialization, evidence generation, replay, and
+rejection of a record with trailing data. The remaining columns count
+evidence bytes, distinct rows and formula visits. Reachability can add
+rows for raw path obligations in addition to formula visits.

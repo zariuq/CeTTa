@@ -42,6 +42,7 @@
 (= (below:ends-of $premise)
    (case $premise
      (((judgment $head $arguments) $arguments) ((absent (judgment $head2 $arguments2)) $arguments2)
+      ((onceof (judgment $head3 $arguments3)) $arguments3) ((collecting $xs $x (judgment $head4 $arguments4)) $arguments4)
       ((proving $sign $a $b $left $right) (LCons $left (LCons $right LNil))) ($other LNil))))
 (= (below:some-body LNil) False)
 (= (below:some-body (LCons $pattern $patterns)) (if (below:has-place-below (gslt:sites support LNil LNil $pattern)) True (below:some-body $patterns)))
@@ -52,7 +53,12 @@
 (= (below:patterns LNil) LNil)
 (= (below:patterns (LCons $premise $premises))
    (let $rest (below:patterns $premises)
-     (case $premise (((judgment $head $arguments) (gslt:append $arguments $rest)) ((absent $call) (below:patterns (LCons $call $premises))) ($other $rest)))))
+     (case $premise
+       (((judgment $head $arguments) (gslt:append $arguments $rest))
+        ((absent $call) (below:patterns (LCons $call $premises)))
+        ((onceof $call2) (below:patterns (LCons $call2 $premises)))
+        ((collecting $xs $x $call3) (below:patterns (LCons $call3 $premises)))
+        ($other $rest)))))
 
 ; ---- places ----
 ; (place:at NAME SLOTS ROLE) for each place of a name without arguments of its own. SCOPE holds the binders around the whole.
@@ -151,12 +157,16 @@
    (case $premise
      (((judgment $head $arguments) (gslt:take (below:count $judgments $head $arguments) $arguments))
       ((absent (judgment $head2 $arguments2)) $arguments2)
+      ((onceof (judgment $head4 $arguments4)) (gslt:take (below:count $judgments $head4 $arguments4) $arguments4))
+      ((collecting $xs $x (judgment $head5 $arguments5)) (gslt:take (below:count $judgments $head5 $arguments5) $arguments5))
       ((assuming (judgment $head3 $arguments3) $body) $arguments3)
       ((proving $sign $a $b $left $right) (if (or (== $sign "~>") (== $sign "~>*")) (LCons $left LNil) (LCons $left (LCons $right LNil))))
       ($other LNil))))
 (= (below:outputs (below:clause $judgments $names $mentions) $premise)
    (case $premise
      (((judgment $head $arguments) (below:after (below:count $judgments $head $arguments) $arguments))
+      ((onceof (judgment $head2 $arguments2)) (below:after (below:count $judgments $head2 $arguments2) $arguments2))
+      ((collecting $xs $x $call) (LCons (fvar $xs) LNil))
       ((proving $sign $a $b $left $right) (if (or (== $sign "~>") (== $sign "~>*")) (LCons $right LNil) LNil))
       ($other LNil))))
 (= (below:after $count LNil) LNil)
@@ -190,11 +200,17 @@
 
 ; ---- writing out ----
 ; A judgment below the new binders and those of the scope
+(= (below:without-local $x (below:clause $judgments $names $mentions))
+   (below:clause $judgments (gslt:drop-name $x $names) (gslt:drop-name $x $mentions)))
 (= (below:premise-at $clause $seen $new $scope $n $premise)
    (let* (($edit (below:edit $clause $seen $new (gslt:length $scope))) ($within (gslt:append $new $scope)))
      (case $premise
        (((judgment $head $arguments) (below:read (judgment $head (below:each $edit $within $arguments)) $n))
         ((absent (judgment $head2 $arguments2)) (below:read (absent (judgment $head2 (below:each $edit $within $arguments2))) $n))
+        ((onceof (judgment $head4 $arguments4)) (below:read (onceof (judgment $head4 (below:each $edit $within $arguments4))) $n))
+        ((collecting $xs $x (judgment $head5 $arguments5))
+         (let $inner-edit (below:edit (below:without-local $x $clause) $seen $new (gslt:length $scope))
+           (below:read (collecting $xs $x (judgment $head5 (below:each $inner-edit $within $arguments5))) $n)))
         ((proving $sign $a $b $left $right)
          (below:read (proving $sign $a $b (below:term $edit (place:labels $within) 0 $left) (below:term $edit (place:labels $within) 0 $right)) $n))
         ((assuming (judgment $head3 $arguments3) $body)
@@ -242,6 +258,8 @@
        (case $premise
          (((judgment $head $arguments) (judgment $head (below:shifted-each $count $depth $arguments)))
           ((absent $call) (absent (below:moved $count $outer $depth $call)))
+          ((onceof $call2) (onceof (below:moved $count $outer $depth $call2)))
+          ((collecting $xs $x $call3) (collecting $xs $x (below:moved $count $outer $depth $call3)))
           ((proving $sign $a $b $left $right) (proving $sign $a $b (below:shifted $count $depth $left) (below:shifted $count $depth $right)))
           ((opening $x $type $body) (opening $x $type (below:moved-all $count $outer (+ $depth 1) $body)))
           ((assuming $fact $body2) (assuming (below:moved $count $outer $depth $fact) (below:moved-all $count $outer $depth $body2)))

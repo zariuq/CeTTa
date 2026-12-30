@@ -7,7 +7,7 @@
 :- autoload(library(error), [must_be/2, is_of_type/2, type_error/2, instantiation_error/1]).
 :- meta_predicate
     setting(:, +, +, +), setting(:, ?), set_setting(:, +), set_setting_default(:, +),
-    restore_setting(:), current_setting(:), list_settings(:).
+    restore_setting(:), current_setting(:).
 
 /* declared(Name, Module, Type, Default, Comment, File, Line): a directive, as a clause of the text it
  * stands in, so that it goes with the text. */
@@ -124,14 +124,11 @@ check_all([], _).
 check_all([Value|Values], Type) :- check(Type, Value), check_all(Values, Type).
 
 /* convert_setting_text(+Type, +Text, -Value): a text from the environment or a user. */
-convert_setting_text(Type, Text, Value) :- ( Type == atom ; Type == boolean ), !,
-    check(Type, Text), Value = Text.
-convert_setting_text(Type, Text, Value) :-
-    term_to_atom(Term, Text),
-    (   nonvar(Type), Type \== nonneg, computed(Type, Kind) -> number_of(Kind, Term, Value0)
-    ;   Value0 = Term
-    ),
-    check(Type, Value0), Value = Value0.
+convert_setting_text(atom, Text, Text) :- !, check(atom, Text).
+convert_setting_text(boolean, Text, Text) :- !, check(boolean, Text).
+convert_setting_text(Type, Text, Value) :- Type \== nonneg, computed(Type, Kind), !,
+    term_to_atom(Term, Text), number_of(Kind, Term, Value0), check(Type, Value0), Value = Value0.
+convert_setting_text(Type, Text, Value) :- term_to_atom(Value, Text), check(Type, Value).
 
 /* setting(:Name, ?Value). A value that was loaded is there without a declaration. */
 setting(Spec, Value) :-
@@ -219,7 +216,7 @@ set_setting_default(Spec, Expression) :-
 
 load_settings(File) :- load_settings(File, []).
 load_settings(Spec, _) :-
-    must_be(nonvar, Spec),
+    must_be(ground, Spec),
     (   absolute_file_name(Spec, File, [access(read), file_errors(fail)])
     ->  setup_call_cleanup(open(File, read, In), load_terms(In, File), close(In))
     ;   absolute_file_name(Spec, File, [access(write), file_errors(fail)]) -> true
@@ -281,9 +278,10 @@ save_comment([Line|Lines], Out) :- format(Out, "%\t~w~n", [Line]), save_comment(
 
 /* ----- A table ----- */
 
+/* Those of a module, or Module:Name, where either may be unknown. */
 list_settings :- list_settings(_).
 list_settings(Spec) :-
-    split(Spec, _, Module),
+    ( Spec = Module:Name -> true ; Module = Spec ),
     rule, format("Name~t~26|Value (*=modified) Comment~n"), rule,
     (   known(Name, Module, Type, Default), value(Name, Module, Type, Default, Value),
         default_value(Name, Module, Type, Default, Usual), ( Value =@= Usual -> Mark = '' ; Mark = * ),

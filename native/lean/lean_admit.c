@@ -197,10 +197,35 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
 bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d) {
     if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     if (lean_quotient_name(k, d->name)) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
-    LeanTerm level;
-    LeanProof formation;
-    if (!lean_formation(k, d->type, &level, &formation))
-        return lean_diagnose(k, d->type, 0);
+    bool place_mode = false;
+#ifndef LEAN_AUDIT_LCF
+    place_mode = k->verdict_only && k->graph.support_only && !k->trace &&
+                 !k->retain_equations && !k->checking_equations &&
+                 !k->expanding && !k->graph.replay;
+#endif
+    LeanTerm level = 0;
+    LeanProof formation = 0;
+    if (place_mode) {
+        if (!lean_closed(k, d->type)) return lean_diagnose(k, d->type, 0);
+        if (!lean_place_formation(k, d->type, &level)) {
+            if (k->status != LEAN_ACCEPT) return false;
+            /* Replay the failed declaration in full evidence mode so
+             * lean_diagnose sees all inferred, weak, and blocked pairs. */
+            lean_reset_graph(k, k->parameters);
+            place_mode = false;
+        }
+    }
+    if (!place_mode) {
+        if (!lean_formation(k, d->type, &level, &formation)) {
+            if (k->status == LEAN_ACCEPT && k->graph.support_only) {
+                lean_reset_graph(k, k->parameters);
+                if (!lean_formation(k, d->type, &level, &formation))
+                    return lean_diagnose(k, d->type, 0);
+            } else {
+                return lean_diagnose(k, d->type, 0);
+            }
+        }
+    }
     /* Policy classifies a well-formed statement. */
     if (d->kind == LD_AXIOM && !axiom_allowed(k, d)) {
         bool reserved = d->name == lean_name(k, "propext") || d->name == lean_name(k, "Classical.choice") ||
@@ -213,11 +238,35 @@ bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d) {
     k->graph.formation = formation;
     if (d->kind != LD_AXIOM) {
         if (!lean_closed(k, d->value)) return false;
+        if (place_mode) {
+            if (lean_place_check(k, d->value, d->type)) {
+                k->graph.place_admitted = true;
+                return k->status == LEAN_ACCEPT;
+            }
+            if (k->status != LEAN_ACCEPT) return false;
+            /* Switch out of verdict-only support_only mode before LCF fallback
+             * and diagnosis so failed declarations never drop blocked/weak evidence. */
+            lean_reset_graph(k, k->parameters);
+            formation = 0;
+            if (!lean_formation(k, d->type, &level, &formation))
+                return lean_diagnose(k, d->type, 0);
+            k->graph.formation = formation;
+        }
         LeanProof proof = lean_check(k, k->nil, d->value, d->type);
+        if (!proof && k->status == LEAN_ACCEPT && k->graph.support_only) {
+            lean_reset_graph(k, k->parameters);
+            formation = 0;
+            if (!lean_formation(k, d->type, &level, &formation))
+                return lean_diagnose(k, d->type, 0);
+            k->graph.formation = formation;
+            proof = lean_check(k, k->nil, d->value, d->type);
+        }
         if (!proof) return lean_diagnose(k, d->value, d->type);
         if (!lean_justify(k, proof, k->nil, d->value, d->type))
             return lean_fail(k, LEAN_FAULT, "proof conclusion");
         k->graph.witness = proof;
+    } else if (place_mode) {
+        k->graph.place_admitted = true;
     }
     return k->status == LEAN_ACCEPT;
 }
@@ -245,14 +294,17 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
     size_t before = k->graph.size, inputs = k->graph.input_count;
     if (history) history->active = false;
     if (!lean_install(k, d)) return false;
-    if (d->kind == LD_DEF && lean_post_install_def(k, &k->decls[k->count-1]))
+    if (d->kind == LD_DEF && lean_post_install_def(k, &k->decls[k->count-1])) {
+        ++k->rollback_gen;
         ordinary = false;
+    }
     if (ordinary && before == k->graph.size && inputs == k->graph.input_count)
         history->active = true;
     return k->status == LEAN_ACCEPT;
 }
 
 void lean_restore(LeanKernel *k, size_t count, uint8_t quot_seen) {
+    ++k->rollback_gen;
     while (k->count > count) free(k->decls[--k->count].rules);
     if (k->decl_cache) memset(k->decl_cache, 0, LEAN_DECL_CACHE * sizeof *k->decl_cache);
     k->quot_seen = quot_seen;

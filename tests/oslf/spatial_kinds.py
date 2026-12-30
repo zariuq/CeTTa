@@ -52,6 +52,76 @@ def matrix(command, source, homogeneous):
     return len(checks)
 
 
+def independent_laws(command):
+    # A homogeneous operation can name its empty member and erase
+    # singletons independently. Re-run the same questions in all four
+    # presentations, including an empty literal nested in a singleton.
+    for theory, flat, unit in (("Plain", False, False), ("Flat", True, False),
+                               ("Unital", False, True), ("Soup", True, True)):
+        source = f"tests/tcalc/kept_laws.module#{theory}"
+        [law] = json.loads(run(command, "--ntt", source))["spatial"]
+        assert law["flatten"] == flat and (law.get("unit") == "U") == unit
+        batch(command, source, [
+            ("(is U)", "(bag)", unit),
+            ("(is A)", "(bag A)", flat),
+            ("(is (bag A B))", "(bag (bag A) B)", flat),
+            ("(is (bag A))", "(bag A U)", unit),
+            ("(is (bag A))", "(bag A (bag))", flat or unit),
+            ("(single bag (is A))", "A", flat),
+            ("(single bag (is U))", "(bag)", unit),
+            ("(single bag (is (bag)))", "(bag)", flat or unit),
+            ("(split bag (empty bag) (is A))", "A", flat),
+            ("(split bag (is A) (is A))", "(bag A)", False),
+            ("(split bag (is A) (is A))", "(bag A A)", flat),
+        ])
+
+
+def replacements(command, folder):
+    source = Path("tests/tcalc/argument_partitions.module")
+    for theory, kind in [("VectorEntry", "vec"), ("BagEntry", "bag"), ("SetEntry", "set")]:
+        sel = f"{source}#{theory}"
+        [law] = json.loads(run(command, "--ntt", sel))["spatial"]
+        assert law["collection"] == kind and law["unit"] == "Unit" and law["flatten"]
+        batch(command, sel, [
+            ("(is (Items A B))", "(Items B A)", kind != "vec"),
+            ("(is (Items A B))", "(Items (Items A Unit) B)", True),
+            ("(is A)", "(Items A A)", kind == "set"),
+            (f"(split {kind} (is A) (is A))", "A", kind == "set"),
+        ])
+    [wrapped] = json.loads(run(command, "--ntt", f"{source}#Wrapped"))["spatial"]
+    assert not wrapped["flatten"] and "unit" not in wrapped
+    # A change in the law, even with its name intact, voids admission.
+    raw = source.read_text()
+    changed = folder / "Edited.module"
+    for before, after, theory in [
+            ('"Pair"(x,"Pair"(y,z))', '"Pair"(x,"Pair"(z,y))', "VectorEntry"),
+            ('RightUnit . x:T |-', 'RightUnit . x:T | x ~> x |-', "VectorEntry"),
+            ('"Pair"(y,x)', '"Pair"(x,y)', "BagEntry"),
+            ('"Pair"(x,x) = x', '"Pair"(x,x) = "Unit"', "SetEntry")]:
+        assert raw.count(before) == 1
+        changed.write_text(raw.replace(before, after))
+        assert "do not justify" in run(command, "--ntt", f"{changed}#{theory}", ok=False)
+    print("Association, unit, exchange and contraction validated before collection replacement")
+
+
+def scoped_formations(command):
+    source = "tests/tcalc/modules/gslt/ScopedCollections.module#Both"
+    # Joining a storage language introduces a second spelling at P.
+    # Neither the original rule nor the raw bag acquires that spelling.
+    raw = "(as BagOfP (bag A B))"
+    batch(command, source, [
+        ("(dia (rule Comm) top)", "(Par A B)", True),
+        ("(dia (rule Comm) top)", "(Store A B)", False),
+        ("(dia (rule Comm) top)", "(Save A B)", False),
+        ("(dia (rule Comm) top)", raw, False),
+        ("(dia (rule Comm:BagOfP) top)", raw, True),
+        ("(dia (rule Comm:BagOfP) top)", "(Par A B)", False),
+        ("(dia:Comm:BagOfP top:BagOfP)", raw, True),
+        ("(dia:Unpack top:P)", raw, True),
+    ])
+    print("A join keeps the original bag, its structural field and later storage distinct")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oslf", type=Path)
@@ -61,6 +131,8 @@ def main():
     flat = Path("tests/tcalc/supplied_sets.module")
     raw = Path("tests/oslf/Collections.module")
     count = matrix(command, flat, True) + matrix(command, raw, False)
+    independent_laws(command)
+    scoped_formations(command)
     print(f"{count} spatial observations agree with independent partitions, covers and cuts")
     batch(command, raw, [
         ("(split set (is (set A)) (is (set A)))", "(set A A)", True),
@@ -125,6 +197,7 @@ def main():
             (some, value(kind, ("B",)), True), (all_false, value(kind, ("B",)), False),
         ])
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
+        replacements(command, Path(directory))
         generated = Path(directory) / "Predicates.module"
         for src in [flat, raw]:
             image = json.loads(run(command, "--ntt", src))

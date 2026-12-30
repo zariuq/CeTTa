@@ -204,9 +204,19 @@ def controls(cmd, folder):
         probe(cmd, file, [(f"(is {p})", f"(PiNu (lam {p}))", 1, "refuted")])
     assert not variant(omit("RestrictionExchange"))["exchange"]
     assert "guarded_copy_bound" not in variant(omit("ReplicationUnfold"))
-    # A name alone, a captured formal and an ill-typed equation earn no law.
-    for mutation in [pi.replace('^x1."PiNu"(^x0.P)', '^x0."PiNu"(^x1.P)'),
-                     pi.replace('^x0. {P, ...rest}', '^P. {P, ...rest}'),
+    # A well-typed reflexive equation named RestrictionExchange cannot
+    # exchange names. Without exchange the order of extrusions matters.
+    # Without either law the two bound positions remain distinguishable.
+    left = "(PiNu (lam (PiNu (lam (PiOut (bvar 0) (bvar 1))))))"
+    right = "(PiNu (lam (PiNu (lam (PiOut (bvar 1) (bvar 0))))))"
+    for text, law, answer in [(pi, True, "established"), (pi, False, "suspended"),
+                              (omit("ScopeExtrusion"), False, "refuted")]:
+        if not law:
+            text = text.replace('^x1."PiNu"(^x0.P)', '^x0."PiNu"(^x1.P)')
+        assert variant(text)["exchange"] is law
+        probe(cmd, file, [(f"(is {right})", left, 1, answer)])
+    # A captured formal and an ill-typed equation are both malformed.
+    for mutation in [pi.replace('^x0. {P, ...rest}', '^P. {P, ...rest}'),
                      pi.replace('P:Proc, rest:HashBag(Proc)', 'P:Name, rest:HashBag(Proc)')]:
         assert mutation != pi
         file.write_text(mutation)

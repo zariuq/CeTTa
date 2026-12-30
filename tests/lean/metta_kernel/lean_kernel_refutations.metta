@@ -339,6 +339,109 @@
 !(holds "distinct arguments at the same head" (collapse (arguments "F" true)))
 !(answers "the same arguments at the same head" (collapse (arguments "F" false)) false)
 !(answers "a different head needs a separate decision" (collapse (arguments "G" true)) false)
+; The final domain is read from the exact prefix. The postulated
+; carrier A has a positive sort and no elimination or eta rule.
+(= (index-assumption $n $t) (assume ($n) 0 $t))
+!(answers "first index" (collapse (index-assumption "leftIndex" (c "A"))) Accepted)
+!(answers "second index" (collapse (index-assumption "rightIndex" (c "A"))) Accepted)
+!(answers "family at A" (collapse (index-assumption "indexFamily" (Pi (c "A") (type)))) Accepted)
+!(answers "family at a proof" (collapse (index-assumption "proofFamily" (Pi (c "P") (type)))) Accepted)
+!(answers "an ordinary function" (collapse (index-assumption "notFamily" (Pi (c "A") (c "A")))) Accepted)
+!(answers "a family with a dependent index domain"
+   (collapse (index-assumption "vary" (Pi (type) (Pi 0 (type))))) Accepted)
+!(answers "a defined family that ignores its index"
+   (collapse (give "def" ("ignore") 0 (Pi (c "A") (type)) (Lam (c "A") (c "A")))) Accepted)
+!(answers "a hidden value is not a postulate"
+   (collapse (give "opaque" ("hiddenIndex") 0 (c "A") (c "leftIndex"))) Accepted)
+(= (two-indices $f $x $y)
+   (kernel:distinct-indices (known (App $f (c $x))) (known (App $f (c $y)))))
+!(holds "two assumed indices at the same family"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "rightIndex")))
+!(holds "the earlier argument instantiates the domain"
+   (collapse (two-indices (App (c "vary") (c "A")) "leftIndex" "rightIndex")))
+!(holds "a family in the local context"
+   (collapse (let $f (kernel:node (Local 0 (known (Pi (c "A") (type)))))
+               (kernel:distinct-indices (kernel:node (App $f (known (c "leftIndex"))))
+                                         (kernel:node (App $f (known (c "rightIndex"))))))))
+!(answers "a repeated index cannot separate"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "leftIndex")) false)
+!(answers "the index is observed before comparison"
+   (collapse (kernel:distinct-indices
+     (known (App (c "indexFamily") (App (Lam (c "A") 0) (c "leftIndex"))))
+     (known (App (c "indexFamily") (c "leftIndex"))))) false)
+!(unsettled "the prefix cannot disregard an earlier argument"
+   (collapse (kernel:distinct-indices
+     (known (App (App (c "vary") (c "Alias")) (c "leftIndex")))
+     (known (App (App (c "vary") (c "A")) (c "rightIndex"))))))
+!(unsettled "a proof as the index cannot distinguish two types"
+   (collapse (two-indices (c "proofFamily") "p" "q")))
+!(unsettled "a function returning data is not a type family"
+   (collapse (two-indices (c "notFamily") "leftIndex" "rightIndex")))
+!(unsettled "a definition can ignore the difference"
+   (collapse (two-indices (c "ignore") "leftIndex" "rightIndex")))
+!(unsettled "an opaque term needs a separate argument"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "hiddenIndex")))
+!(unsettled "a declared term still needs the actual domain"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "p")))
+!(answers "a family over an opaque type"
+   (collapse (index-assumption "opaqueFamily" (Pi (c "Hidden") (type)))) Accepted)
+!(answers "a variable at an opaque type" (collapse (index-assumption "opaqueOne" (c "Hidden"))) Accepted)
+!(answers "another at the same type" (collapse (index-assumption "opaqueTwo" (c "Hidden"))) Accepted)
+!(unsettled "the carrier needs its own postulate"
+   (collapse (two-indices (c "opaqueFamily") "opaqueOne" "opaqueTwo")))
+!(answers "an assumed index can have a type alias"
+   (collapse (index-assumption "namedIndex" (c "Alias"))) Accepted)
+!(unsettled "the exposed index is still checked at its written type"
+   (collapse (two-indices (c "indexFamily") "namedIndex" "rightIndex")))
+!(answers "a second type alias" (collapse (give "def" ("AliasAgain") 0 (type) (c "Alias"))) Accepted)
+!(answers "an index with a conversion at its declaration"
+   (collapse (let* (($p (typed () (c "leftIndex")))
+                    ($i (step (Equation (name ("Alias")) 0 ())))
+                    ($j (step (Equation (name ("AliasAgain")) 0 ())))
+                    ($q (step (Conv (step (Symm (step (Trans $j $i)))) $p))))
+               (claim ("convertedIndex") 0 (c "AliasAgain") (c "leftIndex") $q))) Accepted)
+!(unsettled "the original index type must also reach the domain"
+   (collapse (two-indices (c "indexFamily") "convertedIndex" "rightIndex")))
+!(answers "a level-polymorphic carrier"
+   (collapse (assume ("carrier") 1 (Sort (Succ (Param 0))))) Accepted)
+(= (carrier $l) (Const ("carrier") ($l)))
+!(answers "its instance in the family"
+   (collapse (index-assumption "atLevel" (Pi (carrier Zero) (type)))) Accepted)
+!(answers "a parameterized first index"
+   (collapse (assume ("paramFirst") 1 (carrier (Param 0)))) Accepted)
+!(answers "a parameterized second index"
+   (collapse (assume ("paramSecond") 1 (carrier (Param 0)))) Accepted)
+(= (instantiated $l)
+   (kernel:distinct-indices
+     (known (App (c "atLevel") (Const ("paramFirst") (Zero))))
+     (known (App (c "atLevel") (Const ("paramSecond") ($l))))))
+!(holds "both actual universe instances agree" (collapse (instantiated Zero)))
+!(unsettled "one actual universe differs" (collapse (instantiated (Succ Zero))))
+
+; The two types are compared under f, g, G and x. Under y the
+; fresh binders are y, x, G, g, f in order of increasing index.
+(= (eta-claim $i)
+   (let* (($t (Pi (type) (type))) ($family (Pi $t (type))) ($input (App 0 2))
+          ($expanded (Lam (type) (App $i 0))))
+     (conflict "def" (Pi $t (Pi $t (Pi $family (Pi $input (App 1 $expanded)))))
+                     (Lam $t (Lam $t (Lam $family (Lam $input 0)))))))
+!(holds "G f cannot supply G (fun y => g y) at different local functions" (collapse (eta-claim 3)))
+!(unsettled "G f can supply G (fun y => f y)" (collapse (eta-claim 4)))
+(= (function-arguments $domain $left $right)
+   (let* (($g (kernel:node (Local 2 (known (Pi $domain (type))))))
+          ($x (kernel:node (Local 0 (known $left)))) ($y (kernel:node (Local 1 (known $right)))))
+     (kernel:distinct-indices (kernel:node (App $g $x)) (kernel:node (App $g $y)))))
+(= (function-type $body) (Pi (type) $body))
+(= (with-result $t) (function-arguments (function-type $t) (function-type $t) (function-type $t)))
+!(holds "two sort-valued functions" (collapse (with-result (type))))
+!(holds "two predicate variables" (collapse (with-result (prop))))
+!(unsettled "a function returning a proof" (collapse (with-result (c "P"))))
+!(unsettled "a function returning a record with eta" (collapse (with-result (c "One"))))
+!(unsettled "the result must expose a sort" (collapse (with-result (c "Other"))))
+!(unsettled "the first function uses a different domain"
+   (collapse (function-arguments (function-type (type)) (Pi (prop) (type)) (function-type (type)))))
+!(unsettled "the second function uses a different domain"
+   (collapse (function-arguments (function-type (type)) (function-type (type)) (Pi (prop) (type)))))
 
 ; Raw constructor records must preserve the owner and the common
 ; parameters, including their positions below the field binders.
@@ -639,5 +742,127 @@
 !(answers "indices count toward the arity"
    (collapse (kernel:inductive-head (known (App (c "IxRec") (Const ("Other" "mk") ()))))) true)
 !(answers "an index may still be missing" (collapse (kernel:inductive-head (known (c "IxRec")))) false)
+
+; Application fails only on a witnessed non-product. A leading type
+; argument can create a product, and locals must already be opened.
+(= (type-head $u)
+   (let* (($a (known (c "Other"))) ($k (known (type)))
+          ($f (kernel:node (Local 1 (kernel:node (Pi $a $k))))))
+     (kernel:node (App $f $u))))
+!(holds "a saturated local type family is not a product"
+   (collapse (kernel:nonfunction (type-head (receiver "Other" ())))))
+!(refused "the binder has not been opened"
+   (collapse (kernel:nonfunction (type-head (kernel:node (Bound 0))))))
+!(refused "a value at the family has no known type obstruction"
+   (collapse (kernel:nonfunction (receiver "Other" ()))))
+!(refused "a product after substitution"
+   (collapse (kernel:nonfunction (known (Pi (c "A") (c "A"))))))
+!(refused "a reducible name has no rigid obstruction"
+   (collapse (kernel:nonfunction (known (c "Alias")))))
+
+(= (other-value $s) (kernel:node (Local 1 (known (c $s)))))
+(= (open-field $s) (kernel:do (FieldOf (kernel:name ($s)) (receiver $s ())) 0))
+!(answers "a local carries a visible data field"
+   (collapse (kernel:local-projection (open-field "Pack"))) (known (c "Other")))
+!(refused "the receiver is a constructor"
+   (collapse (kernel:local-projection (project "Pack" 0 "Pack" ()))))
+!(refused "a proof receiver cannot supply this observation"
+   (collapse (kernel:local-projection (open-field "HiddenData"))))
+!(record-type "NoProj" (type) "Other" (Features false false false false true))
+!(refused "the declaration bars projections"
+   (collapse (kernel:local-projection (open-field "NoProj"))))
+!(holds "a projected field against an independent value"
+   (collapse (kernel:eliminator-apart (known (c "Other")) (open-field "Pack")
+                                     (kernel:node (Local 1 (known (c "Other")))))))
+!(kernel:do Add (Constant (kernel:name ("pendingField")) () (known (c "Other"))))
+(= (projected-against-name)
+   (kernel:eliminator-apart (known (c "Other")) (open-field "Pack") (known (c "pendingField"))))
+!(refused "a fixed name alone cannot supply an independent postulate"
+   (collapse (projected-against-name)))
+!(kernel:do Add (Assumption (kernel:name ("pendingField"))))
+!(holds "a typed postulate against a projected variable"
+   (collapse (projected-against-name)))
+!(refused "a projection at a different result type"
+   (collapse (kernel:eliminator-apart (known (c "A")) (open-field "Pack") (other-value "A"))))
+!(refused "the independent value needs the same type"
+   (collapse (kernel:eliminator-apart (known (c "Other")) (open-field "Pack") (other-value "A"))))
+!(refused "a projection into a unit can agree with any local"
+   (collapse (kernel:eliminator-apart (known (c "One")) (open-field "Blank") (other-value "One"))))
+!(refused "a proof field cannot disagree with a second proof"
+   (collapse (kernel:eliminator-apart (known (c "P")) (open-field "Evidence") (other-value "P"))))
+!(answers "a proposition can be observed through a predicate"
+   (collapse (kernel:exposes-data () (known (Pi (c "A") (prop))))) true)
+!(refused "a value at a proposition is a proof"
+   (collapse (kernel:exposes-data () (known (Pi (c "A") (c "P"))))))
+
+(= (calls-at $owner $first $second)
+   (let* (($d (known (c "Other"))) ($x (kernel:node (Local 0 $d))) ($y (kernel:node (Local 1 $d)))
+          ($f (kernel:node (Local 2 (kernel:node (Pi $d (known (c $first)))))))
+          ($g (kernel:node (Local 3 (kernel:node (Pi $d (known (c $second))))))))
+     (kernel:observe-field (known (c $owner)) (Variable 2) $f ($x)
+                              (if (== $first $second) (Variable 2) (Variable 3))
+                              (if (== $first $second) $f $g) ($y))))
+!(holds "the same neutral call has an observable field"
+   (collapse (calls-at "Pack" "Pack" "Pack")))
+!(answers "the call can return a record of proofs"
+   (collapse (calls-at "Evidence" "Evidence" "Evidence")) false)
+!(refused "the left call has the wrong result" (collapse (calls-at "Pack" "Blank" "Pack")))
+!(refused "the right call has the wrong result" (collapse (calls-at "Pack" "Pack" "Blank")))
+!(refused "a field at another domain"
+   (collapse (kernel:visible-field (known (c "Other")) ((receiver "A" ())) 1)))
+
+; The parameter is the last entry in the reversed constructor spine.
+(= (typed-pack)
+   (let* (($s (kernel:name ("TypedPack"))) ($k (kernel:name ("TypedPack" "mk")))
+          ($u (known (Pi (type) (type)))) ($t (known (Pi (type) (Pi 0 (App (c "TypedPack") 1))))))
+     (kernel:declare ((Constant $s () $u) (Constant $k () $t)
+                      (Inductive $s (Says ($s) 1 0 0 false (record-eta)) ($k))))))
+!(typed-pack)
+(= (constructor-observation $name $param)
+   (let* (($a (known (App (c "TypedPack") (c "Other")))) ($p (known (c "Other")))
+          ($mk (Const (kernel:name ("TypedPack" "mk")) ())) ($x (receiver "Other" ())))
+     (kernel:observe-constructor $a $mk ($p) 1 1 (known (Const ($name "mk") ())) ($x (known (c $param))))))
+!(holds "the selected field has the instantiated domain"
+   (collapse (constructor-observation "TypedPack" "Other")))
+!(refused "another constructor with the same argument"
+   (collapse (constructor-observation "Pack" "Other")))
+!(refused "the constructor parameter changed"
+   (collapse (constructor-observation "TypedPack" "A")))
+
+; Inverting a family application recovers a sort without typing
+; its argument. Both calls below have that sort. Only the first
+; binder's actual domain can make it a function of the next one.
+!(answers "a proposition indexed by data"
+   (collapse (assume ("AtData") 0 (Pi (c "Other") (prop)))) Accepted)
+(= (dependent-call $fn $in-domain)
+   (let* (($target (App (c "AtData") (App 1 0)))
+          ($tail (if $in-domain (Pi $target (c "P")) $target)))
+     (known (Pi (type) (Pi $fn (Pi 1 $tail))))))
+(= (call-sort $fn)
+   (let (Sort $l) (kernel:form (kernel:required (dependent-call $fn false)))
+     (kernel:same-level $l Zero)))
+!(holds "a valid dependent statement has a known sort"
+   (collapse (call-sort (Pi 0 (c "Other")))))
+!(holds "the bad argument also has a known outer sort" (collapse (call-sort 0)))
+!(holds "the conclusion calls a value of arbitrary type"
+   (collapse (kernel:bad-type "thm" (dependent-call 0 false))))
+!(holds "an inner binder domain calls a value of arbitrary type"
+   (collapse (kernel:bad-type "thm" (dependent-call 0 true))))
+!(answers "the function consumes the preceding type parameter"
+   (collapse (kernel:bad-type "thm" (dependent-call (Pi 0 (c "Other")) false))) false)
+!(answers "an application in an inner domain is well typed"
+   (collapse (kernel:bad-type "thm" (dependent-call (Pi 0 (c "Other")) true))) false)
+!(answers "a transparent alias of a function"
+   (collapse (give "def" ("DataEndo") 0 (Sort (IMax (Succ Zero) (Succ Zero)))
+                   (Pi (c "Other") (c "Other")))) Accepted)
+!(answers "a reducible domain can expose a function"
+   (collapse (kernel:bad-type "thm" (known (Pi (c "DataEndo")
+                (Pi (c "Other") (App (c "AtData") (App 1 0))))))) false)
+; The product walk only opens an actual closed, let-free body.
+(= (raw-call $tail)
+   (kernel:bad-argument (known (Pi (App (c "Other") (c "Other")) $tail))))
+!(refused "the enclosing binder has not been opened" (collapse (raw-call 1)))
+!(refused "a valued let still needs substitution"
+   (collapse (raw-call (Let (type) (c "Other") 0))))
 
 !(summary refutations)

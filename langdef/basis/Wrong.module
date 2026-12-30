@@ -1,0 +1,536 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "ArithmeticExt.module" as MArithExt
+import "Floats.module" as MFloats
+import "Lists.module" as MLists
+import "Sorting.module" as MSorting
+import "Spaces.module" as MSpaces
+import "Repr.module" as MRepr
+import "Lambda.module" as MLambda
+import "Quoting.module" as MQuoting
+import "Patterns.module" as MPatterns
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular error classification (`wrong(Term, TermList) -> (Term)`) shared by
+-- PeTTa (where a wrong call raises an error that `catch` intercepts) and HE
+-- (where a wrong call stays unevaluated as written).
+--
+-- Design invariants:
+-- - One theory per function group (`WrongNumbersOf`, `WrongComparisonOf`,
+--   `WrongArithmeticExtOf`, `WrongFloatsOf`, `WrongListsOf`, `WrongSortingOf`,
+--   `WrongSpacesOf`, plus `WrongStrOf` / `WrongLamOf` for non-atom operands),
+--   so any language includes only the groups it uses.
+-- - For every function and operand tuple, `wrong(f, us, e)` and `call(f, us, v)`
+--   are mutually exclusive.
+-- - Where PeTTa produces neither an answer nor an error (e.g. `(decons-atom ())`,
+--   `(and a True)`, `(min-atom ())`, `(index-atom (1 2) 5)`), `wrong` has no
+--   inference.
+-- - Each error value `e` matches PeTTa's `catch` payload up to the trailing
+--   unbound context variable:
+--     `(Error (type_error evaluable bad))`
+--     `(Error (type_error evaluable (/ atom 0)) (context (/ op N)))`
+--     `(Error (evaluation_error zero_divisor) (context (/ op N)))`
+--     `(Error (type_error list x) (context (/ length 2)))`
+--     `(Error (type_error list x) (context (: system (/ msort 2))))`
+--     `(Error (type_error atom x) (context (: system (/ nb_getval 2))))`
+--     `(Error (existence_error variable x) (context (: system (/ nb_getval 2))))`
+-- - Error-term symbol tags live in their own sort `ErrTag` (never `Val`) mapped
+--   by one open judgment `errSym(ErrTag) -> (Term)`, so error words like
+--   `Error`, `atom`, `undefined`, `list`, and `/` never collide with user
+--   function names or `Floats.DivOp`.
+Module Wrong {
+  Theory WrongBaseOf(nc: MNumbers.NumbersCoreOf) {
+    nc
+    Types { ErrTag; }
+    Terms {
+      TagError     . |- "Error"            : ErrTag;
+      TagContext   . |- "context"          : ErrTag;
+      TagColon     . |- ":"                : ErrTag;
+      TagSystem    . |- "system"           : ErrTag;
+      TagTypeError  . |- "type_error"       : ErrTag;
+      TagEvalError  . |- "evaluation_error" : ErrTag;
+      TagExistError . |- "existence_error"  : ErrTag;
+      TagEvaluable  . |- "evaluable"        : ErrTag;
+      TagInteger    . |- "integer"          : ErrTag;
+      TagList       . |- "list"             : ErrTag;
+      TagAtom       . |- "atom"             : ErrTag;
+      TagVariable   . |- "variable"         : ErrTag;
+      TagZeroDiv    . |- "zero_divisor"     : ErrTag;
+      TagUndefined  . |- "undefined"        : ErrTag;
+      TagSlash      . |- "/"                : ErrTag;
+      TagMod        . |- "mod"              : ErrTag;
+      TagPow        . |- "**"               : ErrTag;
+      TagNumMin     . |- "num_min"          : ErrTag;
+      TagNumMax     . |- "num_max"          : ErrTag;
+      TagNbGetval   . |- "nb_getval"        : ErrTag;
+      TagNbSetval   . |- "nb_setval"        : ErrTag;
+    }
+    Judgments {
+      -- Open spelling map from error tags to host terms (no inferences here).
+      errSym(ErrTag) -> (Term);
+      -- Public error classification: `wrong(fn, args, err)` excludes `call`.
+      wrong(Term, TermList) -> (Term);
+      -- Extensible operand classifiers (`Float` joins `isNumeric`; `Str` and
+      -- `Closure` join `isCompoundArithBad` and `isNotStateAtom`).
+      isNumeric(Term);
+      isIntTerm(Term);
+      isExprTermW(Term);
+      isCompoundArithBad(Term);
+      isNotStateAtom(Term);
+      -- Shared error-payload constructors and operand-checking helpers.
+      mkPredInd(Term, Term) -> (Term);
+      mkErrNoCtx(Term) -> (Term);
+      mkErrCtx(Term, Term, Term) -> (Term);
+      mkErrSysCtx(Term, Term, Term) -> (Term);
+      mkArithAtomErr(Term, Term, Term) -> (Term);
+      mkArithCompErr(Term) -> (Term);
+      arithBad1(Term, Term, Term) -> (Term);
+      arithBad2Right(Term, Term, Term, Term) -> (Term);
+      arithBad2Left(Term, Term, Term, Term) -> (Term);
+    }
+    Inferences {
+      -- Base classifiers (`()` is a valid Prolog/PeTTa atom for state ops,
+      -- while compound for arithmetic; non-empty expressions, numbers, and
+      -- partials are non-atoms for state ops).
+      IsNumericInt       . m:Z |- isNumeric((Lit (Int m)));
+      IsIntTermInt       . m:Z |- isIntTerm((Lit (Int m)));
+      IsExprTermWExpr    . ts:TermList |- isExprTermW((Expr ts));
+      CompoundArithExpr  . ts:TermList |- isCompoundArithBad((Expr ts));
+      CompoundArithPart  . f:Term, gs:TermList |- isCompoundArithBad((Partial f gs));
+      NotStateAtomNum    . x:Term | isNumeric(x) |- isNotStateAtom(x);
+      NotStateAtomCons   . x:Term, xs:TermList |- isNotStateAtom((Expr (Cons x xs)));
+      NotStateAtomPart   . f:Term, gs:TermList |- isNotStateAtom((Partial f gs));
+
+      -- Error-term constructors matching PeTTa `catch` (without trailing `$V0`).
+      MkPredIndRule . op:Term, ar:Term, sl:Term |
+        errSym((TagSlash), sl)
+        |- mkPredInd(op, ar, (Expr (Cons sl (Cons op (Cons ar (Nil))))));
+
+      MkErrNoCtxRule . formal:Term, er:Term |
+        errSym((TagError), er)
+        |- mkErrNoCtx(formal, (Expr (Cons er (Cons formal (Nil)))));
+
+      MkErrCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, pi:Term |
+        errSym((TagError), er), errSym((TagContext), cx), mkPredInd(op, ar, pi)
+        |- mkErrCtx(formal, op, ar,
+             (Expr (Cons er (Cons formal (Cons (Expr (Cons cx (Cons pi (Nil)))) (Nil))))));
+
+      MkErrSysCtxRule . formal:Term, op:Term, ar:Term, er:Term, cx:Term, col:Term, sys:Term, pi:Term |
+        errSym((TagError), er), errSym((TagContext), cx),
+        errSym((TagColon), col), errSym((TagSystem), sys), mkPredInd(op, ar, pi)
+        |- mkErrSysCtx(formal, op, ar,
+             (Expr (Cons er (Cons formal
+               (Cons (Expr (Cons cx (Cons (Expr (Cons col (Cons sys (Cons pi (Nil))))) (Nil)))) (Nil))))));
+
+      MkArithCompErrRule . x:Term, te:Term, ev:Term, out:Term |
+        errSym((TagTypeError), te), errSym((TagEvaluable), ev),
+        mkErrNoCtx((Expr (Cons te (Cons ev (Cons x (Nil))))), out)
+        |- mkArithCompErr(x, out);
+
+      MkArithAtomErrRule . x:Term, op:Term, ar:Term, te:Term, ev:Term, pi0:Term, out:Term |
+        errSym((TagTypeError), te), errSym((TagEvaluable), ev),
+        mkPredInd(x, (Lit (Int (zZero))), pi0),
+        mkErrCtx((Expr (Cons te (Cons ev (Cons pi0 (Nil))))), op, ar, out)
+        |- mkArithAtomErr(x, op, ar, out);
+
+      -- Unary arithmetic operand check: compound non-atom first, else non-numeric atom.
+      ArithBad1Comp . op:Term, ar:Term, a:Term, out:Term |
+        isCompoundArithBad(a), mkArithCompErr(a, out)
+        |- arithBad1(op, ar, a, out);
+      ArithBad1Atom . op:Term, ar:Term, a:Term, out:Term |
+        not isCompoundArithBad(a), not isNumeric(a), mkArithAtomErr(a, op, ar, out)
+        |- arithBad1(op, ar, a, out);
+
+      -- Binary arithmetic (`is/2` order): compound `a`, compound `b`, atom `b`, atom `a`.
+      ArithBad2RCompA . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        isCompoundArithBad(a), mkArithCompErr(a, out)
+        |- arithBad2Right(op, ar, a, b, out);
+      ArithBad2RCompB . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), isCompoundArithBad(b), mkArithCompErr(b, out)
+        |- arithBad2Right(op, ar, a, b, out);
+      ArithBad2RAtomB . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), not isCompoundArithBad(b),
+        not isNumeric(b), mkArithAtomErr(b, op, ar, out)
+        |- arithBad2Right(op, ar, a, b, out);
+      ArithBad2RAtomA . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), not isCompoundArithBad(b),
+        isNumeric(b), not isNumeric(a), mkArithAtomErr(a, op, ar, out)
+        |- arithBad2Right(op, ar, a, b, out);
+
+      -- Binary comparison (`<`, `>`, `<=`, `>=`): compound `a`, compound `b`, atom `a`, atom `b`.
+      ArithBad2LCompA . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        isCompoundArithBad(a), mkArithCompErr(a, out)
+        |- arithBad2Left(op, ar, a, b, out);
+      ArithBad2LCompB . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), isCompoundArithBad(b), mkArithCompErr(b, out)
+        |- arithBad2Left(op, ar, a, b, out);
+      ArithBad2LAtomA . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), not isCompoundArithBad(b),
+        not isNumeric(a), mkArithAtomErr(a, op, ar, out)
+        |- arithBad2Left(op, ar, a, b, out);
+      ArithBad2LAtomB . op:Term, ar:Term, a:Term, b:Term, out:Term |
+        not isCompoundArithBad(a), not isCompoundArithBad(b),
+        isNumeric(a), not isNumeric(b), mkArithAtomErr(b, op, ar, out)
+        |- arithBad2Left(op, ar, a, b, out);
+    }
+  }
+
+  -- Group 1: Core arithmetic (`+`, `-`, `*`).
+  Theory WrongNumbersOf(wb: WrongBaseOf) {
+    wb
+    Inferences {
+      WrongPlus . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (Plus)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (Plus)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongMinus . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (Minus)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (Minus)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongTimes . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (Times)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (Times)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+    }
+  }
+
+  -- Group 2: Core numeric comparisons (`<`, `>`; `==` never errors).
+  Theory WrongComparisonOf(wb: WrongBaseOf) {
+    wb
+    Inferences {
+      WrongLess . a:Term, b:Term, e:Term |
+        arithBad2Left((Lit (Less)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (Less)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongGreater . a:Term, b:Term, e:Term |
+        arithBad2Left((Lit (Greater)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (Greater)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+    }
+  }
+
+  -- Group 3: Extended arithmetic (`<=`, `>=`, `%`, `min`, `max`, `min-atom`,
+  -- `max-atom`, `abs-math`, `pow-math`).
+  Theory WrongArithmeticExtOf(wb: WrongBaseOf, ae: MArithExt.ArithmeticCoreOf) {
+    { wb \/ ae }
+    Judgments {
+      tailNumBad(Term, TermList) -> (Term);
+      minMaxListBad(Term, TermList) -> (Term);
+    }
+    Inferences {
+      -- Exact fold order matching `grounded_petta_min_max_atom`:
+      -- 1-element list raises only if its element is compound non-atom;
+      -- >=2-element list checks `x` compound, then `y` compound, then `x`
+      -- non-numeric atom, then `y` non-numeric atom, then scans `ys`
+      -- left-to-right checking compound vs non-numeric atom per element.
+      TailNumBadComp . ctxOp:Term, z:Term, zs:TermList, e:Term |
+        isCompoundArithBad(z), mkArithCompErr(z, e)
+        |- tailNumBad(ctxOp, (Cons z zs), e);
+      TailNumBadAtom . ctxOp:Term, z:Term, zs:TermList, e:Term |
+        not isCompoundArithBad(z), not isNumeric(z),
+        mkArithAtomErr(z, ctxOp, (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- tailNumBad(ctxOp, (Cons z zs), e);
+      TailNumBadNext . ctxOp:Term, z:Term, zs:TermList, e:Term |
+        isNumeric(z), tailNumBad(ctxOp, zs, e)
+        |- tailNumBad(ctxOp, (Cons z zs), e);
+
+      MinMaxBad1Comp . ctxOp:Term, x:Term, e:Term |
+        isCompoundArithBad(x), mkArithCompErr(x, e)
+        |- minMaxListBad(ctxOp, (Cons x (Nil)), e);
+      MinMaxBad2CompX . ctxOp:Term, x:Term, y:Term, ys:TermList, e:Term |
+        isCompoundArithBad(x), mkArithCompErr(x, e)
+        |- minMaxListBad(ctxOp, (Cons x (Cons y ys)), e);
+      MinMaxBad2CompY . ctxOp:Term, x:Term, y:Term, ys:TermList, e:Term |
+        not isCompoundArithBad(x), isCompoundArithBad(y), mkArithCompErr(y, e)
+        |- minMaxListBad(ctxOp, (Cons x (Cons y ys)), e);
+      MinMaxBad2AtomX . ctxOp:Term, x:Term, y:Term, ys:TermList, e:Term |
+        not isCompoundArithBad(x), not isCompoundArithBad(y), not isNumeric(x),
+        mkArithAtomErr(x, ctxOp, (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- minMaxListBad(ctxOp, (Cons x (Cons y ys)), e);
+      MinMaxBad2AtomY . ctxOp:Term, x:Term, y:Term, ys:TermList, e:Term |
+        isNumeric(x), not isCompoundArithBad(y), not isNumeric(y),
+        mkArithAtomErr(y, ctxOp, (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- minMaxListBad(ctxOp, (Cons x (Cons y ys)), e);
+      MinMaxBad2Tail . ctxOp:Term, x:Term, y:Term, ys:TermList, e:Term |
+        isNumeric(x), isNumeric(y), tailNumBad(ctxOp, ys, e)
+        |- minMaxListBad(ctxOp, (Cons x (Cons y ys)), e);
+
+      WrongLessEq . a:Term, b:Term, e:Term |
+        arithBad2Left((Lit (LessEq)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (LessEq)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongGreaterEq . a:Term, b:Term, e:Term |
+        arithBad2Left((Lit (GreaterEq)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (GreaterEq)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+
+      -- `%`: non-numeric -> evaluable; non-integer numeric (float) -> integer; int % 0 -> zero_divisor.
+      WrongModBad . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (ModOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (ModOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongModNonIntA . a:Term, b:Term, te:Term, it:Term, md:Term, e:Term |
+        isNumeric(a), isNumeric(b), not isIntTerm(a),
+        errSym((TagTypeError), te), errSym((TagInteger), it), errSym((TagMod), md),
+        mkErrCtx((Expr (Cons te (Cons it (Cons a (Nil))))), md, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (ModOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongModNonIntB . a:Term, b:Term, te:Term, it:Term, md:Term, e:Term |
+        isIntTerm(a), isNumeric(b), not isIntTerm(b),
+        errSym((TagTypeError), te), errSym((TagInteger), it), errSym((TagMod), md),
+        mkErrCtx((Expr (Cons te (Cons it (Cons b (Nil))))), md, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (ModOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongModZero . m:Z, ee:Term, zd:Term, md:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagZeroDiv), zd), errSym((TagMod), md),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), md, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (ModOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+
+      WrongMin . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (MinOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (MinOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongMax . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (MaxOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (MaxOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+
+      WrongMinAtom . x:Term, xs:TermList, op:Term, e:Term |
+        errSym((TagNumMin), op), minMaxListBad(op, (Cons x xs), e)
+        |- wrong((Lit (MinAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), e);
+      WrongMaxAtom . x:Term, xs:TermList, op:Term, e:Term |
+        errSym((TagNumMax), op), minMaxListBad(op, (Cons x xs), e)
+        |- wrong((Lit (MaxAtom)), (Cons (Quote (Expr (Cons x xs))) (Nil)), e);
+
+      WrongAbsMath . a:Term, e:Term |
+        arithBad1((Lit (AbsMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (AbsMath)), (Cons (Quote a) (Nil)), e);
+
+      WrongPowBad . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (PowMath)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (PowMath)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongPowZeroNegInt . d:Digits, ee:Term, zd:Term, pw:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagZeroDiv), zd), errSym((TagPow), pw),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), pw, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (PowMath)), (Cons (Quote (Lit (Int (zZero)))) (Cons (Quote (Lit (Int (zNeg d)))) (Nil))), e);
+    }
+  }
+
+  -- Group 4: Float operations (`/`, rounding, `sqrt-math`, `isnan-math`,
+  -- `isinf-math`, plus `Float` membership in `isNumeric` and `0.0^(-k)`).
+  Theory WrongFloatsOf(wb: WrongBaseOf, fo: MFloats.FloatOpsOf) {
+    { wb \/ fo }
+    Judgments {
+      isFloatZero(F64);
+      isNonZeroNumFloat(F64);
+      isNegFloat(F64);
+    }
+    Inferences {
+      IsNumericFloat . f:F64 |- isNumeric((Lit (Float f)));
+
+      IsFloatZeroP . |- isFloatZero((fZero));
+      IsFloatZeroN . |- isFloatZero((fNegZero));
+      IsNonZeroNumF . f:F64 | [F64] f /= (fZero), [F64] f /= (fNegZero), [F64] f /= (fNaN) |- isNonZeroNumFloat(f);
+      IsNegFloatFin . m:Digits, ex:Z |- isNegFloat((fFinite (fMinus) m ex));
+      IsNegFloatInf . |- isNegFloat((fNegInf));
+
+      -- `/`: non-numeric -> evaluable; int/0, nonzero/±0.0, nonzero_nonnan_f/0 -> zero_divisor;
+      -- 0/±0.0, ±0.0/0, ±0.0/±0.0, NaN/0, NaN/±0.0 -> undefined.
+      WrongDivBad . a:Term, b:Term, e:Term |
+        arithBad2Right((Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), a, b, e)
+        |- wrong((Lit (DivOp)), (Cons (Quote a) (Cons (Quote b) (Nil))), e);
+      WrongDivIntZero . m:Z, ee:Term, zd:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivIntPosFloatZero . d:Digits, b:F64, ee:Term, zd:Term, e:Term |
+        isFloatZero(b), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Int (zPos d)))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongDivIntNegFloatZero . d:Digits, b:F64, ee:Term, zd:Term, e:Term |
+        isFloatZero(b), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Int (zNeg d)))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongDivNonZeroFloatIntZero . a:F64, ee:Term, zd:Term, e:Term |
+        isNonZeroNumFloat(a), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivNonZeroFloatFloatZero . a:F64, b:F64, ee:Term, zd:Term, e:Term |
+        isNonZeroNumFloat(a), isFloatZero(b), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+
+      WrongDivIntZeroFloatZero . b:F64, ee:Term, ud:Term, e:Term |
+        isFloatZero(b), errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Int (zZero)))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongDivFloatZeroIntZero . a:F64, ee:Term, ud:Term, e:Term |
+        isFloatZero(a), errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivFloatZeroFloatZero . a:F64, b:F64, ee:Term, ud:Term, e:Term |
+        isFloatZero(a), isFloatZero(b), errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongDivNaNIntZero . ee:Term, ud:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float (fNaN)))) (Cons (Quote (Lit (Int (zZero)))) (Nil))), e);
+      WrongDivNaNFloatZero . b:F64, ee:Term, ud:Term, e:Term |
+        isFloatZero(b), errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (DivOp)), (Lit (Int (zPos (Odd (Odd (Zero)))))), e)
+        |- wrong((Lit (DivOp)), (Cons (Quote (Lit (Float (fNaN)))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+
+      -- Unary float/math functions.
+      WrongFloor . a:Term, e:Term |
+        arithBad1((Lit (FloorMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (FloorMath)), (Cons (Quote a) (Nil)), e);
+      WrongCeil . a:Term, e:Term |
+        arithBad1((Lit (CeilMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (CeilMath)), (Cons (Quote a) (Nil)), e);
+      WrongTrunc . a:Term, e:Term |
+        arithBad1((Lit (TruncMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (TruncMath)), (Cons (Quote a) (Nil)), e);
+      WrongRound . a:Term, e:Term |
+        arithBad1((Lit (RoundMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (RoundMath)), (Cons (Quote a) (Nil)), e);
+      WrongIsNaN . a:Term, e:Term |
+        arithBad1((Lit (IsNaNMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (IsNaNMath)), (Cons (Quote a) (Nil)), e);
+      WrongIsInf . a:Term, e:Term |
+        arithBad1((Lit (IsInfMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (IsInfMath)), (Cons (Quote a) (Nil)), e);
+
+      -- `sqrt-math`: non-numeric -> evaluable; negative number -> undefined.
+      WrongSqrtBad . a:Term, e:Term |
+        arithBad1((Lit (SqrtMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), a, e)
+        |- wrong((Lit (SqrtMath)), (Cons (Quote a) (Nil)), e);
+      WrongSqrtNegInt . d:Digits, ee:Term, ud:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (SqrtMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (SqrtMath)), (Cons (Quote (Lit (Int (zNeg d)))) (Nil)), e);
+      WrongSqrtNegFin . m:Digits, ex:Z, ee:Term, ud:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (SqrtMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (SqrtMath)), (Cons (Quote (Lit (Float (fFinite (fMinus) m ex)))) (Nil)), e);
+      WrongSqrtNegInf . ee:Term, ud:Term, e:Term |
+        errSym((TagEvalError), ee), errSym((TagUndefined), ud),
+        mkErrCtx((Expr (Cons ee (Cons ud (Nil)))), (Lit (SqrtMath)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (SqrtMath)), (Cons (Quote (Lit (Float (fNegInf)))) (Nil)), e);
+
+      -- `pow-math`: zero to negative integer or float exponent -> zero_divisor.
+      WrongPowFloatZeroNegInt . a:F64, d:Digits, ee:Term, zd:Term, pw:Term, e:Term |
+        isFloatZero(a), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd), errSym((TagPow), pw),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), pw, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Int (zNeg d)))) (Nil))), e);
+      WrongPowIntZeroNegFloat . b:F64, ee:Term, zd:Term, pw:Term, e:Term |
+        isNegFloat(b), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd), errSym((TagPow), pw),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), pw, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (PowMath)), (Cons (Quote (Lit (Int (zZero)))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+      WrongPowFloatZeroNegFloat . a:F64, b:F64, ee:Term, zd:Term, pw:Term, e:Term |
+        isFloatZero(a), isNegFloat(b), errSym((TagEvalError), ee), errSym((TagZeroDiv), zd), errSym((TagPow), pw),
+        mkErrCtx((Expr (Cons ee (Cons zd (Nil)))), pw, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (PowMath)), (Cons (Quote (Lit (Float a))) (Cons (Quote (Lit (Float b))) (Nil))), e);
+    }
+  }
+
+  -- Group 5: Lists (`length` raises `type_error list`; all other list words
+  -- either return a value or have no answer without raising an error).
+  Theory WrongListsOf(wb: WrongBaseOf, li: MLists.ListIndexedOf) {
+    { wb \/ li }
+    Inferences {
+      WrongLength . x:Term, te:Term, ls:Term, e:Term |
+        not isExprTermW(x), errSym((TagTypeError), te), errSym((TagList), ls),
+        mkErrCtx((Expr (Cons te (Cons ls (Cons x (Nil))))), (Lit (LengthOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (LengthOp)), (Cons (Quote x) (Nil)), e);
+    }
+  }
+
+  -- Group 6: Sorting (`msort` raises `type_error list` with system context;
+  -- `sort-atom` returns `()` on non-lists and never raises).
+  Theory WrongSortingOf(wb: WrongBaseOf, so: MSorting.SortingOf) {
+    { wb \/ so }
+    Inferences {
+      WrongMsort . x:Term, te:Term, ls:Term, e:Term |
+        not isExprTermW(x), errSym((TagTypeError), te), errSym((TagList), ls),
+        mkErrSysCtx((Expr (Cons te (Cons ls (Cons x (Nil))))), (Lit (MsortOp)), (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (MsortOp)), (Cons (Quote x) (Nil)), e);
+    }
+  }
+
+  -- Group 7: Mutable state calls (`get-state`, `change-state!` require an atom
+  -- name; non-atoms raise `type_error atom`, and reading an unbound atom raises
+  -- `existence_error variable`, both with system context). Host hooks
+  -- `stateRead` and `stateChanged` succeed only on valid state atoms
+  -- (`not isNotStateAtom(x)`), keeping `call` and `wrong` mutually exclusive.
+  Theory WrongSpacesOf(wb: WrongBaseOf, st: MSpaces.StateOf) {
+    { wb \/ st }
+    Judgments {
+      hasState(Term);
+    }
+    Inferences {
+      HasState . x:Term, v:Term | stateRead(x, v) |- hasState(x);
+
+      WrongGetStateType . x:Term, te:Term, at:Term, op:Term, e:Term |
+        isNotStateAtom(x), errSym((TagTypeError), te), errSym((TagAtom), at), errSym((TagNbGetval), op),
+        mkErrSysCtx((Expr (Cons te (Cons at (Cons x (Nil))))), op, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (GetState)), (Cons (Quote x) (Nil)), e);
+      WrongGetStateUndef . x:Term, ex:Term, vr:Term, op:Term, e:Term |
+        not isNotStateAtom(x), not hasState(x),
+        errSym((TagExistError), ex), errSym((TagVariable), vr), errSym((TagNbGetval), op),
+        mkErrSysCtx((Expr (Cons ex (Cons vr (Cons x (Nil))))), op, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (GetState)), (Cons (Quote x) (Nil)), e);
+      WrongChangeState . x:Term, val:Term, te:Term, at:Term, op:Term, e:Term |
+        isNotStateAtom(x), errSym((TagTypeError), te), errSym((TagAtom), at), errSym((TagNbSetval), op),
+        mkErrSysCtx((Expr (Cons te (Cons at (Cons x (Nil))))), op, (Lit (Int (zPos (Even (Odd (Zero)))))), e)
+        |- wrong((Lit (ChangeState)), (Cons (Quote x) (Cons (Quote val) (Nil))), e);
+    }
+  }
+
+  -- Operand-kind extensions so languages with strings or closures classify
+  -- them as compound non-atoms in arithmetic and state errors.
+  Theory WrongStrOf(wb: WrongBaseOf, repr: MRepr.ReprOf) {
+    { wb \/ repr }
+    Inferences {
+      CompoundArithStr . s:StrText |- isCompoundArithBad((Lit (Str s)));
+      NotStateAtomStr  . s:StrText |- isNotStateAtom((Lit (Str s)));
+    }
+  }
+
+  Theory WrongLamOf(wb: WrongBaseOf, lam: MLambda.LambdaOf) {
+    { wb \/ lam }
+    Inferences {
+      CompoundArithClos . nm:LamName, n:Arity, b:LamBody |- isCompoundArithBad((Closure nm n b));
+      NotStateAtomClos  . nm:LamName, n:Arity, b:LamBody |- isNotStateAtom((Closure nm n b));
+    }
+  }
+
+  Theory WrongAllOf(
+    wb: WrongBaseOf,
+    ae: MArithExt.ArithmeticCoreOf,
+    fo: MFloats.FloatOpsOf,
+    li: MLists.ListIndexedOf,
+    so: MSorting.SortingOf,
+    st: MSpaces.StateOf,
+    repr: MRepr.ReprOf,
+    lam: MLambda.LambdaOf
+  ) {
+    { WrongNumbersOf(wb)
+      \/ WrongComparisonOf(wb)
+      \/ WrongArithmeticExtOf(wb, ae)
+      \/ WrongFloatsOf(wb, fo)
+      \/ WrongListsOf(wb, li)
+      \/ WrongSortingOf(wb, so)
+      \/ WrongSpacesOf(wb, st)
+      \/ WrongStrOf(wb, repr)
+      \/ WrongLamOf(wb, lam) }
+  }
+
+  Theory Wrong() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ae = MArithExt.ArithmeticCoreOf(nc) in (
+    let fo = MFloats.FloatOpsOf(ae, MFloats.F64Arith(z)) in (
+      WrongAllOf(WrongBaseOf(nc), ae, fo, MLists.ListIndexedOf(nc), MSorting.SortingOf(nc), MSpaces.StateOf(e, r, t), MRepr.ReprOf(e, r), MLambda.LambdaOf(e))
+    ))))))))))
+  }
+
+  theory Wrong()
+}

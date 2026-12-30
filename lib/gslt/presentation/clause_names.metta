@@ -77,6 +77,8 @@
      (((judgment (note:sign $shape $sign) $arguments) (clause:signed $sign (clause:each-term $bound $arguments)))
       ((judgment $head $arguments2) (gslt:formatted "{}({})" ($head (gslt:show-list $bound $arguments2))))
       ((absent $call) (str:concat "not " (clause:shown $bound $call)))
+      ((onceof $call2) (str:concat "once " (clause:shown $bound $call2)))
+      ((collecting $xs $x $call3) (gslt:formatted "collect({}, {}, {})" ($xs $x (clause:shown (LCons $x $bound) $call3))))
       ((opening $x $type $body) (clause:enclosed (gslt:formatted "fresh {}:{}" ($x (gslt:show-type $type))) (LCons $x $bound) $body))
       ((assuming $fact $body2) (clause:enclosed (str:concat "with " (clause:shown $bound $fact)) $bound $body2))
       ((proving $sign2 $a $b $left $right)

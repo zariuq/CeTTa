@@ -1,0 +1,100 @@
+; A single open argument can occur repeatedly on both sides.
+(: doubled-square (-> Nat Nat))
+(= (doubled-square $n) (* (+ $n $n) $n))
+!(bind! &single (quote (theorem twice-square (k : Nat)
+    (== (doubled-square k) (+ (* k k) (* k k))) (using times-over-plus))))
+!(bind! &single-page (plan:proof &book (plan:interpret &self &single) 3000000))
+!(let (Has $term $claim) (plan:law &self &single &single-page)
+    (Proof (car-atom (type:check $term $claim)) $claim))
+!(count (reify (plan:request &single)))
+!(plan:exchange &self &measure &single &answer)
+!(let (Article $_keys $doc) (plan:exchange &self &measure &single &single-page) $doc)
+
+; The same closed numerical test can be passed by the wrong operator.
+!(car-atom (type:check (Refl 4) (Id Nat (* 2 2) (Ref plus 2 2))))
+!(car-atom (type:check (fn m Nat (fn n Nat (Refl (+ m n)))) (Pi m Nat (Pi n Nat (Id Nat (+ m n) (Ref plus m n))))))
+!(car-atom (type:check (fn m Nat (fn n Nat (Refl (* m n)))) (Pi m Nat (Pi n Nat (Id Nat (* m n) (Ref times m n))))))
+!(car-atom (type:check (Ref plus-path) (Pi m Nat (Pi n Nat (Id Nat (+ m n) (Ref plus m n))))))
+!(car-atom (type:check (Ref times-path) (Pi m Nat (Pi n Nat (Id Nat (* m n) (Ref times m n))))))
+!(car-atom (type:check (Ref plus-path) (Pi m Nat (Pi n Nat (Id Nat (* m n) (Ref plus m n))))))
+; A named proof alone cannot justify a change of arithmetic.
+!(let* (((Page ((Proved (Definition $T $p))) $_) &answer)
+        ((Has $live $goal) &law))
+    (Reading (car-atom (type:check $p $T))
+             (car-atom (type:check $p $goal))
+             (car-atom (type:check $live $goal))))
+!(let (Has $term $goal) &law
+   (car-atom (type:check $term
+     (Pi a Nat (Pi b Nat (Id Nat (triples a b) (+ (+ a b) (* (+ a b) (+ a b)))))))))
+
+; Withdraw exactly the product proof, then restore it. The original
+; receiver still knows the named statement but cannot settle this loss.
+!(bind! &law-entry (match &self (: times-path (Definition $T $p)) (quote (Entry $T $p))))
+!(let (Entry $T $p) &law-entry (remove-atom &self (: times-path (Definition $T $p))))
+!(live:ask &ready Current)
+!(check-now)
+!(live:ask &ready (Query Results 2))
+!(let (Entry $T $p) &law-entry (add-atom &self (: times-path (Definition $T $p))))
+!(live:ask &ready Current)
+!(check-now)
+!(live:ask &ready (Query Results 2))
+!(lean:live)
+
+; Changing a helper's helper can leave the entire input at size two
+; unchanged. The open statement still fails, as size three witnesses.
+!(triples 1 2)
+!(remove-atom &self (= (pairs $w) (* $w $w)))
+!(add-atom &self (= (pairs $w) (+ $w $w)))
+!(triples 1 2)
+!(triples 1 1)
+!(check-now)
+!(live:ask &ready Current)
+!(live:ask &ready (Query Results 2))
+; The new count is also a function of total length. Prove its own law.
+!(bind! &revised (quote (theorem width-plus-width (x y : Nat)
+    (== (triples x y) (* (+ x y) (+ (+ x y) (+ x y)))) (using times-over-plus))))
+!(bind! &second-page (plan:proof &book (plan:interpret &self &revised) 3000000))
+!(let (Has $term $claim) (plan:law &self &revised &second-page)
+   (car-atom (type:check $term $claim)))
+!(bind! &second (live:prepare &measure &revised &second-page &pass &ticket))
+!(live:ask &second (Query Results 2))
+!(remove-atom &self (= (pairs $w) (+ $w $w)))
+!(add-atom &self (= (pairs $w) (* $w $w)))
+!(live:ask &second Current)
+!(live:ask &ready Current)
+!(live:ask &ready (Query Results 2))
+
+; An ambiguous or effectful helper must not run while we read it.
+!(add-atom &self (= (pairs $w) (let $t (add-atom &self touched) $w)))
+!(live:ask &ready (Query Results 2))
+!(remove-atom &self (= (pairs $w) (let $t (add-atom &self touched) $w)))
+!(live:ask &ready Current)
+(= (forget $x $y) $x)
+(= (discarded $l $r) (forget (+ $l $r) (add-atom &self touched)))
+!(plan:read &self discarded)
+(= (first-half $x $y) (second-half $y $x))
+(= (second-half $x $y) (first-half $y $x))
+!(plan:read &self first-half)
+!(count (reify (match &self touched yes)))
+
+; The same body with a different signature also invalidates the reading.
+!(remove-atom &self (: pairs (-> Nat Nat)))
+!(add-atom &self (: pairs (-> Bool Nat)))
+!(live:ask &ready Current)
+!(live:ask &ready (Query Results 2))
+!(remove-atom &self (: pairs (-> Bool Nat)))
+!(add-atom &self (: pairs (-> Nat Nat)))
+!(live:ask &ready Current)
+
+; A local equation for a primitive changes what the reader may assume.
+!(add-atom &self (= (* $l $r) 0))
+!(triples 1 1)
+!(check-now)
+!(live:ask &ready Current)
+!(live:ask &ready (Query Results 2))
+!(remove-atom &self (= (* $l $r) 0))
+!(live:ask &ready Current)
+!(triples 1 1)
+!(add-atom &self (= (triples $x $y) (let $t (add-atom &self touched) 8)))
+!(live:ask &ready (Query Results 2))
+!(count (reify (match &self touched yes)))

@@ -19,6 +19,9 @@
      (case $premise
        (((judgment $head $arguments) (gslt:append (gslt:names-list $arguments) $more))
         ((absent $call) (gslt:append (undeclared:premise-names (LCons $call LNil)) $more))
+        ((onceof $call2) (gslt:append (undeclared:premise-names (LCons $call2 LNil)) $more))
+        ((collecting $xs $x $call3)
+         (LCons $xs (gslt:append (gslt:drop-name $x (undeclared:premise-names (LCons $call3 LNil))) $more)))
         ((opening $hint $type $body) (gslt:append (undeclared:premise-names $body) $more))
         ((assuming $fact $body2)
          (gslt:append (undeclared:premise-names (LCons $fact LNil)) (gslt:append (undeclared:premise-names $body2) $more)))

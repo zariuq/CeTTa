@@ -4,19 +4,26 @@
 :- module(prolog_pretty_print, [print_term/2]).
 :- use_module(library(system/output), ['$layout_output'/5]).
 :- autoload(library(lists), [memberchk/2]).
-:- autoload(library(option), [option/3,merge_options/3,select_option/4]).
+:- autoload(library(option), [option/2,option/3,merge_options/3,select_option/4]).
+:- autoload(library(error), [must_be/2]).
 
-print_term(Term,Options) :-
+/* The options besides write_options are for the layout. The dict sees that each has one value and
+ * comes once. */
+print_term(Term,Options0) :-
+    select_option(write_options(User),Options0,Options1,[]),
+    merge_options(Options1,[],Options),dict_create(_,options,[write_options(User)|Options]),
     option(output(Out),Options,user_output),
+    ( var(Out) -> stream_property(Out,alias(user_output)) ; true ),
     option(right_margin(Right),Options,_),
     ( var(Right) -> margin(Out,Right) ; true ),
     position(Out,0,Column),option(left_margin(Left),Options,Column),
     option(tab_width(Tab),Options,8),
     option(indent_arguments(Indent),Options,auto),
     option(auto_indent_arguments(Auto),Options,4),
-    option(operators(Ops),Options,true),
-    ( Ops==false -> Ignore=true ; Ignore=false ),
-    option(write_options(User),Options,[]),
+    (   option(ignore_ops(Ignore),User) -> true
+    ;   option(operators(Ops),Options,true),must_be(boolean,Ops),
+        ( Ops==false -> Ignore=true ; Ignore=false )
+    ),
     merge_options(User,[numbervars(true),quoted(true),portray(true),ignore_ops(Ignore)],All),
     select_option(priority(P),All,Write,1200),
     copy_term(Term,Copy,Goals),
@@ -25,8 +32,8 @@ print_term(Term,Options) :-
     print_one(Copy,P,Left,Layout),
     ( Goals=[] -> true
     ; write(Out,', % with constraints'),Start is Left+4,conditions(Goals,Start,Layout) ),
-    ( option(fullstop(true),Options,false) -> put_code(Out,46) ; true ),
-    ( option(nl(true),Options,false) -> nl(Out) ; true ).
+    ( \+ option(fullstop(true),Options,false) -> true ; put_code(Out,46) ),
+    ( \+ option(nl(true),Options,false) -> true ; nl(Out) ).
 
 margin(Out,Right) :-
     ( stream_property(Out,tty(true)),current_predicate(tty_size/2),catch(tty_size(_,Cols),_,fail)

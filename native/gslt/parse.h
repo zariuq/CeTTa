@@ -21,6 +21,10 @@ bool cetta_gslt_forest(const CeGrammar *grammar, const CeTokens *tokens, const i
  * On refusal *root is NULL and error carries a source byte offset. */
 bool cetta_gslt_parse(CeGrammar *grammar, CeArena *arena, CeText source,
                       CeTree **root, CeError *error);
+/* Parse the MApply production of the same grammar for an explicit
+ * selection. Its arguments retain their original scope and positions. */
+bool cetta_gslt_application(CeGrammar *grammar, CeArena *arena, const char *selection,
+                            CeTree **root, CeError *error);
 
 /* Compare with the exact authored grammar before byte-lexer adaptation. */
 bool cetta_gslt_current(CeText authored);

@@ -53,3 +53,22 @@
 ; Under lazy conversion (the default) a judgment keeps the claim's source
 ; form; its reference form is the normal form, built only on request.
 !(mg:normalize (T) (mg:proposition (mg:known (T) "id_elim")))
+
+; A term abstraction can supply a proposition for an ordinary proof
+; application. A type abstraction nested in that body lies outside the
+; source fragment, even when reducing it would give the same result.
+(= (forall-self) (Tm.all (Tp.prop) (Tm.imp (Tm.db 0) (Tm.db 0))))
+(= (proof-self) (Pf.termLam (Tp.prop) (Pf.proofLam (Tm.db 0) (Pf.hyp 0))))
+(= (through-type $arg)
+   (Tm.typeApp (Tm.app (Tm.lam (Tp.prop) (Tm.typeLam (Tm.db 0))) $arg) (Tp.prop)))
+!(mg:is-theorem
+    (mg:prove (T) "ordinary_beta" (Tm.imp (forall-self) (forall-self))
+      (Pf.termApp (proof-self) (Tm.app (Tm.lam (Tp.prop) (Tm.db 0)) (forall-self)))))
+!(case (mg:try-prove (T) "nested_beta" (Tm.imp (forall-self) (forall-self))
+         (Pf.termApp (proof-self) (through-type (forall-self))))
+   (((Error $call (MegalodonMalformed $why)) (unsupported $why)) ($other (unexpected $other))))
+!(case (mg:try-prove (T) "nested_capture" (forall-self)
+         (Pf.termLam (Tp.prop) (Pf.termApp (proof-self) (through-type (Tm.all (Tp.prop) (Tm.db 0))))))
+   (((Error $call (MegalodonMalformed $why)) (unsupported $why)) ($other (unexpected $other))))
+!(case (mg:try-known (T) "nested_capture")
+   (((Error $call $why) (not-published $why)) ($other (unexpected $other))))

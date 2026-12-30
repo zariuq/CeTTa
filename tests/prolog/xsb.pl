@@ -40,4 +40,18 @@ law(timed_call(timed_call(true,[max(500,throw(inner))]),[max(500,throw(outer))])
 law(timed_call(timed_call(true,[max(500,throw(inner))]),[nesting,max(500,throw(outer))]),
     ok,[ok]).
 
+% Names of flags that differ.
+law(setup_call_cleanup(xsb_set_prolog_flag(unify_with_occurs_check,on),
+                       (current_prolog_flag(occurs_check,F),(X=f(X)->R=unified;R=refused)),
+                       xsb_set_prolog_flag(unify_with_occurs_check,off)),F-R,[true-refused]).
+law(current_prolog_flag(occurs_check,F),F,[false]).
+law(xsb_set_prolog_flag(unify_with_occurs_check,maybe),x,[]).
+% The module user has the name usermod. What is imported from there can be defined later.
+law((xsb_import(xsb_one:defined_later/1,usermod),assertz(user:defined_later(1)),
+     xsb_one:defined_later(X),predicate_property(xsb_one:defined_later(_),imported_from(M))),X-M,[1-user]).
+law((xsb_import(xsb_one:(joined/1,comes_later/2),usermod),findall(X,xsb_one:joined(X),L)),L,[[first,second]]).
+law(xsb_import(xsb_one:_,usermod),x,raises(instantiation_error)).
+law(xsb_import(xsb_one:nothing/1,no_such_module),x,raises(existence_error(xsb_module,no_such_module))).
+law((xsb_import(xsb_two:append/3,lists),xsb_two:append(X,[c],[b,c])),X,[[b]]).
+
 :- initialization((check_laws(xsb),halt),main).

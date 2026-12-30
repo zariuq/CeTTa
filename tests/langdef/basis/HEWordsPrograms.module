@@ -1,0 +1,77 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/OrderedChoice.module" as MChoice
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/SequenceMany.module" as MSeqMany
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/Keeping.module" as MKeeping
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Types.module" as MTypes
+import "../../../langdef/basis/MatchBranches.module" as MCase
+import "../../../langdef/basis/Listing.module" as MListing
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/TruthOps.module" as MTruthOps
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/basis/HEWords.module" as MHEWords
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Full HE test language assembled from `Keeping.module`, `SequenceHEOf`,
+-- `SequenceManyHEOf`, `HEWords.HEPatternArmsOf`, and `HEWords.HEWordsAllOf`,
+-- plus an exchanged control that breaks integer `/` (`7 / 2 -> 0`).
+Module HEWordsPrograms {
+  Theory HEFullLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let o = MTruthOps.TruthOpsOf(e, r, t) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let fa = MFloats.F64Arith(z) in (
+    let repr = MRepr.ReprOf(e, r) in (
+    let hp = MHEWords.HEPatternsOf(k) in (
+      VCore.TruthValues(t)
+      \/ MSequence.SequenceHEOf(v)
+      \/ MSeqMany.SequenceManyHEOf(v)
+      \/ MHEWords.HEPatternArmsOf(hp, MCase.MatchBranchesCommon(v))
+      \/ MFailure.FailureOf(v)
+      \/ MChoice.OrderedChoiceOf(ls)
+      \/ MListing.ListingOf(e)
+      \/ MHEWords.HEWordsAllOf(k, nc, o, d, fa, repr, hp)
+    ))))))))))))))
+  }
+
+  -- Exchanged control: integer `/` returns `0` instead of truncated quotient,
+  -- so it disagrees live and under `basis:same-theory`.
+  Theory ExchangedHEDiv() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let eb = MHEWords.HEErrorsBaseOf(k, nc) in (
+      { VCore.TruthValues(t) \/ eb }
+      Terms {
+        DivOp . |- "/" : Val;
+      }
+      Inferences {
+        IsDiv . |- arity((Lit (DivOp)), (Operand (Operand (NoMore))));
+        BadDivII . m:Z, n:Z | [Z] n /= (zZero) |-
+          call((Lit (DivOp)), (Cons (Quote (Lit (Int m))) (Cons (Quote (Lit (Int n))) (Nil))), (Lit (Int (zZero))));
+      }
+    ))))))))))
+  }
+
+  theory HEFullLang()
+}

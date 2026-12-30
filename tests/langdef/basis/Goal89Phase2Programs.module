@@ -1,0 +1,138 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Branch.module" as MBranch
+import "../../../langdef/basis/Failure.module" as MFailure
+import "../../../langdef/basis/Sequence.module" as MSequence
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Quoting.module" as MQuoting
+import "../../../langdef/basis/Patterns.module" as MPatterns
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/ArithmeticExt.module" as MArithExt
+import "../../../langdef/basis/Floats.module" as MFloats
+import "../../../langdef/basis/Sorting.module" as MSorting
+import "../../../langdef/basis/Spaces.module" as MSpaces
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Composed test languages and exchanged-inference controls for `Spaces`,
+-- `Sorting`, and `Floats`.
+Module Goal89Phase2Programs {
+  Theory SpacesLang() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+      { VCore.TruthValues(t)
+        \/ MSequence.SequenceOf(q)
+        \/ MNumbers.NumbersOf(e, r, t, MDigits.ArithText())
+        \/ MSpaces.SpacesAndStateOf(k, p, e, r, t) }
+    ))))))))
+  }
+
+  Theory SortingLang() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+      { VCore.TruthValues(t) \/ MSorting.SortingOf(n) }
+    )))))
+  }
+
+  Theory FloatsLang() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let n = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let ae = MArithExt.ArithmeticCoreOf(n) in (
+    let fo = MFloats.FloatOpsOf(ae, MFloats.F64Arith(z)) in (
+      { VCore.TruthValues(t) \/ MFloats.SortingFloatOf(MSorting.SortingOf(n), fo) \/ MFloats.NumEqualOf(fo) }
+    ))))))))
+  }
+
+  -- Exchanged control 1: `Spaces` where `AddAtom` returns `False` instead of `True`.
+  Theory ExchangedSpaces() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let k = MQuoting.QuotingOf(e, r, t) in (
+    let p = MPatterns.PatternsOf(e) in (
+      { k \/ VCore.TruthValues(t) \/ p }
+      Terms {
+        AddAtom . s:Term, atom:Term |- "add-atom" s atom : Term;
+      }
+      Judgments {
+        added(Term, Term);
+      }
+      Inferences {
+        AddAtomExec . s:Term, space:Term, atom:Term, u:Term |
+          value(s, space), unevaluated(atom, u), added(space, u)
+          |- value((AddAtom s atom), (False));
+      }
+    ))))))
+  }
+
+  -- Exchanged control 2: `Sorting` where `msort` sorts descending instead of ascending.
+  Theory ExchangedSorting() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in (
+      { n \/ VCore.TruthValues(t) }
+      Terms { MsortOp . |- "msort" : Val; }
+      Judgments {
+        msortInsert(Term, TermList) -> (TermList);
+        msortList(TermList) -> (TermList);
+      }
+      Inferences {
+        IsMsort . |- arity((Lit (MsortOp)), (Operand (NoMore)));
+        MsortInsertNil . x:Term |- msortInsert(x, (Nil), (Cons x (Nil)));
+        MsortInsertGe  . m:Z, n:Z, ys:TermList |
+          zLess(m, n, (ff))
+          |- msortInsert((Lit (Int m)), (Cons (Lit (Int n)) ys), (Cons (Lit (Int m)) (Cons (Lit (Int n)) ys)));
+        MsortInsertLt  . m:Z, n:Z, ys:TermList, out:TermList |
+          zLess(m, n, (tt)), msortInsert((Lit (Int m)), ys, out)
+          |- msortInsert((Lit (Int m)), (Cons (Lit (Int n)) ys), (Cons (Lit (Int n)) out));
+        MsortNil  . |- msortList((Nil), (Nil));
+        MsortCons . x:Term, xs:TermList, sorted:TermList, out:TermList |
+          msortList(xs, sorted), msortInsert(x, sorted, out)
+          |- msortList((Cons x xs), out);
+        CallMsort . xs:TermList, out:TermList |
+          msortList(xs, out)
+          |- call((Lit (MsortOp)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      }
+    )))))
+  }
+
+  -- Exchanged control 3: `Floats` where `floor-math` computes `ceil` instead of `floor`.
+  Theory ExchangedFloor() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let z = MDigits.ArithText() in (
+    let n = MNumbers.NumbersOf(e, r, t, z) in (
+    let fa = MFloats.F64Arith(z) in (
+      { n \/ VCore.TruthValues(t) \/ fa }
+      Terms {
+        Float     . f:F64 |- "float" f : Val;
+        FloorMath . |- "floor-math" : Val;
+      }
+      Inferences {
+        IsFloorMath . |- arity((Lit (FloorMath)), (Operand (NoMore)));
+        CallFloorInt   . m:Z |- call((Lit (FloorMath)), (Cons (Quote (Lit (Int m))) (Nil)), (Lit (Int m)));
+        CallFloorFloat . f:F64, out:Z | fCeil(f, (zSome out)) |- call((Lit (FloorMath)), (Cons (Quote (Lit (Float f))) (Nil)), (Lit (Int out)));
+      }
+    )))))))
+  }
+
+  theory FloatsLang()
+}

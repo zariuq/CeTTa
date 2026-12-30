@@ -13,6 +13,8 @@ typedef struct Source {
 typedef struct {
     Source *loaded;
     const CettaGsltSource *sources;
+    CeTree *root;
+    CettaGsltLibrary library;
     const char **names;
     size_t count;
 } Catalog;
@@ -39,6 +41,15 @@ static const char *logical_name(GsltReader *o, const char *file) {
     return used?result:NULL;
 }
 
+static bool library_names(GsltReader *o, CettaGsltLibrary library) {
+    if (library.count && (!library.directories || library.count>SIZE_MAX/sizeof(*library.directories)))
+        return ce_error(o->error,0,"missing library directories");
+    for (size_t i=0;i<library.count;++i)
+        if (!library.directories[i] || !*library.directories[i])
+            return ce_error(o->error,0,"empty library directory");
+    return true;
+}
+
 static bool index_sources(GsltReader *o, Catalog *catalog) {
     catalog->names=ce_alloc(o->arena,catalog->count*sizeof(*catalog->names));
     for (size_t i=0;i<catalog->count;++i) {
@@ -53,22 +64,55 @@ static bool index_sources(GsltReader *o, Catalog *catalog) {
     return true;
 }
 
-static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, size_t depth) {
+static const char *resolve_document(GsltReader *o, Catalog *catalog, const char *path,
+                                    const CettaGsltSource **item) {
+    if (catalog->sources) {
+        const char *name=logical_name(o,path);
+        if (!name) return NULL;
+        for (size_t i=0;i<catalog->count;++i) if (same(name,catalog->names[i])) {
+            *item=catalog->sources+i;
+            return catalog->names[i];
+        }
+        return NULL;
+    }
+    char *canonical=realpath(path,NULL);
+    if (!canonical) return NULL;
+    const char *result=ce_format(o->arena,"%s",canonical);
+    free(canonical);
+    return result;
+}
+
+/* A Strategy block selects among the steps and derivations that the
+ * theories allow. It declares none. An import takes only the theories of
+ * a file, and an observer asks only about theories, so both read the file
+ * without these blocks. A compiler needs those of its entry file. */
+static CeTree *without_strategies(GsltReader *o, CeTree *root, bool imported) {
+    if ((o->declared && !imported) || !tag(o,root,"MFileAttached")) return root;
+    CeTree **parts=ce_alloc(o->arena,4*sizeof(*parts));
+    for (size_t i=0;i<3;++i) parts[i]=child(root,i);
+    parts[3]=child(root,root->len-1);
+    CeTree *file=ce_alloc(o->arena,sizeof(*file));
+    *file=*root;
+    file->children=parts;
+    file->len=4;
+    return file;
+}
+
+static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, const char *relative, size_t depth) {
     if (depth>256) { ce_error(o->error,0,"import depth exceeded"); return NULL; }
     const CettaGsltSource *item=NULL;
-    const char *name=NULL;
-    if (catalog->sources) {
-        name=logical_name(o,path);
-        for (size_t i=0;i<catalog->count;++i) if (same(name,catalog->names[i])) {
-            item=catalog->sources+i;
-            break;
+    const char *name=resolve_document(o,catalog,path,&item);
+    /* A present but ill-formed page owns its name. Parsing happens
+     * only after resolution and cannot trigger a second lookup. */
+    if (!name && relative && *relative!='/') {
+        for (size_t i=0;!name && i<catalog->library.count;++i) {
+            const char *dir=catalog->library.directories[i];
+            name=resolve_document(o,catalog,ce_format(o->arena,"%s/%s",dir,relative),&item);
         }
-        if (!item) { ce_error(o->error,0,"module %s was not supplied",path); return NULL; }
-    } else {
-        char *canonical=realpath(path,NULL);
-        if (!canonical) { ce_error(o->error,0,"cannot resolve module %s",path); return NULL; }
-        name=ce_format(o->arena,"%s",canonical);
-        free(canonical);
+    }
+    if (!name) {
+        ce_error(o->error,0,catalog->sources?"module %s was not supplied":"cannot resolve module %s",path);
+        return NULL;
     }
     for (Source *s=catalog->loaded;s;s=s->next) if (same(s->path,name)) {
         if (!s->visiting) return s;
@@ -77,11 +121,16 @@ static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, si
     }
     Source *s=ce_alloc(o->arena,sizeof(*s));
     s->path=name;
-    CeText text;
-    if (item) text=ce_text(o->arena,(const unsigned char *)item->bytes,item->length);
-    else if (!ce_read_file(o->arena,s->path,&text,o->error)) return NULL;
-    if (!parse(o,text,&s->root)) return NULL;
-    if (!tag(o,s->root,"MFile") && !tag(o,s->root,"MFileAttached")) { ce_error(o->error,0,"expected a theory module"); return NULL; }
+    if (!depth && catalog->root) s->root=catalog->root;
+    else {
+        CeText text;
+        if (item) text=ce_text(o->arena,(const unsigned char *)item->bytes,item->length);
+        else if (!ce_read_file(o->arena,s->path,&text,o->error)) return NULL;
+        if (!parse(o,text,&s->root)) return NULL;
+    }
+    CeTree *file=without_strategies(o,s->root,depth>0);
+    if (!tag(o,file,"MFile") && !tag(o,file,"MFileAttached")) { ce_error(o->error,0,"expected a theory module"); return NULL; }
+    s->root=file;
     s->next=catalog->loaded;
     catalog->loaded=s;
     s->visiting=true;
@@ -96,8 +145,9 @@ static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, si
         const char *file=name_of(o,child(ref,0));
         if (!file) return NULL;
         const char *slash=strrchr(s->path,'/');
-        if (file[0]!='/' && slash) file=ce_format(o->arena,"%.*s/%s",(int)(slash-s->path),s->path,file);
-        if (!(s->imports[i]=load_source(o,catalog,file,depth+1))) return NULL;
+        const char *local=file[0]!='/' && slash?
+            ce_format(o->arena,"%.*s/%s",(int)(slash-s->path),s->path,file):file;
+        if (!(s->imports[i]=load_source(o,catalog,local,file,depth+1))) return NULL;
     }
     s->visiting=false;
     return s;
@@ -224,8 +274,16 @@ static CeTree *ordinary_entry(GsltReader *o, CeTree *root) {
 /* Each application owns fresh declaration blocks. Referencing a let
  * binding shares those blocks, so a diamond includes its base once.
  * Terms and binders inside the blocks remain the original trees. */
+typedef struct BlockOrigin {
+    CeTree *owner, *syntax;
+    size_t instance;
+    struct BlockOrigin **prefix;
+    size_t before;
+} BlockOrigin;
+
 typedef struct {
-    CeTree *where, **blocks, **origins, **instances;
+    CeTree *where, **blocks, **instances;
+    BlockOrigin **origins;
     size_t count, ninstances;
 } ModuleValue;
 
@@ -240,6 +298,7 @@ typedef struct {
     CeTree *owner;
     ModuleBinding *values;
     bool checking;
+    size_t instance;
 } ModuleScope;
 
 static bool present(CeTree *const *items, size_t count, const CeTree *item) {
@@ -253,7 +312,7 @@ static ModuleValue *module_value(GsltReader *o, CeTree *origin) {
     return v;
 }
 
-static ModuleValue *block_value(GsltReader *o, CeTree *body) {
+static ModuleValue *block_value(GsltReader *o, CeTree *body, ModuleScope scope) {
     ModuleValue *v=module_value(o,body);
     CeTree *rest=child(body,body->len-1);
     size_t n=0;
@@ -277,13 +336,16 @@ static ModuleValue *block_value(GsltReader *o, CeTree *body) {
                 block->children=ce_alloc(o->arena,sizeof(*block->children));
                 child(block,0)=one;
             }
-            v->origins[v->count]=block;
+            BlockOrigin *origin=ce_alloc(o->arena,sizeof(*origin));
+            *origin=(BlockOrigin){scope.owner,b,scope.instance,v->origins,v->count};
+            v->origins[v->count]=origin;
             v->blocks[v->count++]=block;
         }
     }
     return v;
 }
 
+#include "replacements.inc"
 #include "exports.inc"
 
 static void include_blocks(CeTree **to, size_t *n, CeTree *const *from, size_t count) {
@@ -297,7 +359,8 @@ static ModuleValue *join_values(GsltReader *o, CeTree *expr, ModuleValue *first,
     v->origins=ce_alloc(o->arena,(first->count+second->count)*sizeof(*v->origins));
     ModuleValue *parts[]={first,second};
     for (size_t k=0;k<2;++k) for (size_t i=0;i<parts[k]->count;++i) {
-        CeTree *origin=parts[k]->origins[i], *block=parts[k]->blocks[i];
+        BlockOrigin *origin=parts[k]->origins[i];
+        CeTree *block=parts[k]->blocks[i];
         size_t j=0;
         while (j<v->count && v->origins[j]!=origin) ++j;
         if (j==v->count) {
@@ -314,17 +377,58 @@ static ModuleValue *join_values(GsltReader *o, CeTree *expr, ModuleValue *first,
     return v;
 }
 
-/* For a different origin, use an identity interpretation only when
- * every required declaration is present. Comparing the complete row
- * includes the binder domains, collection laws, guards and endpoints.
- * Extra declarations may change observations in the resulting theory. */
-static bool includes_interface(GsltReader *o, const ModuleValue *need, const ModuleValue *have) {
+/* Syntactically identical clauses can resolve a name differently. For
+ * example F(x) = x can mention a constructor in just one of the two
+ * theories. Check all readings of this row in their own lexical scopes.
+ * The declared projection retains guards and unused parameter domains. */
+static bool same_readings(const Theory *required, const CeTree *row,
+                          const Theory *supplied, const CeTree *other) {
+    size_t i=0, j=0;
+    for (;;) {
+        while (i<required->nrules && required->rules[i].declaration!=row) ++i;
+        while (j<supplied->nrules && supplied->rules[j].declaration!=other) ++j;
+        if (i==required->nrules || j==supplied->nrules) {
+            if (i!=required->nrules || j!=supplied->nrules) return false;
+            break;
+        }
+        const Rule *x=required->rules+i++, *y=supplied->rules+j++;
+        if (!same(x->text,y->text) || x->ndomains!=y->ndomains) return false;
+        for (size_t k=0;k<x->ndomains;++k)
+            if (!same(x->domains[k],y->domains[k])) return false;
+    }
+    i=j=0;
+    for (;;) {
+        while (i<required->ninferences && required->inferences[i].origin!=row) ++i;
+        while (j<supplied->ninferences && supplied->inferences[j].origin!=other) ++j;
+        if (i==required->ninferences || j==supplied->ninferences)
+            return i==required->ninferences && j==supplied->ninferences;
+        if (!same(required->inferences[i++].text,supplied->inferences[j++].text)) return false;
+    }
+}
+
+/* A different origin needs each required declaration, including the
+ * domains, collection laws, guards and endpoints. Extra declarations
+ * may still change observations in the resulting theory. */
+static bool includes_interface(GsltReader *o, ModuleValue *need, const ModuleValue *have,
+                               Instance *instance) {
+    Obligation **next=instance?&instance->obligations:NULL;
+    GsltReader reading={.arena=o->arena,.grammar=o->grammar,.error=o->error,.declared=true};
+    Theory required={.name=instance?instance->required:"Interface"};
+    Theory supplied={.name=instance && instance->argument?instance->argument:"Argument"};
+    bool formed=false;
     for (size_t i=0;i<need->count;++i) {
         CeTree *block=need->blocks[i];
+        bool clauses=tag(o,block,"BEquations") || tag(o,block,"BRewrites") || tag(o,block,"BInferences");
         if (!tag(o,block,"BTypes") && !tag(o,block,"BTerms") &&
-            !tag(o,block,"BEquations") && !tag(o,block,"BRewrites") &&
-            !tag(o,block,"BJudgments") && !tag(o,block,"BInferences") &&
-            !tag(o,block,"BExports") && !tag(o,block,"BFormation")) return false;
+            !clauses && !tag(o,block,"BJudgments") &&
+            !tag(o,block,"BExports") && !tag(o,block,"BFormation") &&
+            !tag(o,block,"BReplacements")) return false;
+        if (clauses && !formed) {
+            ModuleValue argument=*have;
+            if (!read_body(&reading,&required,need,false) ||
+                !read_body(&reading,&supplied,&argument,false)) return false;
+            formed=true;
+        }
         CeTree *rows=child(block,0);
         for (size_t j=0;j<rows->len;++j) {
             bool found=false;
@@ -333,10 +437,30 @@ static bool includes_interface(GsltReader *o, const ModuleValue *need, const Mod
                 if (block->production!=other->production) continue;
                 CeTree *entries=child(other,0);
                 for (size_t l=0;l<entries->len && !found;++l)
-                    found=ce_tree_equal(o->grammar,child(rows,j),child(entries,l));
+                    found=ce_tree_equal(o->grammar,child(rows,j),child(entries,l)) &&
+                          (!clauses || same_readings(&required,child(rows,j),&supplied,child(entries,l)));
             }
-            if (!found) return false;
+            if (found) continue;
+            if (!next || !tag(o,block,"BEquations")) return false;
+            *next=ce_alloc(o->arena,sizeof(**next));
+            (*next)->row=child(rows,j);
+            next=&(*next)->next;
         }
+    }
+    if (instance && instance->obligations) {
+        /* Discharge missing equations using only the supplied theory.
+         * The consuming theory cannot establish a law of its argument. */
+        for (Obligation *p=instance->obligations;p;p=p->next) {
+            for (size_t j=0;j<required.nrules;++j)
+                if (required.rules[j].equation && required.rules[j].declaration==p->row)
+                    p->law=required.rules+j;
+            if (!p->law) return false;
+        }
+        reading.declared=false;
+        instance->supplied=ce_alloc(o->arena,sizeof(*instance->supplied));
+        instance->supplied->name=instance->argument?instance->argument:instance->parameter;
+        ModuleValue independent=*have;
+        if (!read_body(&reading,instance->supplied,&independent,false)) return false;
     }
     return true;
 }
@@ -363,7 +487,7 @@ static ModuleValue *instantiate_theory(GsltReader *o, ModuleScope caller, Source
     if (!generic && (params?params->len:0)!=(args?args->len:0)) {
         ce_error(o->error,decl->offset,"wrong theory arity"); return NULL;
     }
-    ModuleScope inner={source,decl,NULL,caller.checking || generic};
+    ModuleScope inner={.source=source,.owner=decl,.checking=caller.checking || generic};
     for (size_t i=0;params && i<params->len;++i) {
         CeTree *param=child(params,i);
         const char *key=name_of(o,child(param,0)), *formal=path_text(o,child(param,1));
@@ -377,10 +501,16 @@ static ModuleValue *instantiate_theory(GsltReader *o, ModuleScope caller, Source
                                      module_expr(o,caller,child(args,i),depth+1);
         if (!value) return NULL;
         bool inherited=present(value->instances,value->ninstances,required);
+        bool named=tag(o,value->where,"MTheory") || tag(o,value->where,"MClosed");
+        Instance instance={.theory=name_of(o,child(decl,0)),.parameter=key,.required=formal,.inherited=inherited,
+                           .argument=named?name_of(o,child(value->where,0)):NULL};
         if (!inherited) {
-            ModuleValue *need=instantiate_theory(o,inner,owner,required,NULL,true,depth+1);
+            GsltReader check=*o;
+            check.next_instance=0;
+            ModuleValue *need=instantiate_theory(&check,inner,owner,required,NULL,true,depth+1);
             if (!need) return NULL;
-            if (!includes_interface(o,need,value)) {
+            if (!includes_interface(o,need,value,o->collect_obligations && !inner.checking?&instance:NULL)) {
+                if (o->error->message[0]) return NULL;
                 ce_error(o->error,child(args,i)->offset,
                          "different theory argument lacks required declarations for %s",formal);
                 return NULL;
@@ -388,15 +518,15 @@ static ModuleValue *instantiate_theory(GsltReader *o, ModuleScope caller, Source
         }
         if (!inner.checking) {
             Instance *record=ce_alloc(o->arena,sizeof(*record));
-            bool named=tag(o,value->where,"MTheory") || tag(o,value->where,"MClosed");
-            const char *argument=named?name_of(o,child(value->where,0)):NULL;
-            *record=(Instance){name_of(o,child(decl,0)),key,formal,argument,inherited,o->instances};
+            *record=instance;
+            record->next=o->instances;
             o->instances=record;
         }
         ModuleBinding *b=ce_alloc(o->arena,sizeof(*b));
         *b=(ModuleBinding){key,value,inner.values};
         inner.values=b;
     }
+    inner.instance=o->next_instance++;
     ModuleValue *base=module_expr(o,inner,child(decl,decl->len-1),depth+1);
     if (!base) return NULL;
     ModuleValue *v=module_value(o,decl);
@@ -411,7 +541,7 @@ static ModuleValue *instantiate_theory(GsltReader *o, ModuleScope caller, Source
 
 static ModuleValue *module_expr(GsltReader *o, ModuleScope scope, CeTree *expr, size_t depth) {
     if (depth>256) { ce_error(o->error,expr->offset,"cyclic or deep theory expression"); return NULL; }
-    if (tag(o,expr,"MBlocks")) return apply_exports(o,block_value(o,expr),0);
+    if (tag(o,expr,"MBlocks")) return apply_exports(o,block_value(o,expr,scope),0);
     bool reference=tag(o,expr,"MRef");
     if (reference || tag(o,expr,"MApply")) {
         const char *name=path_text(o,child(expr,0));
@@ -430,9 +560,15 @@ static ModuleValue *module_expr(GsltReader *o, ModuleScope scope, CeTree *expr, 
         ModuleValue *first=module_expr(o,scope,child(expr,0),depth+1);
         if (!first) return NULL;
         bool join=tag(o,expr,"MJoin");
-        ModuleValue *second=join?module_expr(o,scope,child(expr,1),depth+1):block_value(o,expr);
+        ModuleValue *second=join?module_expr(o,scope,child(expr,1),depth+1):block_value(o,expr,scope);
         if (!second) return NULL;
         ModuleValue *v=join_values(o,expr,first,second);
+        /* An extension sees its base. Independent arms of a join keep
+         * exactly their own declarations, even after reordering. */
+        if (v && !join) for (size_t i=first->count;i<v->count;++i) {
+            v->origins[i]->prefix=v->origins;
+            v->origins[i]->before=i;
+        }
         return !v || join?v:apply_exports(o,v,first->count);
     }
     if (tag(o,expr,"MLet")) {

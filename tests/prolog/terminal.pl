@@ -41,6 +41,9 @@ law(typing("a\n", get_single_char(0'b)), x, []).
 law(typing("a\n", get_single_char(a)), x, []).
 law(typing("ab\nfoo.\n", ( get_single_char(C), read(user_input, X) )), C-X, [97-foo]).
 
+law(tty_get_capability(1,number,_),ok,raises(type_error(atom,1))).
+law(tty_get_capability(_,string,_),ok,raises(instantiation_error)).
+
 % The protocol has what is written for the user and what the user types.
 law(copied(( write(user_output, a), nl(user_output) ), T), T, ["a\n"]).
 law(copied(( write(user_output, a), write(user_error, b), write(user_output, c) ), T), T, ["abc"]).

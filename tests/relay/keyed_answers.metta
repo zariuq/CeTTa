@@ -1,0 +1,98 @@
+!(include "../../examples/relay/observations/list_views.metta")
+
+; Installing contracts must not apply twice to its own type.
+!(let (Development $log $ctx $ok) &book $log)
+!(twice (Cons zero (Cons (succ zero) Nil)))
+!(let (Judged $s $q $a) &width-law (car-atom $a))
+!(let (Judged $s $q $a) &exact-law (car-atom $a))
+!(bind! &items (quote ((Cons 1 Nil) (Cons 2 Nil) Nil (Cons 1 Nil))))
+(= (trace-rows (Batch $mode $rows))
+   (let $route (map-atom $rows $r (car-atom $r))
+      (quote (Route $mode $route))))
+!(trace-rows (math:batch &m &width-view &width-law ()))
+!(trace-rows (math:batch &m &width-view &width-law (quote (Nil 7 (Cons 1 Nil) (Cons 2 Nil)))))
+; An undecided input must neither prove a row nor hide a wrong suffix.
+!(bind! &open-rows (quote (Nil absent (Cons 1 Nil) Nil)))
+!(let* (($rows (math:batch &m &width-view &width-law &open-rows))
+        ((Batch Shared ($a $b $c $d)) $rows)
+        ($changed (quote (Batch Shared ($a $b $b $d))))
+        ($bad (quote (Batch Shared ($a $b $c (Computed Nil (succ zero) (Refl (succ zero))))))))
+   (CheckedRows (math:replay-batch &m &width-view &width-law &open-rows $rows)
+                (math:replay-batch &m &width-view &width-law &open-rows $changed)
+                (math:replay-batch &m &width-view &width-law &open-rows $bad)))
+!(math:batch &m &width-view &width-law (quote (Nil $x)))
+!(trace-rows (math:batch &m &lossy &width-law &items))
+
+; Keep the old question and verdict. Replace just the proof or the signature.
+!(let* (((Judged $s (type:check $p $t $limits) $ok) &width-law)
+        ($bad (quote (Judged $s (type:check (Ref exact-same) $t $limits) $ok)))
+        ($stale (quote (Judged stale (type:check $p $t $limits) $ok))))
+   (Controls (trace-rows (math:batch &m &width-view $bad &items))
+             (trace-rows (math:batch &m &width-view $stale &items))))
+
+; A true collision of lengths. The proposed conclusion fails directly.
+!(let (Judged $s $q $verdict)
+     (math:respects &m &lossy (quote (fn x (fn y (fn p (Refl x))))) (Levels 0 0 0))
+   (car-atom $verdict))
+!(let* (((Batch Shared ($first (Reused $x $v $path) $third $last))
+          (math:batch &m &width-view &width-law &items))
+        ($right (math:row-claim &width-view $x $v))
+        ($changed (math:row-claim &width-view $x zero)))
+   (Claims (car-atom (type:check $path $right)) (car-atom (type:check $path $changed))))
+
+; Swap the observation for a new definition at the same name.
+!(let* (($records (cdr-atom (module:inspect &m)))
+        ($kept (filter-atom $records (Record (: $k $d)) (not (== $k double-same))))
+        ($rows (map-atom $kept $row
+             (case $row
+                (((Record (: twice (Definition $T $f)))
+                    (quote (Record (: twice (Definition $T (fn x zero))))))
+                 ($_ $row)))))
+        ($fresh (module:install (cons-atom Source $rows))))
+   (let (Batch $mode $out) (math:batch $fresh &width-view &width-law &items)
+     (Edited $mode (map-atom $out ($how $x $v $p) (quote ($how $v))))))
+!(trace-rows (math:batch &m &width-view &width-law &items))
+
+; A prepared reader starts with an empty table every time.
+!(let (Ready $read) (math:observer &m &width-view &width-law)
+   (Fresh (trace-rows (App $read &items)) (trace-rows (App $read &items))))
+; A change to the proof, key, answer, order or supporting row must fail.
+!(bind! &batch (math:batch &m &width-view &width-law &items))
+(= (recheck $batch) (math:replay-batch &m &width-view &width-law &items $batch))
+!(recheck &batch)
+!(math:replay-batch &m &width-view NoProof &items (math:batch &m &width-view NoProof &items))
+!(math:replay-batch &m &lossy &width-law &items &batch)
+!(math:replay-batch &m &width-view &width-law () (Batch Shared ()))
+!(let* (((Batch Shared ($first $second $third $last)) &batch)
+        ((Computed $a $v $reflexive) $first)
+        ((Reused $x $_value $path) $second)
+        ((App (App (App $law $_a) $_b) (Refl $k)) $path))
+   (Mutations
+      (recheck (quote (Batch Shared ($first $second $third))))
+      (recheck (quote (Batch Shared ($second $first $third $last))))
+      (recheck (quote (Batch Shared ((Reused $a $v (App (App (App $law $a) $a) (Refl $k))) $second $third $last))))
+      (recheck (quote (Batch Shared ((Computed $a zero (Refl zero)) $second $third $last))))
+      (recheck (quote (Batch Shared ($first (Reused $x zero $path) $third $last))))
+      (recheck (quote (Batch Shared ($first (Reused $x $v (App (App (App $law $x) $a) (Refl zero))) $third $last))))
+      (recheck (quote (Batch Shared ($first (Reused $x $v (App (App (App $law $x) $x) (Refl $k))) $third $last))))
+      (recheck (quote (Batch Shared ($first (Reused $x $v (App (App (App (Ref exact-same) $x) $a) (Refl $k))) $third $last))))))
+
+; All four saved answers remain valid for the frozen module. An edit
+; to join changes the ordinary function without changing its name.
+(= (can-use) (math:replay-calls &width-view &width-law &items &batch))
+!(can-use)
+!(add-atom &self (= (irrelevant $x) $x))
+!(can-use)
+!(remove-atom &self (= (join Nil $xs) $xs))
+!(can-use)
+!(add-atom &self (= (join Nil $xs) Nil))
+!(can-use)
+!(twice (Cons 1 Nil))
+!(recheck &batch)
+!(remove-atom &self (= (join Nil $xs) Nil))
+!(add-atom &self (= (join Nil $xs) $xs))
+!(can-use)
+!(remove-atom &self (= (twice $xs) (len (join $xs $xs))))
+!(add-atom &self (= (twice $xs) (let $t (add-atom &self touched) (len (join $xs $xs)))))
+!(can-use)
+!(count (reify (match &self touched yes)))

@@ -1,5 +1,6 @@
 ; Literals and the operations on them: what licenses an operation, and what does not. The
 ; export of Numbers.lean, with its proof, gives the type of numbers and simple operations.
+!(import! &self "../../../lib/lean_check.metta")
 !(import! &self "lean_kernel_writer.metta")
 !(start)
 
@@ -22,6 +23,17 @@
 (= (NN) (Const ("Nat") ()))
 (= (BB) (Const ("Bool") ()))
 (= (nat-application $op $m $n) (App (App (Const ("Nat" $op) ()) (Nat $m)) (Nat $n)))
+
+; An observed numeral has the canonical type, even when the proof of
+; the pending declaration is missing. Inversion supplies no proof.
+!(answers "a numeral requires Nat"
+   (collapse (kernel:required (known (Nat 18446744073709551616)))) (known (NN)))
+!(holds "a numeral is not a Boolean"
+   (collapse (kernel:clash 0 (known (Nat 1)) (known (BB)))))
+!(answers "no conflict at Nat"
+   (collapse (kernel:clash 0 (known (Nat 0)) (known (NN)))) false)
+!(refused "a negative integer supplies no numeral inversion"
+   (collapse (kernel:inversion (kernel:node (Nat -1)))))
 
 ; A large natural occurs in one exact row and is still observable in
 ; both directions, including after opening a surrounding binder.
@@ -1032,5 +1044,431 @@
 !(refused "an unrelated target equation" (returned-argument RightWrong))
 !(refused "the source equation has not exposed a sort" (returned-argument LeftAlias))
 !(refused "the target equation has not exposed a sort" (returned-argument RightAlias))
+
+; Only the caller can request a declaration-only interpretation.
+; A checked opaque operation stays hidden. Its head then differs
+; from either constructor, including when its sealed body returns zero.
+(= (bin-type) (Pi (NN) (Pi (NN) (NN))))
+(= (bin-value) (Lam (NN) (Lam (NN) (Nat 0))))
+(= (binary-opaque $policy $op)
+   (let* (($_goal (value-record "opaque" ("Nat" $op) 0 (bin-type) (bin-value)))
+          ($i (line (bin-type))) ($j (line (bin-value))))
+     (kernel:hear-with $policy (Proof $i $j ()))))
+(= (opaque-id $op) (kernel:name ("Nat" $op)))
+(= (opaque-key $op) (kernel:at "opaque" (opaque-id $op)))
+(= (opaque-use $op) (nat-application $op 1 2))
+(= (literal-conflict $x $y $point)
+   (kernel:unequal-literals (known (nat-refl $point)) (known (nat-eq $x $y))))
+!(answers "a normal opaque declaration still checks its body"
+   (collapse (binary-opaque "open" "oldBinary")) Accepted)
+!(refused "the default is not a request for opacity"
+   (collapse (opaque-key "oldBinary")))
+!(answers "the requested opaque declaration checks its body"
+   (collapse (binary-opaque (OpaqueByDeclaration "sealed") "newBinary")) Accepted)
+!(answers "the recorded type is the one the kernel checked"
+   (collapse (opaque-key "newBinary")) (known (bin-type)))
+!(refused "the opaque name still cannot unfold"
+   (collapse (kernel:equation (opaque-id "newBinary") 0)))
+!(holds "a checked opaque application is not the successor"
+   (collapse (literal-conflict (opaque-use "newBinary") (Nat 3) (Nat 3))))
+!(holds "a checked opaque application is not zero"
+   (collapse (literal-conflict (Nat 0) (opaque-use "newBinary") (opaque-use "newBinary"))))
+!(refused "a different term is not the submitted reflexivity proof"
+   (collapse (literal-conflict (Nat 0) (opaque-use "newBinary") (Nat 1))))
+!(refused "two identical applications supply no different constructor"
+   (collapse (literal-conflict (opaque-use "newBinary") (opaque-use "newBinary") (opaque-use "newBinary"))))
+!(refused "the declaration still needs a literal first argument"
+   (collapse (kernel:opaque-comparison (known (NN))
+       (known (App (Const ("Nat" "newBinary") ()) (Const ("Nat" "zero") ()))) (known (Nat 2)) 3)))
+!(refused "the declaration still needs a literal second argument"
+   (collapse (kernel:opaque-comparison (known (NN))
+       (known (App (Const ("Nat" "newBinary") ()) (Nat 1))) (known (Const ("Nat" "zero") ())) 3)))
+!(answers "an opaque function can have a different signature"
+   (collapse (let* (($t (Pi (BB) (Pi (BB) (BB)))) ($v (Lam (BB) (Lam (BB) 0)))
+                    ($_goal (value-record "opaque" ("Nat" "falseBinary") 0 $t $v))
+                    ($i (line $t)) ($j (line $v)))
+               (kernel:hear-with (OpaqueByDeclaration "open") (Proof $i $j ())))) Accepted)
+!(refused "the operation must be over the actual natural numbers"
+   (collapse (kernel:opaque-comparison (known (BB))
+       (known (App (Const ("Nat" "falseBinary") ()) (Nat 1))) (known (Nat 2)) 3)))
+!(answers "a transparent operation still has an equation"
+   (collapse (let* (($_goal (value-record "def" ("Nat" "plainBinary") 0 (bin-type) (bin-value)))
+                    ($i (line (bin-type))) ($j (line (bin-value))))
+               (kernel:hear-with (OpaqueByDeclaration "open") (Proof $i $j ())))) Accepted)
+!(refused "a definition is never recorded as opaque"
+   (collapse (opaque-key "plainBinary")))
+!(answers "the declaration mode still records an extra axiom"
+   (collapse (let* (($_goal (axiom-record ("Nat" "postulatedBinary") 0 (bin-type)))
+                    ($i (line (bin-type))))
+               (kernel:hear-with (OpaqueByDeclaration "open") (Proof $i () ())))) Accepted)
+!(refused "an axiom is not a checked opaque"
+   (collapse (opaque-key "postulatedBinary")))
+; A direct alias carries one checked equation. The target must still
+; be opaque and both signatures must agree. Merely returning Bool
+; cannot turn an ordinary closed term into a constructor.
+(= (binary-alias $name) (App (App (Const ($name) ()) (Nat 1)) (Nat 2)))
+!(answers "a direct alias of the sealed operation"
+   (collapse (give "def" ("HiddenAlias") 0 (bin-type) (Const ("Nat" "newBinary") ()))) Accepted)
+!(holds "the checked alias has the same opaque head"
+   (collapse (literal-conflict (binary-alias "HiddenAlias") (Nat 0) (Nat 0))))
+!(answers "a new definition wrapping the operation"
+   (collapse (give "def" ("Wrapped") 0 (bin-type)
+      (Lam (NN) (Lam (NN) (App (App (Const ("Nat" "newBinary") ()) 1) 0))))) Accepted)
+!(refused "a lambda is not a direct alias"
+   (collapse (literal-conflict (binary-alias "Wrapped") (Nat 0) (Nat 0))))
+(= (predicate-type) (Pi (NN) (Pi (NN) (BB))))
+(= (hidden-predicate $name $policy)
+   (let* (($v (Lam (NN) (Lam (NN) (ff))))
+          ($_goal (value-record "opaque" ("Nat" $name) 0 (predicate-type) $v))
+          ($i (line (predicate-type))) ($j (line $v)))
+     (kernel:hear-with $policy (Proof $i $j ()))))
+(= (predicate-conflict $x $y)
+   (let* (($target (App (App (App (at-one ("Eq")) (BB)) $x) $y))
+          ($term (App (App (at-one ("Eq" "refl")) (BB)) $y)))
+     (kernel:unequal-literals (known $term) (known $target))))
+!(answers "an ordinary opaque predicate"
+   (collapse (hidden-predicate "hostPredicate" "open")) Accepted)
+!(refused "default mode keeps a host predicate open"
+   (collapse (predicate-conflict (opaque-use "hostPredicate") (tt))))
+!(answers "a declared opaque predicate"
+   (collapse (hidden-predicate "hiddenPredicate" (OpaqueByDeclaration "standard"))) Accepted)
+!(holds "the installed constructor differs from the opaque call"
+   (collapse (predicate-conflict (opaque-use "hiddenPredicate") (tt))))
+!(holds "even the hidden value cannot be read back"
+   (collapse (predicate-conflict (ff) (opaque-use "hiddenPredicate"))))
+!(answers "a direct definition of the predicate"
+   (collapse (give "def" ("PredicateAlias") 0 (predicate-type) (Const ("Nat" "hiddenPredicate") ()))) Accepted)
+!(holds "the predicate alias has a checked equation"
+   (collapse (predicate-conflict (binary-alias "PredicateAlias") (tt))))
+!(answers "an alias for a constructor is no constructor"
+   (collapse (give "def" ("NamedTrue") 0 (BB) (tt))) Accepted)
+!(answers "only actual constructor names count"
+   (collapse (predicate-conflict (opaque-use "hiddenPredicate") (Const ("NamedTrue") ()))) false)
+!(refused "the operation must return the actual type"
+   (collapse (predicate-conflict (opaque-use "newBinary") (tt))))
+!(refused "a predicate gives no natural observation"
+   (collapse (literal-conflict (opaque-use "hiddenPredicate") (Nat 0) (Nat 0))))
+!(refused "the applied alias has no universe arguments"
+   (collapse (predicate-conflict
+               (App (App (Const ("PredicateAlias") (Zero)) (Nat 1)) (Nat 2)) (tt))))
+!(refused "a numerical observation requires the actual Nat result"
+   (collapse (kernel:opaque-comparison (known (BB))
+      (known (App (Const ("Nat" "hiddenPredicate") ()) (Nat 1))) (known (Nat 2)) 1)))
+; Replace just the alias equation. The sealed operation must be
+; applied at its declared arity and have the same checked signature.
+(= (changed-target $new)
+   (let* (($c (kernel:name ("PredicateAlias"))) ($old (kernel:equation $c 0))
+          ($rule (Equation $c 0 () (known (Const ("PredicateAlias") ())) (known $new) (known (predicate-type))))
+          ($_out (remove-atom &kernel:equations $old)) ($_new (kernel:do Add $rule))
+          ($answer (collapse (predicate-conflict (binary-alias "PredicateAlias") (tt))))
+          ($_undo (remove-atom &kernel:equations $rule)) ($_back (kernel:do Add $old)))
+     $answer))
+!(refused "the target was applied at another universe"
+   (changed-target (Const ("Nat" "hiddenPredicate") (Zero))))
+!(refused "the target returns Nat instead of Bool"
+   (changed-target (Const ("Nat" "newBinary") ())))
+; Mutate only the terminal constructor's signature, leaving its
+; membership and the sealed operation in place.
+(= (changed-answer $params $type)
+   (let* (($k (kernel:library Bool.true)) ($old (kernel:constant $k))
+          ($new (Constant $k $params (known $type)))
+          ($_out (remove-atom &kernel:constants $old)) ($_new (kernel:do Add $new))
+          ($answer (collapse (predicate-conflict (opaque-use "hiddenPredicate") (tt))))
+          ($_undo (remove-atom &kernel:constants $new)) ($_back (kernel:do Add $old)))
+     $answer))
+!(refused "a constructor still waiting for a field" (changed-answer () (Pi (NN) (BB))))
+!(refused "an unapplied universe parameter" (changed-answer ((Param 0)) (BB)))
+; A real Bool recursor remains stuck on an opaque major. Require
+; both checked equations at Bool and the designated constructor.
+(= (bool-elim $x)
+   (App (App (App (App (at-one ("Bool" "rec")) (at-bool)) (tt)) (tt)) $x))
+(= (typed-elimination (App $_f $x))
+   (let* (($b (line (BB))) ($v (step (Var 0 $b))) ($i (line (tt))) ($j (line (ff)))
+          ($m (line (App (at-one ("Bool" "rec")) (at-bool))))
+          ($z (step (Conv (step (Symm (step (Beta ($v) $b ($j))))) $i)))
+          ($s (step (Conv (step (Symm (step (Beta ($v) $b ($i))))) $i)))
+          ($rec (step (App (step (App $m $z)) $s))) ($p (line $x)))
+     (step (Conv (step (Beta ($v) $b ($p))) (step (App $rec $p))))))
+(= (bool-observation $x $y $i $j)
+   (against (App (App (App (at-one ("Eq")) (BB)) $x) $y)
+            (App (App (at-one ("Eq" "refl")) (BB)) $y)
+            (Apart (AtInputs () $i) (AtInputs () $j))))
+!(answers "a hidden Boolean"
+   (collapse (give "opaque" ("opaqueBoolean") 0 (BB) (tt))) Accepted)
+!(answers "a transparent alias of that Boolean"
+   (collapse (give "def" ("aliasBoolean") 0 (BB) (Const ("opaqueBoolean") ()))) Accepted)
+(= (elimination $name) (bool-elim (Const ($name) ())))
+!(holds "the typed eliminator has exactly the displayed input and result type"
+   (collapse (let $x (elimination "opaqueBoolean") (proves (typed-elimination $x) $x $x (BB)))))
+!(answers "the two branches are equal but the major is hidden"
+   (let $x (elimination "opaqueBoolean") (bool-observation $x (tt) (typed-elimination $x) (line (tt)))) Refuted)
+!(answers "the comparison works in the other direction"
+   (let $x (elimination "opaqueBoolean") (bool-observation (tt) $x (line (tt)) (typed-elimination $x))) Refuted)
+!(refused "a transparent name must be reduced first"
+   (let $x (elimination "aliasBoolean") (bool-observation $x (tt) (typed-elimination $x) (line (tt)))))
+!(refused "a constructor exposes its branch"
+   (let $x (bool-elim (tt)) (bool-observation $x (tt) (typed-elimination $x) (line (tt)))))
+!(refused "the proof must be for that exact major"
+   (let $x (elimination "opaqueBoolean") (bool-observation $x (tt) (typed-elimination (bool-elim (tt))) (line (tt)))))
+!(refused "the constructor must be the one witnessed"
+   (let $x (elimination "opaqueBoolean") (bool-observation $x (tt) (typed-elimination $x) (line (ff)))))
+!(refused "a failed proof does not install its declaration"
+   (collapse (let* (($_goal (value-record "opaque" ("Nat" "uncheckedBinary") 0 (bin-type) (bin-value)))
+                    ($i (line (bin-type))))
+               (kernel:hear-with (OpaqueByDeclaration "open") (Proof $i $i ())))))
+!(refused "a failed proof cannot leave an opacity marker"
+   (collapse (opaque-key "uncheckedBinary")))
+; Inspect the original constructor of the opposite major. A shared
+; function name does not authorize reducing its hidden argument.
+(= (other-answer $y $raw)
+   (kernel:direct-answer (known (elimination "opaqueBoolean")) (known $y) (known $raw)))
+!(answers "a visible branch at the same eliminator prefix"
+   (collapse (other-answer (bool-elim (tt)) (bool-elim (tt)))) (known (tt)))
+!(refused "the constructor tag in the source changed"
+   (collapse (other-answer (bool-elim (tt)) (bool-elim (ff)))))
+!(refused "a transparent alias is not a written constructor"
+   (collapse (other-answer (elimination "NamedTrue") (elimination "NamedTrue"))))
+!(refused "a different minor premise gives a different prefix"
+   (collapse (let $y (App (App (App (App (at-one ("Bool" "rec")) (at-bool)) (ff)) (tt)) (tt))
+               (other-answer $y $y))))
+; The release observation is made before any large power or shift
+; is evaluated. ComputeFrom supplies exactly the resolved operands.
+(= (limit-of $operation $count $base)
+   (collapse (kernel:operation-limit (Compute (licence $operation) ($count $base)))))
+!(answers "a scalar occupies one word" (collapse (kernel:release-bytes 0)) 8)
+!(answers "the last one-limb input"
+   (collapse (kernel:release-bytes 18446744073709551615)) 8)
+!(answers "one more bit needs another limb"
+   (collapse (kernel:release-bytes 18446744073709551616)) 16)
+!(refused "the power fits the one-word size estimate" (limit-of pow 16777216 2))
+!(answers "the adjacent power exceeds that estimate" (limit-of pow 16777217 2) PowerSize)
+!(refused "the same estimate at a wider base" (limit-of pow 8388608 18446744073709551616))
+!(answers "a wider base reaches the limit sooner"
+   (limit-of pow 8388609 18446744073709551616) PowerSize)
+!(refused "the one base does not grow" (limit-of pow 4294967295 1))
+!(answers "the exponent must still fit a word at base one" (limit-of pow 4294967296 1) PowerCount)
+!(answers "the same count check at zero" (limit-of pow 4294967296 0) PowerCount)
+!(refused "a malformed base is not a size observation" (limit-of pow 4294967296 -1))
+!(refused "a fractional count is not a kernel number" (limit-of pow 4294967296.5 2))
+!(refused "a shift uses a different bound" (limit-of shiftLeft 16777217 1))
+!(refused "a positive shift at the last full byte" (limit-of shiftLeft 1073741759 1))
+!(answers "the first excess byte of a positive shift" (limit-of shiftLeft 1073741760 1) ShiftSize)
+!(refused "a zero word ignores the amount" (limit-of shiftLeft 1099511627776 0))
+!(answers "the licence and resolved result govern a compact step"
+   (collapse (let $i (line (Nat 1099511627776))
+      (kernel:operation-limit (ComputeFrom (licence pow) ((Result $i) (Literal 1)))))) PowerCount)
+!(answers "a release-limited step issues no line"
+   (collapse (let* (($n (get-state &kernel:line))
+                    ($answer (kernel:hear-with (ByRelease "open")
+                               (Step (Compute (licence pow) (1099511627776 1)))))
+                    ($n (get-state &kernel:line)))
+               $answer)) (Restricted PowerCount))
+!(answers "a restricted arithmetic step stops the active request"
+   (collapse (check:after (ByRelease "open")
+               (Step (Compute (licence pow) (1099511627776 1))) Pending)) (Restricted PowerCount))
+!(holds "the typed power equations remain available in the default mode"
+   (collapse (let $i (compute pow (1099511627776 1))
+               (proves $i (nat-application "pow" 1 1099511627776) (Nat 1) (NN)))))
+
+; A factor bounded away from a positive target refutes either the
+; proposed reflexivity point or the statement. A computation of the
+; other operand is unnecessary, but all four terms have typing lines.
+(= (product-line $mode $part $term)
+   (if (== $mode (Open $part)) (scoped-line $term)
+       (if (or (== $mode (Alias $part)) (== $mode Carrier))
+           (as-alias "NumberAlias" (line $term))
+           (line $term))))
+(= (product-check $side $mode)
+   (let* (($n (case $mode ((Zero 0) (Equal 7) ($_ 3))))
+          ($target (Nat $n))
+          ($expr (nat-application (if (== $mode Operator) "add" "mul") 7 4))
+          ($other (case $mode ((First $expr) (Second $target) ($_ (Nat 2)))))
+          ((Pair $x $r) (if (== $side Statement) (Pair $expr $other) (Pair $other $expr)))
+          ($a (if (== $mode Carrier) (Const ("NumberAlias") ()) (NN)))
+          ($t (known (App (App (App (at-one ("Eq")) $a) $x) $target)))
+          ($v (known (App (App (at-one ("Eq" "refl")) $a) $r)))
+          ($law (if (== $mode Law) (licence add) (licence mul)))
+          ($i (product-line $mode Product (if (== $mode Expansion) (nat-application "mul" 7 8) $expr)))
+          ($j (product-line $mode Factor (if (== $mode Factor) (Nat 8) (Nat 7))))
+          ($k (product-line $mode Operand (if (== $mode Operand) (Nat 5) (Nat 4))))
+          ($l (product-line $mode Target (if (== $mode Target) (Nat 1) $target)))
+          ($m (product-line $mode Other (if (== $mode Other) (Nat 5) $other)))
+          ($message (Apart (Product (if (== $mode Position) Statement $side) $law $i $j $k) (Endpoint $l $m)))
+          ($name (kernel:name ("pending"))) ($kind (if (== $mode Kind) "def" "thm"))
+          ($levels (if (== $mode Levels) ((Param 0)) ()))
+          ($claims (if (== $mode Claim) ((Claim () (known $r) (known $a))) ()))
+          ($goal (Value $kind (Constant $name $levels $t) $v $claims))
+          ($old (kernel:constant (kernel:library Nat)))
+          ($_hide (if (== $mode Missing) (remove-atom &kernel:constants $old) true))
+          ($_reset (if (== $mode Missing) (change-state! &kernel:numbers false) true))
+          ($_goal (kernel:ask $goal)) ($answer (collapse (kernel:hear $message)))
+          ($_restore (if (== $mode Missing) (kernel:do Add $old) true))
+          ($goal (get-state &kernel:asked)) (true (kernel:do Fresh $name))
+          ($_done (change-state! &kernel:asked Nothing)))
+     $answer))
+!(answers "a product at the submitted point" (product-check Witness Valid) Refuted)
+!(answers "a product at the stated left side" (product-check Statement Valid) Refuted)
+!(refused "a stale licence without the natural family" (product-check Witness Missing))
+!(refused "the product can be zero" (product-check Witness Zero))
+!(refused "the product can equal the first factor" (product-check Witness Equal))
+!(refused "a mismatched multiplication licence" (product-check Witness Law))
+!(refused "the exposed operation must be multiplication" (product-check Witness Operator))
+!(refused "the exposed product starts elsewhere" (product-check Witness Expansion))
+!(refused "an observation at another first operand" (product-check Witness Factor))
+!(refused "a line for another second operand" (product-check Witness Operand))
+!(refused "a measurement of another target" (product-check Witness Target))
+!(refused "a typing of another endpoint" (product-check Witness Other))
+!(refused "a measurement assigned to the other position" (product-check Witness Position))
+!(refused "an open product" (product-check Witness (Open Product)))
+!(refused "an open second operand" (product-check Witness (Open Operand)))
+!(refused "an open third endpoint" (product-check Witness (Open Other)))
+!(refused "a product at an alias" (product-check Witness (Alias Product)))
+!(refused "a second operand at an alias" (product-check Witness (Alias Operand)))
+!(refused "another endpoint at an alias" (product-check Witness (Alias Other)))
+!(refused "the carrier itself is an alias" (product-check Witness Carrier))
+!(refused "a point at the first endpoint uses the ordinary observation" (product-check Witness First))
+!(refused "a point at the second endpoint uses the ordinary observation" (product-check Statement Second))
+!(refused "the declaration is not a theorem" (product-check Witness Kind))
+!(refused "the declaration has level parameters" (product-check Witness Levels))
+!(refused "the declaration has outstanding let annotations" (product-check Witness Claim))
+
+!(holds "a visible field at the exact natural family"
+   (collapse (kernel:visible-field (known (NN)) ((known (Nat 7))) 1)))
+!(refused "a malformed numeral cannot observe a data field"
+   (collapse (kernel:visible-field (known (NN)) ((kernel:node (Nat -1))) 1)))
+!(refused "a numeral cannot stand in for a Boolean field"
+   (collapse (kernel:visible-field (known (BB)) ((known (Nat 7))) 1)))
+
+; On a local Boolean, differing methods can still be distinguished
+; through a record field. A computed selector, an unrelated motive
+; application, or a proposed type other than that result cannot use it.
+(= (carrier-box) (Const ("CarrierBox") ()))
+(= (pack-bit $b) (App (Const ("CarrierBox" "mk") ()) $b))
+(= (install-box)
+   (let* (($s (kernel:name ("CarrierBox"))) ($k (kernel:pair $s "mk"))
+          ($t (known (Pi (BB) (carrier-box)))))
+     (kernel:declare ((Constant $s () (known (Sort (Succ Zero)))) (Constant $k () $t)
+                      (Inductive $s (Says ($s) 0 0 0 false (Features false false true true true)) ($k))))))
+!(install-box)
+(= (blocked-comparison $case)
+   (let* (($f (known (at-one ("Bool" "rec"))))
+          ($plain (or (== $case Plain) (== $case WrongType)))
+          ($result (if $plain (BB) (carrier-box)))
+          ($a (known (if (== $case WrongType) (carrier-box) $result)))
+          ($m (known (Lam (BB) $result)))
+          ($b (known (BB))) ($x (if (== $case Known) (known (tt)) (kernel:node (Local 0 $b))))
+          ($y (if (== $case Changed) (kernel:node (Local 1 $b)) $x))
+          ($u (known (if $plain (ff) (pack-bit (ff)))))
+          ($v (known (if $plain (tt) (pack-bit (tt)))))
+          ($w (if (== $case Same) $u $v)))
+     (kernel:blocked-record $a $f ($x $u $u $m) $f ($y $u $w $m))))
+!(holds "a difference under a common blocked field" (collapse (blocked-comparison Data)))
+!(answers "a repeated method does not distinguish records" (collapse (blocked-comparison Same)) false)
+!(refused "the constructor selects the unchanged method" (collapse (blocked-comparison Known)))
+!(refused "different applications of the motive" (collapse (blocked-comparison Changed)))
+!(refused "the proposed field has a different owner" (collapse (blocked-comparison WrongType)))
+!(refused "the special observation requires a record" (collapse (blocked-comparison Plain)))
+!(refused "an arbitrary natural recursion is not a finite choice"
+   (collapse
+     (let* (($f (known (at-one ("Nat" "rec")))) ($m (known (Lam (NN) (NN))))
+            ($s (known (Lam (NN) (Lam (NN) 0)))) ($n (kernel:node (Local 0 (known (NN))))))
+       (kernel:blocked-result $f ($n $s (known (Nat 0)) $m)))))
+
+; A product alone proves no numerical result. Both operands must
+; be typed and the other observation must give a positive number
+; strictly below the first factor, in either order.
+(= (multiple-line $k $n)
+   (Multiple (licence mul) (line (nat-application "mul" $k $n)) (line (Nat $k)) (line (Nat $n))))
+(= (product-pair $left $right $i $j)
+   (against (nat-eq $left $right) (nat-refl $left) (Apart $i $j)))
+!(answers "a proved multiple before a smaller exact numeral"
+   (product-pair (nat-application "mul" 7 4) (Nat 3) (multiple-line 7 4) (exact 3)) Refuted)
+!(answers "a proved multiple after a smaller exact numeral"
+   (product-pair (Nat 3) (nat-application "mul" 7 4) (exact 3) (multiple-line 7 4)) Refuted)
+!(refused "the actual other result can equal a product"
+   (product-pair (Nat 6) (nat-application "mul" 3 2) (exact 6) (multiple-line 3 2)))
+!(refused "unequal factors alone cannot separate two equal products"
+   (product-pair (nat-application "mul" 2 3) (nat-application "mul" 3 2)
+                 (multiple-line 2 3) (multiple-line 3 2)))
+!(refused "a multiple cannot be compared to an abstract lower bound"
+   (product-pair (nat-application "mul" 7 4) (nat-application "pow" 2 1)
+                 (multiple-line 7 4) (LowerBits (licence pow) (line (Nat 2)) (line (Nat 1)))))
+!(refused "the exact result must concern this side"
+   (product-pair (Nat 2) (nat-application "mul" 7 4) (exact 3) (multiple-line 7 4)))
+
+; The argument to this theorem is discarded. Its result has indices
+; 1 and 1, irrespective of the supplied 7.
+!(answers "a theorem at a fixed point"
+   (collapse (give "thm" ("fixedProof") 0
+       (Pi (NN) (nat-eq (Nat 1) (Nat 1))) (Lam (NN) (nat-refl (Nat 1))))) Accepted)
+(= (fixed-proof) (App (Const ("fixedProof") ()) (Nat 7)))
+(= (from-point $part $mode)
+   (let* (($v (fixed-proof))
+          ($i (case $mode
+                ((Open (scoped-line $v))
+                 (OtherProof (line (nat-refl (Nat 1))))
+                 ($_ (line $v)))))
+          ((Triple $l $r $other)
+           (case $part
+             ((Witness (Triple 1 2 3)) (Statement (Triple 3 2 1)) (Other (Triple 3 1 2)))))
+          ($a (line (Nat (if (== $mode Argument) 7 $l)))) ($b (exact $r))
+          ($c (line (Nat (if (== $mode Remaining) 7 $other)))))
+     (against (nat-eq (Nat 3) (Nat 2)) $v
+       (Apart (ExactAt (From $part $i) $a) (Endpoint $b $c)))))
+!(answers "the two stated indices" (from-point Statement Valid) Refuted)
+!(answers "the right index and the submitted result" (from-point Witness Valid) Refuted)
+!(answers "the left index and the submitted result" (from-point Other Valid) Refuted)
+!(refused "the supplied argument is not the point of the theorem" (from-point Witness Argument))
+!(refused "the other side still has a typing obligation" (from-point Other Remaining))
+!(refused "a shifted proof line retains its local" (from-point Witness Open))
+!(refused "another term has the same proof type" (from-point Witness OtherProof))
+
+; Alter one boundary in a raw typing line. No conclusion is installed.
+(= (changed-point $fault)
+   (let* (($name (kernel:name ("changedPoint" $fault)))
+          ($e (kernel:node (Const $name ()))) ($nat (known (NN)))
+          ($eq (known (at-one ("Eq")))) ($y (known (Nat 1))) ($w (known (Nat 2)))
+          ($a (if (== $fault "carrier") (known (BB)) $nat))
+          ($h (if (== $fault "head") (known (at-one ("Eq" "refl"))) $eq))
+          ($p (if (== $fault "point") $w $y)) ($tail (if (== $fault "arity") ($w) ()))
+          ($d (kernel:apply $h (cons $y (cons $p (cons $a $tail)))))
+          ($t (if (== $fault "converted") (known (nat-eq (Nat 1) (plus 0 1))) $d))
+          ($c (Constant $name () $t)) ($row (Line -715 () $e $e $d))
+          ($_put (kernel:do Add $c)) ($_raw (add-atom &kernel:lines $row))
+          ($type (known (nat-eq (Nat 3) (Nat 2))))
+          ($answer (collapse (kernel:claimed-point $type $e (From Witness -715))))
+          ($_drop (remove-atom &kernel:lines $row)) ($_out (remove-atom &kernel:constants $c)))
+     $answer))
+!(refused "the proof must have the declared type" (changed-point "converted"))
+!(refused "the submitted result has another family" (changed-point "head"))
+!(refused "the submitted result has unequal indices" (changed-point "point"))
+!(refused "the carrier of the theorem is different" (changed-point "carrier"))
+!(refused "the equality family has an extra parameter" (changed-point "arity"))
+
+; The same name at two different levels under binders is not a
+; submitted reflexivity proof. The actual telescope is opened in order.
+(= (release-scope $j $domain)
+   (let* (($p (Const ("ReleaseProof") ())) ($r (Const ("ReleaseProof" "rec") ()))
+          ($t (Pi $p (Pi $p (nat-eq (App $r 1) (Nat 0)))))
+          ($v (Lam $domain (Lam $p (nat-refl (App $r $j))))))
+     (kernel:release-body 0 (known $t) (known $v) (known $t))))
+(= (release-signature)
+   (let* (($s (kernel:name ("ReleaseProof"))) ($k (kernel:pair $s "mk")) ($r (kernel:pair $s "rec"))
+          ($p (known (Const ("ReleaseProof") ()))))
+     (kernel:each Add
+       ((Constant $s () (known (Sort Zero)))
+        (Constant $k () (kernel:node (Pi $p $p)))
+        (Constant $r () (kernel:node (Pi $p (known (NN)))))
+        (Inductive $s (Says ($s) 0 0 0 false false) ($k))))))
+!(release-signature)
+!(answers "the same proof argument on the same side"
+   (collapse (release-scope 1 (Const ("ReleaseProof") ()))) ProofMajor)
+!(refused "a different local at the same domain"
+   (collapse (release-scope 0 (Const ("ReleaseProof") ()))))
+!(refused "a different abstraction domain"
+   (collapse (release-scope 1 (NN))))
+!(refused "starting another file forgets the declaration"
+   (let* (($id (opaque-id "newBinary")) ($_start (kernel:start)))
+     (collapse (kernel:at "opaque" $id))))
 
 !(summary literals)

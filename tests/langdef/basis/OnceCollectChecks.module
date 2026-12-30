@@ -1,0 +1,115 @@
+-- Syntax and formation checks for `once J(...)` and `collect(vs, v, J(...))`.
+Module OnceCollectChecks {
+  Theory Base() {
+    Types { Term; Other; }
+    Terms {
+      True . |- "true" : Term;
+      Mark . |- "mark" : Other;
+      Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term;
+      Once . a:Term |- "once" a : Term;
+      Collapse . a:Term |- "collapse" a : Term;
+      Under . ^x.body:[Term -> Term] |- "under" x body : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+  }
+
+  Theory ExplicitGood() {
+    Base()
+    Inferences {
+      First . a:Term, v:Term | once value(a, v) |- value((Once a), v);
+      All . a:Term, vs:HashBag(Term) | collect(vs, v, value(a, v)) |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory ImplicitGood() {
+    Base()
+    Inferences {
+      First . | once value(a, v) |- value((Once a), v);
+      All . | collect(vs, v, value(a, v)) |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory UnderBinderGood() {
+    Base()
+    Inferences {
+      FirstUnder . | once value(e, v) |- value((Under ^x.e), (Under ^x.v));
+      AllUnder . | collect(vs, v, value(e, v)) |- value((Under ^x.(Collapse e)), (Bag {...vs}));
+    }
+  }
+
+  Theory RenamedGood() {
+    ExplicitGood()
+    Exports {
+      Term => Expr;
+    }
+  }
+
+  Theory BadOnceArity() {
+    Base()
+    Inferences {
+      First . a:Term | once value(a) |- value((Once a), (True));
+    }
+  }
+
+  Theory BadOnceUnknown() {
+    Base()
+    Inferences {
+      First . a:Term, v:Term | once missing(a, v) |- value((Once a), v);
+    }
+  }
+
+  Theory BadCollectNonBag() {
+    Base()
+    Inferences {
+      All . a:Term, vs:Term | collect(vs, v, value(a, v)) |- value((Collapse a), vs);
+    }
+  }
+
+  Theory BadCollectVec() {
+    Base()
+    Terms {
+      ListTerm . xs:Vec(Term) |- "[" xs sep(",") "]" : Term;
+    }
+    Inferences {
+      All . a:Term, vs:Vec(Term) | collect(vs, v, value(a, v)) |- value((Collapse a), (ListTerm [...vs]));
+    }
+  }
+
+  Theory BadCollectElemSort() {
+    Base()
+    Terms {
+      OtherBag . xs:HashBag(Other) |- "obag" "{" xs sep(",") "}" : Term;
+    }
+    Inferences {
+      All . a:Term, vs:HashBag(Other) | collect(vs, v, value(a, v)) |- value((Collapse a), (OtherBag {...vs}));
+    }
+  }
+
+  Theory BadCollectUnusedElem() {
+    Base()
+    Inferences {
+      All . a:Term, vs:HashBag(Term) | collect(vs, v, value(a, (True))) |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory BadCollectSameName() {
+    Base()
+    Inferences {
+      All . a:Term, vs:HashBag(Term) | collect(vs, vs, value(a, vs)) |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory BadCollectImplicitSortClash() {
+    Base()
+    Inferences {
+      All . | collect(vs, v, value(a, v)) |- value((Collapse a), vs);
+    }
+  }
+
+  Theory BadModifierWord() {
+    Base()
+    Inferences {
+      Wrong . a:Term | no value(a) |- value((Once a), (True));
+    }
+  }
+}

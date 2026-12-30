@@ -60,8 +60,11 @@ call_residue_vars(Goal, Variables) :-
  * copied afterwards and then forgotten. What the goals of one variable say of
  * another, whose attribute they take away, is not said twice. */
 '$described_copy'(Term-Waiting, Copy, Goals) :-
-    findall(Term-Found, described(Waiting, Found), [Result]),
-    copy_term_nat(Result, Copy-Goals).
+    % Strip the attributes inside the generator. Otherwise collecting
+    % an attributed intermediate registers a second set of suspensions
+    % in the caller, even after its plain copy has been returned.
+    findall(Plain, (described(Waiting, Found), copy_term_nat(Term-Found, Plain)),
+            [Copy-Goals]).
 
 '$described_goal'(Waiting, Goal) :-
     term_variables(Waiting, Variables),

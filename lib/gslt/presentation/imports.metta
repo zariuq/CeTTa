@@ -10,8 +10,17 @@
 (= (gslt:drop-last (LCons $x LNil)) LNil)
 (= (gslt:drop-last (LCons $x (LCons $y $ys))) (LCons $x (gslt:drop-last (LCons $y $ys))))
 ; an imported file beside the importing one, else in the first library directory that holds it
+; (gslt:files-asked) lists what was looked for and what was found, (PATH FOUND) or (PATH ""), for whoever keeps
+; what comes out of a module, see petta/prepared.metta.
+!(bind! &gslt-files (new-state LNil))
+(= (gslt:files-asked) (get-state &gslt-files))
+(= (gslt:files-asked-are $files) (change-state! &gslt-files $files))
 (= (gslt:file-in $dir $file)
-   (case (fs:try-canonical-path (str:concat $dir (str:concat "/" $file))) (((FS:CanonicalPath $p) (some $p)) ($fault none))))
+   (let* (($asked (str:concat $dir (str:concat "/" $file)))
+          ($found (case (fs:try-canonical-path $asked) (((FS:CanonicalPath $p) (some $p)) ($fault none))))
+          ($before (get-state &gslt-files)) ($noted (case $found (((some $path) $path) ($none ""))))
+          ($_ (change-state! &gslt-files (LCons ($asked $noted) $before))))
+     $found))
 (= (gslt:file-in-library LNil $file) none)
 (= (gslt:file-in-library (LCons $d $ds) $file)
    (case (gslt:file-in $d $file) (((some $p) (some $p)) (none (gslt:file-in-library $ds $file)))))
@@ -57,11 +66,24 @@
            (gslt:import-theories $parser $library $env2 $key $rest (gslt:append $scope (gslt:qualify $qualifier $theirs)) $fuel))
           ($bad $bad))))
       (none (gslt:bad "an import of a module file that is not available" $file)))))
+; Canonical file keys start at the filesystem root. Inside a closed
+; catalog the same component sequence is relative to the catalog root.
+(= (gslt:logical-key $path)
+   (if (== $path "/") "." (str:byte-slice $path 1 (str:byte-length $path))))
+(= (gslt:logical-library LNil) ())
+(= (gslt:logical-library (LCons $dir $dirs))
+   (let $tail (gslt:logical-library $dirs)
+     (case (gslt:canonical-file $dir)
+       (((some $key) (let $logical (gslt:logical-key $key) (cons-atom $logical $tail)))
+        (none $tail)))))
+(= (gslt:env-lookup (gslt:collect $env $files) $key) (gslt:env-lookup $env $key))
+(= (gslt:env-add (gslt:collect $env $files) $key $scope)
+   (gslt:collect (gslt:env-add $env $key $scope) $files))
 (= (gslt:module-scope $parser $library $env $path $fuel)
    (case (gslt:env-lookup $env $path)
      (((some $theirs) (Scoped $env $theirs))
-      (none (case (gslt:parse-module-file $parser $path)
-              (((gslt:parsed $module) (gslt:theories-of $parser $library $env $path $module $fuel))
+      (none (case (gslt:parse-module-file $parser $path $env)
+              (((gslt:parsed $module $next) (gslt:theories-of $parser $library $next $path $module $fuel))
                ($bad $bad)))))))
 
 ; ---- the language of a value (ModuleSource.flatten) ----

@@ -1,0 +1,65 @@
+-- The spelling x can be a rule parameter of either sort or a constructor.
+-- An argument has to supply the required reading of every occurrence.
+Module Interfaces {
+  Theory Syntax {
+    Types { T; U; }
+    Terms {
+      T ::= "A" | "B";
+      U ::= "D" | "E";
+      F . arg:T |- : T;
+    }
+  }
+  Theory Step { Syntax Rewrites { Hold . x:T |- x ~> x; } }
+  Theory StepT { Syntax Rewrites { Hold . x:T |- x ~> x; } }
+  Theory StepU { Syntax Rewrites { Hold . x:U |- x ~> x; } }
+  Theory Run(p: Step) { p }
+  Theory Matched { Run(StepT()) }
+  Theory WrongDomain { Run(StepU()) }
+
+  Theory Law { Syntax Equations { Unique . x:T, y:T |- x = y; } }
+  Theory LawT { Syntax Equations { Unique . x:T, y:T |- x = y; } }
+  Theory LawU { Syntax Equations { Unique . x:U, y:U |- x = y; } }
+  Theory Check(p: Law) { p }
+  Theory SameLaw { Check(LawT()) }
+  Theory DifferentLaw { Check(LawU()) }
+
+  Theory Open { Syntax Rewrites { Reduce: "F"(x) ~> x; } }
+  Theory Specialized {
+    Syntax Terms { x . |- : T; }
+    Rewrites { Reduce: "F"(x) ~> x; }
+  }
+  Theory Protected {
+    Syntax Terms { x . |- : T; }
+    Rewrites { Hold . x:T |- x ~> x; }
+  }
+  Theory OpenLaw { Syntax Equations { Free: "F"(x) = x; } }
+  Theory GroundLaw {
+    Syntax Terms { x . |- : T; }
+    Equations { Free: "F"(x) = x; }
+  }
+  Theory Use(p: Open) { p }
+  Theory Assume(p: OpenLaw) { p }
+  Theory Shadowed { Use(Specialized()) }
+  Theory Unaffected { Run(Protected()) }
+  Theory GroundOnly { Assume(GroundLaw()) }
+
+  Theory Bag {
+    Types { P; }
+    Terms { Empty . |- : P; Signal . |- : P; }
+  }
+  Theory Monoid { Bag Terms { Join . parts:HashBag(P) |- : P ![flatten, unit "Empty"]; } }
+  Theory Full { Bag Terms { Join . parts:HashBag(P) |- : P ![flatten, unit "Empty"]; } }
+  Theory Semi { Bag Terms { Join . parts:HashBag(P) |- : P ![flatten]; } }
+  Theory ReadAlgebra(p: Monoid) { p }
+  Theory FullLaws { ReadAlgebra(Full()) }
+  Theory MissingUnit { ReadAlgebra(Semi()) }
+
+  Theory Marks { Syntax Judgments { mark(T); } }
+  Theory Judged { Marks Inferences { Mark: mark(A); } }
+  Theory Independent { Marks Inferences { Mark: mark(A); } }
+  Theory Changed { Marks Inferences { Mark: mark(B); } }
+  Theory ReadFact(p: Judged) { p }
+  Theory SameFact { ReadFact(Independent()) }
+  Theory OtherFact { ReadFact(Changed()) }
+  theory Matched
+}

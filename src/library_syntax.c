@@ -242,8 +242,15 @@ static Atom *read_document(CettaLibraryContext *context, Arena *arena, Atom *inp
     term_universe_set_persistent_arena(&universe, &source);
     AtomId *ids = NULL;
     int complete = 0;
-    int count = parse_metta_bytes_prefix_ids((const uint8_t *)input->ground.sval, atom_string_len(input),
-        &universe, &ids, &complete, NULL, 0);
+    /* As the language reads a file. The general reader takes A.B for A:B and
+     * PI for a number, and a PeTTa file has two names there. It still reads what
+     * no file can hold. */
+    size_t length = atom_string_len(input);
+    int count = strlen(input->ground.sval) == length
+        ? parse_metta_text_ids(input->ground.sval, &universe, &ids) : -1;
+    if (count < 0)
+        count = parse_metta_bytes_prefix_ids((const uint8_t *)input->ground.sval, length,
+            &universe, &ids, &complete, NULL, 0);
     const char *error = count < 0 ? "ParseFailed" : NULL;
     Atom **forms = count > 0 ? arena_alloc(arena, (size_t)count * sizeof(*forms)) : NULL;
     for (int i = 0; !error && i < count; i++) {

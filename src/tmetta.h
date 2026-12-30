@@ -21,9 +21,24 @@ bool cetta_relay_operation_named(SymbolId name);
 /* Whether Relay attaches any built-in meaning to a name, including default
  * operations that a program may redefine, judgments, eliminators and binders. */
 bool cetta_relay_word_has_meaning(const AbtSignature *binders, SymbolId name);
+/* At an answer constructor an exact fixed signature with no binding
+ * fields merely names the fields. Zero requests the ordinary word test. */
+bool cetta_relay_word_interpreted(const AbtSignature *binders, SymbolId name,
+                                  CettaExprLen answer_arity);
 /* Whether a space's stored atoms contain no contextual, notation or internal-tag
  * entries and the Relay runtime has no active captured-variable world. */
 bool cetta_relay_space_plain_facts(const struct CettaLibraryContext *context, Space *space);
+/* Shared entry and ordinary calls obey the same preparation switch. */
+bool cetta_relay_pure_enabled(void);
+
+struct PettaProgram;
+/* Closed, unmetered bag observation in an immutable module. Its equation
+ * catalog is private to the module. Declining publishes no answers. */
+bool cetta_eval_module_equations(struct CettaLibraryContext *context, Space *space,
+    Registry *names, const AbtSignature *binders, struct PettaProgram **catalog,
+    Arena *arena, Atom *term, AnswerBank *answers, CettaEvalEpisode *parent);
+bool cetta_eval_module_read_admitted(struct CettaLibraryContext *context, Space *space,
+    const AbtSignature *binders, struct PettaProgram **catalog, Atom *term);
 
 /* A shared execution service; the session selects a language, not an
  * alternate type checker or an implicit retry in another evaluator. */

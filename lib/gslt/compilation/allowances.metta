@@ -71,11 +71,11 @@
 
 ; The last alternative has nobody to yield to at this site. It still
 ; shares work with any alternatives suspended at enclosing sites.
-(= (allowance:pick)
+(= (allowance:pick $guard)
    (gslt:tuple-list (
     ("last" "(take (pick (last-rule $t) $r $p $s $q)) (make (try $t (scan $r (decision (x. (chosen $t x)) $p) end $s) (jump (q. (failed (scan $r $p end $s)))) $q))")
     ("more" "(take (pick (next-rule $t $more) $r $p $s $q)) (make (try $t (scan $r (decision (x. (chosen $t x)) $p) end (push (frame $p $more) $s)) (jump (q. (pick $more $r $p $s q))) $q))")
-    ("limited" "(take (pick (limited $t $fuel $more) (meter $frames $depth $r) $p $s $q)) (make (try $t (scan (meter (credit $fuel (saved idle (sibling (mark $depth) $r (frame $p $more) $s)) $frames) (mark $depth) $r) (decision (x. (chosen $t x)) $p) end nil) (jump (q. (pick $more (meter $frames $depth $r) $p $s q))) $q))")
+    ("limited" (gslt:format "(take (pick (limited $t $fuel $more) (meter $frames $depth $r) $p $s $q)){} (make (try $t (scan (meter (credit $fuel (saved idle (sibling (mark $depth) $r (frame $p $more) $s)) $frames) (mark $depth) $r) (decision (x. (chosen $t x)) $p) end nil) (jump (q. (pick $more (meter $frames $depth $r) $p $s q))) $q))" $guard))
     ("unspent" "(take (failed (scan (meter (credit $left (saved $seen $q) $older) (mark $depth) $r) $p end nil))) (make (resume $seen (alone $older) $q))")
     ("remaining" "(take (failed (scan (meter (turn (saved $seen $q) $older) (mark $depth) $r) $p end nil))) (make (resume $seen (alone $older) $q))")
     ("returning" "(take (failed (scan (meter (last-turn (saved $seen $q) $older) (mark $depth) $r) $p end nil))) (make (resume $seen (alone $older) $q))")
@@ -104,6 +104,13 @@
     ("found" "(take (run (scan (meter $f $d (root $g $c $k)) $p end $s) (found))) (make (failed $c))")
    )))
 
-(= (allowance:steps $prefix $tail)
-   (let $rules (gslt:append (allowance:entry) (gslt:append (allowance:pick) (allowance:turns)))
+(= (allowance:steps $prefix $tail $session)
+   ; Only typed sessions supply this local registry entry. An ordered
+   ; request uses the same continuation and backtracking as an ordinary
+   ; choice, without yielding this rule's turn to a later alternative.
+   (let* (($guard (if $session " (absent (registry order in-order))" ""))
+          ($turns (if $session
+            (LCons ("ordered" "(take (pick (limited $t $fuel $more) $r $p $s $q)) (read (registry order in-order)) (make (pick (next-rule $t $more) $r $p $s $q))") (allowance:turns))
+            (allowance:turns)))
+          ($rules (gslt:append (allowance:entry) (gslt:append (allowance:pick $guard) $turns))))
      (gslt:step-lines $prefix (gslt:append (gslt:shared-search) $rules) $tail)))

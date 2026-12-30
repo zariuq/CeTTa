@@ -644,6 +644,8 @@ uint32_t pl_postponed_columns(Pl *p, Pred *pred) {
     bool primary = false;
     for (uint32_t fields = (uint32_t)pred->rigid_columns; fields; fields &= fields - 1) {
         unsigned i = (unsigned)__builtin_ctz(fields);
+        if (!pred->dynamic && (pred->outputs & pl_column(i)))
+            continue;
         size_t count = 0, wild = 0;
         bool varied = false;
         for (const Link *l = pred->all.first; l; l = l->next) {
@@ -736,7 +738,9 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     /* A first-key lookup need never price the remaining columns.
      * Repeating that scan after each insertion would be quadratic. */
     bool classified = pred->joint || !pl_swi(p);
-    uint32_t later = pred->joint ? deferred_inputs(p, pred, inputs[0]) : 0;
+    uint32_t later = pred->dynamic ? 0 : pred->outputs;
+    if (pred->joint)
+        later |= deferred_inputs(p, pred, inputs[0]);
     out->open |= later;
     if (pred->joint && !(later & pred->rent.columns)) {
         uint64_t k = joint_key(p, pred->rent.columns, NULL, inputs);
@@ -765,7 +769,7 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
             if (index && pred->dynamic && !pl_short_dynamic_scan(p, pred) &&
                 isolated_posting(p, pred, j, index, k, out))
                 return true;
-            later = deferred_inputs(p, pred, inputs[0]);
+            later |= deferred_inputs(p, pred, inputs[0]);
             out->open |= later;
             classified = true;
             if (later & pl_column(j))
@@ -1044,6 +1048,8 @@ static void annotate(Pl *p, Term *root, Clause *c, const Term *given) {
             if (pl_tag(child) == VARIABLE) {
                 if (pl_variable_id(child) >= *slots)
                     *slots = pl_variable_id(child) + 1;
+                if (child->occurrences < 2)
+                    ++child->occurrences;
                 top->ground = false;
                 continue;
             }
@@ -1101,6 +1107,7 @@ typedef struct {
     PlMap instructions;
     bool *bound;
     bool datalog;
+    uint32_t earlier;
     unsigned protected_depth;
     Pred *owner;
 } Compiler;
@@ -1143,9 +1150,40 @@ static uint32_t guard_steps(const Code *code) {
 static Code *compile(Pl *, Compiler *, Term *);
 /* The goal that call/1 or catch/3 gets. */
 static Code *called(Code *code) {
+    code->called_goal = true;
     if (code->op == CALL && pl_names_procedure(code))
         code->supply.called = true;
     return code;
+}
+/* The visible unit of work in a SWI clause is a call. A tag test of
+ * an existing variable and a fresh, used offset of an existing variable
+ * are local operations. An arithmetic assignment to a head argument,
+ * even an unbound one, still enters a call. This classification has
+ * no bearing on the arithmetic result or on host transition fuel. */
+static bool inline_operation(const Code *code, uint32_t earlier) {
+    Term *t = code->term;
+    if (code->op == CALL && pl_tag(t) == FUNCTOR && pl_arity(t) == 1) {
+        Term *arg = raw_arg(t, 0);
+        if (pl_tag(arg) != VARIABLE || pl_variable_id(arg) >= earlier)
+            return false;
+        return code->supply.kind == PL_SUPPLY_TEST || has(t, "string", 1) || has(t, "rational", 1) ||
+               (code->supply.kind == PL_SUPPLY_STANDARD &&
+                (has(t, "atom", 1) || has(t, "atomic", 1) || has(t, "compound", 1) ||
+                 has(t, "callable", 1)));
+    }
+    if (code->op != ARITHMETIC || !has(t, "is", 2))
+        return false;
+    Term *dest = raw_arg(t, 0), *rhs = raw_arg(t, 1);
+    if (pl_tag(dest) != VARIABLE || pl_variable_id(dest) != earlier ||
+        dest->occurrences < 2 || !(has(rhs, "+", 2) || has(rhs, "-", 2)))
+        return false;
+    Term *base = raw_arg(rhs, 0), *offset = raw_arg(rhs, 1);
+    if (pl_tag(base) == INTEGER && has(rhs, "+", 2)) {
+        base = raw_arg(rhs, 1);
+        offset = raw_arg(rhs, 0);
+    }
+    return pl_tag(base) == VARIABLE && pl_variable_id(base) < earlier &&
+           pl_tag(offset) == INTEGER && pl_i64(offset) >= INT32_MIN && pl_i64(offset) <= INT32_MAX;
 }
 static void compile_goal(Pl *p, Compiler *compiler, Code *code) {
     Term *t = code->term;
@@ -1242,7 +1280,13 @@ static Code *compile(Pl *p, Compiler *compiler, Term *t) {
         code->term = t = part.t;
         code->op = pl_opcode(p, t);
         if (!pl_branch(code->op)) {
+            uint32_t earlier = compiler->earlier;
             compile_goal(p, compiler, code);
+            code->inline_test = inline_operation(code, earlier);
+            uint32_t end = pl_tag(t) == VARIABLE ? pl_variable_id(t) + 1
+                                                 : pl_template_slot_limit(t, UINT32_MAX);
+            if (end > compiler->earlier)
+                compiler->earlier = end;
             continue;
         }
         pl_remember(p, &compiler->instructions, t, code);
@@ -1315,7 +1359,7 @@ static void output_rule(Clause *c) {
 bool pl_unique_constructor(Clause *c) {
     Pred *p = c->owner;
     unsigned i = c->input;
-    if (p->movable || p->tabled || i >= p->arity)
+    if (p->movable || p->tabled || i >= p->arity || (p->outputs & pl_column(i)))
         return false;
     Postings *index = p->columns ? &p->columns[i].index : &p->index;
     Chain *exact = chain(index, key(i, raw_arg(c->head, i)), NULL);
@@ -1476,8 +1520,11 @@ static bool assigned_prefix(Pl *p, Code *code, Locals *locals, bool tail) {
     return false;
 }
 static bool integer_input(Term *t, uint32_t output, uint32_t limit) {
-    return pl_tag(t) == INTEGER ||
-           (pl_tag(t) == VARIABLE && pl_variable_id(t) != output && pl_variable_id(t) < limit);
+    if (pl_tag(t) == INTEGER) {
+        const Atom *held = pl_kept_atom(t);
+        return !held || atom_is_plain_integer(held);
+    }
+    return pl_tag(t) == VARIABLE && pl_variable_id(t) != output && pl_variable_id(t) < limit;
 }
 
 /* In a straight-line clause, each local has one supplier and is read
@@ -1552,6 +1599,7 @@ typedef struct {
     Term *goals;        /* as it runs: with the modules, without what MATCH says */
     bool body_key;
     uint16_t entry_tests;
+    uint32_t source_slots;
 } PlParts;
 /* What follows the guard of a rule that needs no alternative to try it. */
 static Code *after_tests(const Clause *c) {
@@ -1597,13 +1645,15 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, const PlParts *parts) 
     c->neck = parts->neck;
     c->body_key = parts->body_key;
     c->entry_tests = parts->entry_tests;
+    c->source_slots = parts->source_slots;
     if (!unifies) {
         c->rule = pl_alloc(pool, sizeof(*c->rule));
         c->rule->match = taken ? raw_arg(given, 1) : given;
     }
     annotate(p, all, c, given);
     ArenaMark m = arena_mark(&p->scratch);
-    Compiler compiler = {.pool = pool, .datalog = unifies, .owner = c->owner};
+    Compiler compiler = {.pool = pool, .datalog = unifies, .owner = c->owner,
+                         .earlier = c->head_slots};
     if (fact) {
         c->code = &p->fact;
         compiler.datalog = c->slots == 0;
@@ -1659,7 +1709,8 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, const PlParts *parts) 
     else if (!fact) {
         output_rule(c);
         leading_type_test(c);
-        c->integer_rule = integer_rule(c);
+        if (integer_rule(c))
+            c->code->left->entry_guard = pl_compile_entry_guard(pool, c->code->left->term);
     }
     arena_reset(&p->scratch, m);
 }
@@ -1796,13 +1847,14 @@ typedef struct {
     Term *whole, *clause;
     Name context;
     PlMap once; /* the variables that occur once in the clause */
+    size_t repeated;
     bool counted, guards; /* $/0 is among the goals */
     bool reverse; /* reflection can put a variable on the left */
 } Body;
 static bool never_bound(Pl *p, Body *b, Term *v) {
     if (b->clause && !b->counted) {
         size_t n;
-        Term **vars = pl_singletons(p, b->clause, &n);
+        Term **vars = pl_singletons(p, b->clause, &n, &b->repeated);
         for (size_t i = 0; i < n; ++i)
             pl_remember(p, &b->once, vars[i], b);
         pl_drop(vars);
@@ -1851,7 +1903,7 @@ static Term *body_goal(Pl *p, Term *t, PlInside *in, void *data) {
          * equation cannot make its other operand private in this pass.
          * A call's data arguments never reach this goal visitor. */
         Term *x = arg(t, 0), *y = arg(t, 1);
-        if ((pl_tag(x) == VARIABLE && (x == y || never_bound(p, b, x))) ||
+        if ((pl_tag(x) == VARIABLE && (never_bound(p, b, x) || x == y)) ||
             (pl_tag(y) == VARIABLE && never_bound(p, b, y)))
             return atom(p, "true");
         if (pl_tag(x) != VARIABLE && pl_tag(y) == VARIABLE)
@@ -2036,6 +2088,8 @@ static void revise(Pl *p, Pred *pred, const Clause *c, uint64_t generation, PlEd
     pred->revision = generation;
     pred->reads_classified = false;
     pred->columns_classified = false;
+    if (pred->dynamic && (scope == PL_DIRECT_EDIT || scope == PL_PUBLISHED_EDIT))
+        pl_module_changed(p, pred, generation, c && c->died == UINT64_MAX);
     if (pred->readers || (p->transactions && (pred->source_modes || (pred->kept & PL_CURRENT))))
         pl_table_source_changed(p, pred, c, scope);
 }
@@ -2162,6 +2216,8 @@ void pl_host_retire(Pl *p, Clause *c) {
  * answer even when an already reserved row has just become public. */
 void pl_end_transaction(Pl *p, size_t start, bool commit) {
     PlJournal *j = &p->journal;
+    if (p->views)
+        pl_finish_views(p, j->depth, commit && j->depth > 1);
     bool outer = !--j->depth;
     if (outer) {
         --p->transactions;
@@ -2249,6 +2305,14 @@ void pl_abolish(Pl *p, Pred *pred) {
     if (pl_swi(p) && pred->builtin && pred->defined && !pred->protected)
         pred->local_name = true;
     pred->system_link = false;
+    pred->system_definition = false;
+    pred->table_closure = NULL;
+    pred->limits = NULL;
+    pred->declarations = NULL;
+    pred->uses = NULL;
+    pred->meta_arguments = 0;
+    pred->modes = NULL;
+    pred->outputs = 0;
     pred->defined = pred->dynamic = pred->movable = pred->sourced = pred->multifile = false;
     pred->nonterminal = pred->discontiguous = pred->matches = pred->watched = pred->clausable = false;
     pred->quasi_syntax = false;
@@ -2317,12 +2381,31 @@ void pl_discard_build(Pl *p) {
         p->building = NULL;
     }
 }
-/* Build indexes privately. A failed allocation must not publish half a
- * predicate or strand a cursor on storage that is about to be retired. */
+static void rebuild_clauses(Pl *, void *);
 void pl_collect_clauses(Pl *p, uint64_t epoch) {
+    if (p->views)
+        pl_sweep_views(p, false);
     if ((!p->retired_clauses && !pl_saved_syntax(p)) || p->transactions)
         return;
-    epoch = pl_work_epoch(p, epoch);
+    pl_collection_turn(p, rebuild_clauses, &epoch);
+}
+
+/* How many arguments of predicates, or groups of them, have an index now. */
+size_t pl_clause_indexes(const Pl *p) {
+    size_t n = 0;
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        n += pred->joint && pred->joint->capacity;
+        for (unsigned i = 0; pred->columns && i < pred->arity; ++i)
+            n += pred->columns[i].index.capacity > 0;
+    }
+    return n;
+}
+/* Build indexes privately. A failed allocation must not publish half a
+ * predicate or strand a cursor on storage that is about to be retired. */
+static void rebuild_clauses(Pl *p, void *state) {
+    double started = pl_thread_cputime();
+    size_t retired = p->retired_clauses, indexes = pl_clause_indexes(p);
+    uint64_t epoch = pl_work_epoch(p, *(uint64_t *)state);
     pl_flush_retired(p);
     ClauseStore *old = p->clauses;
     ClauseStore *next = malloc(sizeof(*next));
@@ -2362,7 +2445,7 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
                 continue;
             ArenaMark m = arena_mark(p->heap);
             PlParts parts = {c->neck, c->head, pl_pattern(c), c->body, c->code->term,
-                             c->body_key, c->entry_tests};
+                             c->body_key, c->entry_tests, c->source_slots};
             Clause *fresh = install(p, &next->arena, &row->value, &parts, false,
                                     c->local, c->local ? ((PlLocalClause *)c)->scope : 0);
             fresh->owner = pred;
@@ -2395,6 +2478,10 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
     pl_move_references(p, &saved);
     arena_reset(&p->scratch, mark);
     arena_reset(p->heap, temp);
+    p->statistics.clause_sweeps++;
+    p->statistics.clauses_freed += retired;
+    p->statistics.indexes_dropped += indexes;
+    p->statistics.clearing += pl_thread_cputime() - started;
     p->retired_clauses = p->retired_bytes = 0;
     p->clauses = next;
     p->building = NULL;
@@ -2417,8 +2504,7 @@ Pred *pl_definition(Pl *p, Name module, Name name, unsigned arity) {
                           pl_owner_indicator(p, from));
             return NULL;
         }
-        fprintf(p->err, "warning: local definition of %s:%s/%u overrides weak import from %s\n",
-                module ? module : "user", name, arity, from->module ? from->module : "user");
+        pl_weak_import(p, module, name, arity, from->module);
         pl_drop_import(p, pred);
     }
     if (pred->protected) {
@@ -2440,24 +2526,35 @@ Pred *pl_definition(Pl *p, Name module, Name name, unsigned arity) {
  * unchanged prefix (including duplicate occurrences and their references).
  * The saved identities survive a collection while a directive runs. */
 typedef struct {
-    uint64_t birth;
+    uint64_t birth, confirmed;
     size_t cursor, end;
+    bool changed;
 } Original;
 typedef struct PlReload {
-    CettaU64Index predicates;
+    CettaU64Index predicates, positions;
     Original *rows;
-    size_t count, capacity;
+    size_t count, capacity, originals;
+    uint64_t opened;
+    bool settled;
 } Reload;
+
+static void record_source_row(Reload *r, uint64_t birth, uint64_t confirmed) {
+    if (r->count >= UINT32_MAX || cetta_u64_index_insert(&r->positions, birth,
+            (uint32_t)r->count) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+        pl_exhausted();
+    PUSH(r->rows, r->count, r->capacity, ((Original){.birth = birth, .confirmed = confirmed}));
+}
 
 void pl_begin_reload(Pl *p, Name file) {
     Reload *r = p->reload = calloc(1, sizeof(*r));
     if (!r) pl_exhausted();
+    r->opened = ++p->generation;
     for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
         size_t start = r->count;
         for (Link *link = pred->all.first; link; link = link->next) {
             Clause *c = link->clause;
-            if (c->source && c->source->file == file && c->died == UINT64_MAX)
-                PUSH(r->rows, r->count, r->capacity, ((Original){.birth = c->born}));
+            if (c->source && c->source->file == file && pl_committed(c))
+                record_source_row(r, c->born, 0);
         }
         if (r->count == start) continue;
         if (start >= UINT32_MAX || cetta_u64_index_insert(&r->predicates,
@@ -2466,6 +2563,30 @@ void pl_begin_reload(Pl *p, Name file) {
         r->rows[start].cursor = start;
         r->rows[start].end = r->count;
     }
+    r->originals = r->count;
+}
+
+/* During expansion a read of this text sees only the prefix already
+ * read in this pass. An earlier reader keeps its entry generation.
+ * The birth names an occurrence across storage relocation. */
+bool pl_reload_visible(const Reload *r, const Clause *c, uint64_t time, bool visible) {
+    uint32_t i;
+    if (time < r->opened || r->settled || !cetta_u64_index_find(&r->positions, c->born, &i))
+        return visible;
+    if (i >= r->originals)
+        return c->born <= time && time < c->died;
+    return visible && r->rows[i].confirmed && r->rows[i].confirmed <= time;
+}
+
+bool pl_reload_declared(const Pl *p, const Pred *pred) {
+    uint32_t i;
+    if (pred->dynamic || pred->discontiguous || pred->multifile ||
+        !cetta_u64_index_find(&p->reload->predicates, (uintptr_t)pred, &i))
+        return true;
+    for (const Link *l = pred->all.first; l; l = l->next)
+        if (pl_present(p, l->clause))
+            return true;
+    return false;
 }
 
 /* The text of C has it no longer. */
@@ -2507,13 +2628,15 @@ void pl_unload_clauses(Pl *p, Name unit) {
     }
 }
 
-static void retire_suffix(Pl *p, Original *run) {
+static void retire_suffix(Pl *p, Original *run, uint64_t publication) {
     Pred *owner = NULL;
     while (run->cursor < run->end) {
         Clause *c = pl_live(p, p->reload->rows[run->cursor++].birth);
         if (!c || c->died != UINT64_MAX) continue;
         owner = c->owner;
-        retire_loaded(p, c);
+        expire(p, c, publication);
+        pl_publish_retirement(p, c);
+        revise(p, owner, c, publication, PL_DIRECT_EDIT);
     }
     if (owner && !owner->dynamic) {
         pl_trim_retired(p, &owner->all);
@@ -2527,32 +2650,60 @@ static bool retain_original(Pl *p, Pred *pred, const PlParts *parts) {
     if (!cetta_u64_index_find(&p->reload->predicates, (uintptr_t)pred, &at))
         return false;
     Original *run = &p->reload->rows[at];
-    if (run->cursor == run->end)
+    if (run->changed || run->cursor == run->end)
         return false;
     Clause *c = pl_live(p, p->reload->rows[run->cursor].birth);
     if (c && c->died == UINT64_MAX && c->neck == parts->neck &&
+        c->source_slots == parts->source_slots &&
         pl_host_variant(p, binary(p, ":-", parts->head, parts->body),
                         binary(p, ":-", c->head, c->body))) {
         /* Reconsultation can move an unchanged occurrence. Its
          * references still observe the original identity. */
         c->source->line = p->source_line;
         c->source->unit = p->source_unit;
-        ++run->cursor;
+        p->reload->rows[run->cursor++].confirmed = ++p->generation;
         return true;
     }
-    retire_suffix(p, run);
+    run->changed = true;
     return false;
 }
 
+/* Private clause occurrences already have their final positions. At
+ * end of file give the replacement and retirement the same public
+ * instant. Readers already in flight retain the preceding edition. */
 void pl_finish_reload(Pl *p) {
-    if (p->reload)
-        for (size_t i = 0; i < p->reload->count; i = p->reload->rows[i].end)
-            retire_suffix(p, &p->reload->rows[i]);
+    Reload *r = p->reload;
+    if (!r || r->settled)
+        return;
+    uint64_t publication = ++p->generation;
+    for (size_t i = 0; i < r->originals; i = r->rows[i].end)
+        retire_suffix(p, &r->rows[i], publication);
+    for (size_t i = r->originals; i < r->count; ++i) {
+        Clause *c = pl_live(p, r->rows[i].birth);
+        if (c && c->died == UINT64_MAX) {
+            c->published = publication;
+            revise(p, c->owner, c, publication, PL_PUBLISHED_EDIT);
+        }
+    }
+    r->settled = true;
 }
 
-void pl_release_reload(struct PlReload *r) {
+void pl_release_reload(Pl *p) {
+    Reload *r = p->reload;
     if (!r) return;
+    if (!r->settled) {
+        /* Dropping a suspended directive cannot leave unowned rows. */
+        for (size_t i = r->originals; i < r->count; ++i) {
+            Clause *c = pl_live(p, r->rows[i].birth);
+            if (c && c->published == UINT64_MAX && c->died == UINT64_MAX) {
+                expire(p, c, c->born);
+                pl_publish_retirement(p, c);
+                revise(p, c->owner, c, p->generation, PL_UNDO_ADDITION);
+            }
+        }
+    }
     cetta_u64_index_free(&r->predicates);
+    cetta_u64_index_free(&r->positions);
     free(r->rows);
     free(r);
 }
@@ -2789,7 +2940,7 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         return pl_type(p, "callable", head);
     if (!pl_procedure_arity(p, pl_arity(head)))
         return false;
-    PlParts parts = {given.neck, head, head, p->fact.term, p->fact.term, false, 0};
+    PlParts parts = {given.neck, head, head, p->fact.term, p->fact.term, false, 0, 0};
     Body goals = {.clause = source, .context = context, .whole = given.body};
     if (given.guard)
         goals.whole = binary(p, ",", given.guard, binary(p, ",", atom(p, "!"), given.body));
@@ -2806,6 +2957,9 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
             if (!known || !known->dynamic)
                 body = without_first_unifications(p, head, body, moved);
         }
+        if (goals.repeated > UINT32_MAX)
+            pl_exhausted();
+        parts.source_slots = (uint32_t)goals.repeated;
         parts.body = parts.goals = body;
         for (; shown; --shown)
             parts.goals = arg(parts.goals, 1);
@@ -2856,11 +3010,14 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         *site = (PlSourceSite){p->source_origin, p->source_unit, p->source_line};
         c->source = site;
     }
-    PlEditScope scope = undone ? PL_PRIVATE_EDIT : PL_DIRECT_EDIT;
+    bool replacing = p->reload && c->source;
+    PlEditScope scope = undone || replacing ? PL_PRIVATE_EDIT : PL_DIRECT_EDIT;
     if (pred->readers && (pred->source_modes & PL_MONOTONIC))
         pl_reserve_table_additions(p, pred, c, scope);
     c->born = ++p->generation;
-    c->published = undone ? UINT64_MAX : c->born;
+    c->published = undone || replacing ? UINT64_MAX : c->born;
+    if (replacing)
+        record_source_row(p->reload, c->born, c->born);
     c->front = front;
     PlChange *edit = undone ? change(&p->journal, c) : NULL;
     pl_publish(p, c);

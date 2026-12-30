@@ -1,0 +1,187 @@
+-- Self-contained adversarial definitions for testing op-code selection refusal:
+--   - Equational interference (`Alias`, `WithEquation`, `Overlap`)
+--   - Same-count different equations (`SelectFirst` vs `SelectSecond`) & rewrites (`RewLeft` vs `RewRight`)
+--   - Lexical variable shadowing a nullary constructor (`Collision`)
+--   - Duplicate inference (`WithDuplicate`) & wildcard shadowing (`Shadow`)
+--   - Clause-order sensitivity for `ordered-choice` (`ChoiceForward` vs `ChoiceReversed`)
+Module SelectionEdges {
+  Theory Base() {
+    Types { Term; }
+    Terms {
+      Empty . |- "empty" : Term;
+      Live . |- "live" : Term;
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      True . |- "true" : Term;
+      False . |- "false" : Term;
+      If . c:Term, a:Term, b:Term |- "if" c a b : Term;
+      Unwrap . p:Term |- "unwrap" p : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+  }
+
+  Theory WithBranch() {
+    Base()
+    Inferences {
+      IfThen . c:Term, a:Term, b:Term, v:Term |
+        value(c, (True)), value(a, v) |- value((If c a b), v);
+      IfElse . c:Term, a:Term, b:Term, u:Term, v:Term |
+        value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+    }
+  }
+
+  Theory Language() {
+    WithBranch()
+    Inferences {
+      LitLive . |- value((Live), (Live));
+      LitTrue . |- value((True), (True));
+      LitRed . |- value((Red), (Red));
+      LitBlue . |- value((Blue), (Blue));
+    }
+  }
+
+  Theory Alias() {
+    Language()
+    Equations {
+      EmptyIsLive . |- (Empty) = (Live);
+      IfIsElse . c:Term, a:Term, b:Term |- (If c a b) = b;
+    }
+  }
+
+  Theory WithEquation() {
+    WithBranch()
+    Equations { HideIf . c:Term, a:Term, b:Term |- (If c a b) = b; }
+  }
+
+  Theory Overlap() {
+    Language()
+    Equations { Unseal . p:Term |- (Unwrap p) = p; }
+    Inferences { Over . p:Term |- value((Unwrap p), (Blue)); }
+  }
+
+  Theory Collision() {
+    Base()
+    Inferences { Any . Live:Term |- value(Live, (Blue)); }
+  }
+
+  Theory WithDuplicate() {
+    WithBranch()
+    Inferences {
+      SameThen . c:Term, a:Term, b:Term, v:Term |
+        value(c, (True)), value(a, v) |- value((If c a b), v);
+    }
+  }
+
+  Theory Shadow() {
+    Language()
+    Inferences { Anywhere . p:Term |- value(p, (Blue)); }
+  }
+
+  -- Same-count equations with different right-hand sides: must NEVER match!
+  Theory PairBase() {
+    Types { Term; }
+    Terms {
+      Red . |- "red" : Term;
+      Blue . |- "blue" : Term;
+      Pair . x:Term, y:Term |- "pair" x y : Term;
+      Run . x:Term, y:Term |- "run" x y : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      EvalRun . x:Term, y:Term |- value((Run x y), (Pair x y));
+    }
+  }
+
+  Theory SelectFirst() {
+    PairBase()
+    Equations { Def . x:Term, y:Term |- (Pair x y) = x; }
+  }
+
+  Theory SelectSecond() {
+    PairBase()
+    Equations { Def . x:Term, y:Term |- (Pair x y) = y; }
+  }
+
+  Theory RewFirst() {
+    PairBase()
+    Rewrites { Step . x:Term, y:Term |- (Pair x y) ~> x; }
+  }
+
+  Theory RewSecond() {
+    PairBase()
+    Rewrites { Step . x:Term, y:Term |- (Pair x y) ~> y; }
+  }
+
+  -- Clause-order sensitivity for ordered choice under `once`.
+  Theory ChoiceBase() {
+    Types { T; List; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Loop . |- "loop" : T;
+      Nil . |- "nil" : List;
+      Cons . item:T, next:List |- "cons" item next : List;
+      Superpose . xs:List |- "superpose" xs : T;
+      Once . a:T |- "once" a : T;
+    }
+    Judgments { value(T) -> (T); }
+    Inferences {
+      One . |- value((A), (A));
+      Two . |- value((B), (B));
+      Diverge . x:T | value((Loop), x) |- value((Loop), x);
+      First . a:T, v:T | once value(a, v) |- value((Once a), v);
+    }
+  }
+
+  Theory ChoiceForward() {
+    ChoiceBase()
+    Inferences {
+      Head . x:T, xs:List, v:T | value(x, v) |- value((Superpose (Cons x xs)), v);
+      Tail . x:T, xs:List, v:T | value((Superpose xs), v) |- value((Superpose (Cons x xs)), v);
+    }
+  }
+
+  Theory ChoiceReversed() {
+    ChoiceBase()
+    Inferences {
+      Tail . x:T, xs:List, v:T | value((Superpose xs), v) |- value((Superpose (Cons x xs)), v);
+      Head . x:T, xs:List, v:T | value(x, v) |- value((Superpose (Cons x xs)), v);
+    }
+  }
+
+  -- Constructor algebra law (`![flatten, unit "Empty"]`): must NOT match plain `Collect`!
+  Theory BagSig() {
+    Types { Term; }
+    Terms {
+      Empty . |- "empty" : Term;
+      A . |- "a" : Term;
+      Both . |- "both" : Term;
+      Collapse . a:Term |- "collapse" a : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+  }
+
+  Theory BagPlain() {
+    BagSig()
+    Terms { Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term; }
+    Inferences {
+      E1 . |- value((Both), (Empty));
+      E2 . |- value((Both), (A));
+      CollectAll . a:Term, vs:HashBag(Term) | collect(vs, v, value(a, v))
+        |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory BagFlattened() {
+    BagSig()
+    Terms { Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term ![flatten, unit "Empty"]; }
+    Inferences {
+      E1 . |- value((Both), (Empty));
+      E2 . |- value((Both), (A));
+      CollectAll . a:Term, vs:HashBag(Term) | collect(vs, v, value(a, v))
+        |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  theory Language()
+}

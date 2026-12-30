@@ -3,6 +3,7 @@
     check_lean_kernel.py CETTA                     all tests: lean_kernel_*.metta, lean_check_*.metta, lean_search_*.metta
     check_lean_kernel.py CETTA --editions          require derivability decisions and also show procedural agreement
     check_lean_kernel.py CETTA --editions stock    additionally require the recorded procedural verdicts
+    check_lean_kernel.py CETTA --editions release  check release policy declines and historical conversion paths
     check_lean_kernel.py CETTA --broken            check each mutation by a counterexample, a source check or an explicit equivalence control
     check_lean_kernel.py CETTA --model PETTARUN    recorded messages to the kernel, and whole runs of the driver, on the model of
                                                    MeTTa and on CeTTa
@@ -149,6 +150,27 @@ class Faults:
 
 # Faults of the driver that are no condition left out: what it must not say to the kernel, and what it must not say itself.
 OTHER_FAULTS = [
+    ('lean_kernel', 'kernel:bad-node', 'byte literal with an absent owner goes unnoticed',
+     '((Bytes $_xs) (kernel:do MissingSymbol ByteArray))', '((Bytes $_xs) false)'),
+    ('lean_kernel', 'kernel:bad-node', 'all byte literals are impossible',
+     '((Bytes $_xs) (kernel:do MissingSymbol ByteArray))', '((Bytes $_xs) true)'),
+    ('lean_kernel', 'kernel:eliminator-apart', 'any fixed value counts as a postulate',
+     '(kernel:postulated $postulate)', '(kernel:fixed-head $postulate)'),
+    ('lean_kernel', 'kernel:visible-field', 'the literal has no formation check',
+     '($_nat (kernel:numeral-form $n))) true)))))', '($_nat 0)) true)))))'),
+    ('lean_kernel', 'kernel:rigid-data', 'any fixed type counts as a postulate',
+     '(kernel:postulated $c))))))', '(kernel:fixed-head $c))))))'),
+    ('lean_kernel', 'kernel:inversion', 'a numeral has a type without its definition',
+     '(let $_checked (kernel:numeral-form $n) (kernel:meaning () Nat))', '(kernel:meaning () Nat)'),
+    ('lean_kernel', 'kernel:remember-opaque', 'an ordinary opaque becomes rigid by default',
+     '(Pair (OpaqueByDeclaration $_policy) (Value "opaque"', '(Pair $_policy (Value "opaque"'),
+    ('lean_kernel', 'kernel:remember-opaque', 'a transparent definition is sealed',
+     '(Value "opaque" (Constant $c () $type) $_value $_claims)',
+     '(Value $_kind (Constant $c () $type) $_value $_claims)'),
+    ('lean_kernel', 'kernel:axiom-policy', 'the arithmetic mode can authorize extra assumptions',
+     '((OpaqueByDeclaration $p) $p)', '((OpaqueByDeclaration $p) "open")'),
+    ('lean_kernel', 'kernel:unreserved-form', 'a reserved projection owner is allowed',
+     '((Proj $c $_index) (== (kernel:auxiliary-name $c) false))', '((Proj $c $_index) true)'),
     ('lean_kernel', 'kernel:facts Value', 'a revised proof has a delta equation',
      '(if (== $kind "thm") (kernel:declares) (== $kind "opaque"))', '(== $kind "opaque")'),
     ('lean_kernel', 'kernel:permission', 'sealed admits library axioms',
@@ -205,7 +227,11 @@ OTHER_FAULTS = [
     ('lean_check', 'check:after', 'a record is taken from the source', '((Types $_lines) (kernel:hear', '((Record $_r) (let $_n (kernel:hear-with $policy $witness) $goal)) ((Types $_lines) (kernel:hear'),
     ('lean_check', 'check:after', 'the end is taken from the source', '((Types $_lines) (kernel:hear', '(End (let $_n (kernel:hear End) $goal)) ((Types $_lines) (kernel:hear'),
     ('lean_check', 'check:after', 'anything else is passed over', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness))', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness)) ($_else $goal)'),
-    ('lean_check', 'check:after', 'a step need not be answered', '(let (cons $_line ()) (collapse (kernel:hear-with $policy $witness)) $goal)', '(let $_line (collapse (kernel:hear-with $policy $witness)) $goal)'),
+    ('lean_check', 'check:after', 'a step need not be answered',
+     '(let $line (kernel:only (collapse (kernel:hear-with $policy $witness)))',
+     '(let $line (collapse (kernel:hear-with $policy $witness))'),
+    ('lean_kernel', 'kernel:only', 'take the first of several replies',
+     '(= (kernel:only (cons $x ())) $x)', '(= (kernel:only (cons $x $_more)) $x)'),
     ('lean_check', 'check:after', 'an unanswered licence is ignored',
      '(let (cons $_licence ()) (collapse (kernel:hear-with $policy $witness)) $goal)',
      '(let $_licence (collapse (kernel:hear-with $policy $witness)) $goal)'),
@@ -458,16 +484,16 @@ def unbound_uses(path, source):
 
 MINIMUM = {
     'lean_kernel_enumeration': 29, 'lean_kernel_data_observations': 23,
-    'lean_kernel_headers': 55, 'lean_kernel_bytes': 65, 'lean_kernel_permissions': 67,
+    'lean_kernel_headers': 63, 'lean_kernel_bytes': 65, 'lean_kernel_permissions': 67,
     'lean_kernel_numeric_inputs': 55, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
-    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 21,
+    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 36,
     'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 348, 'lean_kernel_neutral': 37, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 231, 'lean_kernel_rules': 93,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 483, 'lean_kernel_neutral': 86, 'lean_kernel_nested': 1,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 311, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 88,
-    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
+    'lean_kernel_terms': 506, 'lean_kernel_waiting': 70, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
     'lean_check_reading': 81, 'lean_search_data': 42,
 }
 
@@ -765,6 +791,47 @@ def release_round_trips(cetta):
             print(f'{release}: exact assumptions, wrong body invalid, new proof needs its own evidence', flush=True)
 
 
+def opaque_round_trips(cetta, timeout):
+    """Reuse the two searches in the opposite receiving mode. Preserve the open goal on extra axioms."""
+    sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+    from check_kernel import diagnosis_cases
+
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / 'opaque.ndjson'
+        path = json.dumps(str(source))
+        modes = ('"open"', '(OpaqueByDeclaration "open")')
+        kinds = Counter()
+        for label, article, expected, _ in diagnosis_cases():
+            if expected != 'declined' or not label.endswith(' preserves decline'):
+                continue
+            source.write_bytes(article)
+            rows = list(map(json.loads, article.splitlines()))
+            opaque = any('opaque' in row for row in rows)
+            count = sum(bool(set(row) & {'inductive', 'def', 'axiom', 'opaque'}) for row in rows[:-1])
+            name = rows[-1]['thm']['name']
+            title, = [r['str']['str'] for r in rows if r.get('in') == name and r['str']['pre'] == 0]
+            unproved = f'(Unproved {count} "thm" ({json.dumps(title)}))'
+            refused = f'(Refused {count} {json.dumps(article.decode().splitlines()[-1])})'
+            kinds['opaque' if opaque else 'axiom'] += 1
+            claims, evidence = [], []
+            for i, policy in enumerate(modes):
+                search = f'!(import! &self "lib/lean_search.metta") !(search:main-with {policy} {path} 155000 true)'
+                lines, status = verdict(cetta, search, timeout)
+                code, claim = (1, refused) if i and opaque else (2, unproved)
+                if (status, lines[-1]) != (code, claim):
+                    raise ValueError(f'{label} under {policy}: {status}, {lines[-1]}')
+                claims.append(([lines[-1]], code))
+                end = -2 if len(lines) > 1 and lines[-2].startswith('(Stopped ') else -1
+                evidence.append('\n'.join(lines[:end]) + '\n')
+            for i, policy in enumerate(modes):
+                read = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with {policy} {path})'
+                if verdict(cetta, read, timeout, text=evidence[1-i]) != claims[i]:
+                    raise ValueError(f'{label}: the receiving policy must decide the replay')
+        if kinds != {'opaque': 5, 'axiom': 3}:
+            raise ValueError(f'incomplete opacity controls: {kinds}')
+        print('five opaque operations and three axioms distinguished in both receiving modes', flush=True)
+
+
 def observation_round_trips(cetta, timeout):
     """Use the same exports as the computed checker. Replay in a new reader."""
     files = HERE.parent / 'computed_kernel' / 'files'
@@ -783,6 +850,274 @@ def observation_round_trips(cetta, timeout):
             if verdict(cetta, replay, timeout) != ([lines[-1]], code):
                 raise ValueError('independent replay disagrees')
             return lines
+
+        # Reconstruct a closed argument from reversed indices. Separately,
+        # the file's Nat.shiftLeft multiplies by three at each step. The
+        # exact measurements must come from that definition.
+        sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+        from check_kernel import Counting, changed_shift, indexed_fields, two_proofs
+
+        def function_inputs():
+            for good in (True, False):
+                b = Counting()
+                two_proofs(b, 3, good)
+                yield 'proofs or numbers under one function', b.encode(), good
+
+        def projected_inputs():
+            for slot in range(3):
+                for good in (True, False):
+                    b = Counting()
+                    domain = b.arrow(b.nat, b.nat, b.nat, b.nat)
+                    before, after = [b.lit(7)] * slot, [b.lit(7)] * (2 - slot)
+                    b.claim((domain,), b.nat, lambda f: b.call(f, *before, b.to(2), *after),
+                            lambda f: b.call(f, *before, b.to(2 if good else 3), *after))
+                    yield f'argument {slot} of three', b.encode(), good
+
+            # The last argument has the type named by the first. Choosing
+            # the middle Nat argument must keep the actual dependent binders.
+            for good in (True, False):
+                b = Counting()
+                domain = b.every(b.kind, body=lambda a: b.arrow(b.nat, a, b.nat))
+                b.claim((domain,), b.nat, lambda f: b.call(f, b.nat, b.to(2), b.lit(7)),
+                        lambda f: b.call(f, b.nat, b.to(2 if good else 3), b.lit(7)))
+                yield 'dependent function argument', b.encode(), good
+
+        for generate, form, name, total in ((indexed_fields, 'AtInputs', 'observe', 4),
+                                            (changed_shift, 'Exact', 'value2', 9),
+                                            (function_inputs, 'AtInputs', 'claim', 9),
+                                            (projected_inputs, 'AtInputs', 'claim', 8)):
+            for label, article, good in generate():
+                data = article.decode().splitlines()
+                if good:
+                    round_trip(data, 0, re.escape(f'(Verified {total})'))
+                    continue
+                lines = round_trip(data, 1, r'\(Refused [1-9]\d* ".*"\)')
+                _, n, row = lines[-1][1:-1].split(' ', 2)
+                observation = r'\(AtInputs \(\d+\) \d+\)' if form == 'AtInputs' else r'\(Exact \d+\)'
+                apart = re.fullmatch(rf'\(Apart ({observation}) ({observation})\)', lines[-2])
+                if json.loads(row) not in data or not apart:
+                    raise ValueError(f'{label}: missing {form} observation of the original declaration')
+                # Neither a missing measurement nor the second one repeated
+                # at the first endpoint is evidence against this declaration.
+                altered = [[], [f'(Apart {apart[2]} {apart[2]})']]
+                if form == 'AtInputs':
+                    x, left = re.findall(r'\d+', apart[1])
+                    y, right = re.findall(r'\d+', apart[2])
+                    if x != y or left == right:
+                        raise ValueError(f'{label}: expected two measurements on one input')
+                    # Both measurements have type Nat. Neither can replace
+                    # the original function or indexed constructor argument.
+                    altered.append([f'(Apart (AtInputs ({left}) {left}) (AtInputs ({left}) {right}))'])
+                for tail in altered:
+                    witness.write_text('\n'.join(lines[:-2] + tail) + '\n')
+                    if verdict(cetta, replay, timeout) != ([f'(Unproved {n} "thm" ("{name}"))'], 2):
+                        raise ValueError(f'{label}: incomplete or repeated measurement misclassified')
+            print(f'{generate.__name__}: replayed positive, negative and altered evidence', flush=True)
+
+        # A bad application in a discarded argument is still a fault.
+        # The same syntax under a valued let can instead expose a product.
+        # Preserve every supplied assertion, including the ones whose
+        # declaration asks for an equation under a fresh binder.
+        from test_neutral_and_prop_args import (
+            blocked_method_controls, diagnostic_spine_controls, fixed_call_controls, product_position_controls,
+        )
+        from check_kernel import product_endpoint_controls, undefined_operation_cases, variable_cases
+
+        def check_row(blob, good):
+            rows = blob.decode().splitlines()
+            decls = {'inductive', 'def', 'thm', 'opaque', 'axiom'}
+            count = sum(not decls.isdisjoint(json.loads(row)) for row in rows)
+            if good:
+                return round_trip(rows, 0, rf'\(Verified {count}(?: \(Assuming .+\))?\)')
+            return round_trip(rows, 1, re.escape(f'(Refused {count - 1} {json.dumps(rows[-1])})'))
+
+        # A blocked method can return a record with observable data.
+        # An ignored argument, a converted method and a proof-only
+        # change at the same field do not establish a difference.
+        for generate, size in ((blocked_method_controls, 8), (fixed_call_controls, 9)):
+            calls = list(generate())
+            if len(calls) != size or sum(bad for _, _, bad in calls) != 3:
+                raise ValueError(f'incomplete controls for {generate.__name__}')
+            for label, blob, bad in calls:
+                lines = check_row(blob, not bad)
+                if generate is fixed_call_controls and not bad and '(Assuming ' not in lines[-1]:
+                    raise ValueError(f'{label} lost a declaration assumption')
+        print('blocked methods and calls with observable results replayed', flush=True)
+
+        # A local proof and its presentation at a constructor may be
+        # interchangeable. Dropping the final proof must not turn
+        # their equality into a refutation, even under another call.
+        def check_waiting(label, blob, good, name):
+            lines = check_row(blob, good)
+            if good:
+                assumptions = any('axiom' in json.loads(row) for row in blob.splitlines())
+                if not lines[-2].startswith('(Proof ') or ('(Assuming ' in lines[-1]) != assumptions:
+                    raise ValueError(f'{label}: missing proof or incorrect assumption status')
+                kind = next(iter(json.loads(blob.splitlines()[-1])))
+                prefix = int(lines[-1].split()[1]) - 1
+                witness.write_text('\n'.join(lines[:-2]) + '\n')
+                expected = f'(Unproved {prefix} "{kind}" ("{name}"))'
+                if verdict(cetta, replay, timeout) != ([expected], 2):
+                    raise ValueError(f'{label}: a withdrawn proof changed the comparison')
+
+        from check_kernel import waiting_for_proof_cases
+        from observable_calls import proof_presentations, recursive_proof_observations
+        waiting = list(waiting_for_proof_cases())
+        if len(waiting) != 208:
+            raise ValueError('incomplete controls for calls on proofs')
+        differences = 0
+        for label, blob, stock in waiting:
+            # Stock 4.37 misses these supplied witnesses. The receiving
+            # checker can verify the same term by another derivation.
+            direct = label.startswith('a constructor and its value ') and label.endswith(' in 4.37')
+            if direct:
+                if stock:
+                    raise ValueError(f'{label}: expected a difference on the original witness')
+                differences += 1
+            check_waiting(label, blob, stock or direct, 'test')
+        if differences != 13:
+            raise ValueError('missing a release-specific witness comparison')
+        mixed = list(waiting_for_proof_cases(mixed=True))
+        if len(mixed) != 156 or sum(good for _, _, good in mixed) != 104:
+            raise ValueError('incomplete controls for the same and different input indices')
+        for label, blob, good in mixed:
+            check_waiting(label, blob, good, 'test')
+        presentations = list(proof_presentations())
+        if len(presentations) != 22 or sum(bad for _, _, bad in presentations) != 12:
+            raise ValueError('incomplete applications of the nested selectors')
+        selectors = list(recursive_proof_observations())
+        if len(selectors) != 4 or sum(bad for _, _, bad in selectors) != 2:
+            raise ValueError('incomplete controls for the local data returned by a method')
+        for label, blob, bad in presentations + selectors:
+            check_waiting(label, blob, not bad, 'example')
+        print('applications to proof arguments and omitted witnesses replayed', flush=True)
+
+        # The host can reduce a primitive by name. With no admitted
+        # equation in the file, the default reader must leave this
+        # application open, including under another eliminator.
+        operations = list(undefined_operation_cases())
+        if len(operations) != 52 or sum(good for _, _, good in operations) != 26:
+            raise ValueError('incomplete controls for undefined operations')
+        for label, blob, _ in operations:
+            lines = round_trip(blob.decode().splitlines(), 2, re.escape('(Unproved 5 "thm" ("test"))'))
+            if lines[-2] != '(Stopped "value")':
+                raise ValueError(f'{label} stopped before the comparison of the actual value')
+        print('unlicensed operations left open in the receiving checker', flush=True)
+
+        controls = list(diagnostic_spine_controls())
+        if len(controls) != 40 or sum(bad for _, _, bad in controls) != 20:
+            raise ValueError('incomplete application and projection controls')
+        for label, blob, bad in controls:
+            lines = check_row(blob, not bad)
+            if label == 'row-proof-0-1-0':
+                # Both neutral calls agree through the same eta
+                # constructor, even where an older conversion misses it.
+                if not all(any(row.startswith(f'(Step ({rule} ') for row in lines)
+                           for rule in ('Rebuild', 'Irrelevant')):
+                    raise ValueError('missing eta or proof irrelevance in the neutral comparison')
+                witness.write_text('\n'.join(lines[:-2]) + '\n')
+                if verdict(cetta, replay, timeout) != (['(Unproved 4 "thm" ("example"))'], 2):
+                    raise ValueError('the proof of agreement cannot be omitted')
+        for label, blob, outcome, _ in variable_cases():
+            check_row(blob, outcome == 'accepted')
+        print('applications, observable fields and local projections replayed', flush=True)
+
+        # The third reflexivity point can disagree with the target
+        # while the statement itself is true. Keep those roles distinct.
+        for label, blob, good, _ in product_endpoint_controls():
+            lines = check_row(blob, good)
+            if good:
+                continue
+            which = 'Statement' if 'statement' in label else 'Witness'
+            apart = re.fullmatch(rf'\(Apart \(Product {which} (\d+) (\d+) (\d+) (\d+)\) '
+                                 r'\(Endpoint (\d+) (\d+)\)\)', lines[-2])
+            if not apart:
+                raise ValueError(f'{label} needs an observation at the correct endpoint')
+            opposite = 'Witness' if which == 'Statement' else 'Statement'
+            altered = [[], [lines[-2].replace(which, opposite)]]
+            for i in range(1, 7):
+                start, end = apart.span(i)
+                altered.append([lines[-2][:start] + str(len(lines) + 1) + lines[-2][end:]])
+            for tail in altered:
+                witness.write_text('\n'.join(lines[:-2] + tail) + '\n')
+                if verdict(cetta, replay, timeout) != (['(Unproved 4 "thm" ("example"))'], 2):
+                    raise ValueError(f'{label} incomplete or misdirected product evidence')
+        print('positive, altered and out-of-range product evidence replayed', flush=True)
+
+        from product_controls import rec_lit, wrapped_products
+
+        for controls in (rec_lit, wrapped_products):
+            for label, blob, role in controls():
+                lines = check_row(blob, not role)
+                if role and not lines[-2].startswith(f'(Apart (Product {role} '):
+                    raise ValueError(f'{label} needs the actual operation and the correct endpoint')
+        print('numeral instances, methods and transparent reflexivity replayed', flush=True)
+        for generate, invalid in ((rec_lit, (-1, 6, True, 7.5)), (product_position_controls, (-1, 0, 5, 6, True, 7.5))):
+            for index in invalid:
+                try:
+                    list(generate(index))
+                except ValueError:
+                    continue
+                raise ValueError(f'{generate.__name__} accepted the invalid index {index!r}')
+        for index in (7, 2**36 + 6, 2**64 + 6):
+            positions = list(product_position_controls(index))
+            if len(positions) != 21 or sum(row[2] for row in positions) != 2:
+                raise ValueError('incomplete comparisons of the two indices and the submitted proof')
+            for label, blob, good, _ in positions:
+                lines = check_row(blob, good)
+                if not good and not lines[-2].startswith('(Apart '):
+                    raise ValueError(f'{label} needs explicit evidence of the difference')
+        print('three sizes of the index, including ignored arguments, replayed', flush=True)
+
+        # A checked Quot type makes its other constants available, even
+        # when this export omits their individual descriptors. An explicit
+        # descriptor still has to follow its owner and match its signature.
+        import quotient_controls as quot
+
+        prefix = (quot.EQ_PREFIX + quot.QUOT_TYPE_SYNTAX + quot.QUOT_CTOR_SYNTAX +
+                  quot.QUOT_LIFT_SYNTAX + quot.QUOT_IND_SYNTAX)
+        owner = quot.QUOT_TYPE_DECL
+        for part, levels in ((quot.QUOT_CTOR_DECL, [2]), (quot.QUOT_LIFT_DECL, [2, 3]),
+                             (quot.QUOT_IND_DECL, [2])):
+            fields = json.loads(part)['quot']
+            use = [json.dumps({'ie': 200, 'const': {'name': fields['name'], 'us': levels}}),
+                   json.dumps({'in': 300, 'str': {'pre': 0, 'str': 'witness'}}),
+                   json.dumps({'def': {'name': 300, 'all': [300], 'levelParams': fields['levelParams'],
+                                       'type': fields['type'], 'value': 200, 'safety': 'safe', 'hints': 'opaque'}})]
+            messages = [round_trip(prefix + [owner] + after, 0, r'\(Verified 3\)')
+                        for after in (use, [part] + use, use + [part])]
+            if messages[0] != messages[1] or messages[0] != messages[2]:
+                raise ValueError(f'quotient {fields["kind"]}: redundant descriptor changed the proof')
+            forged = json.dumps({'quot': {**fields, 'type': 3}})
+            for records, n, bad in (([part, owner] + use, 1, part), (use + [owner], 1, use[-1]),
+                                    ([owner] + use + [forged], 3, forged)):
+                round_trip(prefix + records, 1, re.escape(f'(Refused {n} {json.dumps(bad)})'))
+        print('implicit quotient parts, early use and changed descriptors replayed', flush=True)
+
+        # These historical files postulate String, Char and List. Their
+        # list comparison reads Unicode scalars, including embedded zero.
+        from literal_operations import string_case
+
+        for text, codes, other, good in (('é', [233], None, True), ('é', [195, 169], None, False),
+                                         ('a\0b', [97, 0, 98], None, True), ('a\0b', [], 'a\0c', False)):
+            data = string_case(text, codes, other).decode().splitlines()
+            if good:
+                round_trip(data, 0, r'\(Verified 10 \(Assuming .+\)\)')
+            else:
+                round_trip(data, 1, re.escape(f'(Refused 9 {json.dumps(data[-1])})'))
+
+        # Storing an unused literal makes no demand on the byte library.
+        from check_kernel import blocks, declared_records
+
+        article = blocks.Library()
+        article.axiom('OtherType', blocks.TYPE)
+        byte = article._expr(('bytes', '00'), {'byteArrayVal': '00'})
+        data = declared_records(article).decode().splitlines()
+        round_trip(data, 0, re.escape('(Verified 1 (Assuming (("OtherType"))))'))
+        article.add_def('mismatch', article.term(blocks.const('OtherType')), byte)
+        data = declared_records(article).decode().splitlines()
+        round_trip(data, 1, re.escape(f'(Refused 1 {json.dumps(data[-1])})'))
+        print('postulated character lists and byte literal requirements replayed', flush=True)
 
         fibers = (files / 'fibers.ndjson').read_text().splitlines()
         round_trip(fibers, 0, r'\(Verified 15\)')
@@ -846,12 +1181,14 @@ def header_only(path):
             record['meta']['format'].get('version') in ('3.1.0', '3.2.0'))
 
 
-def check_export(cetta, path, timeout, work):
+def check_export(cetta, path, timeout, work, *, release=False):
     """Return a verdict only after a second PeTTa process reproduces it without the finder."""
     source = json.dumps(str(path.resolve(strict=True)), ensure_ascii=False)
     with tempfile.TemporaryDirectory() as folder:
         proof = Path(folder) / 'witnesses'
-        search = f'!(import! &self "lib/lean_search.metta") !(search:main {source} {work} true)'
+        policy = '(ByRelease "open")' if release else '"open"'
+        method = f'search:main-with {policy}' if release else 'search:main'
+        search = f'!(import! &self "lib/lean_search.metta") !({method} {source} {work} true)'
         command = [cetta, '--lang', 'petta', '--no-results', '-e']
         with proof.open('wb') as stream:
             result = subprocess.run([*command, search], cwd=ROOT, timeout=timeout, stdout=stream,
@@ -876,13 +1213,16 @@ def check_export(cetta, path, timeout, work):
             outcome = 'Invalid'
         elif result.returncode == 2 and re.fullmatch(rb'\(Unproved [0-9]+ "[^"]+" .+\)', last):
             outcome = 'Unproved'
+        elif release and result.returncode == 2 and re.fullmatch(
+                rb'\(Declined [0-9]+ \(Conversion (?:PowerCount|PowerSize|ShiftSize|ProofMajor|PartialConstructor)\)\)', last):
+            outcome = 'Declined'
         else:
             return 'Error', f'incomplete search (exit {result.returncode}): {message[:200]}', None
 
         # Only the messages belong to the receiving checker. The final
         # diagnosis and any search phase belong to the producing process.
         stopped = outcome == 'Unproved' and re.fullmatch(rb'\(Stopped "([a-z-]+)"\)', previous)
-        replay = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with "open" {source})'
+        replay = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with {policy} {source})'
         with proof.open('r+b') as stream:
             stream.truncate(previous_at if stopped else last_at)
             checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdin=stream,
@@ -966,20 +1306,63 @@ def arena_cases(folder, work, extra):
 
 
 def family_round_trips(cetta, timeout):
-    """Use the native checker's local and inductive family controls on both PeTTa hosts."""
+    """Share the family, proof irrelevance, eta and beta controls across the Lean checkers."""
     sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
-    from check_kernel import local_and_inductive_families
+    from check_kernel import conversion_cases, local_and_inductive_families
 
     with tempfile.TemporaryDirectory() as folder:
         paths = []
-        for i, (label, data, good) in enumerate(local_and_inductive_families()):
+        cases = list(local_and_inductive_families())
+        cases.extend((label, document.encode(), good) for label, document, good in conversion_cases())
+        for i, (label, data, good) in enumerate(cases):
             path = Path(folder) / f'family-{i}.ndjson'
             path.write_bytes(data)
             print(f'{path.name} {label}')
             paths.append((path, good, 155000))
-        if len(paths) != 8 or sum(good for _, good, _ in paths) != 4:
+        if len(paths) != 14 or sum(good for _, good, _ in paths) != 7:
             raise ValueError('incomplete local family controls')
         return exports(cetta, paths, timeout)
+
+
+def conversion_policy(cetta, paths, procedural, timeout):
+    """Some logically valid witnesses use conversions outside the selected release procedure."""
+    counts = Counter()
+    ok = True
+    for path, derivable, work in paths:
+        expected = 'Verified' if procedural[path] else ('Declined' if derivable else 'Refused')
+        try:
+            outcome, message, _ = check_export(cetta, path, timeout, work, release=True)
+        except subprocess.TimeoutExpired:
+            outcome, message = 'Timeout', 'no complete transcript'
+        counts[outcome] += 1
+        matches = outcome == expected
+        if outcome == 'Declined':
+            matches &= bool(re.fullmatch(r'\(Declined [1-9]\d* \(Conversion (?:ProofMajor|PartialConstructor)\)\)', message))
+        print(path.name, 'expected', expected, 'got', message, flush=True)
+        ok &= matches
+    print('Release conversion observations', dict(counts))
+    return ok and all(counts[k] for k in ('Verified', 'Refused', 'Declined'))
+
+
+def historical_comparisons(cetta, folder, work, timeout):
+    """Keep alternative proofs on the same expression table, including explicit transports."""
+    from conversion_paths import cases, stock_accepts
+
+    for release in ('4.36.0', '4.37.0', '4.37.1'):
+        requests, expected = [], {}
+        for case in cases(release):
+            path = folder / f'{release}-{case.family}-{case.claim}-{case.proof}.ndjson'
+            if path in expected:
+                raise ValueError(f'duplicate comparison {path.name}')
+            path.write_bytes(case.data)
+            requests.append((path, case.claim != 'wrong', work))
+            expected[path] = stock_accepts(release, case)
+        if len(requests) != 194:
+            raise ValueError(f'incomplete conversion inventory for {release}')
+        print(f'Checking {release} conversion paths with independent replay')
+        if not conversion_policy(cetta, requests, expected, timeout):
+            return False
+    return True
 
 
 def editions(cetta, timeout, work, contract):
@@ -1004,6 +1387,9 @@ def editions(cetta, timeout, work, contract):
             paths.append((path, good, work))
         if {expected for _, expected, _ in paths} != {False, True}:
             raise ValueError('expected positive and negative edition controls')
+        if contract == 'release':
+            return (conversion_policy(cetta, paths, procedural, timeout) and
+                    historical_comparisons(cetta, Path(folder), work, timeout))
         print('Checking derivability with independent replay')
         return exports(cetta, paths, timeout, procedural=procedural,
                        require_procedural=contract == 'stock')
@@ -1013,8 +1399,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cetta', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock'), const='derivable',
-                      help='check derivability and report procedural agreement, requiring both for stock')
+    mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock', 'release'), const='derivable',
+                      help='check derivability, require full stock agreement, or check release policy declines')
     mode.add_argument('--arena', type=Path, help='directory containing good/, bad/ and optional either/ export suites')
     mode.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
     mode.add_argument('--model', type=Path, metavar='PETTARUN')
@@ -1058,6 +1444,7 @@ def main():
     if not family_round_trips(cetta, args.timeout):
         return 1
     release_round_trips(cetta)
+    opaque_round_trips(cetta, args.timeout)
     observation_round_trips(cetta, args.timeout)
     for name in ('lean_kernel', 'lean_check'):
         repeated = recursion_issues((ROOT / 'lib' / f'{name}.metta').read_text())

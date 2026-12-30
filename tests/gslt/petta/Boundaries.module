@@ -1,0 +1,65 @@
+-- Definitions that have no equations, each for one reason.
+Module Boundaries {
+  Theory Syntax() {
+    Types { T; U; }
+    Terms {
+      Zero . |- "0" : T;
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Other . |- "other" : U;
+      F . x:T |- "f" x : T;
+      G . x:T |- "g" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Par . ps:HashBag(T) |- "{" ps "}" : T ![flatten, unit "Zero"];
+    }
+  }
+  -- A member can also be several members: {a, b} is in {a, b, c}.
+  Theory Members() {
+    Syntax()
+    Judgments { in(T, T); }
+    Inferences { In . x:T, rest:HashBag(T) |- in(x, (Par {x, ...rest})); }
+  }
+  -- {a, b} goes to 0 also as a part of {a, b, f(a)}.
+  Theory Parts() {
+    Syntax()
+    Rewrites {
+      Meet : "Par"({"A", "B"}) ~> "Zero";
+      Inside : if s ~> t then "Par"({s, ...rest}) ~> "Par"({t, ...rest});
+    }
+  }
+  -- a = Pair(a, b) = b
+  Theory Contradiction() {
+    Syntax()
+    Equations {
+      First . x:T, y:T |- "Pair"(x, y) = x;
+      Second . x:T, y:T |- "Pair"(x, y) = y;
+    }
+  }
+  -- a = F(a), so readF(a) holds too.
+  Theory Pattern() {
+    Syntax()
+    Equations { Same . x:T |- "F"(x) = x; }
+    Judgments { readF(T) -> (T); }
+    Inferences { Reads . x:T |- readF((F x), x); }
+  }
+  -- G(F(a)) = a, and G(F(a)) = G(a)
+  Theory Entangled() {
+    Syntax()
+    Equations {
+      Same . x:T |- "F"(x) = x;
+      Away . x:T |- "G"("F"(x)) = x;
+    }
+  }
+  Theory Circle() {
+    Syntax()
+    Equations {
+      There . x:T |- "F"(x) = "G"(x);
+      Back . x:T |- "G"(x) = "F"(x);
+    }
+  }
+  Theory WrongSort() {
+    Syntax()
+    Equations { Cross . x:T |- "F"(x) = "Other"; }
+  }
+  theory Members()
+}

@@ -6,9 +6,12 @@ static const char *endpoint_sort(Term term) {
 }
 
 static void write_sort(FILE *out, Theory *t, const char *sort) {
+    const FunctionSort *function=function_sort(t,sort);
+    if (function) { fputs(function->wire,out); return; }
+    if (t->indexed && (*sort=='(' || *sort=='$' || *sort=='^')) { fputs(sort,out); return; }
     const Constructor *c=sort_carrier(t,sort);
     if (c) fputs(c->sort,out);
-    else ce_quote(out,(CeText){(unsigned char *)sort,strlen(sort)});
+    else gslt_write_string(out,sort,strlen(sort));
 }
 
 static void write_endpoints(FILE *out, Theory *t, const char *from, const char *to) {
@@ -102,8 +105,18 @@ static bool write_readings(Frame *f, Rule *r, Term left, Term right, bool linked
     GsltReader *o=f->o;
     Theory *t=f->theory;
     CeArena *arena=o->arena;
-    const char *structural="";
-    if (!structural_instance(f,r,left,right,&structural)) return false;
+    TermPair *roots;
+    size_t pairs;
+    if (!structural_instances(f,r,left,right,&roots,&pairs)) return false;
+    /* At a literal root the named alternatives share one structural
+     * reading. Emit that reading once, in its original formation order.
+     * Other choices, including premise occurrences, remain independent. */
+    CarrierChoice *head=f->readings?f->readings->root_choice:NULL;
+    if (pairs>1 && head) {
+        bool named_first=same(roots[0].left.sort,left.sort) && same(roots[0].right.sort,right.sort);
+        if (named_first && head->index+1<head->count) pairs=1;
+        else if (!named_first && head->index) { roots+=pairs-1; pairs=1; }
+    }
     size_t variants=1, capacity=2*(count+1);
     Var **variables=ce_alloc(arena,capacity*sizeof(*variables));
     const char **first=ce_alloc(arena,capacity*sizeof(*first));
@@ -139,29 +152,51 @@ static bool write_readings(Frame *f, Rule *r, Term left, Term right, bool linked
     }
     if (!name_forms(f,r,left.variable,right.variable,linked)) return false;
     if (linked && undecided(right.variable)) dynamic_domain|=right.variable->offered;
+    TermChoices *positions=ce_alloc(arena,2*count*sizeof(*positions));
+    size_t selections=1;
+    for (size_t i=0;i<2*count;++i) {
+        Guard *g=guards+i/2;
+        if (!g->verb || same(g->verb,"fresh")) continue;
+        positions[i]=step_choices(f,i%2?g->right:g->left);
+        size_t choices=positions[i].count;
+        if (!choices) continue;
+        if (selections>SIZE_MAX/choices)
+            return ce_error(o->error,g->source->offset,"too many collection instances of %s",r->name);
+        selections*=choices;
+    }
+    if (pairs>SIZE_MAX/variants || selections>SIZE_MAX/(pairs*variants))
+        return ce_error(o->error,r->declaration->offset,"too many formations of %s",r->name);
     char *data=NULL;
     size_t bytes=0;
     FILE *out=open_memstream(&data,&bytes);
     if (!out) return ce_error(o->error,r->declaration->offset,"cannot open rule output");
-    fprintf(out,"(%s %s",r->equation?"equation":"rewrite",quote(arena,r->name));
-    for (size_t i=0;i<variants && !ferror(out);++i) {
-        size_t choice=i;
+    bool group=f->readings && f->readings->first;
+    if (group) f->readings->emitted=true;
+    else fprintf(out,"(%s %s",r->equation?"equation":"rewrite",quote(arena,r->name));
+    for (size_t i=0;i<pairs*variants*selections && !ferror(out);++i) {
+        TermPair pair=roots[i/selections/variants];
+        size_t choice=(i/selections)%variants, selection=i%selections;
         for (size_t j=nvars;j--;) {
             variables[j]->sort=alternative(t,first[j],choice%t->nsorts);
             choice/=t->nsorts;
         }
         if (linked && undecided(right.variable)) right.variable->sort=left.variable->sort;
+        for (size_t j=2*count;j--;) if (positions[j].count) {
+            Term *port=j%2?&guards[j/2].right:&guards[j/2].left;
+            *port=positions[j].values[selection%positions[j].count];
+            selection/=positions[j].count;
+        }
         if (dynamic_domain) suffix=residual_domains(f);
         fputs(" (at ",out);
-        write_endpoints(out,t,endpoint_sort(left),endpoint_sort(right));
-        fprintf(out," %s %s %s",left.text,r->equation?"=":"~>",right.text);
+        write_endpoints(out,t,endpoint_sort(pair.left),endpoint_sort(pair.right));
+        fprintf(out," %s %s %s",pair.left.text,r->equation?"=":"~>",pair.right.text);
         if (count || *suffix) {
             fputs(" (when",out);
             for (size_t j=0;j<count;++j) {
                 Guard *g=&guards[j];
                 for (Offer *p=g->offers;p;p=p->next) {
                     Var *v=p->variable;
-                    fprintf(out," (inhabited %s $%s)",variable_domain(f,v),v->name);
+                    fprintf(out," (inhabited %s $%s)",variable_domain(f,v),v->token?v->token:v->name);
                 }
                 fprintf(out," %s",g->open);
                 if (same(g->verb,"fresh")) {
@@ -179,8 +214,7 @@ static bool write_readings(Frame *f, Rule *r, Term left, Term right, bool linked
         }
         fputc(')',out);
     }
-    fputs(structural,out);
-    fputs(")\n",out);
+    if (!group) fputs(")\n",out);
     bool ok=!ferror(out);
     if (fclose(out)) ok=false;
     if (ok) r->text=(const char *)ce_text(arena,(unsigned char *)data,bytes).data;
@@ -203,8 +237,9 @@ static void sorted_labels(GsltReader *o, Theory *t) {
         Rule *r=t->rules+i;
         for (size_t j=0;j<r->nforms;++j) {
             RuleSorts *form=r->forms+j;
-            const char *key=r->from?ce_format(o->arena,"%s:%s",r->name,form->to):
-                ce_format(o->arena,"%s:%s:%s",r->name,form->from,form->to);
+            if (form->label) continue;
+            const char *key=r->from?ce_format(o->arena,"%s:%s",r->name,named_sort(t,form->to)):
+                ce_format(o->arena,"%s:%s:%s",r->name,named_sort(t,form->from),named_sort(t,form->to));
             while (used_label(t,key)) key=ce_format(o->arena,"@%s",key);
             form->label=key;
         }

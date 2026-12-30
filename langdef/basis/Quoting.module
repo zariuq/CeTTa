@@ -1,0 +1,42 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- `quote`: an expression as it is written, without evaluating it. Only its
+-- variables have values. `(let $x (+ 1 2) (quote (+ $x 1)))` is `(+ 3 1)`.
+--
+-- A value in a term is `(Quote v)`. `unevaluated(t, u)` takes these marks away,
+-- so u is what the expression stands for as data. The words that a program has
+-- for other terms, as `if`, are names in it like all others.
+Module Quoting {
+  Theory QuotingOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      Data . t:Term |- "quote" t : Term;
+    }
+    Judgments {
+      unevaluated(Term) -> (Term);
+      allUnevaluated(TermList) -> (TermList);
+    }
+    Inferences {
+      DataValue . v:Term |- unevaluated((Quote v), v);
+      DataTrue . |- unevaluated((True), (True));
+      DataFalse . |- unevaluated((False), (False));
+      DataLit . l:Val |- unevaluated((Lit l), (Lit l));
+      DataExpr . ts:TermList, us:TermList |
+        allUnevaluated(ts, us) |- unevaluated((Expr ts), (Expr us));
+      DataNone . |- allUnevaluated((Nil), (Nil));
+      DataMore . t:Term, ts:TermList, u:Term, us:TermList |
+        unevaluated(t, u), allUnevaluated(ts, us)
+        |- allUnevaluated((Cons t ts), (Cons u us));
+      Quoted . t:Term, u:Term | unevaluated(t, u) |- value((Data t), u);
+    }
+  }
+
+  Theory Quoting() {
+    let v = VCore.Value() in
+      QuotingOf(MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))), MRetVal.ReturnValueOf(v), VCore.Truth(v))
+  }
+  theory Quoting()
+}

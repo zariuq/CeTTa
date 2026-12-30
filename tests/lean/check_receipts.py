@@ -159,6 +159,40 @@ def check_projection_motive(text):
         raise AssertionError('the dependent motive lost its receiver or captured a parameter')
 
 
+def recursive_major(valid=True, *, helper="hiddenCase", opaque=False, under_binder=False):
+    """The constructor's proof field uses a helper outside the final claim's world."""
+    import inductive_blocks as b
+
+    d = b.Library().need("Eq", "Bool", "Nat", "False")
+    d.lines[0] = json.dumps({"meta": {"format": {"version": "3.1.0"}, "lean": {"version": "4.36.0"}}})
+
+    def at(i):
+        return b.call(b.const("Down"), i)
+
+    def field(i):
+        return b.arrow(b.FALSE, at(i))
+
+    d.family("Down", b.PROP, [("mk", [b.NAT, field], lambda i, _: [i])], indices=[b.NAT])
+    d.theorem(helper, b.every(b.NAT, body=field), b.fun(b.NAT, b.FALSE,
+        body=lambda i, x: b.call(b.const("False.rec", b.ZERO), b.fun(b.FALSE, body=lambda _: at(i)), x)))
+    major = b.fun(b.NAT, body=lambda i: b.call(b.const("Down.mk"), i, b.call(b.const(helper), i)))
+    (d.opaque if opaque else d.theorem)("evidence", b.every(b.NAT, body=at), major)
+    motive = b.fun(b.NAT, at, body=lambda *_: b.BOOL)
+    t = b.const("Bool.true")
+    step = b.fun(b.NAT, field, b.arrow(b.FALSE, b.BOOL), body=lambda *_: t if valid else b.const("Bool.false"))
+
+    def goal(i):
+        value = b.call(b.const("Down.rec", b.ONE), motive, step, i, b.call(b.const("evidence"), i))
+        return b.call(b.const("Eq", b.ONE), b.BOOL, value, t)
+
+    refl = b.call(b.const("Eq.refl", b.ONE), b.BOOL, t)
+    if under_binder:
+        d.theorem("probe", b.every(b.NAT, body=goal), b.fun(b.NAT, body=lambda _: refl))
+    else:
+        d.theorem("probe", goal(b.const("Nat.zero")), refl)
+    return d.encode()
+
+
 def erased_annotation(valid):
     """Alias occurs only in a let type. Its own obligation must still check."""
     b = NDJSONBuilder()
@@ -199,6 +233,35 @@ def name_term(name):
             bits = f'({"bitOne" if bit == "1" else "bitZero"} {bits})'
         term = f'({"strName" if text else "numName"} {term} {bits})'
     return term
+
+
+def recursive_claims(path, helper):
+    """Audit the final two statements independently of the MMB proof writer."""
+    spec = path.read_text()
+    base = (ROOT / 'lib/proof/Lean.mm0').read_text()
+    if not spec.partition('\n')[2].startswith(base):
+        raise AssertionError('unexpected receipt base theory')
+    before, prop, proof = spec.rsplit('\ntheorem ', 2)
+    if not prop.startswith('_dprobe__prop ') or not proof.startswith('_dprobe '):
+        raise AssertionError('missing probe statements')
+    private = name_term([helper])
+    major = name_term(['evidence'])
+    if private not in before:
+        raise AssertionError('the proof-local helper was never checked')
+    names = ('Eq', 'Eq.refl', 'Eq.rec', 'Bool', 'Bool.rec', 'Bool.false', 'Bool.true',
+             'Nat', 'Nat.zero', 'Nat.succ', 'Nat.rec', 'False', 'False.rec',
+             'Down', 'Down.mk', 'Down.rec', 'evidence')
+    for statement in (prop, proof):
+        rows = [s.strip() for s in statement.split('$')[1::2]]
+        heads = Counter(row.split()[0] for row in rows)
+        if heads != {'(has': len(names), '(equation': 6, '(structInfo': 2, '(natInduct': 1, '(eq': 1}:
+            raise AssertionError(('unexpected probe assumptions', heads))
+        for name in names:
+            if statement.count(f'(has E {name_term(name.split("."))} ') != 1:
+                raise AssertionError(('expected exactly one declaration', name))
+        if private in statement or any(major in row for row in rows if row.startswith('(equation ')):
+            raise AssertionError('a theorem body or its private dependency escaped')
+    return prop, proof
 
 
 def named_definitions(meta):
@@ -345,6 +408,25 @@ def main():
         text = (root / 'annotation.mm0').read_text()
         if text.count('\ntheorem ') != 4 or text.count('__let0 ') != 1:
             raise AssertionError('missing or duplicated let obligation')
+        roundtrip(root, 'recursive', recursive_major(), recursive_major(False))
+        roundtrip(root, 'under-binder', recursive_major(under_binder=True),
+                  recursive_major(under_binder=True, opaque=True))
+        roundtrip(root, 'renamed', recursive_major(helper='otherWitness'))
+        claims = recursive_claims(root / 'recursive.mm0', 'hiddenCase')
+        recursive_claims(root / 'under-binder.mm0', 'hiddenCase')
+        if claims != recursive_claims(root / 'renamed.mm0', 'otherWitness'):
+            raise AssertionError('private helper name changed public claims')
+        if args.stock:
+            # Exchange the last claim's licensed major for the private helper.
+            # A matching proof and companion were checked in roundtrip above.
+            prefix, last = (root / 'recursive.mm0').read_text().rsplit('\ntheorem ', 1)
+            wrong = last.replace('(has E ' + name_term(['evidence']), '(has E ' + name_term(['hiddenCase']), 1)
+            run('wrong major in companion', [args.stock, root / 'recursive.mmb'],
+                (prefix + '\ntheorem ' + wrong).encode(), (1, 255), external=True)
+        run('sealed replay', [binary, '--lang', 'lean', '--profile', 'sealed', '--check-mmb',
+                              root / 'recursive.mmb', root / 'recursive.ndjson'])
+        run('changed earlier theorem', [*lean, '--check-mmb', root / 'recursive.mmb',
+                                         root / 'renamed.ndjson'], codes=(1,))
         alt = root / 'alpha.mmb'
         run('alpha', [*lean, '--emit-mmb', alt, '-'], source.replace(b'"p"', '"π"'.encode()))
         if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:

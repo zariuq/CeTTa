@@ -135,4 +135,26 @@ law(assertz(_{a:1}), x, raises(type_error(callable, _{a:1}))).
 law(assertz((no_such_head :- _{a:1})), x, raises(type_error(callable, _{a:1}))).
 law(clause(_{a:1}, _), x, raises(type_error(callable, _{a:1}))).
 
+% Where a list of options can stand, a dict can, too.
+written(T, Options, S) :- with_output_to(string(S), write_term(T, Options)).
+law(written('A b', _{quoted:true, max_depth:9}, S), S, ["'A b'"]).
+law(written([a,b,c,d,e,f,g], _{max_depth:3}, S), S, ["[a,b|…]"]).
+law(( open_string("f(A,B,A).", In), read_term(In, T, _{variable_names:Vs, singletons:Ss}), close(In), T = f(1,2,_) ),
+    Vs-Ss, [['A'=1,'B'=2]-['B'=2]]).
+law(( open('/dev/null', read, S, _{alias:null_input, type:binary}), stream_property(S, type(T)),
+      stream_property(S, alias(A)), close(S) ), T-A, [binary-null_input]).
+law(( thread_create(true, T, _{alias:from_dict, detached:false}), thread_join(T, How) ), T-How, [from_dict-true]).
+law(( message_queue_create(Q, _{max_size:3}), message_queue_property(Q, max_size(N)), message_queue_destroy(Q) ), N, [3]).
+law(( mutex_create(M, _{alias:dict_mutex}), mutex_destroy(M) ), M, [dict_mutex]).
+law(( engine_create(x, true, E, _{alias:dict_engine}), engine_next(E, X), engine_destroy(E) ), E-X, [dict_engine-x]).
+law(absolute_file_name(foo, F, _{relative_to:'/', extensions:['']}), F, ['/foo']).
+law(( term_string(T, "f(A,B)", _{variable_names:Vs}), T = f(1,2) ), Vs, [['A'=1,'B'=2]]).
+law(wildcard_match("*a", "bA", _{case_sensitive:false}), x, [x]).
+law(thread_get_message(main, no_such_message, _{timeout:0}), x, []).
+law(( create_prolog_flag(from_dict, 1, _{type:term, keep:true}), current_prolog_flag(from_dict, X) ), X, [1]).
+law(written(a, _{quoted:_}, _), x, raises(instantiation_error)).
+law(written(a, _{quoted:maybe}, _), x, raises(type_error(bool, maybe))).
+law(written(a, _{1:true}, _), x, raises(type_error(atom, 1))).
+law(open('/dev/null', read, _, _{type:wrong}), x, raises(domain_error(stream_option, type(wrong)))).
+
 :- initialization(( check_laws(dicts), halt )).

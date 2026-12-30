@@ -3,10 +3,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "evidence.h"
 #include "tcalc_binder.h"
+#include "tcalc_cli.h"
 #include "tcalc_pool.h"
 #include "tcalc_syntax.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -17,6 +19,7 @@
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "check failed at %d: %s\n", __LINE__, #test); exit(1); } } while (0)
 
 static atomic_uint created, runs;
+static atomic_uint_fast64_t spent;
 static unsigned refuse_create, refuse_run;
 static bool rendezvous, refuse_private;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -57,7 +60,59 @@ TcOutcomes *__wrap_tc_explore(TcProgram *program, const TcInterpretation *how) {
         }
         if (n == refuse_run || refuse_private) return NULL;
     }
-    return __real_tc_explore(program, how);
+    CHECK(how->budget);
+    TcOutcomes *result = __real_tc_explore(program, how);
+    if (result) {
+        CHECK(tc_outcomes_work(result) <= how->budget);
+        atomic_fetch_add(&spent, tc_outcomes_work(result));
+    }
+    return result;
+}
+
+static uint64_t reported(const char *text) {
+    const char *field = strstr(text, "(work ");
+    uint64_t amount;
+    CHECK(field && sscanf(field, "(work %" SCNu64 ")", &amount) == 1 && !strstr(field + 1, "(work "));
+    return amount;
+}
+
+static bool same_except_work(const char *a, const char *b) {
+    const char *x = strstr(a, "(work "), *y = strstr(b, "(work ");
+    return x && y && x-a == y-b && !memcmp(a,b,(size_t)(x-a)) &&
+           !strcmp(strchr(x, ')'), strchr(y, ')'));
+}
+
+/* The independent charge meter above sees every real exploration.
+ * A declined checked proposal must never buy a second full budget. */
+static void bounded(const char *text, uint32_t workers, unsigned limit, bool deliveries) {
+    const TcalcPlanner *planner = cetta_oslf_transform_default();
+    FILE *err = tmpfile();
+    CHECK(err);
+    for (unsigned cap = 1; cap <= limit; ++cap) {
+        char profile[48], *result = NULL;
+        size_t bytes;
+        CHECK(snprintf(profile, sizeof(profile), "budget=%u", cap) > 0);
+        TcalcWork paid;
+        TcalcRunOptions options = {.planner=planner, .workers=workers, .receipt=&paid};
+        FILE *out = open_memstream(&result, &bytes);
+        atomic_store(&spent, 0);
+        CHECK(out && !tcalc_run_text_options(text, strlen(text), "tcalc", profile, &options, out, err));
+        CHECK(!fclose(out) && bytes && paid.planning);
+        CHECK(paid.planning <= cetta_oslf_transform_planning_limit(cap));
+        uint64_t real = atomic_load(&spent);
+        CHECK(reported(result) == real && tcalc_work_spent(paid) == real && real <= cap);
+        CHECK(paid.discarded <= real);
+        if (deliveries) {
+            bool done = cap >= 10;
+            CHECK((strstr(result, "(finished true)") != NULL) == done);
+            CHECK((strstr(result, "(outcome ") != NULL) == done);
+            if (!done) CHECK(real == cap && paid.discarded + paid.ordinary == cap);
+            if (cap == 9) CHECK(paid.prefix == 7 && paid.residual == 2 && paid.discarded == cap);
+            if (cap == 10) CHECK(paid.prefix == 7 && paid.residual == 3 && !paid.discarded);
+        }
+        free(result);
+    }
+    CHECK(!ftell(err) && !fclose(err));
 }
 
 static char *display(TcTerms *t, TcTerm term, TcSpelling names) {
@@ -68,6 +123,13 @@ static char *display(TcTerms *t, TcTerm term, TcSpelling names) {
     tc_print_spelling(t, term, names, out);
     CHECK(!fclose(out) && n);
     return text;
+}
+
+static bool debit_copy(void *context, uint64_t units) {
+    uint64_t *left = context;
+    if (units > *left) return false;
+    *left -= units;
+    return true;
 }
 
 static void transfer_test(void) {
@@ -115,10 +177,25 @@ static void transfer_test(void) {
         TcTerm nodes[] = {head, top, top};
         CHECK((top = tc_expression(source, nodes, 3)) != 0);
     }
+    char payload[128] = {0};
+    TcTerm word = tc_string(source, payload, sizeof(payload));
+    CHECK(word);
     copy = tc_transfer_open(source, target);
     CHECK(copy);
-    top = tc_transfer_term(copy, top);
-    CHECK(top);
+    uint64_t remaining = 3;
+    tc_transfer_meter(copy, debit_copy, &remaining);
+    CHECK(!tc_transfer_term(copy, top) && remaining == 3);
+    /* Each newly visited pair has three edges. The repeated subtree
+     * costs once, and neither a repeated edge nor a second request
+     * can expand the shared graph into a tree. */
+    remaining = 8192 * 4 + 2;
+    TcTerm copied = tc_transfer_term(copy, top);
+    CHECK(copied && !remaining && tc_transfer_term(copy, top) == copied);
+    remaining = 2;
+    CHECK(!tc_transfer_term(copy, word) && remaining == 2);
+    remaining = 3;
+    CHECK(tc_transfer_term(copy, word) && !remaining);
+    top = copied;
     tc_transfer_close(copy);
     tc_terms_free(source);
     for (size_t i = 0; i < 8192; ++i) {
@@ -143,6 +220,7 @@ static char *run(const char *text, const char *proof, size_t bytes, uint32_t wor
     CHECK(out && err);
     atomic_store(&created, 0);
     atomic_store(&runs, 0);
+    atomic_store(&spent, 0);
     arrived = 0;
     int status = automatic
         ? cetta_oslf_transform_auto(text, strlen(text), NULL, workers, out, err)
@@ -150,6 +228,7 @@ static char *run(const char *text, const char *proof, size_t bytes, uint32_t wor
     CHECK(!status);
     CHECK(!fclose(out) && !fclose(err));
     CHECK((strstr(messages, "independent groups") != NULL) == parallel);
+    CHECK(reported(result) == atomic_load(&spent));
     free(messages);
     CHECK(strstr(result, "(finished true)") && strstr(result, "(reply north (deliver b))") &&
           strstr(result, "(reply north (deliver another))") && strstr(result, "(inner. (pair c inner))"));
@@ -257,13 +336,27 @@ int main(int argc, char **argv) {
             for (unsigned i = 1; i <= 3; ++i) {
                 refuse_run = i;
                 char *fallback = run(input, proof, bytes, 2, false, mode != 0);
-                CHECK(atomic_load(&runs) > i && !strcmp(serial, fallback));
+                CHECK(atomic_load(&runs) > i && same_except_work(serial, fallback));
+                CHECK(reported(fallback) > reported(serial));
                 free(fallback);
             }
             refuse_run = 0;
         }
         puts("Separate simultaneous explorers, failed worker creation and discarded waves passed.");
     }
+    for (unsigned workers = 1; workers <= 4; workers *= 2) {
+        bounded(input, workers, 260, false);
+        bounded("(step one)(transform eval (take (job $n $k)) (make (reply (@apply $k unit))))"
+                "(job a (u. (z. (send u z)))) (job b (u. (w. (send u w))))",
+                workers, 100, false);
+    }
+    file = fopen("examples/oslf/parallel.tcalc", "r");
+    CHECK(file);
+    length = fread(input, 1, sizeof(input)-1, file);
+    CHECK(feof(file) && !ferror(file) && !fclose(file));
+    input[length] = 0;
+    for (unsigned workers = 1; workers <= 4; workers *= 2) bounded(input, workers, 20, true);
+    puts("Every real exploration matched one execution allowance across 1140 bounded requests.");
     free(proof); free(serial);
     puts("Native transfer retained both spellings and an 8192-level shared expression.");
     return 0;

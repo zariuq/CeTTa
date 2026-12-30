@@ -206,7 +206,7 @@ static bool checked_float(Pl *p, Number *out, double value) {
         return eval_error(p, "underflow");
     if (p->special_floats & PL_FLOAT_UNDERFLOW && fpclassify(value) == FP_SUBNORMAL)
         return eval_error(p, "float_underflow");
-    return floating(out, value);
+    return floating(out, pl_signed(p, value));
 }
 static bool whole_operand(Pl *p, Number x) {
     if (integral(x) || x.kind == GV_BIGINT)
@@ -480,6 +480,25 @@ static bool ratio(Pl *p, Number *out, char op, Number x, Number y) {
     if (!number_atom(value, out))
         pl_exhausted();
     return true;
+}
+/* The flag max_rational_size limits what an operation on fractions gives. It counts
+ * the words of both terms, also if the denominator is 1. */
+static bool within_room(Pl *p, Number *out) {
+    if (!p->ratio_room)
+        return true;
+    CettaDecRat q;
+    uint64_t num, den;
+    cetta_decrat_init(&q);
+    if (!load_ratio(&q, *out) || !cetta_decint_bit_length(&q.num, &num) ||
+        !cetta_decint_bit_length(&q.den, &den))
+        pl_exhausted();
+    cetta_decrat_free(&q);
+    if ((magnitude_words(num) + magnitude_words(den)) * sizeof(uint64_t) < p->ratio_room)
+        return true;
+    if (p->large_ratios_float)
+        return checked_float(p, out, numeric(*out));
+    return pl_fault(p, unary(p, "resource_error",
+                             binary(p, "tripwire", atom(p, "max_rational_size"), as_cell(p, *out))));
 }
 static bool is_exact(Number x) {
     return x.kind != GV_FLOAT;
@@ -825,7 +844,7 @@ static bool unary_value(Pl *p, Function op, Number x, Number *out) {
         if (!is_exact(x)) {
             /* No sign changes what is not a number. */
             double a = x.as.floating;
-            return floating(out, isnan(a) ? a : op == F_MINUS ? -a : fabs(a));
+            return floating(out, isnan(a) ? a : op == F_MINUS ? pl_signed(p, -a) : fabs(a));
         }
         if (op == F_MINUS || exact_sign(x) < 0)
             return sum_product(p, '-', small(0), x, out);
@@ -1207,7 +1226,7 @@ bool pl_arithmetic_functions(Pl *p, const PlCall *call) {
     if (name)
         return function_of(p, name, arity);
     if (head->kind != ATOM_VAR)
-        return pl_is_number(head) && pl_atom_type(p, "callable", head);
+        return !cetta_term_is_nil(head, p->lists) && pl_atom_type(p, "callable", head);
     PlAnswers found = {0};
     PlMade made = {0};
     const PlSignature *f;
@@ -1425,7 +1444,7 @@ static Found inspect(Evaluation *state, Expression t, Operation *o, Number *out)
     }
     return OPERATION;
 }
-static bool apply(Evaluation *state, Operation *o, Number *out) {
+static bool computed(Evaluation *state, Operation *o, Number *out) {
     Pl *p = state->p;
     const Number *x = o->values;
     switch (o->op) {
@@ -1444,6 +1463,29 @@ static bool apply(Evaluation *state, Operation *o, Number *out) {
         state->drawn += varies(o->op);
         return unary_value(p, o->op, x[0], out);
     }
+}
+/* Whether the flag max_rational_size counts what O has made of its operands. */
+static bool makes_fraction(const Operation *o, const Number *out) {
+    switch (o->op) {
+    case F_ADD:
+    case F_SUBTRACT:
+    case F_MULTIPLY:
+    case F_RATIO:
+    case F_RDIV:
+    case F_POWER:
+    case F_POWER_FLOAT:
+    case F_MINUS:
+    case F_COPYSIGN:
+    case F_RATIONALIZE:
+        return out->kind == GV_RATIONAL ||
+               (out->kind != GV_FLOAT && (o->values[0].kind == GV_RATIONAL ||
+                                          (o->arity == 2 && o->values[1].kind == GV_RATIONAL)));
+    default: return false;
+    }
+}
+static bool apply(Evaluation *state, Operation *o, Number *out) {
+    return computed(state, o, out) &&
+           (!state->p->ratio_room || !makes_fraction(o, out) || within_room(state->p, out));
 }
 /* In SWI-Prolog an error names the function that does not take its arguments. A value
  * that cannot be told is an error of the whole. */
@@ -1572,16 +1614,6 @@ static bool relation(bool swi, Name name, Number x, Number y) {
     case '=': return name[1] == ':' ? order == 0 : name[1] == '<' ? order <= 0 : order != 0;
     default: abort();
     }
-}
-/* The clause compiler has checked the two operand positions. */
-bool pl_integer_guard(Term *t, Atom *const *args) {
-    Number values[2];
-    for (unsigned i = 0; i < 2; i++) {
-        Term *a = raw_arg(t, i);
-        whole(values + i, pl_tag(a) == INTEGER ? pl_i64(a)
-                                                : args[pl_variable_id(a)]->ground.ival);
-    }
-    return relation(false, pl_name(t), values[0], values[1]);
 }
 /* Observe only scalar operands here. Expressions carried by a slot
  * need the general evaluator and its graph identity map. */

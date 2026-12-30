@@ -617,10 +617,33 @@ def source_and_updates():
     goal("writeq(-(1^2)),halt.", output="- (1^2)")
     for profile in ("iso", "iso-strict", "swi"):
         run("--profile", profile, "--query",
-            "op(9,fy,f),op(9,yf,f),writeq(f(f(0))),nl,op(0,yf,f),writeq(f(f(0))),halt.",
-            output=("f f 0" if profile == "swi" else "0 f f") + "\nf f 0")
+            "op(9,fy,f),op(9,yf,f),writeq(f(f(0))),nl,op(0,fy,f),writeq(f(f(0))),halt.",
+            output="f f 0\n0 f f")
         run("--profile", profile, "--query",
             "op(9,yf,f),op(9,fy,f),writeq(f(f(0))),halt.", output="f f 0")
+    # The iso profile reads 1e9 as a float unless e9 is an operator that can follow
+    # an integer. The name is as long as any other, and what is left of it follows.
+    for operators, text, value in [
+        ("op(9,xf,e9)", "1e9", "e9(1)"), ("op(9,yfx,e9)", "1e9 2", "e9(1,2)"),
+        ("op(9,xf,e)", "1e-9", "-(e(1),9)"), ("op(9,xf,e0000001)", "1e0000001", "e0000001(1)"),
+        ("op(9,xf,e9β)", "1e9β", "e9β(1)"), ("op(9,xf,e9_aB)", "f(1e9_aB,2)", "f(e9_aB(1),2)"),
+        ("op(9,fy,e9)", "1e9", "1.0e9"), ("op(9,xf,'E9')", "1E9", "1.0e9"), ("op(9,xf,e8)", "1e9", "1.0e9"),
+        ("op(9,xf,abc)", "1e9abc", "abc(1.0e9)"), ("op(9,xf,abc)", "[1e9abc,1e9]", "[abc(1.0e9),1.0e9]"),
+        ("op(9,xf,e9)", "1.0e9", "1.0e9"), ("op(9,xf,e9)", "1 e9", "e9(1)"), ("op(9,xf,e9)", "-1e9", "e9(-1)"),
+    ]:
+        run("--profile", "iso", "--query", f"{operators},read(T),read(end),T == {value}.", stdin=f"{text}. end.")
+    # What is left of the word can be a variable, which is no operator.
+    for operators, text in [("true", "1e9abc"), ("true", "1e9β"), ("true", "1e9 e9"), ("true", "1e9(2)"),
+                            ("op(9,xf,'X')", "1e9X"), ("op(9,xf,'_')", "1e9_"), ("op(9,xf,'_x')", "1e9_x"),
+                            ("op(9,xf,'X')", "1E9X"), ("op(9,xf,'X')", "1.0e9X"), ("op(9,xf,'Β')", "1e9Β")]:
+        run("--profile", "iso", "--query", f"{operators},catch(read(_),error(syntax_error(_),_),read(end)).",
+            stdin=f"{text}. end.")
+    run("--profile", "iso", "--query", "op(9,xf,e9),number_codes(X,\"1e9\"),X==1.0e9,"
+        "number_chars(Y,[' ','1',e,'9']),Y==1.0e9.")
+    # Its floats have one zero.
+    for profile, zero in [("iso", "0.0"), ("iso-strict", "0.0"), ("swi", "-0.0")]:
+        run("--profile", profile, "--query", "X is -(0.0),Y is 0.0*(-1),read(Z),"
+            "writeq(X),nl,writeq(Y),nl,writeq(Z),halt.", stdin="-0.0.", output=f"{zero}\n" * 2 + zero)
     succeeds("r('|'(a,b),[a|b]).", ":- op(1105,xfy,'|'). r((a|b),[a|b]).")
     succeeds(r"catch((op(250,fx,[fresh,1]),fail),error(type_error(atom,1),_),true),"
              r"\+ current_op(_,_,fresh).")
@@ -1028,6 +1051,56 @@ def streams():
     run("--query","peek_char(C),char_code(C,0),peek_code(0),get_char(C),get_code(0).",stdin="\0\0")
 
 
+def iso_grammars():
+    """The third part of the standard belongs to the iso profile alone.
+    What its rules mean is in iso_grammars.pl."""
+    static = "permission_error(modify,static_procedure,{})"
+    refused = [
+        # 7.4.4. A rule defines neither a construct of grammars nor a built-in.
+        ("! --> [a].", static.format("//(!,0)")),
+        ("[] --> [a].", static.format("//([],0)")),
+        ("[x] --> [a].", static.format("//('.',2)")),
+        ("(a;b) --> [c].", static.format("//(;,2)")),
+        ("'|'(a,b) --> [c].", static.format("//('|',2)")),
+        ("(a->b) --> [c].", static.format("//(->,2)")),
+        ("{a} --> [b].", static.format("//({},1)")),
+        (r"\+ a --> [b].", static.format(r"//(\+,1)")),
+        ("call(a) --> [b].", static.format("/(call,3)")),
+        ("phrase(a) --> [b].", static.format("/(phrase,3)")),
+        ("atom_length --> [b].", static.format("/(atom_length,2)")),
+        ("_ --> [b].", "instantiation_error"),
+        ("1 --> [b].", "type_error(callable,1)"),
+        # 7.13.3. A semicontext is a terminal sequence.
+        ("a, b --> [c].", "type_error(list,b)"),
+        ("a, _ --> [c].", "instantiation_error"),
+        ("a, [x|_] --> [c].", "instantiation_error"),
+        ("a, !, [x] --> [c].", "type_error(list,','(!,'.'(x,[])))"),
+        ("a --> 1.", "type_error(callable,1)"),
+        ("a --> [x|_].", "instantiation_error"),
+        ("a --> [x|y].", "type_error(list,'.'(x,y))"),
+        ("a --> {1}.", "type_error(callable,','(1,"),
+        ("phrase(X,Y) :- X = Y.", static.format("/(phrase,2)")),
+        # 7.13.4. Name//Arity in a directive.
+        (":- dynamic(a//b).", "type_error(integer,b)"),
+        (":- dynamic(a//(-1)).", "domain_error(not_less_than_zero,-1)"),
+        (":- dynamic([a//1,b]).", "type_error(predicate_indicator,b)"),
+        (":- dynamic(phrase//0).", static.format("//(phrase,0)")),
+        # The bar has a priority above that of an argument.
+        ("x(a|b).", "syntax_error("),
+    ]
+    for source, formal in refused:
+        stderr = run("--profile", "iso", "-e", source, expected=2, output="").stderr
+        assert f"error({formal}" in stderr, (source, stderr)
+    # The first part of the standard has none of this.
+    strict = ("--profile", "iso-strict", "--query")
+    run(*strict, "phrase(a,a),\\+ phrase(a,b),clause((p --> q),true),"
+        "\\+ current_op(_,_,'|'),halt.", "-e", ":- dynamic((-->)/2). phrase(X,Y) :- X = Y. p --> q.")
+    for source, formal in [(":- dynamic(a//0).", "type_error(predicate_indicator,//(a,0))"),
+                           ("x((a|b)).", "syntax_error(")]:
+        stderr = run(*strict, "true.", "-e", source, expected=2, output="").stderr
+        assert f"error({formal}" in stderr, (source, stderr)
+
+
 # Proof kernels and Prolog have separate dispatch and option contracts.
 for options in (("--root", "test"), ("--check-mmb", "absent.mmb"), ("--emit-mmb", "absent.mmb"),
                 ("--syntax", "mmb"), ("--syntax", "mg")):
@@ -1036,12 +1109,40 @@ for options in (("--root", "test"), ("--check-mmb", "absent.mmb"), ("--emit-mmb"
 
 def iso_alternatives():
     """Distinguish both profiles' choices independently of the Ciao harness."""
+    run("--profile", "swi", "--query",
+        "assertz(((:-a):-true)),call((:-a)),asserta(((a:-b):-true)),call((a:-b)),halt.",
+        output="")
     for mode in ("iso", "iso-strict"):
         def verify(body, stdin="", output=""):
             result = run("--profile", mode, "--query", body + ",halt.",
                          stdin=stdin, output=output)
             if result.stderr:
                 raise AssertionError((mode, body, result.stderr))
+
+        # WG17 A1. A rule or directive cannot be a head. The syntax
+        # defines no predicate, even after an unsuccessful modification.
+        for arity, head in [(1, "(:-a)"), (2, "(a:-b)")]:
+            pi = f"(:-)/{arity}"
+            modify = f"permission_error(modify,static_procedure,{pi})"
+            for attempt in [f"asserta(({head}:-true))", f"assertz(({head}:-true))",
+                            f"retract(({head}:-true))", f"retractall({head})", f"abolish({pi})"]:
+                verify(f"catch(({attempt},fail),error({modify},_),true),"
+                       f"\\+ current_predicate({pi})")
+            verify(f"catch((clause({head},_),fail),"
+                   f"error(permission_error(access,private_procedure,{pi}),_),true)")
+            verify(f"catch((call({head}),fail),error(existence_error(procedure,{pi}),_),true)")
+            for source in [f"{head} :- true.", f":- dynamic({pi})."]:
+                rejected = run("--profile", mode, "-e", source, expected=2)
+                assert f"permission_error(modify,static_procedure,/(:-,{arity}))" in rejected.stderr
+        verify("catch((asserta((:-a)),fail),"
+               "error(permission_error(modify,static_procedure,(:-)/1),_),true)")
+        verify("assertz((r:-true)),r,assertz(':-'(a,b,c)),call(':-'(a,b,c))")
+        verify("N = - 42,N== -42,M= -(42),compound(M),arg(1,M,42)")
+        # 8.14.4.1 keeps a current_op enumeration stable. A new
+        # inspection can see the added postfix operator.
+        verify("op(555,fx,o),findall(S,(current_op(_,S,o),op(555,xf,o)),[fx]),"
+               "current_op(555,xf,o),current_op(555,fx,o),write(o(2)),"
+               "op(0,fx,o),write(o(2)),op(555,fx,o),write(o(2))", output="o 22 oo 2")
 
         # 7.8.10. A test runner surrounding the whole program with a
         # handler changes the observation of a throw outside catch/3.
@@ -1090,13 +1191,14 @@ def shared_spaces():
     # A true atom in a clause is data. Dialect booleans occur only at the
     # library boundary. Keep duplicates and observable output order exact.
     for language, machine in [("he", None), ("petta", "1"), ("petta", "0")]:
-        env = dict(os.environ, PATH="")
+        env = dict(os.environ, PATH="", TERM="dumb")
         if machine is not None:
             env["CETTA_PETTA_SEARCH_MACHINE"] = machine
         yes, no = ("True", "False") if language == "he" else ("true", "false")
         raised = "(prolog:raised (error (evaluation_error zero_divisor) (/ is 2)))"
         conditional = "(prolog:conditional ok () (: system undefined))"
         var = "$_" if language == "he" else "$V0"
+        other = "$_" if language == "he" else "$V1"
         expected = [
             "()" if language == "he" else yes,
             f"(observed (a b a) prolog:pending (prolog:answer a) {yes} {yes} {no} "
@@ -1114,7 +1216,11 @@ def shared_spaces():
             f"(prolog:conditional-answers ((prolog:answer ok) {conditional} (prolog:answer ok))) "
             f"({conditional} {conditional}) prolog:pending {conditional} prolog:done)",
             f"(constraints ((prolog:conditional (pair {var} {var}) ([|] (dif {var} ban) ([])) true)))",
+            f"(hidden ((prolog:answer ok) (prolog:conditional ok ([|] (freeze {var} (: user true)) "
+            f"([])) true) (prolog:answer ok)) prolog:pending "
+            f"(prolog:conditional ok ([|] (freeze {other} (: user fail)) ([])) true) {yes} (ok))",
             "(ordinary ((prolog:answer (prolog:conditional ok test undecided))))",
+            "(margins (on) () (on))",
             "(prolog:error profile)",
         ]
         if language == "he":
@@ -1128,6 +1234,7 @@ def shared_spaces():
 
 shared_spaces()
 iso_alternatives()
+iso_grammars()
 terminal()
 control()
 long_branches()

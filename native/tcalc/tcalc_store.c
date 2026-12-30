@@ -2651,13 +2651,13 @@ static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb
     return verdict;
 }
 
-static void outcome_storage_free(TcOutcomes *o) {
+static void outcomes_clear(TcOutcomes *o) {
     free(o->atom); free(o->start); free(o->size); free(o->edit);
     free(o->amb_start); free(o->amb_size); free(o->amb_matches);
 }
 
 static void outcomes_release(TcOutcomes *o) {
-    outcome_storage_free(o);
+    outcomes_clear(o);
     free(o);
 }
 

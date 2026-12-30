@@ -152,9 +152,7 @@ static bool compare_path(Typing *c, const Local *ctx, Atom *x, Atom *y) {
         equal_at(c, ctx, three(c, "Id", a, base, arg(x, 5)), arg(x, 6), arg(y, 6));
 }
 
-static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
-    if (!a || !b || !spend(c)) return false;
-    if (atom_eq(a, b)) return true;
+static bool convert_body(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
     Atom *x = weak_head(c, a);
     Atom *y = weak_head(c, b);
     if (!x || !y) return false;
@@ -216,6 +214,45 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
     if (form(x, "Unquote", 1) || form(x, "Fst", 1) || form(x, "Snd", 1))
         return convert(c, ctx, NULL, arg(x, 1), arg(y, 1));
     return compare_spine(c, ctx, typed_operator(c, ctx, x), x, y) != NULL;
+}
+
+/* Symmetric conversion memo (CettaMamSymMemo) gated by ambient-purity
+ * context strengthening (cetta_mam_hoist_admissible): a completed pure
+ * conversion that never reads ctx or ambient requirements is valid across
+ * all enclosing binders and in both directions (a,b) and (b,a), while
+ * replaying its exact step debit. Asymmetric subsumes() stays outside. */
+static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
+    if (!a || !b || !spend(c)) return false;
+    if (atom_eq(a, b)) return true;
+    bool can_memo = c->memo && !c->probing && !c->retained && !c->obligations &&
+        (a->kind == ATOM_EXPR || b->kind == ATOM_EXPR) &&
+        atom_is_exact_data(a) && atom_is_exact_data(b) &&
+        (!type || atom_is_exact_data(type));
+    if (can_memo && c->memo->conv_sym.used) {
+        uint32_t id_a = conv_intern_find(&c->memo->conv_atoms, a);
+        uint32_t id_b = id_a ? conv_intern_find(&c->memo->conv_atoms, b) : 0u;
+        uint32_t id_t = (id_b && type) ? conv_intern_find(&c->memo->conv_atoms, type) : 0u;
+        if (id_a && id_b && (!type || id_t)) {
+            CettaMamSymHit hit = cetta_mam_sym_get(&c->memo->conv_sym, id_t, id_a, id_b);
+            if (hit.value && hit.value <= c->memo->conv_debit_len &&
+                replay(c, c->memo->conv_debits[hit.value - 1u]))
+                return true;
+        }
+    }
+    CettaMamReadClock deps0 = can_memo ? c->memo->dependencies : (CettaMamReadClock){0};
+    CettaMamReadClock names0 = can_memo ? c->memo->names : (CettaMamReadClock){0};
+    uint64_t steps0 = c->result.steps;
+    bool ok = convert_body(c, ctx, type, a, b);
+    if (ok && can_memo && !c->result.reason &&
+        c->episode->completion == CETTA_EVAL_COMPLETE) {
+        uint64_t cost = c->result.steps == UINT64_MAX ? UINT64_MAX : c->result.steps - steps0;
+        if (cost >= 4u && cost != UINT64_MAX &&
+            cetta_mam_hoist_admissible(deps0, c->memo->dependencies,
+                c->obligations != NULL || c->result.reason != NULL, false) &&
+            cetta_mam_hoist_admissible(names0, c->memo->names, false, false))
+            conv_sym_record(c->memo, type, a, b, cost);
+    }
+    return ok;
 }
 
 static bool same(Typing *c, const Local *ctx, Atom *a, Atom *b) {

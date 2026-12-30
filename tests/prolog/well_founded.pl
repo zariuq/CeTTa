@@ -90,6 +90,26 @@ law((call_delays((left_,right_),D),delays_residual_program(D,P)), P,
     [[(right_ :- tnot(left_)),(left_ :- tnot(right_))]]).
 law(delays_residual_program(true,P), P, [[]]).
 
+% An unbound head observes the existing rows in the selected module.
+% No new table is created, and an unconstrained qualifier can range
+% over distinct modules with procedures of the same name.
+:- table scoped/1, family:scoped/1, quiet/0.
+:- dynamic inspected/1.
+scoped(here).
+family:scoped(there).
+quiet :- assertz(inspected(once)).
+law((abolish_all_tables,findall(G-D,answer_residual(G,D),L),\+inspected(_)),L,[[]]).
+law((once(scoped(_)),once(family:scoped(_)),quiet,once(plain(_)),
+     findall(G-D,answer_residual(G,D),L),msort(L,S),findall(X,inspected(X),[once])),
+    S,[[left_-tnot(right_),quiet-true,right_-tnot(left_),plain(1)-left_,plain(2)-true,scoped(here)-true]]).
+law((findall(G-D,answer_residual(family:G,D),L)),L,[[scoped(there)-true]]).
+law((findall(M-X,(answer_residual(M:G,true),G=scoped(X)),L),msort(L,S)),
+    S,[[family-there,user-here]]).
+law((findall(X,answer_residual(family:scoped(X),true),L),\+inspected(twice)),L,[[there]]).
+law(answer_residual(move(_,_),_),ok,
+    raises(permission_error(answer_residual,non_tabled_procedure,user:move(_,_)))).
+law((abolish_all_tables,\+answer_residual(_,_),retract(inspected(once)),\+inspected(_)),ok,[ok]).
+
 :- table unknown_value/1, relay_value/1, restricted/1.
 unknown_value(X) :- tnot(unknown_value(X)).
 relay_value(X) :- unknown_value(X).

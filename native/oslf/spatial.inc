@@ -114,9 +114,9 @@ static Parts collection_view(Theory *t, Node *n, Collection kind) {
     if (n->head && n->head->element && n->head->kind==kind)
         return (Parts){n->head,n->parts,n->n};
     Constructor *op=collection_at(t,kind,n->sort);
-    if (!op || !op->unit || !same(op->sort,n->sort)) return (Parts){0};
+    if (!op || !same(op->sort,n->sort)) return (Parts){0};
     if (n->head && same(n->head->name,op->unit)) return (Parts){op,NULL,0};
-    return (Parts){op,NULL,1};
+    return op->flatten ? (Parts){op,NULL,1} : (Parts){0};
 }
 
 static Node *component(Parts parts, Node *whole, size_t i) {
@@ -405,19 +405,36 @@ static Truth split_collection(Graph *g, Formula *f, Node *n, Parts parts, Env *e
     }
 }
 
-static Truth spatial(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
+static Truth spatial_at(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
     Parts parts=collection_view(&g->o->guest,n,collection_kind(f->name,true));
     if (same(f->op,"split") || same(f->op,"everySplit"))
         return split_collection(g,f,n,parts,env,depth,stack);
     if (same(f->op,"empty") || same(f->op,"nonEmpty"))
         return truth((parts.op && !parts.count)==same(f->op,"empty"));
     if (same(f->op,"single") || same(f->op,"everySingle")) {
-        if (!parts.op || (!parts.op->unit && parts.count!=1)) return truth(same(f->op,"everySingle"));
-        Node *member=parts.op->unit ? n : parts.parts[0];
+        if (!parts.op || (!parts.op->flatten && parts.count!=1 &&
+                          !(parts.op->unit && !parts.count && same(parts.op->sort,parts.op->element))))
+            return truth(same(f->op,"everySingle"));
+        Node *member=parts.op->flatten || !parts.count ? n : parts.parts[0];
         return evaluate(g,f->args[0],member,env,depth,stack+1);
     }
     fail(g,"no meaning for this formula");
     return OPEN;
+}
+
+static Truth spatial(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
+    Truth answer=spatial_at(g,f,n,env,depth,stack);
+    if (!g->o->guest.explicit_equations) return answer;
+    bool all=same(f->op,"everySplit") || same(f->op,"everySingle") || same(f->op,"nonEmpty");
+    if (answer==truth(!all)) return answer;
+    Conversion *set=conversions(g,n);
+    for (Edge *e=set?set->members.edges:NULL;e && !g->failed;e=e->next) {
+        if (e->target==n) continue;
+        Truth other=spatial_at(g,f,e->target,env,depth,stack);
+        answer=all?both(answer,other):either(answer,other);
+        if (answer==truth(!all)) return answer;
+    }
+    return class_covered(g,n)?answer:suspended(g,LIMIT_EQUATION);
 }
 
 static void split_evidence(Graph *g, FILE *out) {

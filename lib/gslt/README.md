@@ -53,6 +53,8 @@ compares, and every other answer is lost.
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
 | [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
 | [tcalc_gslt_computed.metta](../tcalc_gslt_computed.metta) | `(gslt:compile-computing PATH THEORY LIBRARY STRATEGY)` | Program that decides what the page's inferences conclude, with a second page computing their premises |
+| [gslt_petta.metta](../gslt_petta.metta) | `(gslt:to-metta PATH THEORY LIBRARY)` | Equations in PeTTa or HE that run the judgments and rewrites, one for each inference |
+| [gslt_petta.metta](../gslt_petta.metta) | `(gslt:checker-in-metta PATH THEORY LIBRARY)` | Equations that check proofs of the page's judgments |
 | [tcalc_gslt_texts.metta](../tcalc_gslt_texts.metta) | `(gslt:compile-texts SYNTAX)` | Program that derives the trees of a page's texts from their characters |
 
 Use `""` for the default theory and `LNil` for an empty library or supply.
@@ -194,6 +196,188 @@ one rule-class table. Registering the operation twice in HE produces two
 tables. Load the common import through the compiler entry points so that
 the provider sees one result even if the program uses both compilers.
 
+## A definition as equations
+
+An inference becomes one equation. The inputs of its judgment stand on the
+left, its premises follow one after the other, and its outputs are the value.
+
+```
+IfThen . | value(c, (True)), value(a, v) |- value((If c a b), v);
+IfElse . | value(c, u), [Term] u /= (True), value(b, v) |- value((If c a b), v);
+```
+
+```metta
+(= (Small:value ("If" $c $a $b))
+   (case (Small:value $c) ((("True") (Small:value $a)) ($u (Small:value $b)))))
+```
+
+Inferences that ask the same question first share its answer. A rewrite is an
+inference of the judgment `step`. A premise `[S] a ~> b` asks for a step, one with
+`~>*` for any number of them, and the condition of a rewrite can ask a judgment.
+A judgment without inferences has no answers until the program that uses the
+definition adds an equation for it, so that is the place for what comes from
+outside, as a file or a clock. A bound variable has no name in a value, so
+two terms that differ only in such names are equal; see
+[binding.metta](../binding.metta). In a checker the proof is the only input.
+It has to be a term of the sort of proofs, which one more judgment decides.
+
+`not J`, `once J` and `collect(xs, x, J)` read the answers of one question. In
+PeTTa `once` stops at its answer. HE works out all of them first, so there a
+search that never ends keeps `once` from answering.
+
+A constructor with laws is built in its normal form by a function of its own:
+one over a bag, which may join and have a unit, an equation whose right side
+is a variable of its left side, and a definition that does not lead back to
+itself. So terms that the laws make equal are the same expression, see
+[collection.metta](../collection.metta).
+
+What has no faithful equations is refused, with the reason, the inference and
+the name: a judgment that asks with a value nothing has determined, laws that
+contradict or need each other, a pattern that a law takes apart, a variable
+for a member of a bag that joins, sides with sorts that do not fit, other
+equations between terms, sets and lists, and fields that bind several
+variables at once. In a checker, fields that are bags are refused too.
+[The tests](../../tests/gslt/petta/) show each kind, `make test-gslt-petta`
+runs them in both dialects.
+
+Reading a definition takes seconds. What comes out is kept in the cache folder of
+the user until one of the texts changes that it was made from, see
+[prepared.metta](petta/prepared.metta).
+
+A program reaches this through [lang.metta](../lang.metta). It gives a
+definition a name, and then has its texts and its judgments under that name:
+
+```metta
+!(import! &self (library lang))
+!(lang:use small "SmallPeTTa.module" "Small")
+!(lang:define &self (lang:program small))
+!(small:value small#"if true then red else blue"#)
+```
+
+## A program and its definition as one program
+
+Equations of a definition are an interpreter for programs of its language. The
+unfolding takes it away. A question about a term of which enough is known is
+replaced by what the equations say, and what is left needs a value of the run.
+
+```metta
+!(lang:use small "Programs.module" "Small")
+!(lang:define &self (lang:compile small "(= (fib $n) (if (< $n 2) $n (+ (fib (- $n 1)) (fib (- $n 2)))))"))
+!(fib 20)
+```
+
+With the definition of PeTTa from [the modules](../../langdef/basis/) the program
+comes out as it went in: `if`, `let`, `case` with patterns, `superpose`,
+`collapse`, `once`, `progn` and the call of a function are what their equations
+unfold to. With another definition it changes. If the branches of `if` are
+exchanged there, `lang:compile` gives
+
+```metta
+(= (fib $n) (if (< $n 2) (+ (fib (- $n 1)) (fib (- $n 2))) $n))
+```
+
+[HE.module](../../langdef/basis/HE.module) defines HE with the modules of PeTTa and
+one exchange, [Keeping.module](../../langdef/basis/Keeping.module): what has no
+meaning stays as it is. [HEWords.module](../../langdef/basis/HEWords.module) has the
+words that answer differently, and [HETypes.module](../../langdef/basis/HETypes.module)
+what HE does with declared types. `HEWithoutQuote()` there is for programs that take
+nothing out from under a `quote`. Such a program becomes a PeTTa program. From
+`(= (append Nil $y) $y)` and `(= (append (Cons $h $t) $y) (Cons $h (append $t $y)))`
+comes a third equation, for `(append x y)`:
+
+```metta
+(= (own:append $a $b) (case $a ((Nil (empty)) ((Cons $h $t) (empty)) ($_ (quote (append $a $b))))))
+```
+
+A function with the name of one of PeTTa's gets a name of its own, `own:append`. A
+call of a value that only a run knows is refused there, because PeTTa applies in
+another way.
+
+| File | Holds |
+| --- | --- |
+| [code.metta](petta/code.metta) | Equations as trees |
+| [unfolding.metta](petta/unfolding.metta) | A question replaced by the equations that answer it |
+| [matching.metta](petta/matching.metta) | Matches of parts put together to one pattern |
+| [variables.metta](petta/variables.metta) | Which places of a name are one variable |
+| [files.metta](petta/files.metta) | A whole file, and what a program does with its own equations |
+| [programs.metta](petta/programs.metta) | A PeTTa program as further inferences of the language |
+| [host.metta](petta/host.metta) | Values and nesting as PeTTa has them |
+
+The definition of PeTTa itself is [PeTTa.module](../../langdef/basis/PeTTa.module).
+[Host.module](../../langdef/basis/Host.module) says what CeTTa does itself: the
+functions on numbers and lists, the call of a function that only a run knows, the
+members of a value, what a space holds, which closure a lambda makes, and where a
+wrong call stops. A
+language uses each of them if its own inferences for it are the same, and its own
+equations otherwise. A function comes with its notation, so a module with
+`Plus . |- "+" : Val` brings the word `+`. Which calls are wrong is in
+[Wrong.module](../../langdef/basis/Wrong.module). PeTTa stops there with an error,
+and `catch` has it for an answer. If what is caught has several answers, the order
+of the run decides which of them come before the error. A call through a variable
+keeps its errors to itself in PeTTa: it has no answer then.
+
+A declaration `(: f (-> Atom Number Bool))` belongs to the program. A call by the
+name `f` hands on the first operand as it is written, the second by its value, and
+has no answer if a type does not fit, see
+[Types.module](../../langdef/basis/Types.module).
+
+`catch`, `forall`, `foldall`, `hyperpose` and `with_mutex` stay words of CeTTa in the same
+way, with an unfolded program for each operand. `eval` runs what only a run knows,
+so it needs a language that is all of PeTTa. `foldall` has the values of the operands
+of a call before it folds, so `(foldall + (g X) 0)` is
+`(let $given X (foldall + (g $given) 0))`, and a `let` or a `match` there is inside.
+
+A name is one variable of its whole equation. `(+ (let $x 1 $x) (let $x $b $x))`
+compares `$b` with 1, and two matches that share a name are a join. What a
+`collapse` finds does not go out, nor what `foldall` and `forall` go through, and
+the branches of `if`, the arms of `case` and the members of `superpose` never
+meet.
+
+A variable without a value is an unknown, `Some ^z.t` in
+[Unknowns.module](../../langdef/basis/Unknowns.module): any value that makes the
+rest true. PeTTa finds it by matching, so `(let $l (append $a $b) ...)` takes `$l`
+apart. An answer with a variable stands for all its instances. The answers are
+those of the definition if no `case`, `if`, `==` and no call of the unknown itself
+looks at it before something has determined it. Within one equation the unfolding
+refuses that. A function can still be called with an unknown and look at it, also
+by collecting it.
+
+A program is a whole file: equations, types, other atoms, and questions `!(...)`. A
+question is unfolded like the body of an equation, and in the text that comes out
+everything has its place.
+
+In PeTTa a word is data as long as the space has no function of that name. So
+`lang:define` refuses a program if the space already has a function where the
+program has data, or hands on a word that something may apply. For a program that
+imports others, `(gslt:unfolded-in SPACE DEFINITION TEXT)` takes the functions of the
+space with their types and asks the space for each call of one.
+
+A program is also a space of equations, and it can read and change them while it
+runs. If the language is all of PeTTa, an equation that is read or changed stays as it
+is written. A word whose equations change is asked of the space, with the equations
+it has at that moment. In another language such a program is refused.
+
+An equation or a question may have a word that the definition does not know, or ask
+something that only a run can tell. Calls in the patterns of `case` are not covered
+yet. If the language is all of PeTTa, such an equation stays as it is written, and the
+rest is unfolded. In another language the program is refused, and so is any program if
+the terms of its language have laws. The result is for PeTTa,
+`(PeTTa COUNT TEXTS DATA STAY)`, and STAY says what stays and why.
+
+PeTTa does not evaluate a value if it sees before that the pattern of a `let` cannot
+meet it, and it checks an operand that is a constant before it evaluates the others.
+The definition evaluates first. The answers are the same, but not what such a value
+does beside, or whether it ends.
+
+The claim is about answers, each as often as in the definition. Their order is
+free. What a program does beside, such as printing, happens in the order of the
+unfolded program, and a condition that cannot be true need not run.
+[The test](../../tests/gslt/petta/programs.metta) also runs every program by the
+definition alone and compares the answers, and [the one for HE](../../tests/gslt/petta/he.metta)
+compares them with those of HE itself. `make test-gslt-petta-programs` unfolds all
+files of [tests/petta](../../tests/petta) with their questions and compares what they
+print with the originals. It counts what stays as it is written.
+
 ## The layers
 
 A file uses its own layer and the ones below it. `make test-tcalc-compiler-layers`
@@ -206,6 +390,7 @@ every other answer, and that both dialects write the same program.
 | 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
 | 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Proof transport |
 | 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
+| 4 | `petta` | The same goals as equations of PeTTa and HE |
 | 3 | `compilation` | Scoped rules, demand clauses, judgment proofs, binding specifications and text readers |
 | 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
 | 1 | `syntax` | Grammar, identifiers and sequences |

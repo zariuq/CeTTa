@@ -13,6 +13,14 @@ static uint32_t width(const TcTerms *t, TcTerm term) {
     return tc_kind(t, term) == TC_EXPRESSION ? tc_length(t, term) : 0;
 }
 
+bool tc_action_atom(const TcTerms *terms, TcTerm atom) {
+    if (!width(terms, atom)) return false;
+    TcTerm head = tc_item(terms, atom, 0);
+    return head && (head == terms->await_head || head == terms->whenever_head ||
+                    head == terms->scope_head || head == terms->rewrite_head ||
+                    head == terms->rewrite_label);
+}
+
 /* Run a one-atom rule under a typed binder. Lift the rule as a whole,
  * before solving it. In particular a new local can depend on each
  * surrounding variable and the continuation can carry that dependency

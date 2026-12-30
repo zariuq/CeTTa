@@ -1,6 +1,8 @@
 /* The messages of the prompt. */
 :- module(system_prompt_messages, ['$prompt_message'//1]).
 :- autoload(library(lists)).
+:- autoload(library(wfs), [delays_residual_program/2]).
+:- autoload(library(listing), [portray_clause/3]).
 
 /* '$prompt_message'(+Term): the lines of a message of the prompt; fails for
  * other terms. */
@@ -44,12 +46,31 @@ query(help) -->
 after_answer --> { current_prolog_flag(toplevel_extra_white_line, false) }, !, [ eol ].
 after_answer --> [ eol, '~N'-[] ].
 
-/* The answer: bindings, then the goals that are left, one on each line. */
+/* The answer: bindings, then the goals that are left, one on each line. An answer that
+ * is not true but undefined has the rules that leave it so before it, or, if a flag
+ * does not want them, just this word. */
 answer(Bindings, Truth, Goals, Hidden, End) -->
-    { write_options(Options),
-      ( Truth == true -> WithTruth = Goals ; append(Goals, [Truth], WithTruth) ),
-      append(Bindings, WithTruth, Parts) },
+    { write_options(Options) },
+    (   { Truth == true } -> { WithTruth = Goals }
+    ;   { current_prolog_flag(toplevel_list_wfs_residual_program, false) }
+    ->  { append(Goals, [undefined], WithTruth) }
+    ;   residual_program(Truth), { append(Goals, [Truth], WithTruth) }
+    ),
+    { append(Bindings, WithTruth, Parts) },
     parts(Parts, Hidden, [priority(699), partial(true)|Options], [priority(999)|Options], End).
+
+residual_program(Truth) -->
+    { '$current_typein_module'(Module), delays_residual_program(Module:Truth, Module:Program) },
+    (   { Program == [] } -> []
+    ;   [ ansi(comment, '% WFS residual program', []), nl ],
+        [ ansi(wfs(residual_program), '~@', [system_prompt_messages:list_clauses(Program)]) ]
+    ).
+
+:- public list_clauses/1.
+list_clauses(Clauses) :-
+    current_output(Out),
+    forall(member(Clause, Clauses),
+           portray_clause(Out, Clause, [indent(4), portray(true), spacing(next_argument)])).
 
 /* Who asks for portray wants the names of variables, too. */
 write_options(Options) :-

@@ -1,0 +1,72 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `invoke`: evaluate arguments to values and invoke a callee on them.
+-- - `Invoke` (PeTTa): evaluates arguments strictly and passes each value as `(Quote u)`
+--   so callee parameter variables hold values without re-evaluating them.
+-- - `InvokeHE` (HE): evaluates arguments strictly and passes raw `u` so parameter
+--   variables re-evaluate when read in the body.
+-- - `InvokeHeld`: passes arguments unevaluated.
+Module Invoke {
+  Theory InvokeOf(qls: VCore.QuotedLists) {
+    qls
+    Terms {
+      Call . f:Term, args:TermList |- "call" f args : Term;
+    }
+    Judgments {
+      evalArgs(TermList) -> (TermList);
+      call(Term, TermList) -> (Term);
+    }
+    Inferences {
+      ArgsNil . |- evalArgs((Nil), (Nil));
+      ArgsCons . x:Term, xs:TermList, u:Term, us:TermList |
+        value(x, u), evalArgs(xs, us)
+        |- evalArgs((Cons x xs), (Cons (Quote u) us));
+      InvokeCall . f:Term, args:TermList, vals:TermList, v:Term |
+        evalArgs(args, vals), call(f, vals, v)
+        |- value((Call f args), v);
+    }
+  }
+
+  Theory InvokeHEOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      Call . f:Term, args:TermList |- "call" f args : Term;
+    }
+    Judgments {
+      evalArgs(TermList) -> (TermList);
+      call(Term, TermList) -> (Term);
+    }
+    Inferences {
+      ArgsNilHE . |- evalArgs((Nil), (Nil));
+      ArgsConsHE . x:Term, xs:TermList, u:Term, us:TermList |
+        value(x, u), evalArgs(xs, us)
+        |- evalArgs((Cons x xs), (Cons u us));
+      InvokeCallHE . f:Term, args:TermList, vals:TermList, v:Term |
+        evalArgs(args, vals), call(f, vals, v)
+        |- value((Call f args), v);
+    }
+  }
+
+  Theory InvokeHeldOf(ls: VCore.TermLists) {
+    ls
+    Terms {
+      CallHeld . f:Term, args:TermList |- "call-held" f args : Term;
+    }
+    Judgments {
+      callHeld(Term, TermList) -> (Term);
+    }
+    Inferences {
+      InvokeHeldCall . f:Term, args:TermList, v:Term |
+        callHeld(f, args, v)
+        |- value((CallHeld f args), v);
+    }
+  }
+
+  Theory Invoke() {
+    let v = VCore.Value() in InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))
+  }
+  Theory InvokeHE() { InvokeHEOf(VCore.TermLists(VCore.Value())) }
+  Theory InvokeHeld() { InvokeHeldOf(VCore.TermLists(VCore.Value())) }
+
+  theory Invoke()
+}

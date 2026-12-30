@@ -81,8 +81,8 @@ midstring(ABC, B, AC, LengthA) :- midstring(ABC, B, AC, LengthA, _, _).
 midstring(ABC, B, AC, LengthA, LengthB) :- midstring(ABC, B, AC, LengthA, LengthB, _).
 midstring(ABC, B, AC, LengthA, LengthB, LengthC) :-
     (   var(ABC)
-    ->  atom_length(AC, _), atom_length(B, LengthB), sub_atom(AC, 0, LengthA, LengthC, A),
-        sub_atom(AC, LengthA, LengthC, 0, C), atomic_list_concat([A, B, C], ABC)
+    ->  atom_length(AC, _), sub_atom(AC, 0, LengthA, LengthC, A), sub_atom(AC, LengthA, LengthC, 0, C),
+        atom_length(B, LengthB), atomic_list_concat([A, B, C], ABC)
     ;   sub_atom(ABC, LengthA, LengthB, LengthC, B), sub_atom(ABC, 0, LengthA, _, A),
         sub_atom(ABC, _, LengthC, 0, C), atom_concat(A, C, AC)
     ).

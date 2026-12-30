@@ -1,0 +1,40 @@
+import "../../../langdef/basis/ValueCore.module" as VCore
+import "../../../langdef/basis/Invoke.module" as MInvoke
+import "../../../langdef/basis/Expressions.module" as MExpr
+import "../../../langdef/basis/ReturnValue.module" as MRetVal
+import "../../../langdef/basis/Numbers.module" as MNumbers
+import "../../../langdef/basis/Repr.module" as MRepr
+import "../../../langdef/definitions/ho/BinArithText.module" as MDigits
+
+-- Test language for `Repr.module`, plus an exchanged control that returns its
+-- argument unchanged instead of consulting `termRepr` and wrapping in `Str`.
+Module ReprPrograms {
+  Theory ReprLang() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let n = MNumbers.NumbersOf(e, r, t, MDigits.ArithText()) in
+      { VCore.TruthValues(t) \/ n \/ MRepr.ReprOf(e, r) }))))
+  }
+
+  Theory ExchangedRepr() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+      { e \/ r }
+      Types { StrText; }
+      Terms {
+        Str    . s:StrText |- "str" s : Val;
+        ReprOp .           |- "repr"  : Val;
+      }
+      Judgments { termRepr(Term) -> (StrText); }
+      Inferences {
+        IsRepr . |- arity((Lit (ReprOp)), (Operand (NoMore)));
+        CallRepr . x:Term |-
+          call((Lit (ReprOp)), (Cons (Quote x) (Nil)), x);
+      })))
+  }
+
+  theory ReprLang()
+}

@@ -22,8 +22,7 @@ parts(black(Left, Key, _, Right), Left, Key, Right).
 nb_rb_node_value(Node, Value) :- arg(3, Node, Value).
 nb_rb_set_node_value(Node, Value) :-
     (   var(Node) -> throw(error(instantiation_error, _))
-    ;   ( Node = red(_,_,_,_) ; Node = black(_,_,_,_) ) -> duplicate_term(Value, Copy), put(Node, 3, Copy)
-    ;   compound(Node) -> throw(error(type_error(rbtree_node, Node), _))
+    ;   compound(Node) -> parts(Node, _, _, _), duplicate_term(Value, Copy), put(Node, 3, Copy)
     ;   throw(error(type_error(compound, Node), _))
     ).
 

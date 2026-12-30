@@ -2,7 +2,8 @@
  * premise must already have been checked in this declaration and in the
  * precise context in which this use of it occurs. Conversion evidence is
  * consumed at typed endpoints, including conversion of a type to a Pi. */
-#include "lean_kernel.h"
+#include "lean_operations.h"
+#include "native/mam/cetta_mam_context_strengthen.h"
 #include "native/mam/cetta_mam_place_support.h"
 #include "native/tcalc/tcalc_records.h"
 #include <string.h>
@@ -1111,8 +1112,9 @@ LeanProof lean_mk_computation(LeanKernel *k, LeanJustification step, LeanTerm g,
     return valid_term(k, b) && b != a ? record_lcf(k, (LeanStep){step,0,g,a,b,{pid,qid}}) : 0;
 }
 
-static inline LeanTerm fast_instantiate(LeanKernel *k, LeanTerm body,
-                                        const LeanTerm *args, unsigned count) {
+static inline LeanTerm fast_instantiate_candidate(LeanKernel *k, LeanTerm body,
+                                                  const LeanTerm *args, unsigned count,
+                                                  LeanTerm candidate) {
     if (!count) return body;
     const TcNode *node = tc_node_fast(k->terms, body);
     unsigned fl = node->binder_flags;
@@ -1124,7 +1126,14 @@ static inline LeanTerm fast_instantiate(LeanKernel *k, LeanTerm body,
         uint32_t ix = node->loose - 1u;
         if (ix < count) return args[count - 1u - ix];
     }
-    return lean_term(k, tc_binder_instantiate(k->binder, body, args, count));
+    return lean_term(k, candidate
+        ? tc_binder_readback(k->binder, (TcBinderInstance){body, args, count}, candidate)
+        : tc_binder_instantiate(k->binder, body, args, count));
+}
+
+static inline LeanTerm fast_instantiate(LeanKernel *k, LeanTerm body,
+                                        const LeanTerm *args, unsigned count) {
+    return fast_instantiate_candidate(k, body, args, count, 0);
 }
 
 /* Only the application rule can supply one of these. At entry to its
@@ -1187,11 +1196,19 @@ static bool audit_derived(LeanKernel *k, LeanTerm ctx, LeanStep p, const LeanSte
     LeanGraph previous = k->graph;
     struct LeanEvaluation *evaluation = k->evaluation;
     uint64_t saved_rem = k->remaining, saved_work = k->work, proofs = k->proofs;
+    unsigned saved_attempts = k->attempts;
+    LeanVerdict saved_status = k->status;
+    LeanLimit saved_limit = k->limit;
+    const char *saved_reason = k->reason;
     bool hidden = k->hidden;
     LeanTerm observed = k->observed;
     k->graph = (LeanGraph){0};
     k->evaluation = NULL;
     k->remaining = UINT64_MAX;
+    k->attempts = 0;
+    k->status = LEAN_ACCEPT;
+    k->limit = LEAN_NO_LIMIT;
+    k->reason = NULL;
     LeanProof id = lean_infer(k, ctx, eq ? eq->b : p.a);
     if (eq) id = lean_expose(k, id, L_SORT);
     bool ok = false;
@@ -1210,12 +1227,340 @@ static bool audit_derived(LeanKernel *k, LeanTerm ctx, LeanStep p, const LeanSte
     k->remaining = saved_rem;
     k->work = saved_work;
     k->proofs = proofs;
+    k->attempts = saved_attempts;
+    k->status = saved_status;
+    k->limit = saved_limit;
+    k->reason = saved_reason;
     k->hidden = hidden;
     k->observed = observed;
     return ok || lean_fail(k, LEAN_FAULT, eq ? "specialized domain replay mismatch" :
                                              "weakened typing replay mismatch");
 }
+
+static bool audit_derived_conv(LeanKernel *k, LeanTerm ctx, LeanTerm a, LeanTerm b, uint8_t way) {
+    LeanGraph previous = k->graph;
+    struct LeanEvaluation *evaluation = k->evaluation;
+    uint64_t saved_rem = k->remaining, saved_work = k->work, proofs = k->proofs;
+    unsigned saved_attempts = k->attempts;
+    LeanVerdict saved_status = k->status;
+    LeanLimit saved_limit = k->limit;
+    const char *saved_reason = k->reason;
+    bool hidden = k->hidden;
+    LeanTerm observed = k->observed;
+    k->graph = (LeanGraph){0};
+    k->evaluation = NULL;
+    k->remaining = UINT64_MAX;
+    k->attempts = 0;
+    k->status = LEAN_ACCEPT;
+    k->limit = LEAN_NO_LIMIT;
+    k->reason = NULL;
+    LeanProof id = lean_compare(k, ctx, a, b);
+    const LeanStep *sp = id ? lean_step(k, id) : NULL;
+    bool ok = sp && !k->status && conversion(sp, ctx, a, b) &&
+              ((sp->directions & way) == way || (way & ~(LE_FORWARD | LE_BACKWARD)) == 0);
+    lean_end_evaluation(k);
+    lean_graph_free(&k->graph);
+    k->graph = previous;
+    k->evaluation = evaluation;
+    k->remaining = saved_rem;
+    k->work = saved_work;
+    k->proofs = proofs;
+    k->attempts = saved_attempts;
+    k->status = saved_status;
+    k->limit = saved_limit;
+    k->reason = saved_reason;
+    k->hidden = hidden;
+    k->observed = observed;
+    return ok || lean_fail(k, LEAN_FAULT, "weakened conversion replay mismatch");
+}
 #endif
+
+bool lean_can_strengthen(const LeanKernel *k) {
+    const LeanPositiveHistory *h = k->graph.history;
+    return k->graph.support_only && h && h->active && !h->forming_domain && !k->graph.replay &&
+           !k->status && !k->expanding && !k->checking_equations && !k->trace &&
+           h->owner == k && h->terms == k->terms && h->collection == k->terms->collections &&
+           h->version == k->version && h->policy == k->policy && h->parameters == k->parameters;
+}
+
+static inline bool ensure_loose_indices(LeanKernel *k, LeanTerm t, uint32_t *range, uint32_t *slots) {
+    if (tc_loose_indices(k->terms, t, range, slots)) return true;
+    tc_locally_closed(k->terms, t);
+    return tc_loose_indices(k->terms, t, range, slots);
+}
+
+uint32_t lean_unused_prefix_1(LeanKernel *k, LeanTerm a) {
+    uint32_t r = 0, s = 0;
+    if (!ensure_loose_indices(k, a, &r, &s) || !r) return 0;
+    return cetta_mam_unused_binders_1(r, s, UINT32_MAX);
+}
+
+uint32_t lean_unused_prefix_2(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    uint32_t ra = 0, sa = 0, rb = 0, sb = 0;
+    if (!ensure_loose_indices(k, a, &ra, &sa) || !ensure_loose_indices(k, b, &rb, &sb)) return 0;
+    if (!ra && !rb) return 0;
+    return cetta_mam_unused_binders_2(ra, sa, rb, sb, UINT32_MAX);
+}
+
+LeanTerm lean_ancestor_ctx(const LeanKernel *k, LeanTerm g, uint32_t d) {
+    if (!d || d >= READ_WIDTH) return 0;
+    LeanTerm ancestor = g;
+    for (uint32_t j = 0; j < d; ++j) {
+        LeanTerm next, type, value;
+        if (!scope_node(k, ancestor, &next, &type, &value) || !valid_term(k, type) ||
+            width(k, ancestor) != (value ? 4u : 3u) || (value && !valid_term(k, value)))
+            return 0;
+        ancestor = next;
+    }
+    return (ancestor && ancestor != k->nil && valid_ctx(k, ancestor)) ? ancestor : 0;
+}
+
+static LeanTerm unshift_sub(LeanKernel *k, LeanTerm t, uint32_t d, uint32_t cutoff,
+                            TcTermMemo *local_memo, unsigned depth) {
+    if (!t || depth > 512) return 0;
+    uint32_t r = 0, s = 0;
+    if (ensure_loose_indices(k, t, &r, &s) && r <= cutoff) return t;
+    if (cutoff == 0) {
+        if (k->graph.unshifted.used) {
+            LeanTerm hit = tc_memo_get(&k->graph.unshifted, lean_key(t, d));
+            if (hit) return hit;
+        }
+    } else {
+        if (local_memo->used) {
+            LeanTerm hit = tc_memo_get(local_memo, lean_key(t, cutoff));
+            if (hit) return hit;
+        }
+    }
+    if (!lean_tick(k)) return 0;
+    LeanTag op = tag(k, t);
+    LeanTerm out = 0;
+    switch (op) {
+    case L_VAR: {
+        uint32_t ix = index_of(k, first(k, t));
+        if (ix < cutoff) out = t;
+        else if (ix < cutoff + d) return 0;
+        else out = var(k, ix - d);
+        break;
+    }
+    case L_SORT: case L_CONST: case L_NAT: case L_STRING: case L_BYTES:
+        out = t;
+        break;
+    case L_APP: {
+        LeanTerm f = first(k, t), x = second(k, t);
+        LeanTerm uf = unshift_sub(k, f, d, cutoff, local_memo, depth + 1);
+        if (!uf) return 0;
+        LeanTerm ux = unshift_sub(k, x, d, cutoff, local_memo, depth + 1);
+        if (!ux) return 0;
+        out = (uf == f && ux == x) ? t : app(k, uf, ux);
+        break;
+    }
+    case L_PI: case L_LAM: {
+        LeanTerm dom = first(k, t), body = body_of(k, t);
+        LeanTerm ud = unshift_sub(k, dom, d, cutoff, local_memo, depth + 1);
+        if (!ud) return 0;
+        LeanTerm ub = unshift_sub(k, body, d, cutoff + 1, local_memo, depth + 1);
+        if (!ub) return 0;
+        out = (ud == dom && ub == body) ? t : (op == L_PI ? pi(k, ud, ub) : lam(k, ud, ub));
+        break;
+    }
+    case L_LET: {
+        LeanTerm dom = first(k, t), val = second(k, t), body = body_of(k, t);
+        LeanTerm ud = unshift_sub(k, dom, d, cutoff, local_memo, depth + 1);
+        if (!ud) return 0;
+        LeanTerm uv = unshift_sub(k, val, d, cutoff, local_memo, depth + 1);
+        if (!uv) return 0;
+        LeanTerm ub = unshift_sub(k, body, d, cutoff + 1, local_memo, depth + 1);
+        if (!ub) return 0;
+        if (ud == dom && uv == val && ub == body) out = t;
+        else {
+            LeanTerm b = bind_term(k, ub);
+            out = b ? LEAN_NODE(k, L_LET, ud, uv, b) : 0;
+        }
+        break;
+    }
+    case L_PROJ: {
+        LeanTerm obj = third(k, t);
+        LeanTerm uo = unshift_sub(k, obj, d, cutoff, local_memo, depth + 1);
+        if (!uo) return 0;
+        out = (uo == obj) ? t : projection(k, first(k, t), index_of(k, second(k, t)), uo);
+        break;
+    }
+    default:
+        return 0;
+    }
+    if (!out || k->status) return 0;
+    if (cutoff == 0) tc_memo_put(&k->graph.unshifted, lean_key(t, d), out);
+    else tc_memo_put(local_memo, lean_key(t, cutoff), out);
+    return out;
+}
+
+/* Pure read-only O(1) candidate lookup for an already-existing unshifted
+ * representative. Sets *verified = true when the relation lift(out, d) == t
+ * is already guaranteed without calling lift(); sets *verified = false when
+ * out comes from the direct-mapped shift_origin hint and must be verified
+ * via lift(out, d) == t ONLY on an actual cache hit. */
+LeanTerm lean_unshift_hint(LeanKernel *k, LeanTerm t, uint32_t d, bool *verified) {
+    *verified = true;
+    if (!t || !d) return t;
+    if (lean_is_closed(k, t)) return t;
+    if (tag(k, t) == L_VAR) {
+        uint32_t ix = index_of(k, first(k, t));
+        return ix >= d ? var(k, ix - d) : 0;
+    }
+    if (k->graph.unshifted.used) {
+        LeanTerm hit = tc_memo_get(&k->graph.unshifted, lean_key(t, d));
+        if (hit) return hit;
+    }
+    uint32_t od = 0;
+    LeanTerm orig = tc_binder_shift_origin(k->binder, k->terms, t, &od);
+    if (orig && od == d) {
+        *verified = false;
+        return orig;
+    }
+    return 0;
+}
+
+LeanTerm lean_unshift(LeanKernel *k, LeanTerm t, uint32_t d) {
+    bool verified = false;
+    LeanTerm fast = lean_unshift_hint(k, t, d, &verified);
+    if (fast) {
+        if (verified) return fast;
+        if (lift(k, fast, d) == t) {
+            tc_memo_put(&k->graph.unshifted, lean_key(t, d), fast);
+            return fast;
+        }
+    }
+    if (!t || !d || tag(k, t) == L_VAR) return 0;
+    TcTermMemo local_memo = {0};
+    LeanTerm out = unshift_sub(k, t, d, 0, &local_memo, 0);
+    free(local_memo.slots);
+#ifdef LEAN_AUDIT_LCF
+    if (out && !k->status && lift(k, out, d) != t) {
+        lean_fail(k, LEAN_FAULT, "unshift round-trip mismatch");
+        return 0;
+    }
+#endif
+    return out;
+}
+
+static uint64_t shift_support_up(LeanKernel *k, uint64_t refs, uint32_t d) {
+    uint64_t flags = refs & (READ_KNOWN | READ_OBSERVATION);
+    if (!(refs & ~READ_FLAGS)) return flags;
+    if (!(refs & READ_LIST) && d < READ_WIDTH) {
+        uint64_t slots = refs & ~READ_FLAGS;
+        if (!(slots >> (READ_WIDTH - d))) return flags | (slots << d);
+    }
+    LeanReads *r = &k->graph.reads;
+    ReadCursor c = cursor(r, refs);
+    size_t start = r->used;
+    CettaMamSupportBlock pending = {0}, out[2];
+    while (c.bits) {
+        unsigned n = cetta_mam_support_shift_up(&pending, c.base, c.bits, d, out);
+        if (n == UINT32_MAX) { r->used = start; return UINT64_MAX; }
+        for (unsigned j = 0; j < n; ++j)
+            if (!append_reads(k, r, out[j].base, out[j].bits)) { r->used = start; return UINT64_MAX; }
+        advance_reads(r, &c);
+    }
+    if (pending.bits && !append_reads(k, r, pending.base, pending.bits)) { r->used = start; return UINT64_MAX; }
+    if (r->used == start) return flags;
+    return flags | listed_reads(start, r->used);
+}
+
+static uint64_t full_ctx_support(LeanKernel *k, LeanTerm g) {
+    uint32_t depth = 0;
+    for (LeanTerm c = g; tag(k, c) == L_SCOPE; c = first(k, c)) ++depth;
+    if (!depth) return READ_KNOWN | READ_OBSERVATION;
+    if (depth <= READ_WIDTH) {
+        uint64_t bits = (UINT64_C(1) << depth) - 1u;
+        return READ_KNOWN | READ_OBSERVATION | bits;
+    }
+    LeanReads *r = &k->graph.reads;
+    size_t start = r->used;
+    for (uint32_t base = 0; base < depth; base += 32u) {
+        uint32_t rem = depth - base;
+        uint32_t bits = rem >= 32u ? UINT32_MAX : ((UINT32_C(1) << rem) - 1u);
+        if (!append_reads(k, r, base, bits)) { r->used = start; return UINT64_MAX; }
+    }
+    return READ_KNOWN | READ_OBSERVATION | listed_reads(start, r->used);
+}
+
+LeanProof lean_weaken_typing_n(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof p0, uint32_t d) {
+    const LeanStep *p = lean_step(k, p0);
+    if (!p || p->why > LT_LITERAL || !d || !lean_tick(k)) return 0;
+    uint64_t sup = shift_support_up(k, fact_support(p), d);
+    if (sup == UINT64_MAX) return 0;
+    LeanTerm b = lift(k, p->b, d);
+    if (!valid_term(k, b) || k->status) return 0;
+    LeanStep step = {LT_WEAKEN, 0, g, a, b, {0}};
+#ifdef LEAN_AUDIT_LCF
+    if (!audit_derived(k, g, step, NULL)) return 0;
+#endif
+    return publish_fact(k, step, 0, sup);
+}
+
+LeanProof lean_weaken_conv_n(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanProof eq0, uint32_t d) {
+    const LeanStep *p = lean_step(k, eq0);
+    if (!p || p->why < LE_REFL || !d || !lean_tick(k)) return 0;
+    uint64_t sup = shift_support_up(k, fact_support(p), d);
+    if (sup == UINT64_MAX) return 0;
+    LeanStep step = {LE_WEAKEN, 0, g, a, b, {0}};
+#ifdef LEAN_AUDIT_LCF
+    if (!audit_derived_conv(k, g, a, b, p->directions)) return 0;
+#endif
+    return publish_fact(k, step, p->directions, sup);
+}
+
+LeanProof lean_mk_spine_prop_irrel(LeanKernel *k, LeanTerm g, LeanTerm lx, LeanTerm rx,
+                                   LeanTerm prefix_term, LeanProof prefix_proof,
+                                   const LeanComparedEdge *edges, unsigned count) {
+    if (!valid_ctx(k, g) || !valid_term(k, lx) || !valid_term(k, rx) ||
+        !lean_can_strengthen(k) || !lean_tick(k))
+        return 0;
+    uint32_t ra = 0, sa = 0, rb = 0, sb = 0, rp = 0, sp = 0;
+    bool shallow = ensure_loose_indices(k, lx, &ra, &sa) &&
+                   ensure_loose_indices(k, rx, &rb, &sb) &&
+                   (!prefix_term || ensure_loose_indices(k, prefix_term, &rp, &sp));
+    uint32_t mr = ra > rb ? ra : rb;
+    if (rp > mr) mr = rp;
+    if (mr >= READ_WIDTH) shallow = false;
+    uint64_t sup = 0;
+    if (shallow) {
+        sup = READ_KNOWN | READ_OBSERVATION | (mr ? ((UINT64_C(1) << mr) - 1u) : 0);
+        if (prefix_proof) {
+            const LeanStep *pp = lean_step(k, prefix_proof);
+            if (!pp) return 0;
+            uint64_t ps = fact_support(pp);
+            if (ps & READ_LIST) shallow = false;
+            else sup |= ps & ~READ_FLAGS;
+        }
+        for (unsigned i = 0; shallow && i < count; ++i) {
+            if (!edges[i].proof) continue;
+            const LeanStep *ep = lean_step(k, edges[i].proof);
+            if (!ep) return 0;
+            uint64_t es = fact_support(ep);
+            if (es & READ_LIST) shallow = false;
+            else sup |= es & ~READ_FLAGS;
+        }
+    }
+    if (!shallow) {
+        sup = full_ctx_support(k, g);
+        if (sup == UINT64_MAX) return 0;
+    }
+    LeanStep step = {LE_IRREL, 0, g, lx, rx, {0}};
+#ifdef LEAN_AUDIT_LCF
+    if (!audit_derived_conv(k, g, lx, rx, LE_FORWARD | LE_BACKWARD)) return 0;
+#endif
+    return publish_fact(k, step, LE_FORWARD | LE_BACKWARD, sup);
+}
+
+LeanProof lean_mk_place_irrel(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        !k->verdict_only || !k->graph.support_only || !lean_tick(k))
+        return 0;
+    uint64_t sup = (g == k->nil) ? (READ_KNOWN | READ_OBSERVATION) : full_ctx_support(k, g);
+    if (sup == UINT64_MAX) return 0;
+    return publish_fact(k, (LeanStep){LE_IRREL, 0, g, a, b, {0}}, LE_FORWARD | LE_BACKWARD, sup);
+}
 
 /* TypedDefEq.weakN, with the original context as the exact suffix.
  * The inverse lift cache supplies a candidate only. Match the forward

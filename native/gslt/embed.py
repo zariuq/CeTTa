@@ -112,6 +112,84 @@ def lexical_rules(path):
     return ("\n" + "\n".join(rules) + "\n").encode("ascii")
 
 
+def token_rules(reader):
+    """Use the authored Reg grammar, alphabet and regular-language wiring."""
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root / "tools"))
+    from gslt2parse_schema_v1 import Symbol, Variable, parse_sexprs
+    from json import dumps
+
+    def document(path):
+        [doc] = parse_sexprs(path.read_text(encoding="utf-8"), source=str(path))
+        return doc
+
+    def items(node):
+        while node != Symbol("LNil"):
+            constructor, item, node = node
+            if constructor != Symbol("LCons"):
+                raise ValueError(f"expected a list in the token declaration, saw {constructor}")
+            yield item
+
+    grammar = ["entrypoints Reg;"]
+    for _, _, row in items(document(reader)[2]):
+        if row[0] == Symbol("LbnfRuleV1") and row[2].text.rstrip("0123456789") == "Reg":
+            fields = (dumps(t.text) if k == Symbol("LbnfTerminalV1") else t.text for k, t in items(row[3]))
+            grammar.append(f"{row[1].text} . {row[2].text} ::= {' '.join(fields)} ;")
+        if row[0] == Symbol("LbnfCoercionsV1") and row[1].text == "Reg":
+            grammar.append(f"coercions Reg {row[2]};")
+    emit("token_grammar", "\n".join(grammar).encode("ascii") + lexical_rules(identifiers))
+
+    def equations(name):
+        for row in document(root / "langdef/bnf" / name)[-1][1:]:
+            _, _, (_, (_, key, pattern)), body = row
+            if body != (Symbol("body"),):
+                raise ValueError("the token presentation has a conditional equation")
+            yield key, pattern
+
+    classes = {key[0]: expr for key, expr in equations("bnfc_lexical_policy_v1.metta")
+               if len(key) == 1 or key[1] in (Variable("policy"), Symbol("bnfc-documented"))}
+
+    def term(expr):
+        match expr:
+            case Symbol("rx-any"):
+                return "{.kind=RX_ANY}"
+            case (Symbol("rx-range"), (Symbol("cp"), lo), (Symbol("cp"), hi)):
+                return f"{{.kind=RX_RANGE,.lo={lo},.hi={hi}}}"
+            case (Symbol("rx-char"), (Symbol("cp"), cp)):
+                return f"{{.kind=RX_RANGE,.lo={cp},.hi={cp}}}"
+            case (Symbol("rx-alt" | "rx-seq" as op), x, y):
+                name = "RX_ALT" if op == "rx-alt" else "RX_SEQ"
+                return f"{{.kind={name},.a=&(const Rx){term(x)},.b=&(const Rx){term(y)}}}"
+            case (Symbol("rx-star"), x):
+                return f"{{.kind=RX_STAR,.a=&(const Rx){term(x)}}}"
+            case (key, *_) if key in classes:
+                return term(classes[key])
+        raise ValueError(f"unsupported lexical policy {expr}")
+    for key in ("letter", "digit", "upper", "lower", "any", "ident"):
+        print(f"static const Rx rx_{key} = {term(classes[Symbol('bnfc-v1:' + key)])};")
+
+    # The ports of a compound regular expression are 0,1. Its children's
+    # ports are 2,3 and 4,5. Keep the epsilon edges from the presentation.
+    def port(endpoint):
+        direction, path = endpoint
+        offset = 0 if path == Variable("path") else (4 if path[-1] == Symbol("right") else 2)
+        return offset + {Symbol("rn-in"): 0, Symbol("rn-out"): 1}[direction]
+
+    heads = {Symbol("rx-alt"): "RX_ALT", Symbol("rx-seq"): "RX_SEQ", Symbol("rx-star"): "RX_STAR"}
+    print("static const Wiring wiring[] = {")
+    for key, value in equations("regular_token_value_compiler_v1.metta"):
+        if key[0] != Symbol("rtv1:edges") or not isinstance(key[1], tuple) or key[1][0] not in heads:
+            continue
+        edges = []
+        while value[0] == Symbol("LCons"):
+            _, (op, x, y), value = value
+            if op != Symbol("nfa-epsilon"):
+                raise ValueError("expected an epsilon connection")
+            edges.append(f"{{{port(x)},{port(y)}}}")
+        print(f"  [{heads[key[1][0]]}] = {{{len(edges)}, {{{','.join(edges)}}}}},")
+    print("};")
+
+
 def byte_grammar(grammar, identifiers):
     # BNFC uses Unicode scalars, Cesta uses bytes. In valid UTF-8 only C2 BB
     # denotes the closing delimiter. Keep every other multi-byte spelling.
@@ -125,6 +203,9 @@ def byte_grammar(grammar, identifiers):
 inputs = {name: Path(file) for name, file in (arg.split("=", 1) for arg in sys.argv[1:])}
 identifiers = inputs.pop("identifiers", Path(__file__).resolve().parents[2] / "lib/gslt/syntax/identifiers.metta")
 for name, path in inputs.items():
+    if name == "token_rules":
+        token_rules(path)
+        continue
     if name == "premises":
         premise_operators(path)
         continue

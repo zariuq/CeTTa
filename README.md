@@ -1,16 +1,15 @@
 # CeTTa
 
-CeTTa is a C runtime for the MeTTa family of languages. One binary reads and
-runs several MeTTa dialects over one shared substrate (atoms, spaces,
-matching, indexing and memory management), and it hosts native proof kernels
-for HOL Light, MM0 and Megalodon.
+CeTTa is a C runtime for the MeTTa family of languages. Its dialects share
+atoms, spaces, pattern matching, indexes and memory management.
+CeTTa also [checks proofs](docs/proofs/README.md) from Lean 4, Metamath Zero
+(MM0), HOL Light, Megalodon and Dedukti.
 
-PeTTa is the default language: corrected stable PeTTa, with its reference,
-accepted repairs and differences described in
-[the compatibility contract](docs/petta_compatibility.txt) and the pinned
-[corrected stable PeTTa reference](https://github.com/godelclaw/PeTTa/tree/stable-fixed).
-Hyperon
-Experimental MeTTa and the other languages are selected with `--lang`.
+CeTTa runs corrected stable PeTTa by default. The
+[compatibility contract](docs/petta_compatibility.txt) describes the pinned
+[reference implementation](https://github.com/godelclaw/PeTTa/tree/stable-fixed),
+accepted repairs and differences. Use `--lang` to select Hyperon Experimental
+MeTTa or another language.
 
 ```bash
 make
@@ -19,12 +18,26 @@ make
 ./cetta -e '!(+ 1 2)'             # one inline PeTTa query
 ```
 
+**To check a Lean proof**, build the small native checker and try the
+[identity theorem](examples/lean/Identity.lean). The repository includes
+its export, so you can run this example without installing Lean or MeTTa.
+
+```bash
+make cetta-lean
+./cetta-lean examples/lean/identity.ndjson
+```
+
+Use `make cetta-proofs` for all five native kernels. For each system,
+CeTTa can also [compile a checker from inference rules](docs/proofs/definition/README.md).
+The walkthrough changes one rule of Lean and shows which proof stops checking.
+The [proof guide](docs/proofs/README.md) covers each system and shows how to
+translate Lean proofs to MM0 and Micromath.
+
 This pre-main branch is a development preview for experimentation and
 contributions. Each dialect has its own evaluation and typing rules.
-Start with PeTTa or HE. The [execution semantic ledger](docs/native_returns.txt)
-records the boundaries
-that integration tests protect. Checked algorithm laws and native qualification
-are separate from formal verification of the C implementation.
+The [execution semantic ledger](docs/native_returns.txt) records what the
+integration tests cover. The C implementation has no end-to-end formal
+verification.
 
 ## Python embedding (development)
 
@@ -90,7 +103,11 @@ implementation, and a program is written for one of them.
 | [`tcalc`](docs/tcalc.md) | Higher-order Transform programs, queries and evidence | `--profile` selects the step, store and matching rules. The output identifies the interpretation. |
 | [`relay`](docs/relay.txt) | Live rules, explicit search and private worlds | Use `--syntax` to select the source notation. |
 | `tmetta` | Transform-native MeTTa | `native` and `eager` select when arguments run. |
+| `lean` | the Lean 4 kernel, checking exported declarations | `standard` (default), `open`, `sealed` |
+| `mm0` | the Metamath Zero verifier for a binary proof and its specification | — |
 | `hol-light` | the HOL Light kernel, checking HOLR proof streams | `standard` (default), `open`, `sealed` |
+| `megalodon` | the Megalodon kernel, checking proof documents | — |
+| `dedukti` | the Dedukti kernel, checking types modulo the rewrite rules that a file declares | — |
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
 | `mm2` | MM2 programs, lowered directly and run on MORK | `gslt` |
 
@@ -370,6 +387,7 @@ example for the selected dialect.
 | `waiting` | transforms that wait in a space until they can fire, choices among them, and processes side by side ([guide](docs/waiting.txt)) |
 | `math` | native numerical operations, including `math:exp`, `math:ln` and base-specific `math:log` (`lib/math.metta`) |
 | `(library tensor)` | packed dense and support-aware sparse (`coo`, `csr`, `csc`) tensors, NumPy/C buffer views, retrieval indices, and opt-in `tensor:dot-bounds` / `tensor:matvec-bounds` error enclosures ([contract](docs/tensor_support_v1.txt)) |
+| `lib_lean` | Lean environments and checked declarations ([proof engines](docs/proof_engines.txt)) |
 | `holkernel` | the native HOL Light kernel (`docs/hol_light.txt`) |
 | `mm0kernel` | the native MM0 verifier for MM0 specifications and MMB proofs (`docs/mm0_native.txt`) |
 | `megalodon` | native Megalodon (Mathdata) proof checking |
@@ -380,18 +398,22 @@ example for the selected dialect.
 
 ## Proof kernels
 
-The HOL Light, MM0 and Megalodon kernels are written in C and share CeTTa's
-substrate. A program reaches them through their libraries, and the HOL Light
-kernel also reads proof streams directly:
+The full `cetta` executable and the smaller `cetta-lean` and `cetta-proofs`
+programs use the same native kernels. These commands check a Lean export
+and a HOL Light recording.
 
 ```bash
-./cetta --lang hol-light proof.holr
+./cetta --lang lean --profile open -j 8 examples/lean/identity.ndjson
+./cetta --lang hol-light tests/hol_light/fixtures/d1-minimal.hrs
 ```
 
-Kernel sessions, theories and theorems are sealed values. They print as
-`(Sealed ...)`, and no printed text, number or data rebuilds one: only the
-kernel's checks create a theorem. The documents under `docs/` state what each
-kernel checks and what it leaves to the dialect.
+For a second implementation, `make proof-checkers` compiles the definitions
+in [langdef](langdef) to programs in the Transform calculus. The
+[proof guide](docs/proofs/README.md) explains the formats and axiom policies.
+
+MeTTa programs can hold kernel sessions, theories and theorems as sealed
+values. A printed `(Sealed ...)` cannot reconstruct a theorem. Creating one
+requires the kernel's checks.
 
 ## Tests
 
@@ -1091,8 +1113,8 @@ that a query completed. See the benchmark's input paths before running it.
   dialect entrypoints (`eval.c`), PeTTa search and plans (`petta_*.c`), grounded operations
   (`grounded.c`), readers (`parser.c` and the compiled dialect readers), the
   term universe (`term_universe.c`) and the CLI (`main.c`)
-- `native/`: the native modules, among them the HOL Light, MM0 and Megalodon
-  kernels
+- `native/`: the native modules, including the Lean, HOL Light, MM0,
+  Megalodon and Dedukti kernels
 - `lib/`: the libraries named above, the stdlib (`stdlib.metta`) and the
   per-dialect overlays (`lib/he`, `lib/petta`, `lib/prime`)
 - `langdef/`: language definitions compiled into readers and checkers

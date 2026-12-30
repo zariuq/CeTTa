@@ -1,0 +1,38 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `force` (`eval`):
+-- - `Force` (PeTTa): evaluates its argument to a code term and evaluates that code once.
+-- - `ForceHE` (HE): performs a single reduction step on its argument.
+Module Force {
+  Theory ForceOf(v: VCore.Value) {
+    v
+    Terms {
+      Eval . a:Term |- "eval" a : Term;
+    }
+    Inferences {
+      ForceEval . a:Term, t:Term, v:Term |
+        value(a, t), value(t, v)
+        |- value((Eval a), v);
+    }
+  }
+
+  Theory ForceHEOf(v: VCore.Value) {
+    v
+    Terms {
+      Eval . a:Term |- "eval" a : Term;
+    }
+    Judgments {
+      step(Term) -> (Term);
+    }
+    Inferences {
+      ForceSingleStep . a:Term, v:Term |
+        step(a, v)
+        |- value((Eval a), v);
+    }
+  }
+
+  Theory Force() { ForceOf(VCore.Value()) }
+  Theory ForceHE() { ForceHEOf(VCore.Value()) }
+
+  theory Force()
+}

@@ -59,7 +59,7 @@ static Truth premise_label(Graph *g, CeAtom *p, CeAtom *label, bool *seen) {
         *seen=true;
         StepTrace child;
         if ((same(head,"step") && p->len!=5) ||
-            !trace_of(&g->o->guest,p->items[1],p->items[2],p->items[p->len-1],&child)) return OPEN;
+            !trace_of(g,p->items[1],p->items[2],p->items[p->len-1],&child)) return OPEN;
         return accepts_trace(g,&child,label,false);
     }
     if (form(p,"prove",5) && same(atom_text(p->items[3]),"~>*")) {
@@ -115,10 +115,10 @@ static Truth along_path(Graph *g, const StepTrace *e, CeAtom *source, const char
             direct=along_path(g,e,part,child,l->items[2],next,true);
         }
     }
-    if (direct==YES || !r->context || !r->owner->each || !r->owner->unit ||
+    if (direct==YES || !r->context || !r->owner->each || !r->owner->flatten ||
         !same(sort,r->owner->sort)) return direct;
     Truth lift=top ? YES : along_path(g,e,source,sort,l->items[2],pos,true);
-    if (lift==YES) {
+    if (lift==YES && r->owner->unit) {
         if (!g->unit_lifts) g->unit_lifts=ce_alloc(&g->arena,t->nrules*sizeof(bool));
         g->unit_lifts[r-t->rules]=true;
     }
@@ -141,7 +141,7 @@ static Truth accepts_trace(Graph *g, const StepTrace *trace, CeAtom *l, bool bac
     /* Further presentations can supply other root and premise labels.
      * The unfiltered successors still bound all possible targets. */
     if (matched!=YES && (t->laws || (r->context && r->owner->each &&
-        r->owner->unit && form(l,"under",2)))) return OPEN;
+        r->owner->flatten && form(l,"under",2)))) return OPEN;
     return matched;
 }
 
@@ -157,8 +157,9 @@ static Truth forwards_to(Graph *g, Node *candidate, Node *goal, CeAtom *label) {
     Truth possible=forward->complete?NO:OPEN;
     size_t index=0;
     for (Edge *e=forward->edges;e;e=e->next,++index) {
-        if (e->target!=goal) continue;
-        possible=either(possible,accepts_trace(g,&e->trace,label,false));
+        Truth equal=term_equality(g,e->target,goal);
+        if (equal==NO) continue;
+        possible=either(possible,both(equal,accepts_trace(g,&e->trace,label,false)));
         if (possible==YES) {
             Incoming *w=ce_alloc(&g->arena,sizeof(*w));
             *w=(Incoming){candidate,goal,index,g->incoming};
@@ -183,7 +184,7 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     if (!view || !view->head) return false;
     Constructor *c=view->head;
     if (c->boundary) return boundary_absent(t,c,n);
-    if (c->unit) {
+    if (c->unit || c->flatten) {
         if (n->head && same(n->head->name,c->unit))
             for (size_t i=0;i<view->arity;++i) {
                 RuleView *item=view->parts[i];
@@ -207,18 +208,43 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     return false;
 }
 
-/* A reversed rule can cover its own labelled predecessors even if a
- * different rule erases a variable or consults a relation. */
-static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
+static bool predecessors_covered(Graph *g, Node *n);
+
+/* Whether the reversed program lists every predecessor of n by this
+ * rule. A step inside a field needs all the rules at that field. */
+static bool rule_covered(Graph *g, Rule *r, Node *n) {
     Theory *t=&g->o->guest;
-    Rule *r=label_rule(t,f->label);
-    if (!r || !f->backward || !l->enumerated) return false;
     if (!rule_returns(t,r,n->sort)) return true;
     for (QueryView *q=r->queries;q;q=q->next)
-        if (q->table->supplied && !q->table->count && !q->table->via) return true;
-    if (!r->context) return (r->inverse && !t->laws) || incompatible(t,r->output,n);
+        if ((q->table->closed || q->table->negative) && !q->table->count && !q->table->via) return true;
+    if (!r->context) return (r->inverse && !t->laws) || incompatible(t,rule_output_at(r,n->sort),n);
     if (r->owner->boundary) return boundary_absent(t,r->owner,n);
-    return !t->nequations && !r->owner->unit && n->head!=r->owner;
+    if (t->nequations || r->owner->unit || r->owner->flatten) return false;
+    if (n->head!=r->owner) return true;
+    return r->inverse && !t->laws && !r->owner->element && !r->owner->args[r->slot].levels &&
+           predecessors_covered(g,n->parts[r->slot]);
+}
+
+static bool predecessors_covered(Graph *g, Node *n) {
+    Theory *t=&g->o->guest;
+    if (!g->remaining || n->open || n->lambda) return false;
+    --g->remaining;
+    for (size_t i=0;i<t->nrules;++i) {
+        Rule *r=&t->rules[i];
+        if (!r->equation && !r->projected && !rule_covered(g,r,n)) return false;
+    }
+    return true;
+}
+
+/* A reversed rule can cover its own labelled predecessors even if a
+ * different rule erases a variable or consults a relation. Without a
+ * label all the rules have to be covered at this term. */
+static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
+    Theory *t=&g->o->guest;
+    if (!f->backward || !l->enumerated || t->explicit_equations) return false;
+    if (!f->label && !f->context) return predecessors_covered(g,n);
+    Rule *r=label_rule(t,f->label);
+    return r && rule_covered(g,r,n);
 }
 
 /* A binary constructor applied to an identity abstraction and the
@@ -229,7 +255,8 @@ static bool identity_predecessor(Graph *g, Node *n, CeAtom *label) {
     if (t->laws || t->nequations || n->lambda || n->open) return false;
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *lam=&t->terms[i];
-        if (lam->arity!=1 || lam->args[0].levels!=1 || !same(lam->args[0].domains[0],n->sort) || !same(lam->args[0].sort,n->sort)) continue;
+        if (lam->arity!=1 || lam->args[0].levels!=1 || lam->args[0].variadic ||
+            !same(lam->args[0].domains[0],n->sort) || !same(lam->args[0].sort,n->sort)) continue;
         for (size_t j=0;j<t->nterms;++j) {
             Constructor *app=&t->terms[j];
             if (app->arity!=2 || app->args[0].levels || app->args[1].levels ||
@@ -257,7 +284,7 @@ static bool plain(Formula *f, const char *op) {
 static Node *specified(Graph *g, Formula *f, bool want, size_t level) {
     if (level>1024) return NULL;
     while (plain(f,"not")) { f=f->args[0]; want=!want; }
-    if (plain(f,want?"is":"isNot")) return f->targets[0];
+    if (plain(f,want?"is":"isNot")) return instance(g,f->targets[0]);
     if (!plain(f,want?"built":"everyBuilt")) return NULL;
     Theory *t=&g->o->guest;
     if (t->laws || t->nequations) return NULL;
@@ -306,7 +333,10 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
     if (!f->count) return truth(!f->universal);
     if (f->context) {
         Hole hole={f->hole,s,0};
-        s=read_term(g,f->context,NULL,NULL,&hole,false);
+        Quantifier *outer=g->parameters;
+        g->parameters=f->scope;
+        s=instance(g,read_term(g,f->context,NULL,NULL,&hole,false));
+        g->parameters=outer;
         if (!s || hole.uses!=1) {
             fail(g,"a context must have one hole at the subject sort");
             return OPEN;
@@ -316,7 +346,7 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
     if (plain(f->args[0],f->universal?"top":"bot")) return truth(f->universal);
     if (!f->checked_point) {
         f->point=specified(g,f->args[0],!f->universal,0);
-        f->checked_point=true;
+        f->checked_point=!f->scope;
     }
     if ((f->count>1 && f->point) || excluded_pair(g,f,s)) return truth(f->universal);
     if (!depth) {
@@ -338,14 +368,24 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
         while (first!=e && first->target!=e->target) first=first->next;
         if (first!=e) continue;
         Truth matches=NO;
-        for (Edge *p=e;p && matches!=YES;p=p->next) if (p->target==e->target)
+        Edge *witness=NULL;
+        for (Edge *p=e;p && matches!=YES;p=p->next) if (p->target==e->target) {
             matches=either(matches,accepts_trace(g,&p->trace,f->label,f->backward));
+            if (matches==YES) witness=p;
+        }
         if (matches==NO) continue;
         Truth v=evaluate(g,f->args[0],e->target,env,depth-1,stack+1);
         if (f->universal) v=negate(v);
         if (matches==OPEN && v!=NO) ambiguous=true;
         v=both(matches,v);
-        sure+=v==YES; possible+=v!=NO;
+        if (v==YES) {
+            if (f->count==1 || class_covered(g,e->target)) {
+                ++sure;
+                if (!f->universal) save_step(g,s,f->backward,witness);
+            }
+            else g->limits|=LIMIT_EQUATION;
+        }
+        possible+=v!=NO;
         if (sure>=f->count) return truth(!f->universal);
     }
     if (complete && possible<f->count) return truth(f->universal);
@@ -358,7 +398,8 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
         for (QueryView *q=wanted?wanted->queries:NULL;q;q=q->next)
             if (!q->table->supplied && !q->table->via && !same(g->o->allocate,q->table->name) &&
                 !(g->body_program && same(g->o->guest.bodies.relation,q->table->name)))
-                g->limits|=LIMIT_RELATION;
+                waiting_for(g,(ObligationSite){.why=LIMIT_RELATION,.op=f->op,.sort=s->sort,
+                                               .term=s->text,.relation=q->table->name});
     }
     /* Checking a forward instance can witness existence without any
      * claim to have generated the entire inverse relation. */

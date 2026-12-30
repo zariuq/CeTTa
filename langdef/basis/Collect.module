@@ -1,0 +1,23 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `collect` (`collapse`):
+-- Collects the bag of all answers of a finished evaluation of `a`.
+-- Order is free; multiplicities are preserved.
+Module Collect {
+  Theory CollectOf(v: VCore.Value) {
+    v
+    Terms {
+      Bag . xs:HashBag(Term) |- "{" xs sep(",") "}" : Term;
+      Collapse . a:Term |- "collapse" a : Term;
+    }
+    Inferences {
+      CollectAll . a:Term, vs:HashBag(Term) |
+        collect(vs, v, value(a, v))
+        |- value((Collapse a), (Bag {...vs}));
+    }
+  }
+
+  Theory Collect() { CollectOf(VCore.Value()) }
+
+  theory Collect()
+}

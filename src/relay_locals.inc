@@ -144,3 +144,140 @@ static int relay_local_scope(TmMachine *m, int value, TmScope *parent,
     if (slots != local) free(slots);
     return result;
 }
+
+/* Read matching occurrences in declaration order. The program and
+ * its compiled equations stay pinned for the lifetime of the owner.
+ * The ordinary lexical matcher never executes a body. */
+typedef struct {
+    const TmProgram *program;
+    Atom *input;
+    size_t i, end;
+} TmPosting;
+
+static CettaNikOutcomeV1 open_posting(TmContractView *view, const TmProgram *program,
+                                      Atom *term, TmPosting *posting) {
+    TmMachine *m = view->machine;
+    SymbolId head = tm_equation_head(term);
+    if (cetta_relay_word_has_meaning(&program->binders, head))
+        return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
+    if (view->reads) space_theory_reads_note(view->reads, head);
+    tm_equation_range(program, SYMBOL_ID_NONE, &posting->i, &posting->end);
+    if (posting->i != posting->end) return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
+    Atom *read = term;
+    int status = relay_local_value(m, view->branch, &read);
+    if (status < 0) return CETTA_NIK_OUTCOME_INCOMPLETE;
+    if (status != 1 || read != term) return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
+    posting->program = program;
+    posting->input = term;
+    tm_equation_range(program, head, &posting->i, &posting->end);
+    return CETTA_NIK_OUTCOME_ESTABLISHED;
+}
+
+static CettaNikOutcomeV1 posting_next(TmMachine *m, TmPosting *posting, const TmEquation **row) {
+    const TmProgram *program = posting->program;
+    while (posting->i < posting->end) {
+        if (!cetta_eval_episode_step(&m->episode, 1)) return CETTA_NIK_OUTCOME_INCOMPLETE;
+        const TmEquation *rule = program->equations[program->by_head[posting->i++].ordinal];
+        TmScope *slots = NULL;
+        int match = relay_local_scope(m, 1, NULL, rule->schema, NULL,
+                                      rule->local ? rule->left : NULL, posting->input, &slots);
+        if (match < 0) return CETTA_NIK_OUTCOME_INCOMPLETE;
+        if (match == 2) return CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT;
+        if (match == 1) {
+            *row = rule;
+            return CETTA_NIK_OUTCOME_ESTABLISHED;
+        }
+    }
+    *row = NULL;
+    return CETTA_NIK_OUTCOME_ESTABLISHED;
+}
+
+static CettaNikOutcomeV1 unmatched_application(void *context, Atom *term) {
+    TmContractView *view = context;
+    TmPosting posting;
+    const TmEquation *row;
+    CettaNikOutcomeV1 status = open_posting(view, view->machine->program, term, &posting);
+    if (status != CETTA_NIK_OUTCOME_ESTABLISHED) return status;
+    status = posting_next(view->machine, &posting, &row);
+    return status == CETTA_NIK_OUTCOME_ESTABLISHED && row ?
+        CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT : status;
+}
+
+/* A retained success needs the same occurrences, including repeats.
+ * Equality of the answers would not justify replaying effects. */
+static bool same_posting(TmContractView *view, const TmProgram *source, Atom *term,
+                         bool *matched) {
+    TmMachine *m = view->machine;
+    TmPosting old, now;
+    if (open_posting(view, source, term, &old) != CETTA_NIK_OUTCOME_ESTABLISHED ||
+        open_posting(view, m->program, term, &now) != CETTA_NIK_OUTCOME_ESTABLISHED) return false;
+    for (;;) {
+        const TmEquation *left, *right;
+        if (posting_next(m, &old, &left) != CETTA_NIK_OUTCOME_ESTABLISHED ||
+            posting_next(m, &now, &right) != CETTA_NIK_OUTCOME_ESTABLISHED ||
+            left != right) return false;
+        if (!left) return true;
+        *matched = true;
+    }
+}
+
+/* A new arrow on a successful call also requires the result that
+ * reached this particular branch. Inferring a type for the body
+ * does not establish a contract for the value that came back. */
+static bool delivered_as(TmMachine *m, TmBranch *b, const SpaceRuleUse *use, Atom *type) {
+    if (tm_named(type, "Atom") || tm_named(type, "%Undefined%")) return true;
+    for (const TmDelivery *r = b->seen->delivered; r; r = r->previous) {
+        if (r->use != use) continue;
+        RelayJudgment j = relay_judge(m->program, &m->arena, &m->episode,
+            r->answer, type, NULL, RELAY_CONTRACT, NULL);
+        return !j.declaration && j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED &&
+            j.normal && atom_eq(j.normal, r->answer);
+    }
+    return false;
+}
+
+static bool posting_current(const TmAwaitType *wait, Space *space, SymbolId head) {
+    if (!wait->postings) return false;
+    for (uint32_t i = 0; i < wait->rules->stamp.head_count; ++i)
+        if (head == wait->rules->heads[i])
+            return space_theory_head_set_clock_current(space, &head, 1, &wait->postings[i]);
+    return false;
+}
+
+static bool observations_current(TmMachine *m, TmBranch *b, const TmAwaitType *wait,
+                                 bool unchanged) {
+    TmContractView view = {.machine = m, .branch = b};
+    Atom *pending = wait->question->expr.elems[1];
+    SymbolId producer = tm_equation_head(pending);
+    for (const SpaceRuleUse *use = b->seen->rules.uses; use; use = use->previous) {
+        const TmProgram *source = use->table;
+        Atom *call = use->written, *head = call->expr.elems[0];
+        const TmDeclaration *now = tm_declaration(m->program, head);
+        bool arrival = atom_symbol_current_id(head) == producer && now && !tm_declaration(source, head);
+        /* The interrupted instruction still owes the check of this
+         * operand. Only earlier occurrences need a retrospective test. */
+        if (unchanged && wait->direct_miss && use == b->seen->rules.uses &&
+            call == pending && use->effective == pending) continue;
+        if (!arrival && (unchanged || posting_current(wait, m->space, atom_symbol_current_id(head)))) continue;
+        if (!cetta_eval_episode_step(&m->episode, 1)) return false;
+        if (now) {
+            Atom *effective = relay_contract_inputs(m->program, m->space, &m->arena,
+                                                    &m->episode, call);
+            if (!effective || !atom_eq(effective, use->effective)) return false;
+        } else {
+            if (tm_declaration(source, head)) return false;
+            for (CettaExprIndex i = 1; i < call->expr.len; ++i) {
+                Atom *x = call->expr.elems[i];
+                if (!cetta_eval_episode_step(&m->episode, 1) ||
+                    relay_natural_argument(m->program, &m->arena, call, i, x, NULL) != x) return false;
+            }
+        }
+        bool matched = false;
+        if (!same_posting(&view, source, call, &matched)) return false;
+        if (call != use->effective &&
+            !same_posting(&view, source, use->effective, &matched)) return false;
+        if (arrival && matched && !delivered_as(m, b, use, now->type->expr.elems[now->count+1]))
+            return false;
+    }
+    return true;
+}

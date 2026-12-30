@@ -80,7 +80,7 @@
      (and (dk-sums:is-variable $p) (== (dk-sums:times $p ($parts $places)) 1))))
 (= (dk-sums:line $left $right)
    (let* (($_new (dk-session:new-line)) ($_none (change-state! &dk-sums:open ())) ($p (dk-sums:marked $left))
-          ($l (dk-sums:fired $p)) ($_taken (dk-sums:take-all)) ($_closed (dk-sums:close)))
+          ($l (dk-sums:fired $p)) ($_taken (dk-sums:take-all)))
      (dk-session:lines-for $l $right)))
 
 ; ---- The sums of a rule that have parts to be taken: (Open C K E PARTS ENV), where E is a flat sum of the
@@ -180,15 +180,24 @@
    (if (== (get-metatype $t) Expression) (if (== $t ()) (empty) (let $u (superpose $t) (dk-sums:leaf $u))) $t))
 (= (dk-sums:less $list $x)
    (let (cons $y $more) $list (if (== $x $y) $more (let $rest (dk-sums:less $more $x) (cons $y $rest)))))
-; What the pattern stands for, if all its variables are found, or none. A variable that was found with another number
-; of arguments is not known, and dk-session:hole refuses it.
+; Ranking a part only looks up the capture. Project its domains once
+; the part has been selected, before the premises that need them.
 (= (dk-sums:known $p)
    (let* ((($f $args) (dk-session:spine $p ())) ($t (dk-session:look $f (get-state &dk-session:given-places))))
      (if (== $t none)
          (case (dk-session:look $f (get-state &dk-session:found))
            ((none none)
-            (($u $others $_env) (if (== (size-atom $args) (size-atom $others)) (dk-session:at $u $args) none))))
-         (if (== () (collapse (dk-sums:not-found $t))) (dk-session:value $t ()) none))))
+            (($u $others $prior $previous)
+             (if (== (size-atom $args) (size-atom $others))
+                 (let $typed (dk-session:typed-place $p) (Capture $f $u $args $typed ($u $others $prior $previous)))
+                 none))))
+         (if (== () (collapse (dk-sums:not-found $t))) (Bracket $t) none))))
+(= (dk-sums:captured $part $env)
+   (case $part
+     (((Bracket $t) (dk-session:value $t ()))
+      ((Capture $f $u $args $typed $first)
+       (let $_agree (if (== $args ()) true (dk-session:agree $f $u $args $env $typed $first))
+         (dk-session:at $u $args))))))
 (= (dk-sums:not-found $t)
    (let $x (dk-sums:leaf $t) (if (and (dk-sums:is-variable $x) (not (dk-sums:is-found $x))) $x (empty))))
 
@@ -196,8 +205,9 @@
 ; If the left side of the rule is a sum of variables, then the first one is not the unit. For else c x x y --> c x y
 ; would fire at each sum, with the unit for x.
 (= (dk-sums:take $rank (Open $c $k $e $parts $env) $p)
-   (let* (($others (dk-sums:less $parts $p)) ($before (get-state &dk-session:premises))
-          ($_none (change-state! &dk-session:premises ())) ($asked (dk-sums:taking $rank $c $k $e $p $others $env))
+   (let* (($part (if (== $rank 1) (dk-sums:captured (dk-sums:known $p) $env) $p))
+          ($others (dk-sums:less $parts $p)) ($before (get-state &dk-session:premises))
+          ($_none (change-state! &dk-session:premises ())) ($asked (dk-sums:taking $rank $c $k $e $part $others $env))
           ($behind (get-state &dk-session:premises)) ($_again (change-state! &dk-session:premises $before))
           ($_asked (dk-sums:ask $env $asked)) ($now (get-state &dk-session:premises)) ($all (append $now $behind)))
      (change-state! &dk-session:premises $all)))
@@ -210,8 +220,8 @@
                  ($how (if (== $rank 4) some (if (dk-sums:is-first $rank $k) among taken))))
             (($how $c $k $e $x $l $r)))))))
 (= (dk-sums:is-first $rank $k) (and (> $rank 2) (== (get-metatype $k) Expression)))
-(= (dk-sums:taking-known $c $k $e $p $others $env)
-   (let* (($v (dk-sums:known $p)) ($w (dk-sums:whole $env)))
+(= (dk-sums:taking-known $c $k $e $v $others $env)
+   (let $w (dk-sums:whole $env)
      (if (== $others ()) ((flat $c $v $k $w) (equal $c $k $e $w))
          (let* (($j (dk-sums:size)) (($l $r) (dk-sums:rest $c $others $env)))
            ((flat $c $v $j $w) (minus $c $k $e $j $w $l $r))))))
@@ -246,23 +256,11 @@
          (cons $j $rest))))))
 (= (dk-sums:for-all $names $asked $n)
    (if (== $names ()) $asked
-       (let* (($pairs (dk-sums:numbered $names $n)) ($bindings (dk-sums:bindings $pairs))
-              ($j (dk-sums:renamed $pairs $asked)))
+       (let* (($pairs (dk-sums:numbered $names $n)) ($bindings (dk-session:bindings $pairs))
+              ($j (dk-session:renamed $pairs $asked)))
          (sequent (cons context $bindings) $j))))
 (= (dk-sums:numbered $names $n)
    (case $names
      ((() ())
       ((cons $x $more)
        (let* (($y (dk-session:local "@" $n)) ($rest (dk-sums:numbered $more (+ $n 1)))) (cons ($x $y) $rest))))))
-(= (dk-sums:bindings $pairs)
-   (case $pairs
-     ((() ())
-      ((cons ($_x $y) $more) (let $rest (dk-sums:bindings $more) (cons (binding $y "Expr") $rest))))))
-(= (dk-sums:renamed $pairs $t)
-   (if (== (get-metatype $t) Expression) (dk-sums:all-renamed $pairs $t)
-       (let $v (dk-session:look $t $pairs) (if (== $v none) $t $v))))
-(= (dk-sums:all-renamed $pairs $ts)
-   (case $ts
-     ((() ())
-      ((cons $t $more)
-       (let* (($u (dk-sums:renamed $pairs $t)) ($rest (dk-sums:all-renamed $pairs $more))) (cons $u $rest))))))

@@ -1,6 +1,5 @@
 /* Lines and sentences from the current input, as lists of words and numbers. */
 :- module(readln, [readln/1, readln/2, readln/5]).
-:- autoload(library(error), [type_error/2]).
 :- autoload(library(lists), [append/3]).
 
 /* readln(-Words): up to the end of the line, with end_of_file as the last word if the input ends. */
@@ -10,19 +9,14 @@ readln(Words) :-
 readln(Words, Last) :-
     text(`\n`, Text, Last0), words(Text, `_0123456789`, uppercase, Words), Last = Last0.
 
-/* readln(-Words, -Last, ?Stops, ?InWords, ?Case): up to one of the characters Stops. InWords are those
- * that belong to words besides the letters. With lowercase the capitals become small. */
+/* readln(-Words, -Last, ?Stops, ?InWords, ?Case): up to one of the characters Stops, or to the end of
+ * the input if that is no list. InWords are those that belong to words besides the letters. With
+ * lowercase the capitals become small. */
 readln(Words, Last, Stops, InWords, Case) :-
-    characters(Stops, `\n`, Stops1), characters(InWords, `_0123456789`, InWords1),
-    ( InWords1 = [_|_] -> true ; InWords1 == [] -> true ; type_error(list, InWords1) ),
+    ( var(Stops) -> Stops1 = `\n` ; is_list(Stops) -> Stops1 = Stops ; Stops1 = [] ),
+    ( var(InWords) -> InWords1 = `_0123456789` ; InWords1 = InWords ),
     ( var(Case) -> Case1 = lowercase ; Case1 = Case ),
     text(Stops1, Text, Last0), words(Text, InWords1, Case1, Words), Last = Last0.
-
-characters(Given, Default, Characters) :-
-    (   var(Given) -> Characters = Default
-    ;   string(Given) -> string_codes(Given, Characters)
-    ;   Characters = Given
-    ).
 
 /* text(+Stops, -Codes, -Last): Last ends the text and belongs to it. After \ any character does. */
 text(Stops, Codes, Last) :- get_code(Code), text(Code, Stops, Codes, Last).
@@ -33,7 +27,7 @@ text(0'\\, Stops, Codes, Last) :- !,
     ;   Codes = [Code|Codes1], text(Stops, Codes1, Last)
     ).
 text(Code, Stops, [Code|Codes], Last) :-
-    ( Stops = [_|_], memberchk(Code, Stops) -> Codes = [], Last = Code ; text(Stops, Codes, Last) ).
+    ( memberchk(Code, Stops) -> Codes = [], Last = Code ; text(Stops, Codes, Last) ).
 
 /* ----- The words of a text ----- */
 
@@ -53,7 +47,7 @@ words([Code|Codes], InWords, Case, Words) :-
 in_word(Code, InWords, Case, Letter) :-
     (   code_type(Code, upper(Small)) -> ( Case == lowercase -> Letter = Small ; Letter = Code )
     ;   code_type(Code, lower) -> Letter = Code
-    ;   InWords = [_|_], memberchk(Code, InWords), Letter = Code
+    ;   memberchk(Code, InWords), Letter = Code
     ).
 rest_of_word([Code|Codes], InWords, Case, [Letter|Letters], Rest) :-
     in_word(Code, InWords, Case, Letter), !, rest_of_word(Codes, InWords, Case, Letters, Rest).

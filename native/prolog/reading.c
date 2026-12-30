@@ -328,6 +328,9 @@ static bool atom_to_term(Pl *p, const PlCall *call) {
     CettaText text;
     if (!pl_argument_text(p, call->args[0], PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &text))
         return false;
+    PlListWalk names = pl_walk_list(call->args[2]);
+    if (pl_list_end(p, &names) == PL_NO_LIST)
+        return pl_atom_type(p, "list", call->args[2]);
     want(p, &q, NAMES, call->args[2]);
     return reported(p, call, &q, call->args[1], read_text(p, text, &q, call->args[1]));
 }

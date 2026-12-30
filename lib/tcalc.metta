@@ -129,8 +129,23 @@
 (= (tcalc:open $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_open $program $profile)) $session (return $session))))
 
+; Dense rows for a session's input reader. These are source forms, outside
+; the logical store. (put N FORM) answers stored or external, (at N) answers
+; (row FORM) or external. A reader keeps external forms itself.
+; An optional (scan TEXT)... (finish) before row zero indexes decimal uses.
+; (keep N) adds a root. (cut LINE) and then (more) until () enumerate
+; last-use candidates in the new rows. Only the reader can release them.
+(: tcalc:input (-> %Undefined% Atom Atom))
+(: __cetta_lib_tcalc_input (-> Atom Atom Atom))
+(= (tcalc:input $session $operation)
+   (function (chain (eval (__cetta_lib_tcalc_input $session $operation)) $result (return $result))))
+
 ; More entries at the end of a table, the first with this number: (terms TABLE NEXT).
 ; (of TABLE NUMBER) stands for an entry in all that this session reads later.
+; (instantiate TABLE FIRST COUNT BODY) supplies the loose indices of
+; BODY from COUNT closed values in binding order. It reads only the
+; slots it uses. Missing, released and open arguments cannot supply a
+; referenced index. An inner abstraction keeps its bound variables.
 (: tcalc:terms (-> %Undefined% Atom Atom Atom Atom))
 (: __cetta_lib_tcalc_terms (-> Atom Atom Atom Atom Atom))
 (= (tcalc:terms $session $table $first $entries)
@@ -226,6 +241,9 @@
 ; The session forms (ask TABLE GOAL), (refusals TABLE GOAL) and
 ; (ask-command TABLE COMMAND) may end in an additional (budget N).
 ; The search then has at most the smaller of N and the session budget.
+; A single ask or ask-command may use (budget N in-order) to give
+; first-answer inferences their turns in source order without their
+; individual allowances. It shares no first answers with other calls.
 ; This leaves the session setting and the input formation step unchanged.
 ; An incomplete attempt at a command has published no facts.
 (: tcalc:command (-> %Undefined% Atom Atom))

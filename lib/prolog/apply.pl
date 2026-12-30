@@ -61,9 +61,9 @@ partition(F, [X|Xs], Yes, No) :-
 partition(_, [], [], [], []).
 partition(F, [X|Xs], Less, Equal, Greater) :-
     call(F, X, Order),
-    ( Order == (<) -> Less = [X|Ls], Equal = Es, Greater = Gs
-    ; Order == (=) -> Less = Ls, Equal = [X|Es], Greater = Gs
-    ; Order == (>) -> Less = Ls, Equal = Es, Greater = [X|Gs]
+    ( Order = (<) -> Less = [X|Ls], Equal = Es, Greater = Gs
+    ; Order = (=) -> Less = Ls, Equal = [X|Es], Greater = Gs
+    ; Order = (>) -> Less = Ls, Equal = Es, Greater = [X|Gs]
     ; must_be(oneof([<,=,>]), Order) ),
     partition(F, Xs, Ls, Es, Gs).
 
@@ -72,17 +72,18 @@ convlist(F, [X|Xs], Ys) :-
     ( call(F, X, Y) -> Ys = [Y|Rest] ; Ys = Rest ),
     convlist(F, Xs, Rest).
 
-% A fold that keeps every intermediate value.
+% A fold that keeps every intermediate value. F is called before the list of the values is looked at.
 scanl(F, Xs, A, [A|Bs]) :- scan(Xs, F, A, Bs).
 scan([], _, _, []).
-scan([X|Xs], F, A, [B|Bs]) :- call(F, X, A, B), scan(Xs, F, B, Bs).
+scan([X|Xs], F, A, Bs) :- call(F, X, A, B), Bs = [B|Rest], scan(Xs, F, B, Rest).
 scanl(F, Xs, Ys, A, [A|Bs]) :- scan(Xs, Ys, F, A, Bs).
 scan([], [], _, _, []).
-scan([X|Xs], [Y|Ys], F, A, [B|Bs]) :- call(F, X, Y, A, B), scan(Xs, Ys, F, B, Bs).
+scan([X|Xs], [Y|Ys], F, A, Bs) :- call(F, X, Y, A, B), Bs = [B|Rest], scan(Xs, Ys, F, B, Rest).
 scanl(F, Xs, Ys, Zs, A, [A|Bs]) :- scan(Xs, Ys, Zs, F, A, Bs).
 scan([], [], [], _, _, []).
-scan([X|Xs], [Y|Ys], [Z|Zs], F, A, [B|Bs]) :- call(F, X, Y, Z, A, B), scan(Xs, Ys, Zs, F, B, Bs).
+scan([X|Xs], [Y|Ys], [Z|Zs], F, A, Bs) :-
+    call(F, X, Y, Z, A, B), Bs = [B|Rest], scan(Xs, Ys, Zs, F, B, Rest).
 scanl(F, Xs, Ys, Zs, Ws, A, [A|Bs]) :- scan(Xs, Ys, Zs, Ws, F, A, Bs).
 scan([], [], [], [], _, _, []).
-scan([X|Xs], [Y|Ys], [Z|Zs], [W|Ws], F, A, [B|Bs]) :-
-    call(F, X, Y, Z, W, A, B), scan(Xs, Ys, Zs, Ws, F, B, Bs).
+scan([X|Xs], [Y|Ys], [Z|Zs], [W|Ws], F, A, Bs) :-
+    call(F, X, Y, Z, W, A, B), Bs = [B|Rest], scan(Xs, Ys, Zs, Ws, F, B, Rest).

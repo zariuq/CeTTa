@@ -4,10 +4,20 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from compare_dk import derived_status, pattern_options, profile, reference_suite, reference_verdict, same_missing_import
+from compare_dk import (derived_status, dk_command, missing_object_source, pattern_options, profile,
+                        reference_suite, reference_verdict, same_missing_import)
 
 
 class Comparison(unittest.TestCase):
+    def test_uniform_reference_profile(self):
+        source = Path('tests/OK/example.dk')
+        folder = Path('tests/LIB')
+        for flags, arity in (([], 'strict'), (['--eta'], 'functional')):
+            self.assertEqual(dk_command('dk', source, [folder], flags),
+                             ['dk', 'check', '--no-color', *flags, '-I', folder, source])
+            self.assertEqual(pattern_options(flags)[5], arity)
+            self.assertEqual(pattern_options([*flags, '--sr-check', '4']), pattern_options(flags))
+
     def registrations(self, lines, inputs):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -30,6 +40,9 @@ class Comparison(unittest.TestCase):
             (positive, ['-I', 'tests/LIB', '--standard', '--sr-check', '2'], [Path('tests/LIB')], None),
             (negative, [], [], 506),
         ])
+        self.assertNotIn('--explicit-import', pattern_options(cases[0][1]))
+        for options in (cases[1][1], ['--explicit-import']):
+            self.assertEqual(pattern_options(options)[-2:], ['--explicit-import', 'true'])
 
     def test_independent_pattern_options(self):
         for eta in (False, True):
@@ -68,6 +81,10 @@ class Comparison(unittest.TestCase):
         path = Path('Scope.dk')
         text = '("Scope.dk" (Checked (NotRead "Scope" 0 (NoFile "Parts")) (asked 0)))'
         diagnostic = '[ERROR CODE:900] at line 1\nNo file for module Parts in path.\n'
+        self.assertEqual(reference_verdict(255, diagnostic), 'MissingImport')
+        self.assertEqual(reference_verdict(255, diagnostic, ([], [], 900)), 'MissingImport')
+        self.assertEqual(reference_verdict(255, diagnostic, ([], [], 101)), 'Error')
+        self.assertEqual(reference_verdict(255, '[ERROR CODE:900] unspecified'), 'Error')
         self.assertEqual(same_missing_import(path, text, 2, diagnostic), 'Parts')
         self.assertEqual(derived_status(path, text, 2), 'NotRead')
         for src, code, log in ((text, 1, diagnostic), (text, 2, diagnostic * 2),
@@ -76,6 +93,24 @@ class Comparison(unittest.TestCase):
                                (text.replace('NoFile', 'Unknown'), 2, diagnostic),
                                (text.replace('Scope.dk', 'B.dk'), 2, diagnostic)):
             self.assertIsNone(same_missing_import(path, src, code, log))
+
+    def test_reference_has_no_decision(self):
+        absent = '[ERROR CODE:902] at line 1\nNo object file (.dko) found for module A located at A.dko\n'
+        self.assertEqual(reference_verdict(255, absent), 'MissingObject')
+        self.assertEqual(missing_object_source(absent.replace('A.dko', 'tests/KO/A.dko')),
+                         Path('tests/KO/A.dk'))
+        self.assertIsNone(missing_object_source(absent + absent))
+        self.assertIsNone(missing_object_source(absent.replace('A.dko', 'A.dk')))
+        self.assertEqual(reference_verdict(255, '[ERROR CODE:902] unspecified'), 'Error')
+        self.assertEqual(reference_verdict(255, '[ERROR CODE:207] at line 1\nFeature not implemented.\n'),
+                         'Unsupported')
+        self.assertEqual(reference_verdict(255, '[ERROR CODE:207] unspecified'), 'Error')
+
+    def test_import_errors_never_count_as_refusals(self):
+        ambiguous = '[ERROR CODE:901] at line 1\nSeveral files correspond to module def.\n'
+        self.assertEqual(reference_verdict(255, ambiguous), 'Error')
+        for code in (303, 304, 305, 402, 901):
+            self.assertEqual(reference_verdict(255, f'[ERROR CODE:{code}]', ([], [], code)), 'Error')
 
     def test_checked_line(self):
         name = Path('A.dk')

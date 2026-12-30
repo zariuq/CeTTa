@@ -1308,23 +1308,38 @@ static CettaTermOrder term_order_head(TermShape left, TermShape right) {
            order > 0 ? CETTA_TERM_ORDER_GREATER : CETTA_TERM_ORDER_EQUAL;
 }
 
-CettaTermOrder term_graph_value_compare(
-        Atom *left, Atom *right) {
+/* The labels are those of the value order, or COMPARE orders them. The pair at
+ * which the walk comes back to itself is CYCLE. */
+static CettaTermOrder partial_order(
+        Atom *left, Atom *right, const CettaTermConstructors *symbols,
+        CettaCompareLabels compare, CettaReadVariable read, void *context, TermViewPair *cycle) {
     if (!left || !right)
         return CETTA_TERM_ORDER_INVALID;
     TermOrderProduct product = {0};
     size_t root = 0u;
     size_t *parent_first = NULL, *parents = NULL, *queue = NULL;
     CettaTermOrder result = CETTA_TERM_ORDER_NO_MEMORY;
-    if (!term_order_add(&product,
-            (TermViewPair){term_view_atom(left), term_view_atom(right)}, &root))
+    TermViewPair whole = {term_view_atom(left), term_view_atom(right)};
+    if (read && (!read_variable(&whole.left, read, context) ||
+                 !read_variable(&whole.right, read, context))) {
+        result = CETTA_TERM_ORDER_INVALID;
+        goto done;
+    }
+    if (!term_order_add(&product, whole, &root))
         goto done;
     /* Insertion order is breadth first. Duplicate pairs are shared only
      * after scheduling their first occurrence, which is the earliest one. */
     for (size_t i = 0u; i < product.len; i++) {
-        TermShape a = term_view_shape(product.nodes[i].pair.left);
-        TermShape b = term_view_shape(product.nodes[i].pair.right);
-        CettaTermOrder head = term_order_head(a, b);
+        TermShape a = term_match_shape(product.nodes[i].pair.left, symbols);
+        TermShape b = term_match_shape(product.nodes[i].pair.right, symbols);
+        CettaTermOrder head;
+        if (compare) {
+            int order = compare(term_label(a, symbols), term_label(b, symbols), context);
+            head = order < 0 ? CETTA_TERM_ORDER_LESS :
+                   order > 0 ? CETTA_TERM_ORDER_GREATER :
+                   a.arity == b.arity ? CETTA_TERM_ORDER_EQUAL : CETTA_TERM_ORDER_INVALID;
+        } else
+            head = term_order_head(a, b);
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_ORDER_PRODUCT_PAIR);
         product.nodes[i].head = head;
         if (head == CETTA_TERM_ORDER_INVALID) {
@@ -1342,8 +1357,13 @@ CettaTermOrder term_graph_value_compare(
         product.nodes[i].arity = a.arity;
         for (uint32_t child = 0u; child < a.arity; child++) {
             size_t target = 0u;
-            if (!term_order_add(&product, (TermViewPair){
-                    term_shape_child(&a, child), term_shape_child(&b, child)}, &target))
+            TermViewPair next = {term_shape_child(&a, child), term_shape_child(&b, child)};
+            if (read && (!read_variable(&next.left, read, context) ||
+                         !read_variable(&next.right, read, context))) {
+                result = CETTA_TERM_ORDER_INVALID;
+                goto done;
+            }
+            if (!term_order_add(&product, next, &target))
                 goto done;
             product.edges[product.edge_len++] = target;
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_ORDER_PRODUCT_EDGE);
@@ -1393,6 +1413,8 @@ CettaTermOrder term_graph_value_compare(
         TermOrderNode *node = &product.nodes[current];
         if (node->on_path) {
             result = CETTA_TERM_ORDER_INCOMPARABLE;
+            if (cycle)
+                *cycle = node->pair;
             break;
         }
         node->on_path = true;
@@ -1424,6 +1446,10 @@ done:
     return result;
 }
 
+CettaTermOrder term_graph_value_compare(Atom *left, Atom *right) {
+    return partial_order(left, right, NULL, NULL, NULL, NULL, NULL);
+}
+
 /* A matched suffix or node remains a view. Reifying it never unfolds a cycle
  * or traverses its shared payload. The caller owns input lifetimes until the
  * binding layer has captured or transported the returned substitution. */
@@ -1449,6 +1475,18 @@ static Atom *term_view_value(Arena *arena, TermView view) {
             return NULL;
     }
     return items[0] ? atom_expr(arena, items, (CettaExprLen)count + 2u) : NULL;
+}
+
+CettaTermOrder term_graph_order_under(
+        Atom *left, Atom *right, CettaTermConstructors constructors, CettaCompareLabels compare,
+        CettaReadVariable read, void *context, Arena *arena, Atom *cycle[2]) {
+    TermViewPair at;
+    CettaTermOrder order = partial_order(left, right, &constructors, compare, read, context, &at);
+    if (order == CETTA_TERM_ORDER_INCOMPARABLE &&
+        (!(cycle[0] = term_view_value(arena, at.left)) ||
+         !(cycle[1] = term_view_value(arena, at.right))))
+        return CETTA_TERM_ORDER_NO_MEMORY;
+    return order;
 }
 
 Atom *term_graph_open_compound(Arena *arena, Atom *value, CettaTermConstructors syntax) {

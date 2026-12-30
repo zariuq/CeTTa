@@ -70,6 +70,7 @@ static Atom *relay_work_new(TmMachine *parent, Atom *term, bool live, Atom *hand
         w->isolated = true;
     }
     TmMachine *child = &w->machine;
+    child->live = live;
     if (!machine_start(child, parent->context, module ? module->space : parent->space,
                        module ? &w->private_names : parent->registry,
                        term, NULL, NULL, !live, TM_VALUES_ONLY, module ? module->program : NULL)) {
@@ -241,22 +242,29 @@ static Atom *relay_interrupted(Arena *a, const char *why) {
     return atom_expr2(a, atom_symbol(a, "interrupted"), atom_symbol(a, why));
 }
 
-/* Narrow the existing owner, including its aliases. Moving that owner
- * preserves the guard. Use the query arena: the evaluation arena can
- * be reset at a tail call. No live work can be forked or serialized. */
-static Atom *relay_watch(TmMachine *parent, RelayWork *w, Atom *right, Atom *ticket) {
+/* Narrow the existing owner, including its aliases. A module keeps its
+ * private read-only registry. The caller supplies authority at each visit.
+ * The query arena survives tail calls and transfer of the owner. */
+static Atom *relay_pin_watch(TmMachine *parent, Arena *pins, Atom **grant, Atom **proposal,
+                             Atom *right, Atom *ticket) {
     Arena *a = &parent->arena;
-    if (w->machine.read_only || w->watch_grant) return atom_symbol(a, "protected");
     RelayWatch watch;
     const char *why = relay_watch_resolve(parent, right, ticket, &watch);
     if (why) return relay_interrupted(a, why);
     Atom *answer = atom_symbol(a, "watching");
-    Atom *g = atom_deep_copy(&w->machine.query.arena, right);
-    Atom *p = atom_deep_copy(&w->machine.query.arena, ticket);
+    Atom *g = atom_deep_copy(pins, right);
+    Atom *p = atom_deep_copy(pins, ticket);
     if (!answer || !g || !p) return NULL;
-    w->watch_grant = g;
-    w->watch_ticket = p;
+    *grant = g;
+    *proposal = p;
     return answer;
+}
+
+static Atom *relay_watch(TmMachine *parent, RelayWork *w, Atom *right, Atom *ticket) {
+    if ((w->machine.read_only && !w->isolated) || w->watch_grant)
+        return atom_symbol(&parent->arena, "protected");
+    return relay_pin_watch(parent, &w->machine.query.arena, &w->watch_grant,
+                           &w->watch_ticket, right, ticket);
 }
 
 /* A parked pull remembers its own request and the owner's cut. Only
@@ -299,7 +307,10 @@ static void relay_changed_sources(TmMachine *m) {
     TmBranch **at = &m->suspended;
     while (*at) {
         TmBranch *b = *at;
-        if (!cetta_work_source_changed(b->delay)) {
+        const SpaceRuleGuard *rules = b->await_type ? b->await_type->rules : NULL;
+        if (rules ? (space_theory_token_declarations_current(rules->token, m->home) &&
+                     space_rule_guard_current(rules, m->home))
+                  : !cetta_work_source_changed(b->delay)) {
             at = &b->next;
             continue;
         }
@@ -376,6 +387,12 @@ static Atom *relay_deliver_page(RelayPull *pull, CettaEvalCompletion end) {
     Arena *a = &parent->arena;
     CettaIndex count = pull->count, stop = v->stop;
     const char *halt = v->halt;
+    /* A parked module pull can already have answers in its private bank.
+     * A denied visit cannot export them, even as part of an interruption. */
+    if (halt && w->isolated && w->watch_grant) {
+        Atom *status = relay_interrupted(a, halt);
+        return status ? atom_expr3(a, atom_symbol(a, "Page"), atom_unit(a), status) : NULL;
+    }
     AnswerBank *bank = &child->output;
     CettaIndex available = bank->len - w->first;
     CettaIndex n = available < count ? available : count;
@@ -1141,7 +1158,8 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     bool freeze = n == 2 && tm_named(xs[0], "work:freeze");
     bool restore = n == 2 && tm_named(xs[0], "work:restore");
     bool isolated = n == 3 && tm_named(xs[0], "module:search");
-    bool proofs = n == 3 && tm_named(xs[0], "transform:frontier");
+    bool proofs = tm_named(xs[0], "transform:frontier") &&
+        (n == 3 || (n == 4 && (tm_named(xs[3], "Outcomes") || tm_named(xs[3], "Probes"))));
     bool fresh = isolated || live || (n == 2 && tm_named(xs[0], "search"));
     bool view = n == 2 && tm_named(xs[0], "work:view");
     bool obligations = n == 2 && tm_named(xs[0], "work:obligations");
@@ -1175,7 +1193,10 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
             raise_error(parent, call, "ExpectedProofSearch");
             return true;
         }
-        TcalcProofStream *stream = cetta_tcalc_frontier_open(a, xs[1], (uint64_t)xs[2]->ground.ival, &answer);
+        CettaFrontierMode mode = n == 3 ? CETTA_FRONTIER_CLAIMS :
+            tm_named(xs[3], "Probes") ? CETTA_FRONTIER_PROBES : CETTA_FRONTIER_OUTCOMES;
+        TcalcProofStream *stream = cetta_tcalc_frontier_open(a, xs[1], (uint64_t)xs[2]->ground.ival,
+                                                           mode, &answer);
         if (stream) answer = relay_proof_own(parent, stream);
     } else if (reader) {
         if (take && !relay_guest_allowed(parent)) return true;
@@ -1220,6 +1241,8 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
         else if (obligations) answer = relay_obligations(parent, branch, w);
         else if (transfer) answer = relay_handoff(parent, owner);
         else if (choices) answer = relay_choices(parent, w);
+        /* Fork and restore create independent owners without a live grant. */
+        else if ((freeze || fork) && w->watch_grant) answer = atom_symbol(a, "protected");
         else if (freeze) answer = relay_freeze(parent, w);
         else if (fork) answer = relay_fork(parent, w);
         else if (w->revision >= INT64_MAX) return false;

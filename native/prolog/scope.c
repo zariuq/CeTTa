@@ -1,8 +1,12 @@
-#include "activation.h"
+#include "streams.h"
 #include "symbol_index.h"
 #include <assert.h>
 #include <pthread.h>
 #include <search.h>
+
+typedef struct {
+    uint64_t locked, collisions;
+} LockCounts;
 
 /* A mutex names an exclusive lease, independent of the OS thread
  * moving the continuation. Its depth includes both explicit and
@@ -18,7 +22,9 @@ typedef struct PlMutex {
     PlWaiters readers;
     PlTask *owner;
     uint64_t scope, lease, depth;
-    bool retiring;
+    LockCounts counts;
+    Name module;
+    bool retiring, monitor;
 } Mutex;
 
 typedef struct PlMutexSet {
@@ -27,6 +33,7 @@ typedef struct PlMutexSet {
     Mutex **entries;
     size_t count, capacity;
     uint64_t last;
+    LockCounts registry, user;
 } MutexSet;
 
 /* Named locks also exclude another session in the same term domain.
@@ -76,7 +83,7 @@ static Mutex *named(Pl *p, SymbolId id) {
 }
 static Mutex *register_mutex(Pl *p, SymbolId alias) {
     if (!alias)
-        pl_resource_creation(p);
+        pl_resource_creation(p, PL_MUTEX_BLOB);
     if (!p->mutexes) {
         p->mutexes = calloc(1, sizeof(MutexSet));
         if (!p->mutexes)
@@ -118,6 +125,20 @@ static void retire(Pl *p, Mutex *m) {
     m->previous = NULL;
     pl_work_notify(&m->readers);
     pl_opaque_release(m);
+}
+
+/* The module owns a private anonymous mutex. Both the waiter and
+ * updater take it through the ordinary scoped acquisition path. */
+Atom *pl_monitor_lock(Pl *p, PlModuleWatch *watch, bool *owned) {
+    if (!watch->lock) {
+        Mutex *m = register_mutex(p, SYMBOL_ID_NONE);
+        watch->lock = pl_require_atom(atom_structural(&p->db, m));
+        m->monitor = true;
+        m->module = watch->module;
+    }
+    Mutex *m = watch->lock->ground.ptr;
+    *owned = m->depth && m->scope == p->owned.scope;
+    return watch->lock;
 }
 void pl_collect_mutexes(Pl *p) {
     for (Mutex *m = p->mutexes->first, *next; m; m = next) {
@@ -177,29 +198,58 @@ Atom *pl_mutex_call(Pl *p, Atom *call, unsigned index) {
     return pl_require_atom(atom_expr(pool, parts, n));
 }
 
-static bool take_lock(Pl *p, Mutex *m, bool wait) {
+static void record_lock(LockCounts *counts, bool waited) {
+    if (counts->locked < UINT64_MAX)
+        ++counts->locked;
+    if (waited && counts->collisions < UINT64_MAX)
+        ++counts->collisions;
+}
+
+static void enter_registry(Pl *p) {
+    bool waited = pthread_mutex_trylock(&registry) != 0;
+    if (waited)
+        pthread_mutex_lock(&registry);
+    record_lock(&p->mutexes->registry, waited);
+}
+
+/* A failed try is not a wait. A waiter may be parked more than once
+ * before acquiring the lock. Charge one collision on acquisition. */
+static bool acquired_lock(Pl *p, Mutex *m, Goal *request) {
+    bool waited = request && request->waited_for_lock;
+    if (request)
+        request->waited_for_lock = false;
+    record_lock(m->monitor ? &m->counts : &p->mutexes->user, waited);
+    return true;
+}
+
+static bool take_lock(Pl *p, Mutex *m, Goal *request) {
     if (m->depth) {
         if (m->scope != p->owned.scope) {
-            if (wait)
+            if (request) {
+                request->waited_for_lock = true;
                 pl_await_notice(p, &m->readers, INFINITY);
+            }
             return false;
         }
         if (m->depth == INT64_MAX)
             pl_exhausted();
         ++m->depth;
-        return true;
+        return acquired_lock(p, m, request);
     }
     if (m->lease == UINT64_MAX)
         pl_exhausted();
     if (m->alias) {
-        pthread_mutex_lock(&registry);
+        enter_registry(p);
         Mutex **entry = tsearch(m, &active, lock_order);
         bool acquired = entry && *entry == m;
         pthread_mutex_unlock(&registry);
         if (!entry)
             pl_exhausted();
-        if (!acquired)
+        if (!acquired) {
+            if (request)
+                request->waited_for_lock = true;
             return false;
+        }
     }
     m->older = p->run.locks;
     if (m->older)
@@ -210,7 +260,7 @@ static bool take_lock(Pl *p, Mutex *m, bool wait) {
     m->scope = p->owned.scope;
     ++m->lease;
     m->depth = 1;
-    return true;
+    return acquired_lock(p, m, request);
 }
 
 static void give_lock(Pl *p, Mutex *m) {
@@ -218,7 +268,7 @@ static void give_lock(Pl *p, Mutex *m) {
     if (--m->depth)
         return;
     if (m->alias) {
-        pthread_mutex_lock(&registry);
+        enter_registry(p);
         tdelete(m, &active, lock_order);
         pthread_mutex_unlock(&registry);
     }
@@ -294,6 +344,8 @@ static bool destroy_mutex(Pl *p, const PlCall *call) {
     Mutex *m = mutex(p, call->args[0], false);
     if (!m)
         return false;
+    if (m->monitor)
+        return pl_atom_permission(p, "destroy", "mutex", call->args[0]);
     if (m->depth)
         m->retiring = true;
     else
@@ -303,7 +355,7 @@ static bool destroy_mutex(Pl *p, const PlCall *call) {
 static bool lock_mutex(Pl *p, const PlCall *call) {
     Mutex *m = mutex(p, call->args[0], true);
     if (!m || call->signature->variant)
-        return m && take_lock(p, m, false);
+        return m && take_lock(p, m, NULL);
     const Goal *g = call->goal;
     Goal *later = pl_goal(p, WAIT_MUTEX, g->next, g->handler, g->cut);
     later->work.remaining = pl_require_atom(atom_structural(&p->run.scan->terms, m));
@@ -315,7 +367,7 @@ bool pl_mutex_step(Pl *p, Goal *g, int64_t *budget) {
     Mutex *m = mutex(p, g->work.remaining, false);
     if (!m)
         return false;
-    if (!take_lock(p, m, true)) {
+    if (!take_lock(p, m, g)) {
         p->run.todo = g;
         if (!p->run.wake_at)
             *budget = 0;
@@ -349,6 +401,8 @@ static bool mutex_property(Pl *p, const PlCall *call) {
         return false;
     PlAnswers rows = {0};
     for (; m; m = every ? m->next : NULL) {
+        if (m->monitor)
+            continue;
         Atom *id = mutex_id(p, m);
         if (alias && (m->alias || m->label))
             pl_answer(p, call, &rows, id, pl_term(p, "alias", id), NULL);
@@ -362,7 +416,38 @@ static bool mutex_property(Pl *p, const PlCall *call) {
     return pl_answers(p, call, &rows);
 }
 
+static void counts_line(PlText *text, Name name, LockCounts counts) {
+    char values[64];
+    size_t width = strlen(name);
+    pl_put_text(text, name, width);
+    if (width < 56)
+        memset(pl_extend_text(text, 56 - width), ' ', 56 - width);
+    int n = snprintf(values, sizeof(values), " %8" PRIu64 " %8" PRIu64 "\n",
+                     counts.locked, counts.collisions);
+    pl_put(text, values, (size_t)n);
+}
+
+static bool mutex_statistics(Pl *p, const PlCall *call) {
+    (void)call;
+    Stream *out = pl_select_stream(p, NULL, false, 0);
+    if (!out)
+        return false;
+    static const char header[] =
+        "Name                                                       locked collisions\n"
+        "----------------------------------------------------------------------------\n";
+    PlText text = {0};
+    pl_put(&text, header, sizeof(header) - 1);
+    MutexSet *locks = p->mutexes;
+    for (Mutex *m = locks ? locks->first : NULL; m; m = m->next)
+        if (m->monitor)
+            counts_line(&text, m->module, m->counts);
+    counts_line(&text, "L_MUTEX", locks ? locks->registry : (LockCounts){0});
+    counts_line(&text, "L_UMUTEX", locks ? locks->user : (LockCounts){0});
+    return pl_finish_text(p, out, &text, true);
+}
+
 const PlSignature pl_mutex_operations[] = {
+    {"mutex_statistics", 0, PL_COMMAND, .holds = mutex_statistics},
     {"mutex_create", 1, PL_COMMAND, .holds = create_mutex},
     {"mutex_create", 2, PL_COMMAND, .holds = create_mutex},
     {"mutex_destroy", 1, PL_COMMAND, .holds = destroy_mutex},
@@ -437,9 +522,9 @@ Atom *pl_expired_alarm(Pl *p) {
     }
     abort();
 }
-static bool acquire(Pl *p, struct PlScope *s, Atom *name) {
+static bool acquire(Pl *p, struct PlScope *s, Atom *name, Goal *request) {
     Mutex *m = mutex(p, name, true);
-    if (!m || !take_lock(p, m, true))
+    if (!m || !take_lock(p, m, request))
         return false;
     pl_opaque_retain(m);
     s->lock = m;
@@ -464,7 +549,8 @@ void pl_hold_pull(Pl *p, Goal *g) {
     g->query.active = true;
 }
 
-bool pl_enter_scope(Pl *p, Goal *marker, Atom *call, bool bulk) {
+bool pl_enter_scope(Pl *p, Goal *marker, Goal *request) {
+    Atom *call = request->cleanup.call;
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
     s->call = call;
     marker->cleanup.scope = s;
@@ -488,11 +574,11 @@ bool pl_enter_scope(Pl *p, Goal *marker, Atom *call, bool bulk) {
             ++p->transactions;
         }
         ++p->journal.depth;
-        s->bulk = bulk && !p->journal.deferred;
-        p->journal.deferred |= bulk;
+        s->bulk = request->bulk && !p->journal.deferred;
+        p->journal.deferred |= request->bulk;
         return true;
     }
-    if (acquire(p, s, subject(p, marker)))
+    if (acquire(p, s, subject(p, marker), request))
         return true;
     --p->run.depth;
     return false;
@@ -558,8 +644,10 @@ bool pl_commit_check(Pl *p, Goal *marker, Atom **check) {
     }
     if (!pending_check(s))
         return true;
-    if (!acquire(p, s, pl_value(p, s->call->expr.elems[3])))
+    if (!acquire(p, s, pl_value(p, s->call->expr.elems[3]), marker))
         return false;
+    if (p->views)
+        pl_finish_views(p, p->journal.depth, false);
     if (p->journal.depth == 1)
         pl_refresh_sources(p, true);
     *check = s->call->expr.elems[2];

@@ -1,0 +1,188 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Numbers.module" as MNumbers
+import "Listing.module" as MListing
+import "Lists.module" as MLists
+import "Sorting.module" as MSorting
+import "Outside.module" as MOutside
+import "PlainWords.module" as MPlainWords
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- Modular plain-MeTTa operations extending existing basis theories with zero
+-- new open host judgments:
+-- - `TermOrderOf`   : `@<`, `@>`, `@<=`, `@>=` directly over `Sorting.termCmp`
+--                     (strict 2-ary `Val` builtins, curried & `Grounded`).
+-- - `AlphaUniqueOf` : `alpha-unique-atom` (strict 1-ary `Val`, returns `()` on
+--                     non-lists) and `alpha-unique` (nondeterministic stream
+--                     form), reusing `PlainWords.AlphaEqOf`'s `alphaSame`.
+-- - `TraceOf`       : `trace!` special form (`value(msg, m), printed(m),
+--                     value(body, v)`), reusing `Outside.printed`.
+-- - `DeconsOf`      : `decons` strict 1-ary `Val` list deconstructor.
+Module ExtraOps {
+  -- Standard term-order comparators (`@<`, `@>`, `@<=`, `@>=`), sharing
+  -- `Sorting.SortingOf`'s `termCmp` (and automatically inheriting any numeric
+  -- or string extensions joined onto `SortingOf`).
+  Theory TermOrderOf(so: MSorting.SortingOf) {
+    so
+    Terms {
+      TermLt . |- "@<"  : Val;
+      TermGt . |- "@>"  : Val;
+      TermLe . |- "@<=" : Val;
+      TermGe . |- "@>=" : Val;
+    }
+    Judgments {
+      toIsLt(Cmp) -> (Term);
+      toIsGt(Cmp) -> (Term);
+      toIsLe(Cmp) -> (Term);
+      toIsGe(Cmp) -> (Term);
+    }
+    Inferences {
+      IsTermLt . |- arity((Lit (TermLt)), (Operand (Operand (NoMore))));
+      IsTermGt . |- arity((Lit (TermGt)), (Operand (Operand (NoMore))));
+      IsTermLe . |- arity((Lit (TermLe)), (Operand (Operand (NoMore))));
+      IsTermGe . |- arity((Lit (TermGe)), (Operand (Operand (NoMore))));
+
+      ToIsLtLt . |- toIsLt((cLt), (True));
+      ToIsLtEq . |- toIsLt((cEq), (False));
+      ToIsLtGt . |- toIsLt((cGt), (False));
+
+      ToIsGtLt . |- toIsGt((cLt), (False));
+      ToIsGtEq . |- toIsGt((cEq), (False));
+      ToIsGtGt . |- toIsGt((cGt), (True));
+
+      ToIsLeLt . |- toIsLe((cLt), (True));
+      ToIsLeEq . |- toIsLe((cEq), (True));
+      ToIsLeGt . |- toIsLe((cGt), (False));
+
+      ToIsGeLt . |- toIsGe((cLt), (False));
+      ToIsGeEq . |- toIsGe((cEq), (True));
+      ToIsGeGt . |- toIsGe((cGt), (True));
+
+      CallTermLt . a:Term, b:Term, c:Cmp, out:Term |
+        termCmp(a, b, c), toIsLt(c, out)
+        |- call((Lit (TermLt)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallTermGt . a:Term, b:Term, c:Cmp, out:Term |
+        termCmp(a, b, c), toIsGt(c, out)
+        |- call((Lit (TermGt)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallTermLe . a:Term, b:Term, c:Cmp, out:Term |
+        termCmp(a, b, c), toIsLe(c, out)
+        |- call((Lit (TermLe)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+      CallTermGe . a:Term, b:Term, c:Cmp, out:Term |
+        termCmp(a, b, c), toIsGe(c, out)
+        |- call((Lit (TermGe)), (Cons (Quote a) (Cons (Quote b) (Nil))), out);
+    }
+  }
+
+  -- Alpha-equivalence deduplication over lists (`alpha-unique-atom`) and
+  -- nondeterministic streams (`alpha-unique`), reusing `alphaSame`.
+  Theory AlphaUniqueOf(ae: MPlainWords.AlphaEqOf, l: MListing.ListingOf) {
+    { ae \/ l }
+    Terms {
+      AlphaUniqueAtom   .        |- "alpha-unique-atom" : Val;
+      AlphaUniqueStream . a:Term |- "alpha-unique" a    : Term;
+    }
+    Judgments {
+      auIsExpr(Term);
+      auHas(Term, TermList) -> (Term);
+      auList(TermList, TermList) -> (TermList);
+    }
+    Inferences {
+      IsAlphaUniqueAtom . |- arity((Lit (AlphaUniqueAtom)), (Operand (NoMore)));
+
+      AUIsExprRule . ts:TermList |- auIsExpr((Expr ts));
+
+      AUHasNil  . x:Term |- auHas(x, (Nil), (False));
+      AUHasHit  . x:Term, y:Term, xs:TermList |
+        alphaSame(x, y)
+        |- auHas(x, (Cons y xs), (True));
+      AUHasMiss . x:Term, y:Term, xs:TermList, b:Term |
+        not alphaSame(x, y), auHas(x, xs, b)
+        |- auHas(x, (Cons y xs), b);
+
+      AUListNil  . seen:TermList |- auList((Nil), seen, (Nil));
+      AUListSkip . x:Term, xs:TermList, seen:TermList, out:TermList |
+        auHas(x, seen, (True)), auList(xs, seen, out)
+        |- auList((Cons x xs), seen, out);
+      AUListKeep . x:Term, xs:TermList, seen:TermList, out:TermList |
+        auHas(x, seen, (False)), auList(xs, (Cons x seen), out)
+        |- auList((Cons x xs), seen, (Cons x out));
+
+      CallAlphaUniqueAtomList . xs:TermList, out:TermList |
+        auList(xs, (Nil), out)
+        |- call((Lit (AlphaUniqueAtom)), (Cons (Quote (Expr xs)) (Nil)), (Expr out));
+      CallAlphaUniqueAtomNonList . x:Term |
+        not auIsExpr(x)
+        |- call((Lit (AlphaUniqueAtom)), (Cons (Quote x) (Nil)), (Expr (Nil)));
+
+      AlphaUniqueStreamEval . a:Term, vs:HashBag(Term), ts:TermList, out:TermList, v:Term |
+        collect(vs, x, value(a, x)), once listed(vs, ts),
+        auList(ts, (Nil), out), member(out, v)
+        |- value((AlphaUniqueStream a), v);
+    }
+  }
+
+  -- `trace!`: special form evaluating `msg`, printing each value `m` via
+  -- `Outside.printed(m)` once before evaluating `body` (so body choices never
+  -- replay the label, and an empty `msg` never runs `body`).
+  Theory TraceOf(o: MOutside.OutsideOf) {
+    o
+    Terms {
+      TraceForm . msg:Term, body:Term |- "trace!" msg body : Term;
+    }
+    Inferences {
+      TraceExec . msg:Term, m:Term, body:Term, v:Term |
+        value(msg, m), printed(m), value(body, v)
+        |- value((TraceForm msg body), v);
+    }
+  }
+
+  -- `decons`: strict 1-ary list deconstructor splitting a non-empty list
+  -- `(Expr (Cons x xs))` into `(x (Expr xs))` (no answer on `()` or atoms).
+  Theory DeconsOf(lc: MLists.ListCoreOf) {
+    lc
+    Terms {
+      DeconsOp . |- "decons" : Val;
+    }
+    Inferences {
+      IsDecons . |- arity((Lit (DeconsOp)), (Operand (NoMore)));
+
+      CallDecons . x:Term, xs:TermList |-
+        call((Lit (DeconsOp)), (Cons (Quote (Expr (Cons x xs))) (Nil)), (Expr (Cons x (Cons (Expr xs) (Nil)))));
+    }
+  }
+
+  Theory ExtraOpsAllOf(
+    so: MSorting.SortingOf,
+    ae: MPlainWords.AlphaEqOf,
+    l: MListing.ListingOf,
+    o: MOutside.OutsideOf,
+    lc: MLists.ListCoreOf
+  ) {
+    { TermOrderOf(so)
+      \/ AlphaUniqueOf(ae, l)
+      \/ TraceOf(o)
+      \/ DeconsOf(lc) }
+  }
+
+  Theory ExtraOps() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, MDigits.ArithText()) in (
+    let so = MSorting.SortingOf(nc) in (
+    let ae = MPlainWords.AlphaEqOf(e, r, t) in (
+    let l = MListing.ListingOf(e) in (
+    let o = MOutside.OutsideOf(e, r, t) in (
+    let lc = MLists.ListCoreOf(e, r, t) in (
+      VCore.TruthValues(t)
+      \/ ExtraOpsAllOf(so, ae, l, o, lc)
+    ))))))))))))
+  }
+
+  theory ExtraOps()
+}

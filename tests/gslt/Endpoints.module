@@ -1,0 +1,43 @@
+Module Endpoints {
+  Theory Syntax {
+    Types { Item; Bin; }
+    Terms {
+      Item ::= "A" | "B";
+      Pack . xs:HashSet(Item) |- : Bin;
+    }
+  }
+  Theory Take { Syntax Rewrites { Offer . x:Item, rest:HashSet(Item) |- #{x, ...rest} ~> x; } }
+  Theory Put { Syntax Rewrites { Deposit . x:Item |- x ~> #{x}; } }
+  Theory Alone { Syntax Rewrites { Solo: A ~> #{B}; } }
+  Theory EmptyTo { Syntax Rewrites { Start: A ~> #{}; } }
+  Theory EmptyFrom { Syntax Rewrites { End: #{} ~> A; } }
+  Theory Both { Syntax Rewrites { Recycle: A ~> #{B}; Extract: #{A} ~> B; } }
+  Theory Eq { Syntax Equations { Change: #{A} = #{B}; } }
+  Theory Alternatives {
+    Syntax
+    Terms {
+      Group . xs:HashBag(Item) |- : Bin ![bare];
+      More . xs:HashBag(Item) |- : Bin ![bare];
+    }
+    Rewrites {
+      Offer . x:Item, rest:HashBag(Item) |- {x, ...rest} ~> x;
+      Deposit . x:Item |- x ~> {x};
+      Replace: {A} ~> {B};
+      Start: A ~> {};
+      End: {} ~> A;
+    }
+  }
+  Theory Text {
+    Types { Word; }
+    Terms {
+      Word ::= "clean" | "line\nbreak" | "with\tspace" | "a\"b" | "c\\d" | "λ💛" | "line\\nbreak";
+    }
+    Rewrites {
+      "fancy ✅" . |- "clean" ~> "line\nbreak";
+      "visit" . |- "a\"b" ~> "c\\d";
+      Back: "line\nbreak" ~> clean;
+      "after" . |- "c\\d" ~> "λ💛";
+    }
+  }
+  theory Take
+}

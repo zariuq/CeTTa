@@ -3,6 +3,7 @@
 :- use_module(laws).
 :- use_module(library(wfs)).
 :- use_module(library(lists)).
+:- discontiguous law/3.
 :- table maybe/0, price(+,lattice(least/3)), high(+,lattice(greatest/3)),
          start(first), finish(lattice(last_value/3)), ranked(+,min).
 maybe :- tnot(maybe).

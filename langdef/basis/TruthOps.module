@@ -1,0 +1,51 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+
+-- Strict boolean functions (`and`, `or`, `not`, `xor`) as `call` / `callable`
+-- inferences over `Expressions` and `ValueCore.Truth`.
+-- Non-boolean operands produce no answer, matching PeTTa's strict boolean ops.
+Module TruthOps {
+  Theory TruthOpsOf(e: MExpr.CallsOf, r: MRetVal.ReturnValueOf, t: VCore.Truth) {
+    { e \/ r \/ t }
+    Terms {
+      And . |- "and" : Val;
+      Or  . |- "or"  : Val;
+      Not . |- "not" : Val;
+      Xor . |- "xor" : Val;
+    }
+    Inferences {
+      IsAnd . |- arity((Lit (And)), (Operand (Operand (NoMore))));
+      IsOr  . |- arity((Lit (Or)),  (Operand (Operand (NoMore))));
+      IsNot . |- arity((Lit (Not)), (Operand (NoMore)));
+      IsXor . |- arity((Lit (Xor)), (Operand (Operand (NoMore))));
+
+      CallAndTT . |- call((Lit (And)), (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (True));
+      CallAndTF . |- call((Lit (And)), (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (False));
+      CallAndFT . |- call((Lit (And)), (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (False));
+      CallAndFF . |- call((Lit (And)), (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+
+      CallOrTT  . |- call((Lit (Or)),  (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (True));
+      CallOrTF  . |- call((Lit (Or)),  (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (True));
+      CallOrFT  . |- call((Lit (Or)),  (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (True));
+      CallOrFF  . |- call((Lit (Or)),  (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+
+      CallNotT  . |- call((Lit (Not)), (Cons (Quote (True))  (Nil)), (False));
+      CallNotF  . |- call((Lit (Not)), (Cons (Quote (False)) (Nil)), (True));
+
+      CallXorTT . |- call((Lit (Xor)), (Cons (Quote (True))  (Cons (Quote (True))  (Nil))), (False));
+      CallXorTF . |- call((Lit (Xor)), (Cons (Quote (True))  (Cons (Quote (False)) (Nil))), (True));
+      CallXorFT . |- call((Lit (Xor)), (Cons (Quote (False)) (Cons (Quote (True))  (Nil))), (True));
+      CallXorFF . |- call((Lit (Xor)), (Cons (Quote (False)) (Cons (Quote (False)) (Nil))), (False));
+    }
+  }
+
+  Theory TruthOps() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in
+      TruthOpsOf(e, MRetVal.ReturnValueOf(v), VCore.Truth(v)))
+  }
+
+  theory TruthOps()
+}

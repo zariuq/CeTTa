@@ -1,0 +1,89 @@
+import "ValueCore.module" as VCore
+import "Expressions.module" as MExpr
+import "Quoting.module" as MQuoting
+import "Sequence.module" as MSequence
+import "SequenceMany.module" as MSeqMany
+import "SequenceFirst.module" as MProg1
+import "SequenceLast.module" as MProgn
+import "FirstSuccess.module" as MOnce
+import "Patterns.module" as MPatterns
+import "Spaces.module" as MSpaces
+import "Lambda.module" as MLambda
+import "Unknowns.module" as MUnknowns
+
+-- What a form gives is what the last thing in it gives: `(let $x A B)` gives what B
+-- gives, and `(once B)` too. `ends(t, u)` says that t ends in u. A variable that the
+-- form binds stands for a value there.
+--
+-- PeTTa sees that before it evaluates anything. So it knows which function
+-- `((let $x 1 f) 0)` calls, and not which one `((if c f f) 0)` calls. `missing(t, n)`:
+-- t names a function that still takes n operands, as `f`, `(f 1)` and
+-- `(let $x 1 (f $x))` do. If f takes one operand or two, then `(f 1)` is a call,
+-- and what it gives is not seen.
+Module Ends {
+  Theory EndsOf(e: MExpr.CallsOf) {
+    e
+    Judgments {
+      ends(Term) -> (Term);
+      missing(Term) -> (Arity);
+      left(Arity, TermList) -> (Arity);
+      exactly(Term, TermList);
+    }
+    Inferences {
+      LeftAll . n:Arity |- left(n, (Nil), n);
+      LeftMore . n:Arity, t:Term, ts:TermList, m:Arity |
+        left(n, ts, m) |- left((Operand n), (Cons t ts), m);
+      MissingWord . w:Val, n:Arity | arity((Lit w), n) |- missing((Lit w), n);
+      Exactly . h:Term, ts:TermList, n:Arity |
+        missing(h, n), left(n, ts, (NoMore)) |- exactly(h, ts);
+      MissingPartial . h:Term, ts:TermList, n:Arity, m:Arity |
+        not exactly(h, ts), missing(h, n), left(n, ts, (Operand m)) |- missing((Expr (Cons h ts)), (Operand m));
+      MissingEnd . t:Term, u:Term, n:Arity | ends(t, u), missing(u, n) |- missing(t, n);
+    }
+  }
+
+  Theory EndsOfFormsOf(n: EndsOf, s: MSequence.SequenceOf, many: MSeqMany.SequenceManyOf, last: MProgn.SequenceLastOf,
+      first: MProg1.SequenceFirstOf, once1: MOnce.FirstSuccessOf, k: MQuoting.QuotingOf) {
+    { n \/ s \/ many \/ last \/ first \/ once1 \/ k }
+    Judgments {
+      endsBindings(Bindings) -> (Term);
+      lastOf(TermList) -> (Term);
+    }
+    Inferences {
+      EndsBind . a:Term, b:Term -> Term |- ends((Bind a ^x.?b[x]), ?b[(Quote a)]);
+      EndsLetStar . bs:Bindings, u:Term | endsBindings(bs, u) |- ends((LetStar bs), u);
+      EndsBindDone . t:Term |- endsBindings((BindDone t), t);
+      EndsBindNext . a:Term, rest:Term -> Bindings, u:Term |
+        endsBindings(?rest[(Quote a)], u) |- endsBindings((BindNext a ^x.?rest[x]), u);
+      EndsProgn . ts:TermList, u:Term | lastOf(ts, u) |- ends((Progn ts), u);
+      LastOne . t:Term |- lastOf((Cons t (Nil)), t);
+      LastMore . t:Term, s:Term, ts:TermList, u:Term |
+        lastOf((Cons s ts), u) |- lastOf((Cons t (Cons s ts)), u);
+      EndsProg1 . t:Term, ts:TermList |- ends((Prog1 (Cons t ts)), t);
+      EndsOnce . t:Term |- ends((Once t), t);
+      EndsWord . w:Val |- ends((Data (Lit w)), (Lit w));
+    }
+  }
+
+  Theory EndsOfMatchesOf(n: EndsOf, p: MPatterns.PatternsOf, sp: MSpaces.SpacesOf) {
+    { n \/ p \/ sp }
+    Judgments {
+      endsScoped(Scoped) -> (Term);
+    }
+    Inferences {
+      EndsMatch . p:Pattern, a:Term, s:Scoped, u:Term | endsScoped(s, u) |- ends((Match p a s), u);
+      EndsMatchSpace . a:Term, p:Pattern, s:Scoped, u:Term | endsScoped(s, u) |- ends((MatchSpace a p s), u);
+      EndsNow . t:Term |- endsScoped((Now t), t);
+      EndsWith . s:Term -> Scoped, u:Term |
+        endsScoped(?s[(Quote (Expr (Nil)))], u) |- endsScoped((With ^x.?s[x]), u);
+      EndsWhen . a:Term, b:Term, s:Scoped, u:Term | endsScoped(s, u) |- endsScoped((When a b s), u);
+    }
+  }
+
+  Theory EndsOfLambdasOf(n: EndsOf, l: MLambda.LambdaOf) {
+    { n \/ l }
+    Inferences {
+      MissingLambda . n:Arity, lam:LamBody |- missing((Lambda n lam), n);
+    }
+  }
+}

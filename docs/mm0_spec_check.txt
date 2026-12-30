@@ -64,6 +64,29 @@ Then lib/mm0_session.metta checks all declarations of the proof file and its
 proofs, also what is local. docs/mm0_check.txt says how, and in which places
 the logic is less strict than MM0's own verifier.
 
+Input and output strings
+------------------------
+
+The optional MM0-HS string operations use strict free sorts for strings,
+characters and hexadecimal digits. In the specification, `input string`
+and `output string` each take one expression or the name of a nullary
+term. The proof file gives definitions and a marker for each operation.
+The markers must appear in order.
+
+lib/mm0_strings.metta expands definitions in the environment in effect
+at the marker. It interprets s0 as empty, s1 as a single byte and sadd as
+concatenation. The first hex digit of ch is the high nibble. For input,
+the expansion must equal the bytes of the main specification, including
+its final newline if present. The checker reads that file once. Imports
+contribute declarations and leave those bytes unchanged.
+
+For example, examples/hello.mm0 and hello.mmu in MM0 revision 0d414c0
+produce the bytes of `Hello World!` followed by a newline. At that revision
+the input in string.mmu spells the two output arguments as plain names.
+The distributed string.mm0 surrounds each name with dollar signs and
+spaces. Its 514 bytes differ from the 506 bytes described by the witness,
+with the first difference at byte offset 457.
+
 What a verdict means
 --------------------
 
@@ -74,8 +97,10 @@ width):
   ((SPECIFICATION PROOFS)
    (Checked VERDICT (asked M) (specified S) (theorems T) (axioms A) (defs D)))
 
-The specification has S declarations. The numbers behind it are those of the
-proof file. The exit status is that of the worst line:
+The specification has S declarations. The numbers behind it are those of
+the proof file. On success with output directives the final field is
+`(output-bytes ((BYTE ...) ...))`, one list per directive. A later error
+withholds all output. The exit status is that of the worst line:
 
   0  (Accepted N)              all N declarations of the proof file are right,
                                and it proves the specification
@@ -91,6 +116,12 @@ proof file. The exit status is that of the worst line:
                                quotation marks
      (Refused (specification FILE LINE) WHY)
                                the same in a file that is imported
+     (Refused LINE (InputMismatch OFFSET (source-bytes M) (witness-bytes N)))
+                               first differing byte, counted from zero, and
+                               the lengths of the specification and its witness
+     (Refused LINE (NotStringTerm NAME))
+                               the expansion encountered a name outside the
+                               string operations or a definition with dummies
      (Refused LINE NAME WHY)   the declaration NAME at this line of the proof
                                file is wrong as docs/mm0_check.txt says, or it
                                is not the one of the specification:
@@ -159,7 +190,7 @@ mm0.md excludes it. What is left is not read (status 2):
   name of another one, or of a term   mm0-c one with the name of a term
   characters that nobody sees,        mm0-hs and mm0-c allow them in comments
   except spaces and ends of lines
-  input and output                    they are about programs, not proofs
+  other input and output kinds        only the string operations are supported
 
 A type that depends on variables is read in the specification, but not in the
 proof file (docs/mm0_check.txt).
@@ -182,9 +213,29 @@ constant that looks like another one.
 What a verdict rests on
 -----------------------
 
-On what docs/mm0_check.txt says, and on the three files above, which read the
-specification and compare it. An error in the reading of a formula can lead to
+On what docs/mm0_check.txt says, and on the files above, which read the
+specification, compare it and interpret strings. An error in the reading of a formula can lead to
 a wrong acceptance only if the proof file has the same wrong expression there.
+
+Pairing the Peano examples
+--------------------------
+
+MM0 revision 0d414c0 includes an older peano_hex.mmu. Its proofs check
+individually, but it declares h2n0 where line 95 of peano_hex.mm0 requires
+h2nlt. The paired command refuses that file at line 46358. To check a
+matching article, use mm0-rs to write both encodings from the same
+source. Here MM0 is the revision's directory.
+
+  mm0-rs compile -W "$MM0/examples/peano_hex.mm1" current.mmu
+  mm0-rs compile -W "$MM0/examples/peano_hex.mm1" current.mmb
+  mm0-rs join "$MM0/examples/peano_hex.mm0" > current.mm0
+  mm0-c current.mmb < current.mm0
+  ./cetta --no-results --lang petta tools/check_mm0_spec.metta \
+      --reader parser runtime/checkers/mm0.tcalc "$MM0/examples/peano_hex.mm0" current.mmu
+
+The fresh hex article matches 278 public declarations and checks 3,810
+theorems. With peano instead of peano_hex the fresh article matches 200
+declarations and checks 2,700 theorems.
 
 Performance
 -----------

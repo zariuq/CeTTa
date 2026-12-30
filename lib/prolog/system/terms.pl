@@ -1,12 +1,12 @@
 :- module(system_terms, [
     sort/4, numbervars/1, numbervars/4, var_number/2, is_most_general_term/1, functor/4,
     term_variables/3, nonground/2,
-    (?=)/2, size_abstract_term/3, variant_sha1/2, blob/2, current_blob/2, '$skip_list'/3,
+    (?=)/2, blob/2, current_blob/2, blob_released/1, is_address/1,
+    blob_type_property/2, set_blob_type/2, '$skip_list'/3,
     current_atom/1, '$open_length'/3, '$memberchk'/2
 ]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
-:- autoload(library(sha)).
 
 /* memberchk/2 where something waits for a variable and can refuse an element. */
 '$memberchk'(X, Xs) :-
@@ -44,8 +44,13 @@ direction(@>=, down, all).   direction(>=, down, all).
 sort_key(Key) :- var(Key), !, instantiation_error(Key).
 sort_key(Key) :- integer(Key), !, ( Key < 0 -> domain_error(not_less_than_one, Key) ; true ).
 sort_key(Key) :- atom(Key), !.
-sort_key(Key) :- is_list(Key), !.
+sort_key(Key) :- is_list(Key), !, key_path(Key).
 sort_key(Key) :- type_error(sort_key, Key).
+% Something else in a path finds nothing.
+key_path([]).
+key_path([Key|Keys]) :-
+    (   integer(Key) -> ( Key < 1 -> domain_error(not_less_than_one, Key) ; true ) ; atom(Key)   ),
+    key_path(Keys).
 
 % direction/3 has already selected both options. Commit to them before
 % sorting, so a caller's cleanup sees no retry for a different order.
@@ -129,26 +134,26 @@ is_most_general_term(Term) :-
     Variables == Parts,
     \+ ( member(Variable, Variables), attvar(Variable) ).
 
-functor(Term, Name, Arity, Type) :- functor_type(Type), functor_(Term, Name, Arity, Type).
-
-functor_type(Type) :- var(Type), !.
-functor_type(Type) :- memberchk(Type, [atom, compound, callable, atomic]), !.
-functor_type(Type) :- must_be(atom, Type), domain_error(functor_type, Type).
-
-functor_(Term, Name, Arity, Type) :- nonvar(Term), !,
-    ( compound(Term) -> compound_name_arity(Term, N, A), Kind = compound
-    ; N = Term, A = 0, ( callable(Term) -> Kind = atom ; Term == [] -> Kind = atom ; Kind = atomic ) ),
+functor(_, _, _, Type) :- nonvar(Type), \+ atom(Type), !, type_error(atom, Type).
+functor(Term, Name, Arity, Type) :- nonvar(Term), !,
+    (   compound(Term) -> compound_name_arity(Term, N, A), Kind = compound
+    ;   N = Term, A = 0, constant_kind(Term, Kind)
+    ),
     kind(Type, Kind), Name = N, Arity = A.
-functor_(_, Name, Arity, _) :- ( var(Name) ; var(Arity) ), !, instantiation_error(Name).
-functor_(Term, Name, 0, Type) :- !,
-    ( var(Type) -> ( atom(Name) -> instantiation_error(Type) ; Type = atomic, Term = Name )
-    ; Type == compound -> compound_name_arity(Term, Name, 0)
-    ; Term = Name ).
-functor_(Term, Name, Arity, Type) :-
+functor(_, Name, Arity, _) :- ( var(Name) ; var(Arity) ), !, instantiation_error(Name).
+functor(Term, Name, 0, Type) :- !,
+    (   Type == compound -> compound_name_arity(Term, Name, 0)
+    ;   must_be(atomic, Name), constant_kind(Name, Kind),
+        (   Kind == atom, var(Type) -> instantiation_error(Type) ; true   ),
+        kind(Type, Kind), Term = Name
+    ).
+functor(Term, Name, Arity, Type) :-
     must_be(atom, Name),
+    must_be(integer, Arity),
     kind(Type, compound),
     compound_name_arity(Term, Name, Arity).
 
+constant_kind(Term, Kind) :- ( ( atom(Term) ; Term == [] ) -> Kind = atom ; Kind = atomic ).
 kind(Type, Kind) :- ( Type == callable -> Kind \== atomic ; Type = Kind ).
 
 term_variables(Term, Variables, Tail) :- term_variables(Term, All), append(All, Tail, Variables).
@@ -157,30 +162,6 @@ nonground(Term, Variable) :- \+ ground(Term), term_variables(Term, [First|_]), V
 
 /* Is it settled whether A and B are equal? */
 ?=(A, B) :- ( A == B -> true ; \+ unifiable(A, B, _) ).
-
-/* Cut a term off below a depth. */
-size_abstract_term(Depth, Term, Abstract) :-
-    must_be(integer, Depth), ( Depth < 0 -> domain_error(not_less_than_zero, Depth) ; true ),
-    cut(Term, Depth, _, Result), Abstract = Result.
-
-cut(Term, Depth, Below, Result) :-
-    ( \+ compound(Term) -> Result = Term
-    ; Depth < 0 -> Result = Below
-    ; D is Depth-1,
-      compound_name_arguments(Term, Name, Args), cut_all(Args, D, Parts),
-      compound_name_arguments(Result, Name, Parts) ).
-cut_all([], _, []).
-cut_all([Arg|Args], Depth, [Part|Parts]) :- cut(Arg, Depth, _, Part), cut_all(Args, Depth, Parts).
-
-/* Give variants the same text by numbering variables on a copy. */
-variant_sha1(Term, Hash) :- variant_text(Term, Text), sha_hash(Text, Bytes, []), hash_atom(Bytes, Hash).
-
-variant_text(Term, Text) :-
-    ( acyclic_term(Term) -> true ; type_error(acyclic_term, Term) ),
-    copy_term_nat(Term, Copy),
-    ( term_attvars(Term, []) -> true ; type_error(free_of_attvar, Term) ),
-    numbervars(Copy, 0, _, [functor_name('$variable')]),
-    format(string(Text), "~k", [Copy]).
 
 /* What kind of constant without a syntax of its own this is, or the text of
  * an atom. */
@@ -199,8 +180,14 @@ current_handle(thread, T) :- thread_property(T, id(_)), '$task_handle'(T).
 current_handle(message_queue, Q) :- message_queue_property(Q, size(_)), '$queue_handle'(Q).
 current_handle(mutex, M) :- mutex_property(M, status(_)), '$mutex_handle'(M).
 current_handle(stream, S) :- stream_property(S, mode(_)), '$stream_handle'(S).
+current_handle(db_snapshot, S) :- '$snapshot_handles'(S).
+current_handle(trie, T) :- current_trie(T).
+current_handle(locale, L) :- '$locale_handles'(Locales), member(L, Locales).
 
 blob_type([], reserved_symbol) :- !.
+blob_type(Handle, closure) :- '$table_handle'(Handle), !.
+blob_type(Handle, db_snapshot) :- '$snapshot_handle'(Handle), !.
+blob_type(Handle, Type) :- '$handle'(Handle, Family, _), !, handle_type(Family, Type).
 blob_type(Atom, text) :- atom(Atom), !.
 blob_type(Handle, stream) :- '$stream_handle'(Handle), !.
 blob_type(Handle, message_queue) :- '$queue_handle'(Handle), !.
@@ -212,6 +199,48 @@ blob_type(Reference, Type) :-
     (   clause_property(Reference, predicate(system_database:record/3)) -> Type = record
     ;   Type = clause
     ).
+
+/* The things that this system makes are never taken from under their handles.
+ * That is something for libraries in other languages. */
+blob_released(_) :- fail.
+
+/* The entry of a trie or a table is known by its place. A program has no way to
+ * compute one. */
+is_address(X) :- nonvar(X), address(X), !.
+address(X) :- '$handle'(X, node, _).
+address(X) :- blob(X, clause), clause_property(X, predicate(system_tries:_)).
+
+/* A handle is the same constant wherever it is given out, and refers to its object.
+ * The rank is the place of the type in the standard order of terms. */
+blob_type_property(Type, Property) :-
+    '$blob_types'(Types), length(Types, Count),
+    (   var(Type) -> nth1(Place, Types, Type)
+    ;   nth1(Place, Types, Type) -> true
+    ;   nonvar(Property), ( atom(Type) -> existence_error(blob_type, Type) ; type_error(atom, Type) )
+    ),
+    Rank is Place-Count+1,
+    blob_property(Property, Type, Rank).
+
+blob_property(unique, _, _).
+blob_property(text, text, _).
+blob_property(nocopy, _, Rank) :- Rank < 0.
+blob_property(rank(Rank), _, Rank).
+blob_property(padding(Bytes), Type, _) :- ( Type == text -> Bytes = 1 ; Bytes = 0 ).
+blob_property(gc_margin(Units), Type, _) :- '$blob_margin'(Type, Units, Units).
+
+set_blob_type(Type, Property) :-
+    must_be(atom, Type),
+    (   '$blob_types'(Types), memberchk(Type, Types) -> true ; existence_error(blob_type, Type)   ),
+    (   var(Property) -> instantiation_error(Property)
+    ;   Property = gc_margin(Units) -> '$blob_margin'(Type, _, Units)
+    ;   compound(Property), functor(Property, _, 1) -> domain_error(blob_type_property, Property)
+    ;   type_error(blob_type_property, Property)
+    ).
+
+handle_type(locale, locale).
+handle_type(trie, trie).
+handle_type(table, trie).
+handle_type(table_index, trie).
 
 /* The number of cells before the end of a list, and that end: [] or whatever
  * follows the last cell. In a list that returns to itself it is a cell that

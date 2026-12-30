@@ -12,7 +12,10 @@ enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED, PL_TEMPLATE_USES =
 struct PlTerm {
     uint8_t tag;
     bool watched; /* something waits for the variable that this one stands for */
-    uint16_t slot_limit;
+    union {
+        uint16_t slot_limit; /* upper bound for a constructor */
+        uint16_t occurrences; /* template variable, saturated at two */
+    };
     uint32_t arity;
     uint64_t id; /* the age of a variable, or how a clause uses a constructor */
     union {
@@ -137,8 +140,9 @@ enum { PL_LEFT_NESTING = 16384 };
 static inline bool pl_applies(const Pl *p, Name name, unsigned arity) {
     return arity >= 2 && (arity <= 8 || pl_swi(p)) && !strcmp(name, "call");
 }
-static inline bool pl_phrase_call(Name name, unsigned arity) {
-    return (arity == 2 || arity == 3) && !strcmp(name, "phrase");
+/* Grammars are the third part of ISO/IEC 13211. The strict profile has the first. */
+static inline bool pl_phrase_call(const Pl *p, Name name, unsigned arity) {
+    return (arity == 2 || arity == 3) && !p->strict && !strcmp(name, "phrase");
 }
 /* The goal that ends a body with $/0. */
 #define PL_REST_END "$rest_end"
@@ -275,6 +279,10 @@ static inline Term *integer(Pl *p, int64_t i) {
     Term *t = cell(p->heap, INTEGER, 0);
     t->i = i;
     return t;
+}
+/* The floats of ISO have one zero. SWI-Prolog keeps the sign of IEEE 754. */
+static inline double pl_signed(const Pl *p, double f) {
+    return f == 0 && !pl_swi(p) ? 0 : f;
 }
 static inline Term *real(Pl *p, double f) {
     Term *t = cell(p->heap, REAL, 0);

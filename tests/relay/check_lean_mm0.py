@@ -15,11 +15,11 @@ sys.path.insert(0, str(ROOT / "tests" / "lean"))
 from perf_ladder import NDJSONBuilder
 
 
-def export(*, dependency="first", root="second", display="x", inline=False):
+def export(*, dependency="first", root="second", display="x", inline=False, wrong_body=False):
     b = NDJSONBuilder()
     P, x, h = b.sort(0), b.bvar(1), b.bvar(0)
     statement = b.pi(display, P, b.pi("h", h, x))
-    proof = b.lam(display, P, b.lam("h", h, h))
+    proof = b.lam(display, P, b.lam("h", h, x if wrong_body else h))
     b.add_thm(dependency, statement, proof)
     b.add_thm(root, statement, proof if inline else b.const(dependency))
     return b.encode()
@@ -127,6 +127,24 @@ def check(binary, work):
             result[21] != result[24]):
         raise AssertionError(("assumption scope", result[21:]))
     original = accepted(result[1], "source", mmb)
+    # Ask the installed checker directly. Compare its statement and proof
+    # with those independently recovered by the receipt reader.
+    example = ROOT / "examples/relay/observations/lean_theorem.indent.metta"
+
+    def inspect(source):
+        return run("--quiet", "--lang", "relay", "--syntax", "indent",
+                   "--relay-input", "source", source, example)
+
+    bad = work / "wrong-body.ndjson"
+    bad.write_bytes(export(wrong_body=True))
+    direct = inspect(docs["source"])
+    if direct != [f'[(Lean thm "second" (Statement "{original[0]}") '
+                  f'(Proof "{original[1]}") (Axioms ()))]']:
+        raise AssertionError(("direct and replayed judgments differ", direct, original))
+    if not inspect(bad)[0].startswith('[(Refused "first" '):
+        raise AssertionError("incorrect proof of universal identity")
+    if inspect(assumption) != ['[(Declined "premise" "axiom policy or statement")]']:
+        raise AssertionError("standard policy admitted a premise")
     if any(accepted(result[i], name, mmb) != original for i, name in [(2, "alpha"), (3, "final")]):
         raise AssertionError("a display name or final label changed a judgment")
     for i in (4, 5, 7, 9):

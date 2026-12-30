@@ -182,12 +182,26 @@ static bool slots_in(const TcTerms *t, TcTerm term, TcKind kind, bool *read, uin
     }
     if (n.kind != TC_EXPRESSION) return false;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!slots_in(t, term_item(t, n.start + i), kind, read, locals, mark)) return false;
+        if (!slots_in(t, tc_item(t, term, i), kind, read, locals, mark)) return false;
     return true;
 }
 
 static bool locals_in(const TcTerms *t, TcTerm term, bool *read, uint32_t locals, bool mark) {
     return slots_in(t, term, TC_LOCAL, read, locals, mark);
+}
+
+bool tc_products_from_inputs(const TcTerms *terms, const ProgramView *program, const TcStoredRule *r) {
+    if (r->takes > UINT32_MAX - r->reads) return false;
+    if (!r->makes) return true;
+    bool *bound = calloc(r->locals ? r->locals : 1, sizeof(*bound));
+    if (!bound) return false;
+    bool closed = true;
+    for (uint32_t i = 0; closed && i < r->takes + r->reads; ++i)
+        closed = locals_in(terms, pattern_at(program, r, i), bound, r->locals, true);
+    for (uint32_t i = 0; closed && i < r->makes; ++i)
+        closed = locals_in(terms, make_at(program, r, i), bound, r->locals, false);
+    free(bound);
+    return closed;
 }
 
 /* Whether every local of `term` that some pattern binds (`bound_by`) is

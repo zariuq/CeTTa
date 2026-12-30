@@ -90,6 +90,12 @@ law((case(when, T), frozen(T, G), copy_term_nat(T-G, R)), R, [A-B-(when((nonvar(
 law((case(none, T), frozen(T, G), copy_term_nat(T-G, R)), R, [f(_, a)-true]).
 law((case(Name, T), copy_term(T, A, As), copy_term(T, _, _), frozen(T, _), copy_term(T, B, Bs), \+ A-As =@= B-Bs), Name, []).
 law((freeze(X, a), copy_term([X], Y, G), frozen(Y, F)), Y-G-F, [[Z]-[freeze(Z, user:a)]-true]).
+law((case(twice,X),call_residue_vars(copy_term(box(X,X),box(Y,Z),G),Rs),
+     Y==Z, G==[first(Y)], attvar(X), \+attvar(Y)), Rs, [[]]).
+law((case(other,X-42),call_residue_vars(copy_term(X,Y,G),Rs),
+     G==[was(Y,42)], \+get_attr(X,added,_), \+attvar(Y)), Rs, [[]]).
+law((case(twice,X),call_residue_vars(frozen(X,F),Rs),F==first(X)), Rs, [[]]).
+law((dif(A,B), C = [D|D], A = [D|E], B = [C|D], D = [E|E]), ok, [ok]).
 
 % A selective copy renames the requested variables once. Acyclic parts
 % disjoint from them remain shared, including parts with other attributes.

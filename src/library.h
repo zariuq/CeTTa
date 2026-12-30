@@ -278,8 +278,12 @@ typedef struct CettaLibraryContext {
      * pending import!, which its next import takes, the names it lists and
      * whether it is a line of a text. */
     struct CettaRelayModules *relay_modules;
+    /* A receiver owns its imported names. Nested sessions cannot select
+     * further receivers through the host's public interface. */
+    struct CettaLibraryReceiver *receivers;
+    bool receiving;
     Atom *import_names;
-    bool import_line;
+    bool import_line, import_standard;
     pthread_mutex_t parser_cache_mutex;
     bool parser_cache_mutex_ready;
     struct CettaAuthoredParserV1 *parser_cache;
@@ -521,9 +525,17 @@ const CettaLoadedModule *cetta_library_loaded_module_at(const CettaLibraryContex
 /* Whether NAME is one of CeTTa's registered libraries, native or built in. */
 bool cetta_library_registered(const char *name);
 
+/* (library NAME) selects the installed library even beside a local
+ * module of the same name. The selected language reads NAME. */
+static inline Atom *cetta_library_member(Atom *spec) {
+    return spec && spec->kind == ATOM_EXPR && spec->expr.len == 2u &&
+        atom_is_symbol(spec->expr.elems[0], "library") ? spec->expr.elems[1] : NULL;
+}
+
 /* A truth value within a value a native answers, as the running language
  * writes it: PeTTa's true and false, a grounded boolean elsewhere. */
 Atom *cetta_library_truth(Arena *arena, bool value);
+
 /* CeTTa's own library file NAME, lib/NAME.metta under the library root, for
  * the lanes that read lib/; false for a NAME that is no plain name or no
  * such file. */

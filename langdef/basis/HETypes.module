@@ -1,0 +1,359 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "Keeping.module" as MKeeping
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "Types.module" as MTypes
+import "MatchBranches.module" as MCase
+import "Numbers.module" as MNumbers
+import "TruthOps.module" as MTruthOps
+import "Floats.module" as MFloats
+import "Repr.module" as MRepr
+import "HEWords.module" as MHEWords
+import "../definitions/ho/BinArithText.module" as MDigits
+
+-- HE declared-type checking (`BadArgType`, `BadType`, `IncorrectNumberOfArguments`,
+-- root `%Undefined%` / symmetric `Atom` wildcards, rigid nested `%Undefined%`,
+-- `Expression` codomain relaxation, metatype parameters, multi-signature `Either`
+-- pruning and multi-error reporting, `kept` fallback when no equation fits, and
+-- typed-constructor checking).
+--
+-- Mirrors `Types.CheckedCallsOf` (`Signature`, `Gives`, `GivesAny`, `Needs`,
+-- `Skips`, `Either`, `body`, `checked`) so compiled typed functions plug directly
+-- into `HECheckedCallsOf`, while exchanging PeTTa's silent branch pruning for
+-- HE's first-class `Error` values.
+--
+-- - `HECheckedCallsOf`: drop-in HE replacement for `Types.CheckedCallsOf` +
+--   `Types.HeldTypesOf`; joins cleanly onto `KeepingOf \/ HEWordsAllOf`.
+-- - `HETypedHeadsOf`: extends `HEErrorsBaseOf.wrongArity` to arrow-declared
+--   heads (functions and typed constructors called at an undeclared arity ->
+--   `IncorrectNumberOfArguments`) and provides `heDeclBadArg` / `heTypedHeadError`
+--   for typed constructors with zero equations (e.g. `(Box "a")`, `(Cons "a" (Cons 1 Nil))`).
+Module HETypes {
+  Theory HECheckedCallsOf(eb: MHEWords.HEErrorsBaseOf, ht: MHEWords.HETypeOf) {
+    { eb \/ ht }
+    Types { Signature; HETypeTag; HERetSpec; }
+    Terms {
+      Gives    . r:Term |- "gives" r : Signature;
+      GivesAny . |- "givesany" : Signature;
+      Needs    . t:Term, s:Signature |- "needs" t s : Signature;
+      Skips    . s:Signature |- "skips" s : Signature;
+      Either   . a:Signature, b:Signature |- "either" a b : Signature;
+
+      HEBadType   . |- "BadType"   : HETypeTag;
+      HEErrorType . |- "ErrorType" : HETypeTag;
+
+      RetAny  . |- "ret-any" : HERetSpec;
+      RetNeed . r:Term |- "ret-need" r : HERetSpec;
+    }
+    Judgments {
+      -- Open host spelling map for `"BadType"` and `"ErrorType"` (2 tags).
+      heTypeSym(HETypeTag) -> (Term);
+      -- Public checked-call interface matching `Types.CheckedCallsOf`.
+      body(Term, TermList) -> (Term);
+      checked(Term, Signature, TermList) -> (Term);
+      -- HE type-relation and signature-checking judgments.
+      heIsErrorVal(Term);
+      heAtomTypeKnown(Term) -> (Term);
+      heAtomType(Term) -> (Term);
+      heAtomArrowStep(TermList, TermList) -> (Term);
+      heAtomArrowResult(Term, TermList) -> (Term);
+      heAtomHasArrow(Term, TermList);
+      heIsWildcard(Term);
+      heIsMetaType(Term);
+      heResultUnchecked(Term);
+      heTypeFits(Term, Term);
+      heValueMatches(Term, Term);
+      heMkBadType(Term, Term, Term) -> (Term);
+      heSigAccepts(Signature, TermList) -> (HERetSpec);
+      heSigAcceptsAny(Signature, TermList);
+      heSigBadArg(Term, TermList, Signature, Z, TermList) -> (Term);
+      heResultCheck(HERetSpec, Term) -> (Term);
+      heRunChecked(Term, HERetSpec, TermList) -> (Term);
+    }
+    Inferences {
+      -- Error values `(Error culprit reason)` have type `ErrorType` and bypass
+      -- result `BadType` wrapping so inner errors propagate verbatim.
+      HEIsErrValRule . er:Term, a:Term, b:Term |
+        heErrSym((HEError), er)
+        |- heIsErrorVal((Expr (Cons er (Cons a (Cons b (Nil))))));
+
+      HEAtomTypeVar . v:Term, u:Term |
+        heIsVar(v), heErrSym((HEUndefTy), u)
+        |- heAtomType(v, u);
+      HEAtomTypeKnownRule . v:Term, ty:Term |
+        not heIsVar(v), heAtomTypeKnown(v, ty)
+        |- heAtomType(v, ty);
+
+      HEAtomTypeErr . v:Term, et:Term |
+        heIsErrorVal(v), heTypeSym((HEErrorType), et)
+        |- heAtomTypeKnown(v, et);
+      -- Arrow-application typing using `heValueMatches` so metatype parameters
+      -- (`Symbol`, `Expression`, `Grounded`), polymorphic type variables (`$a`),
+      -- and root `%Undefined%`/`Atom` arguments match properly.
+      HEAtomArrStep0 . out:Term |- heAtomArrowStep((Cons out (Nil)), (Nil), out);
+      HEAtomArrStepS . p:Term, ps1:Term, ps2:TermList, a:Term, as:TermList, out:Term |
+        once heValueMatches(a, p), heAtomArrowStep((Cons ps1 ps2), as, out)
+        |- heAtomArrowStep((Cons p (Cons ps1 ps2)), (Cons a as), out);
+      HEAtomArrRes . h:Term, arr:Term, ps:TermList, as:TermList, out:Term |
+        heErrSym((HEArrowSym), arr),
+        declared(h, (Expr (Cons arr ps))),
+        heAtomArrowStep(ps, as, out)
+        |- heAtomArrowResult(h, as, out);
+      HEAtomHasArr . h:Term, as:TermList, out:Term |
+        heAtomArrowResult(h, as, out)
+        |- heAtomHasArrow(h, as);
+      HEAtomTypeArrExpr . h:Term, as:TermList, out:Term |
+        not heIsErrorVal((Expr (Cons h as))),
+        not isQuotedExpr((Expr (Cons h as))),
+        heIsArrowHead(h),
+        heAtomArrowResult(h, as, out)
+        |- heAtomTypeKnown((Expr (Cons h as)), out);
+      HEAtomTypeOtherExpr . h:Term, as:TermList, ty:Term |
+        not heIsErrorVal((Expr (Cons h as))),
+        not heIsArrowHead(h),
+        heTypeOf((Expr (Cons h as)), ty)
+        |- heAtomTypeKnown((Expr (Cons h as)), ty);
+      HEAtomTypeQuotedExpr . h:Term, as:TermList, ty:Term |
+        not heIsErrorVal((Expr (Cons h as))),
+        isQuotedExpr((Expr (Cons h as))),
+        heTypeOf((Expr (Cons h as)), ty)
+        |- heAtomTypeKnown((Expr (Cons h as)), ty);
+      HEAtomTypeEmpty . ty:Term |
+        heTypeOf((Expr (Nil)), ty)
+        |- heAtomTypeKnown((Expr (Nil)), ty);
+      HEAtomTypeNonExpr . v:Term, ty:Term |
+        not isExpression(v), heTypeOf(v, ty)
+        |- heAtomTypeKnown(v, ty);
+
+      -- Root wildcards (`%Undefined%` and `Atom`) match symmetrically at the
+      -- top level only; nested `%Undefined%` inside compound types stays rigid.
+      -- Guarded by `not heIsVar` so unbound polymorphic type variables `$a`
+      -- stay free and unify against actual argument types.
+      HEWildUndef . u:Term | not heIsVar(u), heErrSym((HEUndefTy), u) |- heIsWildcard(u);
+      HEWildAtom  . a:Term | not heIsVar(a), heErrSym((HEAtomTy), a)  |- heIsWildcard(a);
+
+      -- Metatype expectations (`Expression`, `Symbol`, `Grounded`).
+      HEMetaTyExpr . e:Term | not heIsVar(e), heErrSym((HEExprMT), e)     |- heIsMetaType(e);
+      HEMetaTySym  . s:Term | not heIsVar(s), heErrSym((HESymbolMT), s)   |- heIsMetaType(s);
+      HEMetaTyGnd  . g:Term | not heIsVar(g), heErrSym((HEGroundedMT), g) |- heIsMetaType(g);
+
+      -- Codomain demand relaxation: `%Undefined%`, `Atom`, and `Expression`
+      -- codomains leave the reduced result unchecked.
+      HEResUnchWild . r:Term | heIsWildcard(r)                         |- heResultUnchecked(r);
+      HEResUnchExpr . r:Term | not heIsVar(r), heErrSym((HEExprTy), r) |- heResultUnchecked(r);
+
+      -- Type compatibility (3 disjoint cases): root wildcards match without
+      -- binding free type variables; non-wildcards unify directly (`t = t`),
+      -- instantiating `$a` while keeping nested `%Undefined%` rigid.
+      HETypeFitsWildA . a:Term, e:Term |
+        heIsWildcard(a)
+        |- heTypeFits(a, e);
+      HETypeFitsWildE . a:Term, e:Term |
+        not heIsWildcard(a), heIsWildcard(e)
+        |- heTypeFits(a, e);
+      HETypeFitsUnify . t:Term |
+        not heIsWildcard(t)
+        |- heTypeFits(t, t);
+
+      -- Value-against-type check: root wildcard, metatype match, or inferred type.
+      HEValMatchWild . v:Term, e:Term |
+        heIsWildcard(e)
+        |- heValueMatches(v, e);
+      HEValMatchMeta . v:Term, e:Term |
+        not heIsWildcard(e), heIsMetaType(e), heMetaType(v, e)
+        |- heValueMatches(v, e);
+      HEValMatchType . v:Term, e:Term, got:Term |
+        not heIsWildcard(e), heAtomType(v, got), heTypeFits(got, e)
+        |- heValueMatches(v, e);
+
+      HEMkBadTypeRule . val:Term, exp:Term, got:Term, bt:Term, out:Term |
+        heTypeSym((HEBadType), bt),
+        mkHEErr(val, (Expr (Cons bt (Cons exp (Cons got (Nil))))), out)
+        |- heMkBadType(val, exp, got, out);
+
+      -- Signature acceptance (first matching arm of `Either` wins and fixes
+      -- the result demand; non-matching arms are pruned).
+      HESigAccGivesAny . |- heSigAccepts((GivesAny), (Nil), (RetAny));
+      HESigAccGivesUnch . r:Term |
+        heResultUnchecked(r)
+        |- heSigAccepts((Gives r), (Nil), (RetAny));
+      HESigAccGivesNeed . r:Term |
+        not heResultUnchecked(r)
+        |- heSigAccepts((Gives r), (Nil), (RetNeed r));
+      HESigAccSkips . s:Signature, u:Term, qs:TermList, ret:HERetSpec |
+        heSigAccepts(s, qs, ret)
+        |- heSigAccepts((Skips s), (Cons (Quote u) qs), ret);
+      HESigAccNeeds . t:Term, s:Signature, u:Term, qs:TermList, ret:HERetSpec |
+        once heValueMatches(u, t), heSigAccepts(s, qs, ret)
+        |- heSigAccepts((Needs t s), (Cons (Quote u) qs), ret);
+      HESigAccEitherL . a:Signature, b:Signature, qs:TermList, ret:HERetSpec |
+        heSigAccepts(a, qs, ret)
+        |- heSigAccepts((Either a b), qs, ret);
+      HESigAccEitherR . a:Signature, b:Signature, qs:TermList, ret:HERetSpec |
+        not heSigAcceptsAny(a, qs), heSigAccepts(b, qs, ret)
+        |- heSigAccepts((Either a b), qs, ret);
+      HESigAccAnyRule . s:Signature, qs:TermList, ret:HERetSpec |
+        heSigAccepts(s, qs, ret)
+        |- heSigAcceptsAny(s, qs);
+
+      -- Argument-type error reporting (invoked only when NO signature fits:
+      -- walks every arm of `Either` and reports the first mismatching operand).
+      HESigBadEitherL . f:Term, allUs:TermList, a:Signature, b:Signature, pos:Z, qs:TermList, err:Term |
+        heSigBadArg(f, allUs, a, pos, qs, err)
+        |- heSigBadArg(f, allUs, (Either a b), pos, qs, err);
+      HESigBadEitherR . f:Term, allUs:TermList, a:Signature, b:Signature, pos:Z, qs:TermList, err:Term |
+        heSigBadArg(f, allUs, b, pos, qs, err)
+        |- heSigBadArg(f, allUs, (Either a b), pos, qs, err);
+      HESigBadSkips . f:Term, allUs:TermList, s:Signature, pos:Z, pos1:Z, u:Term, qs:TermList, err:Term |
+        zAdd(pos, (zPos (Odd (Zero))), pos1),
+        heSigBadArg(f, allUs, s, pos1, qs, err)
+        |- heSigBadArg(f, allUs, (Skips s), pos, (Cons (Quote u) qs), err);
+      HESigBadNeedsHit . f:Term, allUs:TermList, t:Term, s:Signature, pos:Z, u:Term, qs:TermList, got:Term, err:Term |
+        not heValueMatches(u, t), once heAtomType(u, got),
+        mkHEBadArgType((Expr (Cons f allUs)), pos, t, got, err)
+        |- heSigBadArg(f, allUs, (Needs t s), pos, (Cons (Quote u) qs), err);
+      HESigBadNeedsNext . f:Term, allUs:TermList, t:Term, s:Signature, pos:Z, pos1:Z, u:Term, qs:TermList, err:Term |
+        once heValueMatches(u, t),
+        zAdd(pos, (zPos (Odd (Zero))), pos1),
+        heSigBadArg(f, allUs, s, pos1, qs, err)
+        |- heSigBadArg(f, allUs, (Needs t s), pos, (Cons (Quote u) qs), err);
+
+      -- Codomain check on body answers.
+      HEResCheckAny . v:Term |- heResultCheck((RetAny), v, v);
+      HEResCheckErr . r:Term, v:Term |
+        heIsErrorVal(v)
+        |- heResultCheck((RetNeed r), v, v);
+      HEResCheckOk . r:Term, v:Term |
+        not heIsErrorVal(v), once heValueMatches(v, r)
+        |- heResultCheck((RetNeed r), v, v);
+      HEResCheckBad . r:Term, v:Term, got:Term, err:Term |
+        not heIsErrorVal(v), not heValueMatches(v, r), once heAtomType(v, got),
+        heMkBadType(v, r, got, err)
+        |- heResultCheck((RetNeed r), v, err);
+
+      -- Run body if an equation fits, otherwise keep `(f u1 ... un)` via `kept`.
+      HERunCheckedBody . f:Term, ret:HERetSpec, qs:TermList, v:Term, out:Term |
+        body(f, qs, v), heResultCheck(ret, v, out)
+        |- heRunChecked(f, ret, qs, out);
+      HERunCheckedKept . f:Term, ret:HERetSpec, qs:TermList, out:Term |
+        kept(f, qs, out)
+        |- heRunChecked(f, ret, qs, out);
+
+      HECheckedAccept . f:Term, s:Signature, qs:TermList, ret:HERetSpec, out:Term |
+        once heSigAccepts(s, qs, ret), heRunChecked(f, ret, qs, out)
+        |- checked(f, s, qs, out);
+      HECheckedReject . f:Term, s:Signature, qs:TermList, us:TermList, err:Term |
+        not heSigAcceptsAny(s, qs), unquoted(qs, us),
+        heSigBadArg(f, us, s, (zPos (Odd (Zero))), qs, err)
+        |- checked(f, s, qs, err);
+    }
+  }
+
+  -- Typed heads without a matching `call` (wrong-arity calls to arrow-declared
+  -- functions/constructors, and argument-type checks for typed constructors
+  -- with zero equations such as `(: Box (-> Number BoxT))` and
+  -- `(: Cons (-> $a (List $a) (List $a)))`).
+  Theory HETypedHeadsOf(hc: HECheckedCallsOf) {
+    hc
+    Judgments {
+      heArrowParamsLen(TermList, TermList);
+      heHasArrowArity(Term, TermList);
+      heArrowParamsAccept(TermList, TermList);
+      heDeclAccepts(Term, TermList);
+      heArrowParamsBad(Term, TermList, TermList, Z, TermList) -> (Term);
+      heDeclBadArg(Term, TermList) -> (Term);
+      heTypedHeadError(Term, TermList) -> (Term);
+    }
+    Inferences {
+      -- An arrow `(-> p1 ... pk ret)` has `k` parameters iff `ps` has `k + 1` elements.
+      HEArrLen0 . ret:Term |- heArrowParamsLen((Cons ret (Nil)), (Nil));
+      HEArrLenS . p:Term, ps1:Term, ps2:TermList, u:Term, us:TermList |
+        heArrowParamsLen((Cons ps1 ps2), us)
+        |- heArrowParamsLen((Cons p (Cons ps1 ps2)), (Cons u us));
+
+      HEHasArrArityRule . f:Term, us:TermList, arr:Term, ps:TermList |
+        heErrSym((HEArrowSym), arr),
+        declared(f, (Expr (Cons arr ps))),
+        heArrowParamsLen(ps, us)
+        |- heHasArrowArity(f, us);
+
+      -- Extends `HEErrorsBaseOf.wrongArity` cleanly to non-builtin arrow-declared
+      -- heads called at an undeclared arity (`(f 1 2)`, `(f)`, `(Box 1 2)`, `(Cons 1)`).
+      WrongArityDeclared . f:Term, us:TermList, ia:Term, out:Term |
+        not callable(f, us), heIsArrowHead(f), not heHasArrowArity(f, us),
+        heErrSym((HEIncorrectArity), ia),
+        mkHEErr((Expr (Cons f us)), ia, out)
+        |- wrongArity(f, us, out);
+
+      -- Check operands against declared arrows of matching arity (typed constructors).
+      HEArrParAcc0 . ret:Term |- heArrowParamsAccept((Cons ret (Nil)), (Nil));
+      HEArrParAccS . p:Term, ps1:Term, ps2:TermList, u:Term, us:TermList |
+        once heValueMatches(u, p), heArrowParamsAccept((Cons ps1 ps2), us)
+        |- heArrowParamsAccept((Cons p (Cons ps1 ps2)), (Cons u us));
+
+      HEDeclAccRule . f:Term, us:TermList, arr:Term, ps:TermList |
+        heErrSym((HEArrowSym), arr),
+        declared(f, (Expr (Cons arr ps))),
+        heArrowParamsAccept(ps, us)
+        |- heDeclAccepts(f, us);
+
+      HEArrParBadHit . f:Term, allUs:TermList, p:Term, ps1:Term, ps2:TermList, pos:Z, u:Term, us:TermList, got:Term, err:Term |
+        not heValueMatches(u, p), once heAtomType(u, got),
+        mkHEBadArgType((Expr (Cons f allUs)), pos, p, got, err)
+        |- heArrowParamsBad(f, allUs, (Cons p (Cons ps1 ps2)), pos, (Cons u us), err);
+      HEArrParBadNext . f:Term, allUs:TermList, p:Term, ps1:Term, ps2:TermList, pos:Z, pos1:Z, u:Term, us:TermList, err:Term |
+        once heValueMatches(u, p),
+        zAdd(pos, (zPos (Odd (Zero))), pos1),
+        heArrowParamsBad(f, allUs, (Cons ps1 ps2), pos1, us, err)
+        |- heArrowParamsBad(f, allUs, (Cons p (Cons ps1 ps2)), pos, (Cons u us), err);
+
+      HEDeclBadArgRule . f:Term, us:TermList, arr:Term, ps:TermList, err:Term |
+        not callable(f, us), heHasArrowArity(f, us), not heDeclAccepts(f, us),
+        heErrSym((HEArrowSym), arr),
+        declared(f, (Expr (Cons arr ps))),
+        heArrowParamsLen(ps, us),
+        heArrowParamsBad(f, us, ps, (zPos (Odd (Zero))), us, err)
+        |- heDeclBadArg(f, us, err);
+
+      -- Route typed-constructor argument mismatches into `KeepingOf.wrongArity`
+      -- (strictly disjoint from `WrongArityDeclared`, which requires
+      -- `not heHasArrowArity(f, us)`), so `KeepingOf.ApplyWrongArity` returns
+      -- `BadArgType` for `(Box "a")` directly through `value`/`apply`.
+      WrongArityDeclBadCtor . f:Term, us:TermList, err:Term |
+        heDeclBadArg(f, us, err)
+        |- wrongArity(f, us, err);
+
+      -- Unified error judgment for `not callable(f, us)` heads (covers both
+      -- undeclared arities and typed-constructor argument mismatches via `wrongArity`).
+      HETypedHeadWrongArity . f:Term, us:TermList, err:Term |
+        wrongArity(f, us, err)
+        |- heTypedHeadError(f, us, err);
+    }
+  }
+
+  Theory HETypesAllOf(eb: MHEWords.HEErrorsBaseOf, ht: MHEWords.HETypeOf) {
+    HETypedHeadsOf(HECheckedCallsOf(eb, ht))
+  }
+
+  Theory HETypes() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let ls = VCore.TermLists(v) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let e = MExpr.CallsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, ls))) in (
+    let k = MKeeping.KeepingOf(e) in (
+    let z = MDigits.ArithText() in (
+    let nc = MNumbers.NumbersCoreOf(e, r, t, z) in (
+    let d = MTypes.DeclaredOperandsOf(MQuoting.QuotingOf(e, r, t)) in (
+    let eb = MHEWords.HEErrorsBaseOf(k, nc) in (
+    let hq = MHEWords.HEQuoteOf(eb, d) in (
+    let ht = MHEWords.HETypeOf(eb, hq) in (
+      VCore.TruthValues(t) \/ HETypesAllOf(eb, ht)
+    )))))))))))))
+  }
+
+  theory HETypes()
+}

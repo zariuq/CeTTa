@@ -8,6 +8,7 @@
  *   step=one|round|synchronous|joint|every|maximal|unique|all
  *   ask=after-tells|before-tells   space=multiset|set   matches=symmetric|keys
  *   backend=c|x86-flat             observe=outcomes|run  budget=N
+ *   oslf=auto|reference            (reference bypasses a supplied planner)
  *   region=NAME+NAME...            (every, unique: the rules they range over)
  * A setting overrides the program's own declaration of that axis.  When no
  * step is named, by the profile or the program, the program runs under every
@@ -51,13 +52,31 @@ typedef enum {
 typedef struct {
     TcalcStreamState state;
     uint64_t advances, claims, spent, remaining;
+    bool outcomes;
+    uint64_t reached, terminals;
+    bool probes;
+    uint64_t met, decided;
 } TcalcStreamView;
 TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status);
+/* One selected outcome interpretation. A visit expands at most one
+ * reached state. Only the final visit emits the whole sorted report,
+ * including the completion and cycle flags. */
+TcalcProofStream *tcalc_outcomes_open(const char *text, size_t length, uint64_t budget,
+                                    FILE *err, int *status);
+TcalcProofStream *tcalc_probes_open(const char *text, size_t length, uint64_t budget,
+                                  FILE *err, int *status);
+bool tcalc_stream_visit(TcalcProofStream *reader, FILE *out, bool *emitted);
 TcalcProofStream *tcalc_stream_copy(const TcalcProofStream *reader);
 TcalcStreamView tcalc_stream_view(const TcalcProofStream *reader);
+/* Contextual proof readers additionally support direct access to terms. */
 bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim);
 bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out);
 void tcalc_stream_close(TcalcProofStream *reader);
+/* Reconstruct one listing of closed typed proof claims, checking each claim
+ * in its source program. The listing budget determines coverage. Each proof
+ * has its own check allowance so replay does not shorten that enumeration. */
+int tcalc_checked_listing(const char *text, size_t length, uint64_t budget, uint64_t check_allowance,
+                           FILE *out, FILE *err);
 
 /* A program that is read once and answers one operation after the other
  * (TcJudgmentSession). NULL, with the exit status of a refusal, where it
@@ -78,6 +97,26 @@ int cetta_tcalc_run_file(const char *path, const char *profile,
 int cetta_tcalc_run_file_threads(const char *path, const char *profile,
                                  const char *syntax, uint32_t threads, bool (*interrupted)(void));
 
+/* Execution uses the same work units as tc_outcomes_work. Every attempted
+ * execution belongs to exactly one phase. discarded is a subset of those
+ * charges. Planning counts static inspections, outside the execution cap. */
+typedef struct {
+    uint64_t planning;
+    uint64_t parallel, prefix, residual, ordinary;
+    uint64_t discarded;
+    uint64_t indexed;   /* count of direct key probes, independent of work */
+    uint64_t skipped;   /* rule visits saved by unchanged negative probes */
+} TcalcWork;
+
+static inline uint64_t tcalc_work_add(uint64_t a, uint64_t b) {
+    return b > UINT64_MAX - a ? UINT64_MAX : a + b;
+}
+
+static inline uint64_t tcalc_work_spent(TcalcWork w) {
+    return tcalc_work_add(tcalc_work_add(w.parallel, w.prefix),
+                          tcalc_work_add(w.residual, w.ordinary));
+}
+
 /* An exploration done by another store than tcalc's own (tcalc_space.c: the
  * atoms in a native CeTTa space), reported for printing as tc_explore's
  * outcomes are printed.  outcome[i] holds atom_count[i] atoms, terms of the
@@ -92,6 +131,7 @@ typedef struct {
     /* A client can keep the result in a separate term table. The
      * table and its occurrence spellings stay alive until report_free. */
     const TcTerms *terms;
+    TcalcWork charges;  /* optional breakdown, including declined attempts */
 } TcalcReport;
 
 typedef struct {
@@ -100,7 +140,8 @@ typedef struct {
     bool (*runs)(void *env, TcProgram *program, const TcInterpretation *how);
     /* The exploration; false when memory ran out, or with *declined set when
      * the run made an atom the store does not hold.  A declined run prints
-     * nothing, and tcalc's own store explores the interpretation instead. */
+     * nothing. Set report->work even then so the next store receives
+     * only the remaining allowance. */
     bool (*explore)(void *env, TcProgram *program, const TcInterpretation *how,
                     TcalcReport *report, bool *declined);
     int (*judgments)(void *env, TcJudgments *judgments, TcProgram *program,
@@ -116,7 +157,8 @@ typedef struct {
 /* Optional planning on an already elaborated, fixed interpretation.
  * The program and its term arena are borrowed and stay unchanged. A
  * proposal stages all results privately. On refusal or an incomplete
- * report the ordinary explorer runs with the original budget. Release
+ * report the ordinary explorer receives only the unspent allowance.
+ * Report work even when try_run returns false. Release
  * the zero-initialized plan after each attempt, including refusals. */
 typedef struct {
     TcalcReport report;
@@ -127,6 +169,8 @@ typedef struct TcalcPlanner {
     bool (*try_run)(TcProgram *program, const TcInterpretation *how,
                     uint32_t workers, TcalcPlan *plan, FILE *err);
     void (*release)(TcalcPlan *plan);
+    /* Optional diagnostic after any fallback, under the same policy. */
+    void (*account)(TcalcWork charges, FILE *err);
 } TcalcPlanner;
 
 typedef struct {
@@ -135,6 +179,7 @@ typedef struct {
     const TcalcExplorer *fallback;  /* NULL uses Transform's own store */
     uint32_t workers;               /* 0 and 1 select a single worker */
     bool (*interrupted)(void);      /* polling for concurrent judgment commands */
+    TcalcWork *receipt;            /* optional, one fixed outcome policy */
 } TcalcRunOptions;
 
 int tcalc_run_text_options(const char *text, size_t length, const char *syntax,

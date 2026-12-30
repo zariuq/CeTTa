@@ -367,6 +367,52 @@ static void sequence_sizes_follow_cells_and_rollback(void) {
     arena_free(&cursor.region); arena_free(&cursor.names);
 }
 
+/* A tree traversal would visit 2^80 leaves. Check the same value again
+ * after rollback, with both a shorter and an over-deep path to the DAG. */
+static void shared_entry_facts(CettaOpenEquationCursor *cursor, Atom *x, Atom *y) {
+    enum { levels = 80u };
+    Atom *value = atom_int(&cursor->region, 42);
+    Atom *shared = x;
+    for (unsigned i = 0u; i < levels; ++i)
+        shared = atom_expr2(&cursor->region, shared, shared);
+    Atom *longer = shared;
+    for (unsigned i = levels + 1u; i < OEM_MAX_DEPTH; ++i)
+        longer = atom_expr2(&cursor->region, value, longer);
+    Atom *limit = atom_expr2(&cursor->region, shared, longer);
+    Atom *over = atom_expr2(&cursor->region, shared,
+                           atom_expr2(&cursor->region, value, longer));
+    OemFrame mark = {.mark = arena_mark(&cursor->region), .cell_mark = cursor->cell_len};
+    cursor->frames = &mark;
+    cursor->frame_len = 1u;
+    assert(!oem_value_ground(cursor, shared, NULL));
+    assert(oem_unify(cursor, x, y) == OEM_UNIFY_OK);
+    assert(!oem_value_ground(cursor, shared, NULL));
+    assert(oem_unify(cursor, y, value) == OEM_UNIFY_OK);
+    assert(oem_value_ground(cursor, shared, NULL));
+    assert(oem_value_ground(cursor, limit, NULL));
+    assert(!oem_value_ground(cursor, over, NULL));
+    assert(oem_value_ground(cursor, limit, cursor->program));
+    assert(!oem_value_ground(cursor, over, cursor->program));
+    oem_restore(cursor, &mark);
+    assert(!oem_value_ground(cursor, shared, NULL));
+    assert(oem_unify(cursor, x, atom_expr2(&cursor->region, y, value)) == OEM_UNIFY_OK);
+    assert(!oem_value_ground(cursor, shared, NULL));
+    assert(oem_unify(cursor, y, value) == OEM_UNIFY_OK);
+    assert(oem_value_ground(cursor, shared, NULL));
+    assert(!oem_value_ground(cursor, limit, NULL));
+    oem_restore(cursor, &mark);
+    /* Deliberately malformed bindings bypass the normal occurs check. */
+    assert(oem_bind(cursor, 0u, shared));
+    assert(!oem_value_ground(cursor, x, NULL));
+    oem_restore(cursor, &mark);
+    assert(oem_bind(cursor, 0u, y) && oem_bind(cursor, 1u, x));
+    assert(!oem_value_ground(cursor, shared, NULL));
+    oem_restore(cursor, &mark);
+    cursor->frames = NULL;
+    cursor->frame_len = 0u;
+    checks += 13u;
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -392,6 +438,7 @@ int main(void) {
     Atom *z = oem_new_cell(&cursor);
     Atom *w = oem_new_cell(&cursor);
     assert(x && y && z && w);
+    shared_entry_facts(&cursor, x, y);
     Atom *base = atom_expr3(&cursor.region, tag, x, y);
     Atom *closed[128];
     closed[0] = base;

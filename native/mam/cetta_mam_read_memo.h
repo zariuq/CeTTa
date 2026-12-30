@@ -27,6 +27,35 @@ typedef struct {
     uint64_t reads;
 } CettaMamReadClock;
 
+/* A closed unary observation can keep its entire key and result by
+ * value. The owner supplies a lifetime-qualified immutable interpretation
+ * and rechecks admission on every use. Only complete singletons qualify.
+ * The debit is indivisible at this boundary. Below it the caller must
+ * run the original operation, including its partial progress. */
+typedef struct {
+    uint64_t owner, revision, operation;
+    int64_t argument;
+} CettaMamScalarKey;
+
+typedef struct {
+    CettaMamScalarKey key;
+    int64_t result;
+    uint64_t debit;
+} CettaMamScalarRead;
+
+static inline bool cetta_mam_scalar_matches(const CettaMamScalarRead *entry,
+                                            CettaMamScalarKey key) {
+    return entry->debit && entry->key.owner == key.owner &&
+        entry->key.revision == key.revision && entry->key.operation == key.operation &&
+        entry->key.argument == key.argument;
+}
+
+static inline void cetta_mam_scalar_save(CettaMamScalarRead *entry, CettaMamScalarKey key,
+                                         int64_t result, uint64_t debit) {
+    if (key.owner && debit && debit < UINT64_MAX)
+        *entry = (CettaMamScalarRead){key, result, debit};
+}
+
 static inline void cetta_mam_observe(CettaMamReadClock *clock) {
     if (clock->reads != UINT64_MAX) ++clock->reads;
 }

@@ -325,6 +325,8 @@ typedef struct EvalOutcome {
     bool completion_consumed;
     /* Owns retained top-level results or an Observation; released by free. */
     struct CettaPrimeObservationReturn *prime_observation;
+    /* A failed Relay contract was reported as a root answer. */
+    bool relay_contract_error;
     /* A host can need the map from its own scoped variables to the
      * variables in a suspended proof, even for a ground projection. */
     bool keep_answer_bindings;

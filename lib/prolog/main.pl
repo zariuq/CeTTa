@@ -45,19 +45,15 @@ cli_enable_development_system :-
 argv_options(Module:Arguments, Positional, Options) :-
     (   declared(Module, opt_type(_, _, _))
     ->  argv_options(Module:Arguments, Positional, Options, [on_error(halt(1))])
-    ;   argv_untyped_options(Arguments, Rest, Found),
-        Positional = Rest,
-        Options = Found
+    ;   argv_untyped_options(Arguments, Positional, Options)
     ).
 
 argv_options(Module:Arguments, Positional, Options, Settings) :-
     (   option(on_error(halt(Status)), Settings)
-    ->  catch(split(Arguments, Module, Settings, Rest, Found), error(Formal, Context),
+    ->  catch(split(Arguments, Module, Settings, Positional, Options), error(Formal, Context),
               ( print_message(error, error(Formal, Context)), halt(Status) ))
-    ;   split(Arguments, Module, Settings, Rest, Found)
-    ),
-    Positional = Rest,
-    Options = Found.
+    ;   split(Arguments, Module, Settings, Positional, Options)
+    ).
 
 split(Arguments, Module, Settings, Positional, Options) :-
     (   nonvar(Arguments), Arguments = [Argument], asks_for_help(Module, Argument)
@@ -130,16 +126,16 @@ opt_parse([], Positional, Options, _, _) =>
     Positional = [], Options = [].
 opt_parse([--|Rest], Positional, Options, _, _) =>
     Positional = Rest, Options = [].
+opt_parse([Argument|Rest], Positional, Options, Module, Settings),
+    taken(Argument, Rest, Later, Module, Settings, Found, Passed) =>
+    append(Found, More, Options),
+    append(Passed, Others, Positional),
+    opt_parse(Later, Others, More, Module, Settings).
+opt_parse(Rest, Positional, Options, _, Settings), option(options_after_arguments(false), Settings) =>
+    Positional = Rest, Options = [].
 opt_parse([Argument|Rest], Positional, Options, Module, Settings) =>
-    (   taken(Argument, Rest, Later, Module, Settings, Found, Passed)
-    ->  append(Found, More, Options),
-        append(Passed, Others, Positional),
-        opt_parse(Later, Others, More, Module, Settings)
-    ;   option(options_after_arguments(false), Settings)
-    ->  Positional = [Argument|Rest], Options = []
-    ;   Positional = [Argument|Others],
-        opt_parse(Rest, Others, Options, Module, Settings)
-    ).
+    Positional = [Argument|Others],
+    opt_parse(Rest, Others, Options, Module, Settings).
 
 /* The options in an argument, which may take the next one as their value, and what of
  * it is passed on because nobody knows it. */
@@ -520,21 +516,17 @@ cli_debug_opt_meta(debug, 'TOPICS').
 cli_debug_opt_meta(spy, 'PREDICATES').
 cli_debug_opt_meta(gspy, 'PREDICATES').
 
-cli_parse_debug_options(Options, Rest) :-
-    must_be(list, Options),
-    debug_options(Options, Rest).
+cli_parse_debug_options([], []).
+cli_parse_debug_options([Option|Options], Rest) :-
+    (   debug_option(Option) -> Rest = More ; Rest = [Option|More]   ),
+    cli_parse_debug_options(Options, More).
 
-debug_options([], []).
-debug_options([Option|Options], Rest) :-
-    (   nonvar(Option), debug_option(Option) -> Rest = More ; Rest = [Option|More]   ),
-    debug_options(Options, More).
-
+debug_option(interactive(true)) :- cli_enable_development_system.
 debug_option(debug(Text)) :-
     split_string(Text, ";", "", Parts),
     forall(member(Part, Parts), ( term_to_atom(Topic, Part), debug(Topic) )).
 debug_option(spy(Text)) :- forall(indicator(Text, Indicator), spy(Indicator)).
 debug_option(gspy(Text)) :- forall(indicator(Text, Indicator), tspy(Indicator)).
-debug_option(interactive(Wanted)) :- Wanted == true, cli_enable_development_system.
 
 indicator(Text, Indicator) :-
     split_string(Text, ";", "", Parts),

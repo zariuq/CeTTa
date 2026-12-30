@@ -20,16 +20,20 @@ call_residual_program(Goal, Output) :-
     delays_residual_program(Module:Delays, Module:Program).
 
 answer_residual(Answer, Output) :-
-    strip_module(Answer, M, Head),
+    strip_module(Answer, Home, Spec),
     strip_module(Output, Context, Body),
-    nonvar(Head),
-    ( predicate_property(M:Head, tabled)
-    -> functor(Head, Name, Arity),
-       '$tables'(Name, Arity, Tables),
-       member(Place-(M:_), Tables),
-       '$answer_condition'(Place, Head, Context, Body)
-    ;  throw(error(permission_error(answer_residual,non_tabled_procedure,M:Head),_))
-    ).
+    (   nonvar(Spec), Spec = Module:Goal
+    ->  M = Module, Head = Goal
+    ;   M = Home, Head = Spec
+    ),
+    (   var(Head), \+ \+ predicate_property(M:_, tabled)
+    ->  '$tables'(_, _, Tables)
+    ;   nonvar(Head), predicate_property(M:Head, tabled)
+    ->  functor(Head, Name, Arity), '$tables'(Name, Arity, Tables)
+    ;   throw(error(permission_error(answer_residual,non_tabled_procedure,M:Head),_))
+    ),
+    member(Place-(M:_), Tables),
+    '$answer_condition'(Place, Head, Context, Body).
 
 delays_residual_program(Delays, Output) :-
     strip_module(Delays, M, Body),

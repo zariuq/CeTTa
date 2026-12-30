@@ -258,6 +258,14 @@ writes the terms in any other data. lang:at is the same language with its
 texts read as terms of one sort. FOLDERS, (LCons "FOLDER" LNil), are where the
 imports of a page are found besides its own folder.
 
+    !(lang:use lc "tests/tcalc/modules/gslt/FullLambda.module" "FullLambda")
+    !(lang:parse (lang:at lc "Term") "(lam x. x) ok")
+
+The result is a guest application with a binder. Loading this page
+provides notation. lang:eval needs an executable language package.
+For a witnessed rewrite of that application, see "One rewrite of a
+module" in docs/relay.txt.
+
 calc#"TEXT"# is its term where it stands, in a fact, a pattern or a template,
 with $a for a variable of the program. It is a raw region (below) and needs
 the extended profile; the functions above take strings and work in every

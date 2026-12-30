@@ -1,0 +1,94 @@
+import "ValueCore.module" as VCore
+
+-- Op-code `match-branches` (`case`):
+-- Evaluates the scrutinee. When it produces a value, selects the first matching arm
+-- and commits to its body (a failing body never falls through to later arms).
+-- When the scrutinee produces no answer, selects an `EmptyArm` if present.
+-- - `MatchBranches` (PeTTa): `BindArm` substitutes `(Quote u)` (held value).
+-- - `MatchBranchesHE` (HE): `BindArm` substitutes `u` directly (re-evaluated).
+Module MatchBranches {
+  Theory MatchBranchesCommon(v: VCore.Value) {
+    v
+    Types { Arms; }
+    Terms {
+      NoArms . |- "no-arms" : Arms;
+      MatchArm . pat:Term, body:Term, rest:Arms |- "arm" pat body rest : Arms;
+      BindArm . ^x.body:[Term -> Term], rest:Arms |- "bind-arm" x body rest : Arms;
+      EmptyArm . body:Term, rest:Arms |- "empty-arm" body rest : Arms;
+      Case . scrut:Term, arms:Arms |- "case" scrut arms : Term;
+    }
+    Judgments {
+      selectArm(Term, Arms) -> (Term);
+      selectEmpty(Arms) -> (Term);
+    }
+    Inferences {
+      ArmMatchEq . u:Term, pat:Term, body:Term, rest:Arms, v:Term |
+        [Term] u == pat, value(body, v)
+        |- selectArm(u, (MatchArm pat body rest), v);
+      ArmSkipNeq . u:Term, pat:Term, body:Term, rest:Arms, v:Term |
+        [Term] u /= pat, selectArm(u, rest, v)
+        |- selectArm(u, (MatchArm pat body rest), v);
+      ArmSkipEmpty . u:Term, body:Term, rest:Arms, v:Term |
+        selectArm(u, rest, v)
+        |- selectArm(u, (EmptyArm body rest), v);
+      EmptyHit . body:Term, rest:Arms, v:Term |
+        value(body, v)
+        |- selectEmpty((EmptyArm body rest), v);
+      EmptySkipMatch . pat:Term, body:Term, rest:Arms, v:Term |
+        selectEmpty(rest, v)
+        |- selectEmpty((MatchArm pat body rest), v);
+      EmptySkipBind . body:Term -> Term, rest:Arms, v:Term |
+        selectEmpty(rest, v)
+        |- selectEmpty((BindArm ^x.?body[x] rest), v);
+      CaseValue . scrut:Term, arms:Arms, u:Term, v:Term |
+        value(scrut, u), selectArm(u, arms, v)
+        |- value((Case scrut arms), v);
+      CaseEmpty . scrut:Term, arms:Arms, v:Term |
+        not value(scrut), selectEmpty(arms, v)
+        |- value((Case scrut arms), v);
+    }
+  }
+
+  Theory MatchBranchesOf(q: VCore.Quoted, common: MatchBranchesCommon) {
+    q \/ common
+    Inferences {
+      ArmMatchBind . u:Term, body:Term -> Term, rest:Arms, v:Term |
+        value(?body[(Quote u)], v)
+        |- selectArm(u, (BindArm ^x.?body[x] rest), v);
+    }
+  }
+
+  Theory MatchBranchesHEOf(v: VCore.Value) {
+    MatchBranchesCommon(v)
+    Inferences {
+      ArmMatchBindHE . u:Term, body:Term -> Term, rest:Arms, v:Term |
+        value(?body[u], v)
+        |- selectArm(u, (BindArm ^x.?body[x] rest), v);
+    }
+  }
+
+  -- `switch`: evaluates the scrutinee and selects the first matching arm,
+  -- without `case`'s `EmptyArm` fallback when the scrutinee yields no answer
+  -- (shared by both PeTTa and HE).
+  Theory SwitchOf(common: MatchBranchesCommon) {
+    common
+    Terms {
+      Switch . scrut:Term, arms:Arms |- "switch" scrut arms : Term;
+    }
+    Inferences {
+      SwitchValue . scrut:Term, arms:Arms, u:Term, v:Term |
+        value(scrut, u), selectArm(u, arms, v)
+        |- value((Switch scrut arms), v);
+    }
+  }
+
+  Theory MatchBranches() {
+    let v = VCore.Value() in MatchBranchesOf(VCore.Quoted(v), MatchBranchesCommon(v))
+  }
+
+  Theory MatchBranchesHE() {
+    MatchBranchesHEOf(VCore.Value())
+  }
+
+  theory MatchBranches()
+}

@@ -1,17 +1,24 @@
 Proof checkers in CeTTa
 =======================
 
-CeTTa has a checker written in C for each of four logics. The readers
---lang lean, mm0, hol and mg run it on a document. The MeTTa libraries
-lib_lean, mm0kernel, holkernel and megalodon call the same code.
+docs/proofs/README.md is a short guide with examples to try.
 
-For Lean there is a second checker, the MeTTa program
-lib/lean_kernel.metta. The PeTTa evaluator runs it on the terms of an
-export. See Checking a Lean export in PeTTa below.
+CeTTa has five native proof checkers written in C. Select one with
+--lang lean, mm0, hol, mg or dk. The MeTTa libraries lib_lean, mm0kernel,
+holkernel and megalodon call the same kernels.
 
-Five MeTTa programs check files by the definition of a logic, which is
-compiled to a program of Transform (make proof-checkers). The machine that
-runs it knows no logic, and the checkers above have no part in it:
+For a standalone executable, run make cetta-lean for Lean or make
+cetta-proofs for all five kernels. Both run without a MeTTa evaluator.
+Use ./cetta-lean --help or ./cetta-proofs --help for the available options.
+
+There are two other ways to check a Lean export. The portable checker in
+lib/lean_kernel.metta runs in PeTTa. See Checking a Lean export in PeTTa
+below. The generated checker runs a program compiled from Lean's rules.
+
+Run make proof-checkers to build the full cetta executable and generate
+checkers for five logics. The MeTTa drivers below read the files and ask
+the Transform interpreter to apply the compiled rules. These programs
+run independently of the native kernels.
 
   Lean           tools/check_lean_export.metta  docs/lean_export_check.txt
   Dedukti        tools/check_dedukti.metta      docs/dedukti_check.txt
@@ -23,11 +30,12 @@ runs it knows no logic, and the checkers above have no part in it:
 Examples from the checkout
 --------------------------
 
-  ./cetta --lang lean --profile open --explain proof.ndjson
-  ./cetta --lang lean --profile open --emit-runtime-stats --explain proof.ndjson
+  ./cetta --lang lean --profile open --explain examples/lean/identity.ndjson
+  ./cetta --lang lean --profile open --emit-runtime-stats --explain examples/lean/identity.ndjson
   ./cetta --lang mm0 tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
   ./cetta --lang hol --profile open tests/hol_light/fixtures/d1-minimal.hrs
   ./cetta --lang mg tests/megalodon/verdict/checked-identity.mg
+  ./cetta --lang dk tests/dedukti/computed_kernel/first.dk
 
 The native Lean checker defaults to --profile standard and declines exports
 that introduce other axioms. The generated checker defaults to --policy open.
@@ -494,11 +502,14 @@ Arena entry
   ./cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA \
     --ref BRANCH --rev COMMIT > entry.patch
 
-Add --with-transform before ARENA to generate a second entry,
-cetta-transform, from the same revision. It uses the generated grammar
-and Lean 4.38 checker, both executed by Transform. The two entries
-share the same core build configuration. The native entry alone is
-the default.
+The default entry, cetta, is the program cetta-lean with eight workers.
+Add --with-transform before ARENA for a second entry, cetta-transform,
+from the same revision. It uses the core build of cetta. There, CeTTa's
+JSON library reads each record, the compact reader tracks row uses,
+MeTTa constructs the questions and the
+generic Transform runtime applies the compiled Lean rules. To exercise
+the generated grammar as well, use --reader transform with
+tools/check_lean_export.metta. See docs/lean_export_check.txt.
 
 ARENA is a checkout of leanprover/lean-kernel-arena. For a local trial
 place the CeTTa sources in its checkers/cetta-source directory. For an
@@ -509,6 +520,27 @@ from the Arena root, validate the YAML and use Arena's build-checker
 and run commands. The entry reads the path in $IN and uses open
 policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
+
+  ./cetta --no-results --lang petta tools/lean_arena/report.metta \
+    results.json ARENA/_results cetta-transform
+
+Use the public manifest for the selected Arena revision and a fresh
+results directory for each build. Repeat with cetta for the native
+entry. The report compares identifiers, exit status, complete output
+and recorded correctness. It separates acceptances, refusals, either
+cases, wrong decisions, timeouts, missing results, declines and errors.
+For generated refusals it also checks the kind of evidence. A failed
+comparison of two metadata fields must give different values. A
+witness mismatch needs a site in the submitted declaration. An unknown
+reason or an exhausted search cannot count as a reader rejection.
+These checks qualify the record. They do not prove the mathematical
+validity of the refusal.
+It returns 0 for complete agreement, 1 for wrong decisions, 2 for
+unresolved cases, and 3 for inconsistent records or execution errors.
+Keep the binary and input digests independently of Arena cache keys.
+
+An Arena timeout leaves the mathematical question open. A separate
+run with more time can answer it. Keep the two records distinct.
 
   ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
     TESTS/good TESTS/bad --jobs 4 -- \
@@ -554,8 +586,9 @@ qualification. tests/check_proof_documents.py --json FILE writes the
 judgment on every document, and --same-as FILE requires the same
 judgments of another build.
 
-The generated checker uses LeanComputation.module and the Transform
-reader described in docs/lean_export_check.txt. Each input starts with
+The generated checker uses LeanReduction.module with LeanDiagnostics.module
+and LeanComputation.module. The following comparison also exercises the
+Transform reader. Each input starts with
 an empty history. The report records digests of the executable, program,
 reader and inputs. Only explicit decisions count, even for an input that
 permits either outcome. Label each extracted suite directory separately.
@@ -569,7 +602,26 @@ label when present. A first declaration carrying explicit features
 selects the transitional 4.38 profile. Format 3.2.0 uses the explicit
 permissions throughout. The options --hostile, --conversions and
 --versions compare additional controls. An undecided case contributes
-no decision. Repeat --bin to check fresh exports across releases.
+no decision.
+
+  python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA \
+    --structure --output structures.jsonl
+
+The structural suite uses the signed fixtures for names, indexed
+families, literals and conversion. It includes pairs where two calls
+differ at one input. An arbitrary function can observe a different
+number there. Replacing a proof by another proof of the same proposition
+or changing an argument ignored by a constant function preserves equality.
+The expected judgments come from the fixtures. A native policy decline
+does not supply an expected judgment.
+
+The default reader uses the Transform grammar. Use --reader json
+--compact-input for the Arena reader, or --reader parser for the
+generated parser. Each row records the reader, input policy, program
+and executable. Only the two generated readers have a grammar digest.
+Use --portable-core separately to check the restricted fragment
+under unknown version labels. Keep these observations separate from
+the default reader policy. See docs/lean_export_check.txt.
 
   python3 tests/lean/check_release_exports.py --gslt ./cetta --bin LEAN_BIN
 

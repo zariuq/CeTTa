@@ -122,6 +122,7 @@ typedef struct {
     size_t transfer_len, transfer_cap;
     Atom **completed;
     size_t completed_len, completed_next;
+    bool pending_after_prefix;
     CettaEvalCompletion completed_stop;
     /* Transitions a take may make (0: no bound). */
     uint64_t budget;
@@ -429,6 +430,19 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
     return true;
 }
 
+/* Plain takes, counts and existence checks share one boundary. No
+ * observer can turn a pending proof into a value or skip over it. */
+static void eval_work_pending_obligations(EvalWork *work) {
+    work->state = EVAL_WORK_FAILED;
+    work->failure_completion = CETTA_EVAL_INCOMPLETE_SUSPENDED;
+    work->failure = atom_symbol(&work->storage, "WorkPendingObligations");
+}
+
+static bool eval_work_requires_support(const CettaOwnedReturn *item) {
+    return item->outcome.kind == CETTA_CALL_SUSPENDED || item->outcome.delayed ||
+           (item->environment && item->environment->eq_len);
+}
+
 /* The completed route: the source evaluated whole by the dialect's own
  * evaluator, its answers kept in the work's storage. */
 static void eval_work_complete_now(EvalWork *work, Space *space, Arena *a) {
@@ -442,22 +456,31 @@ static void eval_work_complete_now(EvalWork *work, Space *space, Arena *a) {
     }
     EvalOutcome observation;
     eval_outcome_init(&observation);
+    observation.keep_answer_bindings = true;
     metta_eval_outcome(space, a, NULL, work->source, work->fuel, &observation);
     work->completed_stop = observation.completion;
     work->raised_failure = observation.petta_raised_error;
-    work->completed = observation.results.len
-        ? calloc(observation.results.len, sizeof(*work->completed)) : NULL;
-    if (observation.results.len && !work->completed) {
+    size_t prefix = observation.results.len;
+    for (const CettaEvalCondition *c = observation.conditions; c; c = c->next)
+        if (c->position < prefix)
+            prefix = c->position;
+    work->pending_after_prefix = prefix < observation.results.len;
+    work->completed = prefix ? calloc(prefix, sizeof(*work->completed)) : NULL;
+    if (prefix && !work->completed) {
         work->failure = atom_symbol(&work->storage, "Capacity");
         work->state = EVAL_WORK_FAILED;
         eval_outcome_free(&observation);
         return;
     }
-    for (size_t index = 0u; index < observation.results.len; index++) {
+    for (size_t index = 0u; index < prefix; index++) {
         Atom *kept = atom_deep_copy(&work->storage, observation.results.items[index]);
         if (kept)
             work->completed[work->completed_len++] = kept;
-        else work->completed_stop = CETTA_EVAL_INCOMPLETE_CAPACITY;
+        else {
+            work->pending_after_prefix = false;
+            work->completed_stop = CETTA_EVAL_INCOMPLETE_CAPACITY;
+            break;
+        }
     }
     eval_outcome_free(&observation);
     work->route = EVAL_WORK_ROUTE_COMPLETED;
@@ -470,7 +493,22 @@ static void eval_work_complete_now(EvalWork *work, Space *space, Arena *a) {
 static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
                               Bindings *environment, Atom ***out,
                               size_t *out_len, size_t *out_cap) {
-    if (work->counting && !petta_machine_last_answer_raised(&work->machine)) {
+    bool raised = petta_machine_last_answer_raised(&work->machine);
+    Atom *delayed = NULL;
+    if (!raised && !petta_machine_answer_delayed(&work->machine, answer,
+                                                  environment, a, &delayed)) {
+        bindings_free(environment);
+        work->state = EVAL_WORK_FAILED;
+        work->failure_completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+        work->failure = atom_symbol(&work->storage, "WorkCapacity");
+        return false;
+    }
+    if (!work->deliver_packet && !raised && (delayed || environment->eq_len)) {
+        bindings_free(environment);
+        eval_work_pending_obligations(work);
+        return false;
+    }
+    if (work->counting && !raised) {
         bindings_free(environment);
         work->counted++;
         return true;
@@ -490,17 +528,14 @@ static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
         value = he_completed_value(a, value);
     bool packet_ok = true;
     if (value && work->deliver_packet) {
-        Atom *delayed = NULL;
-        packet_ok = petta_machine_answer_delayed(&work->machine, answer,
-            environment, a, &delayed);
         CettaOwnedReturn returned = {
-            .outcome = petta_machine_last_answer_raised(&work->machine)
+            .outcome = raised
                 ? cetta_call_raised(value)
                 : delayed ? cetta_call_suspended(value, delayed)
                           : cetta_call_completed_value(value),
             .environment = environment,
         };
-        packet_ok = packet_ok && work->deliver_packet(work->delivery_context, a, &returned);
+        packet_ok = work->deliver_packet(work->delivery_context, a, &returned);
     }
     bindings_free(environment);
     if (!value || !packet_ok) {
@@ -941,7 +976,12 @@ static void eval_work_advance(Space *space, Arena *a, EvalWork *work,
             }
         }
         if (work->completed_next == work->completed_len) {
-            if (work->completed_stop == CETTA_EVAL_COMPLETE)
+            if (work->pending_after_prefix) {
+                /* An exact take of the preceding values has not yet
+                 * requested the first conditional occurrence. */
+                if ((work->counting ? work->counted : *len) < limit)
+                    eval_work_pending_obligations(work);
+            } else if (work->completed_stop == CETTA_EVAL_COMPLETE)
                 work->state = EVAL_WORK_COMPLETE;
             else {
                 work->failure = atom_expr2(&work->storage,

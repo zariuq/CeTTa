@@ -42,6 +42,8 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->domain = domain;
     p->symbols = cetta_term_domain_symbols(domain);
     p->last_task = 1; /* the main thread */
+    /* call, exit, fail, redo, cut_call and exception */
+    p->trace.visible = p->trace.leash = 1 | 2 | 4 | 8 | 64 | 256;
     p->clauses = malloc(sizeof(*p->clauses));
     if (!p->clauses) {
         cetta_term_domain_release(p->domain);
@@ -80,8 +82,8 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->profile = profile;
     if (pl_swi(p))
         p->extension = pl_swi_builtin;
-    pl_enter_builtins(p);
     p->strict = profile == CETTA_PROFILE_PROLOG_ISO_STRICT;
+    pl_enter_builtins(p);
     p->lists.nil_is_term = pl_swi(p);
     p->lists.cell = symbol_try_intern_cstr(p->symbols, pl_swi(p) ? "[|]" : ".");
     p->lists.nil = symbol_try_intern_cstr(p->symbols, "[]");
@@ -102,12 +104,14 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->error = NULL;
     arena_reset(p->heap, (ArenaMark){0});
     p->type_check = intern(p, "loose");
+    p->unknown_option = intern(p, "ignore");
     p->cycles = CETTA_CYCLE_CLOSE;
     p->budget = -1;
     p->requested_stack = p->stack_limit = pl_swi(p) ? PL_STACK_LIMIT : SIZE_MAX;
     cetta_wall_time(&p->statistics.started);
     p->autoloads = PL_DECLARED_FILES | PL_USER_LIBRARIES | PL_LIBRARIES;
     p->style = 22;
+    p->agc_margin = pl_swi(p) ? 10000 : 0;
     p->prompt = profile == CETTA_PROFILE_PROLOG_SWI ? intern(p, "|: ") : NULL;
     pl_operators(p);
     if (!pl_space_new(p))
@@ -117,7 +121,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     pl_standard_stream(p, err, "user_error", "append");
     if (pl_swi(p))
         declare_hooks(p);
-    p->names.since = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
+    p->names.first = p->names.since = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
     pl_leave(&guard);
     return p;
 }
@@ -133,6 +137,8 @@ void pl_free_execution(Pl *p) {
     free(p->journal.items);
     p->journal = (PlJournal){0};
     pl_unlock_all(p);
+    pl_leave_tables(p);
+    pl_finish_views(p, 0, false);
     pl_release_local_rows(p);
     pl_drop_flags(&p->local_flags);
     pl_free_delays(p);
@@ -147,7 +153,6 @@ void pl_free_execution(Pl *p) {
     free(p->run.trail);
     free(p->run.conditions);
     pl_free_collections(p);
-    pl_tables_free(p);
     pl_close_scan(p);
     pl_free_index(p);
     arena_free(p->saved);
@@ -164,9 +169,12 @@ void cetta_prolog_free(Pl *p) {
     }
     pl_drop_spies(p, NULL, 0);
     pl_free_execution(p);
+    pl_sweep_views(p, true);
     pl_workers_free(p);
     pl_free_mailboxes(p);
     pl_free_mutexes(p);
+    pl_free_handles(p);
+    pl_free_profile(p);
     cetta_answer_storage_account_release(p->records);
     pl_host_free(p);
     pl_free_streams(p);
@@ -224,7 +232,7 @@ void cetta_prolog_close(Pl *p) {
     pl_free_delays(p);
     if (p->caller && !p->run.self)
         pl_unlock_all(p);
-    if (p->active && !p->caller && (p->tasks || p->mailboxes || p->mutexes))
+    if (p->active && !p->caller && (p->tasks || p->mailboxes || p->mutexes || p->handles))
         pl_collect_resources(p, true);
     p->run.trailed = p->run.vars.len = 0;
     p->run.vars.attributes = NULL;
@@ -241,6 +249,8 @@ void cetta_prolog_close(Pl *p) {
     arena_reset(p->heap, (ArenaMark){0});
     arena_reset(&p->scratch, pl_scratch_floor(p));
     p->borrowed_epoch = 0;
+    if (p->views)
+        pl_sweep_views(p, false);
     pl_release_older(p, 0);
     if (pl_reclaim_due(p)) {
         PlGuard guard;
@@ -284,11 +294,36 @@ void pl_diagnostic(Pl *p, Input *in) {
     fputc('\n', p->err);
 }
 /* An error of a text that is being loaded. */
-static void report(Pl *p, Input *at) {
+static void report_diagnostic(Pl *p, Input *at) {
     pl_diagnostic(p, at);
     p->error = NULL;
-    p->load_status = 2;
     p->statistics.errors++;
+}
+static void report(Pl *p, Input *at) {
+    report_diagnostic(p, at);
+    p->load_status = 2;
+}
+static Name module_name(Name module) {
+    return module ? module : "user";
+}
+/* What was thrown. The end of a search puts a ball that nothing caught into an error. */
+static Term *thrown(Term *error) {
+    bool wraps = has(error, "error", 2) && has(arg(error, 1), "uncaught", 1);
+    return wraps ? arg(arg(error, 1), 0) : error;
+}
+/* The error of the session is no more than a message. */
+static void complain(Pl *p, Input *at) {
+    if (p->error != p->memory_error && pl_tell(p, "error", thrown(p->error)))
+        p->error = NULL;
+    else
+        report_diagnostic(p, at);
+}
+/* What the module INTO has itself takes the place of an import from FROM. */
+void pl_weak_import(Pl *p, Name into, Name name, unsigned arity, Name from) {
+    Term *is = binary(p, ":", atom(p, module_name(from)), pl_indicator(p, name, arity));
+    if (!pl_tell(p, "warning", binary(p, "ignored_weak_import", atom(p, module_name(into)), is)))
+        fprintf(p->err, "warning: local definition of %s:%s/%u overrides weak import from %s\n",
+                module_name(into), name, arity, module_name(from));
 }
 static bool display_answer(Pl *p) {
     PlGuard guard;
@@ -391,6 +426,8 @@ typedef struct {
     bool is_module, must_be_module;
     Term *named;   /* the module of the text gets this name instead of its own */
     bool replaces; /* and takes the place of one that another text has made */
+    Name said;     /* the file of the last sentence that went to a quick load file */
+    bool whole;    /* to which everything goes that is no library */
 } Unit;
 
 static uint8_t *local_flags(Unit *u, Pred *pred) {
@@ -416,7 +453,7 @@ static const struct Declaration {
                     {"volatile", 0, PL_VOLATILE},
                     {"noprofile", 0, PL_NOPROFILE},
                     {"det", 0, PL_DET},
-                                    {"module_transparent", 0, PL_TRANSPARENT},
+                    {"module_transparent", 0, PL_TRANSPARENT},
                     {"$hide", 0, PL_HIDDEN},
                     {"$clausable", CLAUSABLE, 0},
                     {"$notransact", 0, PL_NOT_UNDONE}};
@@ -452,21 +489,22 @@ PlDeclared *pl_declared(Pl *p, Atom *x, Name module) {
 /* Opens comma terms and lists until the first of OPEN is neither. In
  * SWI-Prolog a list is a comma term that can end in []. False at the end, and
  * with an error. */
-bool pl_next_declared(Pl *p, PlDeclared **open) {
+static bool next_declaration(Pl *p, PlDeclared **open, bool modes) {
     for (PlDeclared *d; (d = *open);) {
         d->part = pl_value(p, d->part);
-        if (d->listed && !pl_swi(p) && !pl_has(d->part, "/", 2))
+        if (d->listed && !pl_swi(p) && !pl_has(d->part, "/", 2) &&
+            (p->strict || !pl_has(d->part, "//", 2)))
             return pl_atom_type(p, "predicate_indicator", d->part);
-        if (pl_swi(p) && !(d->part = pl_unqualified(p, d->part, "atom", &d->module)))
+        if (pl_swi(p) && !(d->part = pl_unqualified(p, d->part, modes ? "mode" : "atom", &d->module)))
             return false;
         Atom *x = d->part, *item;
-        if (pl_has(x, ",", 2) || (pl_swi(p) && pl_has(x, "[|]", 2))) {
+        if (pl_has(x, ",", 2) || (!modes && pl_swi(p) && pl_has(x, "[|]", 2))) {
             d->part = pl_part(p, x, 0);
             d->next = declared(p, pl_part(p, x, 1), d, false, d->next);
             continue;
         }
         if (pl_swi(p)) {
-            if (!cetta_term_is_nil(x, p->lists))
+            if (modes || !cetta_term_is_nil(x, p->lists))
                 return true;
             *open = d->next;
             continue;
@@ -486,8 +524,10 @@ bool pl_next_declared(Pl *p, PlDeclared **open) {
     }
     return false;
 }
-/* Of options that exclude each other the last one counts. An option with an argument has
- * no effect on the answers. */
+bool pl_next_declared(Pl *p, PlDeclared **open) {
+    return next_declaration(p, open, false);
+}
+/* Of options that exclude each other the last one counts. */
 static bool declared_option(Pl *p, PlDeclared *d, Atom *x, bool table) {
     enum { TABLES = 1, OTHERS = 2, BOTH_KINDS = 3 };
     static const struct {
@@ -522,11 +562,24 @@ static bool declared_option(Pl *p, PlDeclared *d, Atom *x, bool table) {
             d->also |= 1u << (declares_predicates(p, others[i].stands_for) - declarations);
             return true;
         }
-    if (pl_has(x, table ? "subgoal_abstract" : "abstract", 1)) {
+    if (table && (pl_has(x, "subgoal_abstract", 1) || pl_has(x, "answer_abstract", 1) ||
+                  pl_has(x, "max_answers", 1))) {
         Atom *n = pl_part(p, x, 0);
-        if (!(pl_is_int64(n) && n->ground.ival >= 0) && !(table && pl_has(n, "false", 0)))
+        bool disabled = pl_has(n, "false", 0);
+        if (n->kind == ATOM_VAR)
+            return pl_instantiation(p);
+        if (!disabled && !(pl_is_int64(n) && n->ground.ival >= 0))
             return pl_atom_domain(p, "nonneg_or_false", n);
-        d->kept |= table ? 0 : PL_ABSTRACT;
+        uint64_t *field = pl_has(x, "subgoal_abstract", 1) ? &d->limits.subgoal
+                          : pl_has(x, "answer_abstract", 1) ? &d->limits.answer : &d->limits.count;
+        *field = disabled ? 0 : (uint64_t)n->ground.ival + 1;
+        return true;
+    }
+    if (!table && pl_has(x, "abstract", 1)) {
+        Atom *n = pl_part(p, x, 0);
+        if (!(pl_is_int64(n) && n->ground.ival >= 0))
+            return pl_atom_domain(p, "nonneg_or_false", n);
+        d->kept |= PL_ABSTRACT;
         return true;
     }
     return pl_atom_domain(p, table ? "table_option" : "predicate_option", x);
@@ -545,6 +598,29 @@ bool pl_declared_options(Pl *p, PlDeclared *d, bool table) {
     }
     return true;
 }
+/* Keep the author of each declaration. A fresh reading can drop
+ * one file's contributions even when the clause bodies are unchanged.
+ * A declaration made by a query has no file. Dynamic storage and
+ * thread ownership survive a reload until the predicate is abolished. */
+typedef struct PlDefinitionNote {
+    struct PlDefinitionNote *next;
+    Name file, uses, modes;
+    uint64_t use_order, mode_order;
+    uint32_t outputs;
+    unsigned char marks;
+    bool discontiguous, clausable;
+} DefinitionNote;
+
+static DefinitionNote *note_for(Pl *p, Pred *pred) {
+    for (DefinitionNote *d = pred->declarations; d; d = d->next)
+        if (d->file == p->source_origin)
+            return d;
+    DefinitionNote *d = pl_alloc(&p->db, sizeof(*d));
+    d->file = p->source_origin;
+    d->next = pred->declarations;
+    return pred->declarations = d;
+}
+
 /* U is NULL for a goal that runs while no text is loaded. */
 static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Declaration *what) {
     unsigned kind = what->kind;
@@ -557,13 +633,22 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
     if (p->protect_static_code && (kind == CLAUSABLE || kind == DYNAMIC) &&
         pred->defined && !pred->dynamic && pred->all.first)
         return pl_atom_permission(p, "modify", "static_procedure", x);
-    if (kind == CLAUSABLE)
+    if (kind == CLAUSABLE) {
+        note_for(p, pred)->clausable = true;
         return pred->clausable = true;
+    }
     if ((what->marks & PL_THREAD_LOCAL) && !(pred->marks & PL_THREAD_LOCAL)) {
+        /* An existing definition has a public storage class even
+         * before the next edition has read its first clause. */
+        for (const Link *l = p->reload ? pred->all.first : NULL; l; l = l->next)
+            if (pl_committed(l->clause))
+                return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
         Cursor cur = pl_open_rows(p, pred);
         if (pl_take(p, &cur))
-            return pl_atom_permission(p, "modify", "static_procedure", x);
+            return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
     }
+    if (what->marks && !(what->marks & PL_THREAD_LOCAL))
+        note_for(p, pred)->marks |= what->marks;
     pred->marks |= what->marks;
     if (open->kept)
         pred->kept = (pred->kept & (open->kept & PL_UNFOLLOWED ? ~PL_CURRENT : ~PL_UNFOLLOWED)) | open->kept;
@@ -590,10 +675,15 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
         pl_dynamic(p, pred);
     }
     pl_enclose(pred);
-    if (pl_swi(p) && kind == MULTIFILE)
+    /* An empty declaration is observable too. A later text cannot
+     * supply a missing declaration for an earlier strict definition. */
+    if (kind == MULTIFILE && (!p->strict || !pred->sourced))
         pred->multifile = true;
-    if (kind == DISCONTIGUOUS)
+    if (kind == DISCONTIGUOUS) {
+        if (pl_swi(p))
+            note_for(p, pred)->discontiguous = true;
         pred->discontiguous = true;
+    }
     return true;
 }
 static bool declaration(Pl *p, Unit *u, Name module, Atom *x, const Declaration *what) {
@@ -618,34 +708,26 @@ static bool declaration(Pl *p, Unit *u, Name module, Atom *x, const Declaration 
  * the ones that others gave it, unless the predicate is multifile or this
  * text introduced it. Not even its declarations stay. What a program has
  * asserted stays if the text declares the predicate first. */
-static void replace_others(Pl *p, Unit *u, Pred *pred) {
-    uint8_t *flags = local_flags(u, pred);
-    bool ours = *flags & (HAS_CLAUSES | INTRODUCED) || pred->multifile || pred->imported;
-    bool declared = *flags & (DYNAMIC | DISCONTIGUOUS);
-    *flags |= HAS_CLAUSES;
-    if (ours || !p->source_unit)
-        return;
+static bool replaces_others(Pl *p, Unit *u, Pred *pred) {
+    uint8_t flags = *local_flags(u, pred);
+    bool declared = flags & (DYNAMIC | DISCONTIGUOUS);
+    if (flags & (HAS_CLAUSES | INTRODUCED) || pred->multifile || pred->imported || !p->source_unit)
+        return false;
     bool others = false;
     for (Link *i = pred->all.first; i; i = i->next) {
         const Clause *c = i->clause;
         if (!pl_present(p, c))
             continue;
         if (c->source && c->source->unit == p->source_unit)
-            return;
+            return false;
         others |= c->source || !declared;
     }
-    if (!others)
-        return;
-    pl_abolish(p, pred);
-    pl_unwrap(pred);
-    fprintf(p->err, "%s:%u: warning: redefined static procedure ", p->source_origin,
-            p->source_line);
-    if (pred->module)
-        fprintf(p->err, "%s:", pred->module);
-    fprintf(p->err, "%s/%u\n", pred->name, pred->arity);
+    return others;
 }
-static bool source_clause(Pl *p, Unit *u, Term *term) {
-    bool grammar = pl_swi(p) && (has(term, "-->", 2) || has(term, "==>", 2));
+/* Add the clause TERM. If it takes the place of what another text has defined, that is
+ * SAID first, while the other is still there to be named, and nothing else is done. */
+static bool source_clause(Pl *p, Unit *u, Term *term, Term **warning, bool *said) {
+    bool grammar = (!p->strict && has(term, "-->", 2)) || (pl_swi(p) && has(term, "==>", 2));
     if (grammar && !(term = pl_expand_dcg(p, term)))
         return false;
     PlSplit given = pl_split(p, term);
@@ -661,8 +743,25 @@ static bool source_clause(Pl *p, Unit *u, Term *term) {
                                          last->arity == pl_arity(head) && last->module == module)) {
             Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), true);
             if (!pred->protected) {
+                if (warning && last && (p->style & 4) && !pred->discontiguous &&
+                    (*local_flags(u, pred) & HAS_CLAUSES))
+                    *warning = binary(p, "discontiguous", pl_owner_indicator(p, pred),
+                                     pl_owner_indicator(p, last));
+                if (replaces_others(p, u, pred)) {
+                    Term *is = pl_owner_indicator(p, pred);
+                    if (!*said && pl_tell(p, "warning", binary(p, "redefined_procedure", atom(p, "static"), is))) {
+                        *said = true;
+                        return true;
+                    }
+                    if (!*said)
+                        fprintf(p->err, "%s:%u: warning: redefined static procedure %s%s%s/%u\n",
+                                p->source_origin, p->source_line, pred->module ? pred->module : "",
+                                pred->module ? ":" : "", pred->name, pred->arity);
+                    pl_abolish(p, pred);
+                    pl_unwrap(pred);
+                }
                 u->previous = pred;
-                replace_others(p, u, pred);
+                *local_flags(u, pred) |= HAS_CLAUSES;
                 pred->nonterminal |= grammar;
             }
         }
@@ -732,6 +831,8 @@ static int source_goal(Pl *p, Term *goal, bool query) {
 static void note_uses(Pred *pred, Name uses) {
     pred->uses = uses;
     pred->meta_arguments = 0;
+    if (!uses)
+        return;
     for (unsigned i = 0; i < pred->arity && i < 64; ++i)
         if (strchr("0123456789:^/", uses[i]))
             pred->meta_arguments |= UINT64_C(1) << i;
@@ -759,7 +860,10 @@ static bool declare_uses(Pl *p, Name module, Atom *d) {
     Pred *pred = pl_pred_in(p, module, name, arity, true);
     if ((pred->imported || pred->promised) && !(pred = pl_definition(p, module, name, arity)))
         return false;
-    note_uses(pred, intern(p, uses));
+    DefinitionNote *note = note_for(p, pred);
+    note->uses = intern(p, uses);
+    note->use_order = ++p->serial;
+    note_uses(pred, note->uses);
     return true;
 }
 static bool meta_declaration(Pl *p, Name module, Atom *x) {
@@ -806,17 +910,18 @@ bool pl_import_predicate(Pl *p, Name into, Name module, Pred *pred, Name name, b
          * local definition stays. A selected import is a name clash. */
         Name target = into ? into : "user";
         if (!selected && !alias->imported) {
-            fprintf(p->err, "warning: local definition of %s:%s/%u overrides weak import from %s\n",
-                    target, name, pred->arity, module ? module : "user");
+            pl_weak_import(p, into, name, pred->arity, module);
             return true;
         }
         Term *is = pl_indicator(p, pred->name, pred->arity);
         pl_permission_term(p, unary(p, "import_into", atom(p, target)), "procedure",
                            module ? binary(p, ":", atom(p, module), is) : is);
-        if (!alias->imported)
-            return pl_because(p, "name clash");
-        Name from = present->module;
-        return pl_due_to(p, unary(p, "already_from", atom(p, from ? from : "user")));
+        Term *why = alias->imported ? unary(p, "already_from", atom(p, module_name(present->module)))
+                                    : atom(p, "name clash");
+        if (pl_tag(arg(p->error, 1)) != VARIABLE)
+            return pl_due_to(p, why);
+        unify(p, arg(p->error, 1), binary(p, "context", pl_indicator(p, "import", 1), why));
+        return false;
     }
     if (present != definition) {
         alias->weak = !selected;
@@ -830,7 +935,18 @@ bool pl_import_predicate(Pl *p, Name into, Name module, Pred *pred, Name name, b
 static void import_exported(Pl *p, Name into, Name module, Pred *pred, Name name, bool selected,
                             bool again, Input *at) {
     if (!pl_import_predicate(p, into, module, pred, name, selected)) {
-        report(p, at);
+        /* A weak import collision leaves the earlier definition in
+         * force. The standalone command reports the clash and runs
+         * the program with the rest of the exports. Keep any earlier
+         * load failure, and the embedding API's load status. */
+        if (!selected && p->exclusive_writer && pl_swi(p) && p->error &&
+            has(p->error, "error", 2) && has(arg(p->error, 0), "permission_error", 3) &&
+            has(arg(arg(p->error, 0), 0), "import_into", 1))
+            complain(p, at);
+        else {
+            complain(p, at);
+            p->load_status = 2;
+        }
         return;
     }
     Pred *alias = again ? pl_pred_in(p, into, name, pred->arity, true) : NULL;
@@ -881,7 +997,8 @@ static bool import_module(Pl *p, Name into, Name module, Term *selection, bool a
                 pl_type(p, except ? "import_specifier" : "predicate_indicator", item);
                 if (except)
                     return false;
-                report(p, at);
+                complain(p, at);
+                p->load_status = 2;
                 continue;
             }
             item = pl_indicator(p, pl_name(item), pl_arity(item));
@@ -891,14 +1008,23 @@ static bool import_module(Pl *p, Name into, Name module, Term *selection, bool a
         if (!pl_read_indicator(p, pl_capture_term(p, item, p->heap), &from, &base, &arity)) {
             if (except)
                 return false;
-            report(p, at);
+            complain(p, at);
+            p->load_status = 2;
             continue;
         }
         const Pred *known = pl_pred_in(p, from, base, arity, false);
-        if (!pl_protected(p, base, arity) && !(known && known->exported)) {
-            fprintf(p->err, "warning: %s does not export ", module);
-            report_term(p, item);
-            fputc('\n', p->err);
+        if (!pl_protected(p, base, arity) && !(known && known->exported) && (except || !name)) {
+            Term *private = binary(p, "import_private", atom(p, module_name(into)),
+                                   binary(p, ":", atom(p, module), item));
+            Term *missing = functor(p, "existence_error", 3);
+            *pl_arg_slot(missing, 0) = atom(p, "export");
+            *pl_arg_slot(missing, 1) = item;
+            *pl_arg_slot(missing, 2) = unary(p, "module", atom(p, module));
+            if (!pl_tell(p, "warning", except ? binary(p, "error", missing, variable(p)) : private)) {
+                fprintf(p->err, "warning: %s does not export ", module);
+                report_term(p, item);
+                fputc('\n', p->err);
+            }
             if (except)
                 continue;
         }
@@ -1035,6 +1161,10 @@ typedef struct {
     bool declares;  /* it is loaded when one of its predicates is needed */
     Term *named;    /* the name for its module, */
     bool replaces;  /* also if another text has a module of this name */
+    Name quick;     /* what qcompile/1 says about a quick load file, if anything */
+    Term *into;     /* the name that it is to have */
+    bool binary;    /* the stream has such a file */
+    bool sandboxed; /* library(sandbox) is asked about each sentence */
 } Loading;
 static bool load_options(Pl *p, Term *list, Loading *asked) {
     Term **items;
@@ -1059,9 +1189,15 @@ static bool load_options(Pl *p, Term *list, Loading *asked) {
         } else if (!strcmp(key, "imports"))
             asked->imports = has(value, "all", 0) ? NULL : value;
         else if (!strcmp(key, "stream")) {
-            if (!(asked->stream = pl_select_stream(p, pl_capture_term(p, value, &p->scratch), true, 0)))
+            if (!(asked->stream = pl_select_stream(p, pl_capture_term(p, value, &p->scratch), true, -1)))
                 return false;
-        } else if (!strcmp(key, "must_be_module"))
+        } else if (!strcmp(key, "qcompile") && is_atom(value))
+            asked->quick = has(value, "never", 0) || has(value, "false", 0) ? NULL : pl_name(value);
+        else if (!strcmp(key, "$qlf"))
+            asked->into = value;
+        else if (!strcmp(key, "format"))
+            asked->binary = has(value, "qlf", 0);
+        else if (!strcmp(key, "must_be_module"))
             asked->module = has(value, "true", 0);
         else if (!strcmp(key, "module"))
             asked->named = value;
@@ -1069,6 +1205,11 @@ static bool load_options(Pl *p, Term *list, Loading *asked) {
             asked->replaces = has(value, "true", 0);
         else if (!strcmp(key, "reexport"))
             asked->again = has(value, "true", 0);
+        else if (!strcmp(key, "sandboxed")) {
+            asked->sandboxed = has(value, "true", 0);
+            if (!asked->sandboxed && p->text_flags.sandboxed)
+                return pl_permission(p, "leave", "sandbox", atom(p, "-"));
+        }
     }
     return true;
 }
@@ -1082,12 +1223,16 @@ typedef enum {
     AN_EXPANSION,  /* '$expand_sentence'/8, which gives the load the sentences */
     A_PLACE,       /* '$find_source'/2, which tells where a file is */
     A_NOTICE,      /* '$added'/3, for those who watch a predicate */
+    A_PERMISSION,  /* '$permitted'/2, for a sentence of a sandboxed text */
     AN_INDEX,      /* reload_library_index/0, for the libraries of other directories */
     AN_INITIALIZER
 } Awaited;
 /* What is read of a conditional part of a text: it, one of the parts after
  * it, or none of these. */
-typedef enum { READ, NOT_YET, NOT_ANY } Part;
+typedef struct {
+    enum { READ, NOT_YET, NOT_ANY } state;
+    unsigned line; /* of the condition */
+} Part;
 
 /* A load is a stack of these. One stands for files that are asked for, and
  * one for each text that is being read. A load never runs a goal. It tells
@@ -1101,6 +1246,8 @@ typedef struct PlLoad {
     Arena passing; /* the awaited goal and the sentences that wait */
     Awaited awaited;
     Term *goal, *directive;
+    const PlInit *starts; /* whose goal is awaited */
+    Term *notices; /* what is to be told before anything else is done */
 
     /* The files, each to be loaded into a module, or beside the text ORIGIN. */
     Term *files;
@@ -1121,7 +1268,8 @@ typedef struct PlLoad {
     Unit *unit, own;
     PlSource *source;
     Term *sentence;     /* as it was read */
-    Term *queue;        /* what an expansion made of it */
+    Term *queue;        /* what an expansion made of it, */
+    Term *names;        /* and the names of its variables */
     Term *postponed;    /* it, its names and places, while a library for it loads */
     unsigned provided;  /* so many of its goals have theirs */
     uint64_t sentences; /* that were read */
@@ -1130,10 +1278,23 @@ typedef struct PlLoad {
         Part *items;
         size_t count, capacity;
     } parts;
+    /* A quick load file has the sentences of a text as the expansions left them. */
+    Stream *image;  /* that this text is read from, */
+    Stream *record; /* or that is made of it on the way */
+    Term *from;     /* the files that it comes from */
+    Name base;      /* the directory of the file's own text, with its slash */
+    bool roots;     /* this is that text, and not a part of the file */
+    bool told;      /* '$quick_done'/1 has been asked for */
+    bool recorded;  /* these files were asked for by a sentence of it */
+    bool decided;   /* '$quick_file'/4 has been asked about the file */
+    struct timespec written; /* when the text was */
     bool fresh;  /* the sentence lies on the heap, and goes with it */
     bool last;   /* the end was reached */
     bool ended;  /* and handled as a sentence */
-    bool closing; /* only the initializers remain */
+    bool given_up; /* only its messages remain */
+    bool closing; /* only the initializers remain, */
+    bool guarded; /* and are checked before they run */
+    bool stated, permitted, said; /* how far the postponed sentence has come */
     /* The context of whoever asked for the text. */
     bool inside;
     struct {
@@ -1154,6 +1315,20 @@ typedef enum {
     IN_LOAD      /* the goal that asked for the whole load gets it */
 } Step;
 
+/* print_message(Kind, Message) of the system, whatever the program has of that name. */
+static Term *saying(Pl *p, Name kind, Term *message) {
+    return binary(p, ":", atom(p, "system"), binary(p, "print_message", atom(p, kind), message));
+}
+/* A message about a text goes to print_message/2 before the next sentence, where a program
+ * can take it. Without the libraries there is nobody to give it to. */
+bool pl_tell(Pl *p, Name kind, Term *message) {
+    Load *l = p->loading;
+    if (!l || !pl_swi(p) || !p->library_root)
+        return false;
+    Term *say = saying(p, kind, message);
+    l->notices = pl_copy(p, &l->passing, l->notices ? binary(p, ",", l->notices, say) : say, false);
+    return true;
+}
 static Load *push_load(Pl *p, uint64_t request) {
     unsigned depth = p->loading ? p->loading->depth + 1 : 0;
     if (depth > 256) {
@@ -1183,7 +1358,7 @@ static void leave_text(Pl *p, Load *l) {
     if (!l->inside)
         return;
     l->inside = false;
-    pl_release_reload(p->reload);
+    pl_release_reload(p);
     p->reload = l->before.reload;
     p->source_directory = l->before.directory;
     p->source_origin = l->before.origin;
@@ -1193,6 +1368,7 @@ static void leave_text(Pl *p, Load *l) {
         return;
     if (l->own.library || l->own.is_module)
         p->unicode_atoms = l->before.unicode_atoms;
+    l->guarded = p->text_flags.sandboxed;
     p->text_flags = l->before.flags;
     p->style = l->before.style;
     if (l->source)
@@ -1204,6 +1380,13 @@ static bool stream_open(const Load *l) {
 static void pop_load(Pl *p) {
     Load *l = p->loading;
     leave_text(p, l);
+    if (l->roots && !l->told) {
+        /* It has not come to its end, and neither has the file. */
+        Name path = l->record->path;
+        pl_close_stream(p, l->record);
+        if (path)
+            (void)remove(path);
+    }
     if (stream_open(l)) {
         l->stream->input.origin = l->stream_origin;
         if (l->owns_stream)
@@ -1244,6 +1427,12 @@ static Load *current_text(Pl *p) {
         l = l->outer;
     return l;
 }
+static void directive_failed(Pl *p, Load *l) {
+    Term *goal = binary(p, ":", atom(p, module_name(l->unit->module)), l->directive);
+    if (!pl_tell(p, "warning", binary(p, "goal_failed", atom(p, "directive"), goal)))
+        fprintf(p->err, "%s:%u: warning: directive failed\n", l->in->origin, (unsigned)l->in->at.line);
+    l->directive = NULL;
+}
 /* An error reaches as far as STEP says. SWI-Prolog reports an error/2 term
  * in the text where it stops, which can be the one that asked for the file,
  * and goes on there. Other balls pass through. What passes all of the load
@@ -1252,11 +1441,8 @@ static void fail_load(Pl *p, const Load *base, Step step, Input *at) {
     /* The records that go can own a part of the term. */
     if (p->error != p->memory_error)
         p->error = pl_copy(p, p->heap, p->error, false);
-    /* A ball that nothing caught comes wrapped. One that is no error/2 term
-     * is not about the text and ends the load. */
-    Term *ball = p->error;
-    if (has(ball, "error", 2) && has(arg(ball, 1), "uncaught", 1))
-        ball = arg(arg(ball, 1), 0);
+    /* A ball that is no error/2 term is not about the text and ends the load. */
+    Term *ball = thrown(p->error);
     bool known = has(ball, "error", 2);
     while (p->loading != base) {
         Load *l = p->loading;
@@ -1266,6 +1452,18 @@ static void fail_load(Pl *p, const Load *base, Step step, Input *at) {
             if (pl_swi(p) && has(ball, "unwind", 1) && has(arg(ball, 0), "abort", 0)) {
                 p->error = NULL;
                 p->load_status = 1;
+            } else if (here) {
+                complain(p, at);
+                p->load_status = 2;
+                if (l->directive)
+                    directive_failed(p, l);
+            } else if (l->reads && !l->request && !l->outer && p->error != p->memory_error &&
+                       pl_tell(p, "error", known ? ball : unary(p, "initialization_exception", ball))) {
+                p->error = NULL;
+                p->load_status = 2;
+                p->load_ended = !known;
+                l->given_up = true;
+                return;
             } else
                 report(p, at);
             if (!here) {
@@ -1329,6 +1527,7 @@ static const char places[] =
     "file_search_path(library, D) :- library_directory(D).\n"
     "file_search_path(library, app_config(lib)).\n"
     "file_search_path(library, D) :- '$library_directory'(D).\n"
+    "file_search_path(library, D) :- '$library_directory'(L), atom_concat(L, '/clp', D).\n"
     "file_search_path(library, D) :- '$pack_library'(D).\n"
     "file_search_path(swi, D) :- current_prolog_flag(home, D).\n"
     "file_search_path(path, D) :- '$search_path'(path, D).\n"
@@ -1349,6 +1548,7 @@ static const char places[] =
     "file_search_path(pack, D) :- '$search_path'(pack, D).\n"
     "prolog_file_type(pl, prolog).\n"
     "prolog_file_type(prolog, prolog).\n"
+    "prolog_file_type(qlf, prolog).\n"
     "prolog_file_type(pl, source).\n"
     "prolog_file_type(prolog, source).\n"
     "prolog_file_type(qlf, qlf).\n"
@@ -1363,6 +1563,14 @@ static const Clause *first_clause(const Pred *pred) {
 /* What the system asks a program is defined from the start, and every file can
  * add its clauses. */
 static void declare_hooks(Pl *p) {
+    pl_pred_in(p, p->system, intern(p, "$db_snapshot_goal"), 2, true)->marks |= PL_HIDDEN;
+    /* The debugger's virtual predicate is an initially empty dynamic
+     * procedure. An explicit call must not execute its argument. */
+    Pred *meta = pl_pred_in(p, p->system, intern(p, "<meta-call>"), 1, true);
+    pl_define(p, meta);
+    pl_dynamic(p, meta);
+    meta->system_definition = true;
+    meta->marks |= PL_HIDDEN;
     static const struct {
         Name name;
         unsigned arity;
@@ -1470,10 +1678,6 @@ static Term *hook_lists(Pl *p, Name module, bool library, Pred *const *own, unsi
     walk_hooks(p, module, library, own, from, from + GOALS, &list);
     return list;
 }
-static Name module_name(Name module) {
-    return module ? module : "user";
-}
-
 static Term *expand_quotations(Pl *p, Name module, const Vars *vars, Term *then) {
     if (!vars || !vars->quotations)
         return then;
@@ -1484,12 +1688,14 @@ static Term *expand_quotations(Pl *p, Name module, const Vars *vars, Term *then)
 /* A goal of the program's own text runs at once. Any other goal is fetched
  * when the heap of this step is gone, and what an expansion makes of a
  * sentence is handled in later steps. */
+static void keep_sentence(Pl *p, Load *l) {
+    if (l->fresh)
+        l->sentence = pl_copy(p, &l->passing, l->sentence, false);
+    l->fresh = false;
+}
 static void await(Pl *p, Load *l, Awaited what, Term *goal) {
     l->goal = l->request ? pl_copy(p, &l->passing, goal, false) : goal;
-    if (l->fresh && (l->request || what == AN_EXPANSION)) {
-        l->sentence = pl_copy(p, &l->passing, l->sentence, false);
-        l->fresh = false;
-    }
+    keep_sentence(p, l);
     l->awaited = what;
 }
 /* Leave SENTENCE, whose parts stand at PLACE, to the library that rewrites. */
@@ -1518,7 +1724,7 @@ static Step expand(Pl *p, Load *l, Term *sentence, const Vars *vars, Term *place
 static Step await_condition(Pl *p, Load *l, Term *condition) {
     Unit *u = l->unit;
     Term *goal;
-    if (rewrites(p, u, GOALS, HOOKS) || l->in->functional) {
+    if (rewrites(p, u, GOALS, HOOKS) || l->in->functional || p->text_flags.sandboxed) {
         unit_hooks(p, u);
         goal = functor(p, "$condition", 3);
         *pl_arg_slot(goal, 0) = atom(p, module_name(u->module));
@@ -1531,7 +1737,7 @@ static Step await_condition(Pl *p, Load *l, Term *condition) {
     return GOES_ON;
 }
 static bool skipping(const Load *l) {
-    return l->parts.count && l->parts.items[l->parts.count - 1] != READ;
+    return l->parts.count && l->parts.items[l->parts.count - 1].state != READ;
 }
 /* :- if(Goal), elif(Goal), else and endif select what is read. */
 static bool conditional(Pl *p, Load *l, Term *t, Step *step) {
@@ -1543,7 +1749,8 @@ static bool conditional(Pl *p, Load *l, Term *t, Step *step) {
     *step = GOES_ON;
     if (opens) {
         bool reads = !skipping(l);
-        PUSH(l->parts.items, l->parts.count, l->parts.capacity, reads ? NOT_YET : NOT_ANY);
+        PUSH(l->parts.items, l->parts.count, l->parts.capacity,
+             ((Part){reads ? NOT_YET : NOT_ANY, p->source_line}));
         if (reads)
             *step = await_condition(p, l, arg(d, 0));
         return true;
@@ -1557,16 +1764,43 @@ static bool conditional(Pl *p, Load *l, Term *t, Step *step) {
     if (closes)
         --l->parts.count;
     else if (turns)
-        *part = *part == READ ? NOT_YET : *part == NOT_YET ? READ : NOT_ANY;
-    else if (*part == READ)
-        *part = NOT_ANY;
-    else if (*part == NOT_YET)
+        part->state = part->state == READ ? NOT_YET : part->state == NOT_YET ? READ : NOT_ANY;
+    else if (part->state == READ)
+        part->state = NOT_ANY;
+    else if (part->state == NOT_YET)
         *step = await_condition(p, l, arg(d, 0));
     return true;
 }
 
+/* A sentence that has to wait, with the names of its variables, its places and its
+ * quotations. */
+static void postpone(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
+    Term *kept = functor(p, "$sentence", 4), *quotations = vars ? vars->quotations : NULL;
+    *pl_arg_slot(kept, 0) = t;
+    *pl_arg_slot(kept, 1) = pl_variable_names(p, vars, true);
+    *pl_arg_slot(kept, 2) = place ? place : nil(p);
+    *pl_arg_slot(kept, 3) = quotations ? quotations : nil(p);
+    l->postponed = pl_copy(p, &l->passing, kept, false);
+    l->sentence = arg(l->postponed, 0);
+    l->fresh = false;
+}
+static void wait_in_line(Pl *p, Load *l, Term *sentences, Term *names) {
+    Term *both = pl_copy(p, &l->passing, binary(p, "-", sentences, names), false);
+    l->queue = arg(both, 0);
+    l->names = arg(both, 1);
+}
+static void named(Pl *p, Term *names, Vars *vars) {
+    for (; names && pl_is_cell(p, names); names = arg(names, 1)) {
+        Term *pair = arg(names, 0);
+        PUSH_TEMP(vars->items, vars->len, vars->cap,
+                  ((Variable){.name = pl_name(arg(pair, 0)), .var = arg(pair, 1), .uses = 2}));
+    }
+}
+
 /* D asks for files, which are loaded into the module INTO. */
 static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term *d) {
+    if (p->loading)
+        keep_sentence(p, p->loading);
     Load *l = push_load(p, request);
     if (!l)
         return IN_LOAD;
@@ -1585,9 +1819,9 @@ static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term 
         /* [F|Fs] as a goal of a module carries it in both arguments. [F] is
          * consult(F). */
         Term *rest = pl_strip_module(p, arg(d, 1), &l->into);
-        files = !rest               ? NULL
-                : pl_is_nil(p, rest) ? pl_strip_module(p, arg(d, 0), &l->into)
-                                     : cons(p, arg(d, 0), rest);
+        bool one = rest && (pl_is_nil(p, rest) || (pl_swi(p) && pl_tag(rest) == VARIABLE));
+        files = !rest ? NULL
+                : one ? pl_strip_module(p, arg(d, 0), &l->into) : cons(p, arg(d, 0), rest);
     } else if (pl_swi(p))
         files = pl_strip_module(p, files, &l->into);
     bool ok = files != NULL;
@@ -1598,13 +1832,13 @@ static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term 
     if (ok && asked->stream && pl_tag(files) != VARIABLE)
         ok = is_atom(files) || pl_type(p, "atom", files);
     else if (ok && pl_swi(p) && (pl_is_cell(p, files) || pl_is_nil(p, files))) {
-        /* An open list ends where it is open. */
         l->several = true;
         Term *end = files;
         ok = pl_acyclic(p, files) || pl_type(p, "list", files);
         while (ok && pl_is_cell(p, end))
             end = arg(end, 1);
-        ok = ok && (pl_is_nil(p, end) || pl_tag(end) == VARIABLE || pl_type(p, "list", end));
+        ok = ok && (pl_is_nil(p, end) || (pl_tag(end) == VARIABLE ? pl_instantiation(p)
+                                                                  : pl_type(p, "list", end)));
     } else if (ok && pl_swi(p) && pl_tag(files) == VARIABLE)
         ok = pl_instantiation(p);
     if (!ok) {
@@ -1616,6 +1850,8 @@ static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term 
         asked->imports = pl_copy(p, &l->kept, asked->imports, false);
     if (asked->named)
         asked->named = pl_copy(p, &l->kept, asked->named, false);
+    if (asked->into)
+        asked->into = pl_copy(p, &l->kept, asked->into, false);
     asked->text = p->source_origin;
     asked->line = p->source_line;
     asked->options = nil(p);
@@ -1672,8 +1908,11 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
         p->waiting = p->last_waiting = NULL;
         p->text_flags.xref = false;
     }
-    if (l->own.library)
+    if (l->own.library) {
         p->unicode_atoms = "accept";
+        p->text_flags.sandboxed = false;
+    } else if (!unit && that_asks(l) && that_asks(l)->asked.sandboxed)
+        p->text_flags.sandboxed = true;
     FILE *file = l->file ? l->file : l->owns_stream ? l->stream->file : NULL;
     if (!pl_swi(p)) {
         if (file && !(l->source = pl_source_of(p, file)))
@@ -1716,7 +1955,7 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
     /* The name can also survive replacement of the file itself. The program that the
      * host has handed over as a text has a name for messages only. */
     l->source = file ? pl_source_of(p, file) : NULL;
-    if (!l->source && (file || !l->owns_stream))
+    if (!l->source && (file || l->image || !l->owns_stream))
         l->source = pl_source_named(p, origin);
     if (l->source) {
         pl_begin_reload(p, l->source->origin);
@@ -1724,6 +1963,8 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
     } else
         l->source = pl_new_source(p);
     pl_source_begins(p, l->source, file, origin, unit != NULL);
+    if (l->image && !file)
+        l->source->changed = l->written;
     /* The files that are asked for stand between a text and what it includes. */
     Load *around = unit && l->outer ? l->outer->outer : NULL;
     if (around && around->source)
@@ -1771,8 +2012,49 @@ static const Autoload *explicit_declaration(Pl *p, Name module, Name name, unsig
         a = a->next;
     return a;
 }
+static void forget_notes(Pl *p, Pred *pred, Name file) {
+    DefinitionNote *old = NULL, *meta = NULL, *mode = NULL;
+    unsigned marks = 0;
+    bool discontiguous = false, clausable = false;
+    for (DefinitionNote *d = pred->declarations; d; d = d->next) {
+        if (d->file == file) {
+            old = d;
+            continue;
+        }
+        marks |= d->marks;
+        discontiguous |= d->discontiguous;
+        clausable |= d->clausable;
+        if (d->uses && (!meta || d->use_order > meta->use_order))
+            meta = d;
+        if (d->modes && (!mode || d->mode_order > mode->mode_order))
+            mode = d;
+    }
+    if (!old)
+        return;
+    if (pred->marks & PL_THREAD_LOCAL)
+        marks |= PL_VOLATILE;
+    pred->marks &= ~(old->marks & ~marks);
+    if (old->discontiguous)
+        pred->discontiguous = discontiguous;
+    if (old->clausable)
+        pred->clausable = clausable;
+    if (old->uses)
+        note_uses(pred, meta ? meta->uses : NULL);
+    if (old->modes) {
+        pred->modes = mode ? mode->modes : NULL;
+        pred->outputs = mode ? mode->outputs : 0;
+        pred->columns_classified = false;
+    }
+    pl_enclose(pred);
+    pred->revision = ++p->generation;
+    *old = (DefinitionNote){.next = old->next, .file = file};
+}
+
 /* The text FILE is read again, or it is gone, and so is what it has declared. */
 void pl_forget_declared(Pl *p, Name file) {
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->declarations)
+            forget_notes(p, pred, file);
     for (Autoload **at = &p->autoload, *a; (a = *at);) {
         if (a->origin != file) {
             at = &a->next;
@@ -1834,6 +2116,83 @@ static Name file_named(Pl *p, const Loading *asked, Term **spec, bool *lib) {
 static bool has_alias(Pl *p, Term *spec) {
     return pl_swi(p) && p->library_root && pl_tag(spec) == FUNCTOR && pl_arity(spec) == 1;
 }
+static Term *functor3(Pl *p, Name name, Term *a, Term *b, Term *c) {
+    Term *t = functor(p, name, 3);
+    *pl_arg_slot(t, 0) = a;
+    *pl_arg_slot(t, 1) = b;
+    *pl_arg_slot(t, 2) = c;
+    return t;
+}
+/* The quick load file. Its items are, for each text in it,
+ *     at(File)           the sentences from here on are of this file
+ *     s(Line,Term,Names) one of them
+ *     part(File)         a file that the last sentence asked for. Its text follows
+ *     elsewhere          another one, which is loaded as from any text
+ *     end
+ * A file below the directory of the first text has a relative name. */
+static bool put_item(Pl *p, const Load *l, Term *item) {
+    return pl_record(p, item, NULL, l->record, false);
+}
+static Name below(const Load *l, Name path) {
+    size_t n = strlen(l->base);
+    return strncmp(path, l->base, n) ? path : path + n;
+}
+static Name above(Pl *p, const Load *l, Name path) {
+    if (*path == '/')
+        return path;
+    size_t n = strlen(l->base);
+    char *whole = pl_raw(&p->scratch, n + strlen(path) + 1);
+    strcpy(strcpy(whole, l->base) + n, path);
+    return intern(p, whole);
+}
+static Term *next_item(Pl *p, const Load *l) {
+    Term *item = variable(p);
+    return pl_record(p, item, NULL, l->image, true) ? deref(item) : NULL;
+}
+static bool skip_part(Pl *p, const Load *l) {
+    for (unsigned open = 1; open;) {
+        Term *item = next_item(p, l);
+        if (!item)
+            return false;
+        open = open + has(item, "part", 1) - has(item, "end", 0);
+    }
+    return true;
+}
+static bool record_sentence(Pl *p, Load *l, Term *t, const Vars *vars) {
+    Term *d = has(t, ":-", 1) || has(t, "?-", 1) ? arg(t, 0) : NULL;
+    /* What an included text says stands there for the directive. */
+    if (d && (has(d, "include", 1) || has(d, "encoding", 1)))
+        return true;
+    Load *root = l;
+    while (!root->roots)
+        root = root->outer;
+    if (root->own.said != l->in->origin) {
+        root->own.said = l->in->origin;
+        Term *file = atom(p, below(l, l->in->origin)), *known = root->from;
+        while (known && pl_is_cell(p, known) && pl_compare(p, arg(known, 0), file))
+            known = arg(known, 1);
+        if (!known || !pl_is_cell(p, known))
+            root->from = pl_copy(p, &root->kept, cons(p, file, root->from ? root->from : nil(p)), false);
+        if (!put_item(p, l, unary(p, "at", file)))
+            return false;
+    }
+    return put_item(p, l, functor3(p, "s", integer(p, (int64_t)l->in->term_line), t,
+                                   d && vars ? pl_variable_names(p, vars, true) : nil(p)));
+}
+static bool ends_with(Name path, Name end) {
+    size_t n = strlen(path), m = strlen(end);
+    return n > m && !strcmp(path + n - m, end);
+}
+/* The quick load file that belongs to PATH, if there is one. */
+static Name quick_file(Pl *p, Name path) {
+    Name slash = strrchr(path, '/'), dot = strrchr(slash ? slash : path, '.');
+    size_t n = dot && (!strcmp(dot, ".pl") || !strcmp(dot, ".prolog")) ? (size_t)(dot - path) : strlen(path);
+    char *quick = pl_raw(p->heap, n + sizeof(".qlf"));
+    memcpy(quick, path, n);
+    strcpy(quick + n, ".qlf");
+    return access(quick, R_OK) ? NULL : quick;
+}
+
 /* The next of the files, or the one that was sought. */
 static Step next_file(Pl *p, Load *l) {
     const Loading *asked = &l->asked;
@@ -1841,7 +2200,13 @@ static Step next_file(Pl *p, Load *l) {
     Name path = l->place;
     FILE *file = NULL;
     Stream *stream = NULL;
-    bool lib = false;
+    bool lib = false, within = false;
+    const Load *asks = l->recorded ? l->outer : NULL;
+    if (pl_swi(p) && !asked->quick && !asked->include && !asked->declares) {
+        Name usual = pl_flag_atom(p, "qcompile");
+        if (usual && strcmp(usual, "false") && strcmp(usual, "never"))
+            l->asked.quick = usual;
+    }
     if (spec) {
         l->sought = NULL;
         l->place = NULL;
@@ -1861,9 +2226,27 @@ static Step next_file(Pl *p, Load *l) {
             spec = arg(spec, 0);
         if (pl_swi(p) && !(spec = pl_strip_module(p, spec, &l->target)))
             return IN_SENTENCE;
-        Name name = path = asked->stream ? pl_name(spec) : file_named(p, asked, &spec, &lib);
-        if (p->error)
+        l->decided = false;
+        Name name = NULL;
+        if (asks && asks->image) {
+            Term *part = next_item(p, asks);
+            if (!part)
+                return IN_TEXT;
+            within = has(part, "part", 1);
+            if (within) {
+                path = above(p, asks, pl_name(arg(part, 0)));
+                p->opening = file = open_text(path);
+            }
+        }
+        if (!within)
+            name = path = asked->stream ? pl_name(spec) : file_named(p, asked, &spec, &lib);
+        if (p->error) {
+            Term *error = p->error;
+            if (asks && asks->record && !put_item(p, asks, atom(p, "elsewhere")))
+                return IN_LOAD;
+            p->error = error;
             return IN_SENTENCE;
+        }
         if (name)
             stream = asked->stream       ? asked->stream
                      : !pl_swi(p) || lib ? NULL
@@ -1873,8 +2256,15 @@ static Step next_file(Pl *p, Load *l) {
         bool own = !lib || libraries_first(p) || in_library(p, l->origin);
         if (!stream && name && own)
             file = open_source(p, l->origin, name, lib, &path);
-        /* A file that is not beside the text can be in the working directory. */
-        bool elsewhere = name && *l->origin && *name != '/' && pl_swi(p) && p->library_root;
+        bool text = name && (ends_with(name, ".pl") || ends_with(name, ".prolog"));
+        if (!stream && !file && name && !text && !lib && pl_swi(p) && p->library_root &&
+            quick_file(p, path)) {
+            path = quick_file(p, path);
+            p->opening = file = open_text(path);
+        }
+        /* A file that is not beside the text can be in the working directory, or have
+         * another extension that the program gives to texts. */
+        bool elsewhere = name && (*l->origin || *name == '/') && pl_swi(p) && p->library_root;
         if (!stream && !file && !asked->stream && (elsewhere || has_alias(p, spec))) {
             l->sought = pl_copy(p, &l->passing, spec, false);
             await(p, l, A_PLACE,
@@ -1882,6 +2272,38 @@ static Step next_file(Pl *p, Load *l) {
             return GOES_ON;
         }
     }
+    /* A quick load file can take the place of the text, or is to be made of it. What
+     * a recorded directive asks for becomes a part of the same file, if it is to. */
+    bool part = asks && asks->record && file && !lib && !stream &&
+                (asked->consults || (asked->quick && !strcmp(asked->quick, "part")) || asks->own.whole);
+    if (pl_swi(p) && p->library_root && !l->decided && !within && !part && !asked->include &&
+        !asked->declares && !lib && (file ? !stream : asked->binary && asked->stream) &&
+        (asked->quick || asked->into || asked->binary || ends_with(path, ".qlf") || quick_file(p, path))) {
+        l->decided = true;
+        l->sought = pl_copy(p, &l->passing, spec, false);
+        l->place = intern(p, path);
+        if (file)
+            fclose(file);
+        p->opening = NULL;
+        Term *ask = functor(p, "$quick_file", 4);
+        *pl_arg_slot(ask, 0) = integer(p, (int64_t)l->request);
+        *pl_arg_slot(ask, 1) = spec;
+        *pl_arg_slot(ask, 2) = asked->stream ? pl_stream_label(p, asked->stream) : atom(p, path);
+        *pl_arg_slot(ask, 3) = asked->into ? unary(p, "to", asked->into)
+                                           : atom(p, asked->quick ? asked->quick : "never");
+        await(p, l, A_PLACE, ask);
+        return GOES_ON;
+    }
+    Stream *image = within ? asks->image : l->image, *record = part ? asks->record : l->record;
+    l->image = l->record = NULL;
+    PlSource *source = file ? pl_source_of(p, file) : image ? pl_source_named(p, path) : NULL;
+    bool elsewhere = source && pl_swi(p) && !source->module && source->into != l->target;
+    bool there = source && !source->partial && !asked->include && !asked->declares &&
+                 (elsewhere || (asked->once && !(asked->changed && (!file || pl_source_changed(source, file)))));
+    if (asks && asks->record &&
+        !put_item(p, asks, part && !there ? unary(p, "part", atom(p, below(asks, pl_absolute_path(p, NULL, path))))
+                                          : atom(p, "elsewhere")))
+        return IN_LOAD;
     if (asked->declares) {
         if (file) {
             fclose(file);
@@ -1890,7 +2312,7 @@ static Step next_file(Pl *p, Load *l) {
         declare(p, &p->autoload, l->target, l->origin, file && !lib ? atom(p, path) : spec, NULL);
         return GOES_ON;
     }
-    if (!stream && !file) {
+    if (!stream && !file && !image) {
         if (asked->optional)
             return GOES_ON;
         if (!pl_swi(p)) {
@@ -1899,23 +2321,29 @@ static Step next_file(Pl *p, Load *l) {
             drop_loads(p, NULL);
             return GOES_ON;
         }
-        pl_error(p, "existence_error", "source_sink", spec);
+        size_t unbound;
+        pl_drop(pl_vars(p, spec, &unbound));
+        if (unbound)
+            pl_instantiation(p);
+        else
+            pl_error(p, "existence_error", "source_sink", spec);
         return IN_SENTENCE;
     }
-    PlSource *source = file ? pl_source_of(p, file) : NULL;
-    if (source && !source->partial && !asked->include) {
-        bool elsewhere = pl_swi(p) && !source->module && source->into != l->target;
-        if (elsewhere || (asked->once && !(asked->changed && pl_source_changed(source, file)))) {
+    if (there) {
+        if (file)
             fclose(file);
-            p->opening = NULL;
-            if (!elsewhere)
-                loaded_into(p, l, source);
-            bool ok = elsewhere ? pl_permission(p, "load", "source", atom(p, source->origin))
-                                : !source->module || import_module(p, l->target, source->module,
-                                                                   asked->imports, asked->again,
-                                                                   asking_text(current_text(p)));
-            return ok ? GOES_ON : IN_SENTENCE;
-        }
+        p->opening = NULL;
+        if (within && !skip_part(p, asks))
+            return IN_TEXT;
+        if (image && !within)
+            pl_close_stream(p, image);
+        if (!elsewhere)
+            loaded_into(p, l, source);
+        bool ok = elsewhere ? pl_permission(p, "load", "source", atom(p, source->origin))
+                            : !source->module || import_module(p, l->target, source->module,
+                                                               asked->imports, asked->again,
+                                                               asking_text(current_text(p)));
+        return ok ? GOES_ON : IN_SENTENCE;
     }
     Unit *unit = asked->include ? l->outer->unit : NULL;
     Load *text = push_load(p, l->request);
@@ -1939,7 +2367,20 @@ static Step next_file(Pl *p, Load *l) {
         path = intern(p, name);
     } else
         path = intern(p, path);
-    if (file && pl_swi(p)) {
+    if (image) {
+        text->image = image;
+        text->written = l->written;
+        text->file = file;
+        p->opening = NULL;
+        text->text = (Input){.text = "", .origin = path, .at.line = 1};
+        text->in = &text->text;
+        if (!within) {
+            text->stream = image;
+            text->stream_id = image->id;
+            text->stream_origin = image->input.origin;
+            text->owns_stream = image != asked->stream;
+        }
+    } else if (file && pl_swi(p)) {
         stream = pl_source_stream(p, file, NULL, path);
         text->owns_stream = true;
     } else if (file) {
@@ -1948,18 +2389,36 @@ static Step next_file(Pl *p, Load *l) {
         text->text = (Input){.file = file, .origin = path, .at.line = 1};
         text->in = &text->text;
     }
-    if (stream) {
+    if (stream && !image) {
         text->stream = stream;
         text->stream_id = stream->id;
         text->stream_origin = stream->input.origin;
         text->in = &stream->input;
         pl_note_start(NULL, text->in);
     }
+    if (record || unit)
+        text->record = unit ? l->outer->record : record;
+    text->roots = record && !part;
     begin_text(p, text, path, unit, l->target);
+    if (within || part || unit) {
+        text->base = l->outer->base;
+        text->own.whole = l->outer->own.whole;
+    } else if (image || record) {
+        Name slash = strrchr(text->in->origin, '/');
+        char *base = pl_raw(p->heap, strlen(text->in->origin) + 1);
+        strcpy(base, text->in->origin)[slash ? slash - text->in->origin + 1 : 0] = '\0';
+        text->base = intern(p, base);
+        text->own.whole = asked->quick && !strcmp(asked->quick, "whole");
+    }
     return p->error ? IN_LOAD : GOES_ON;
 }
 
-/* :- module(Name, Exports) as the first term of a text. */
+/* A module is declared by the first sentence of a text, or by what the program makes of the
+ * beginning of the file. */
+static bool may_be_header(const Load *l) {
+    return l->sentences <= 1 && l->unit == &l->own && !l->own.is_module;
+}
+/* :- module(Name, Exports) */
 static Step module_header(Pl *p, Load *l, Term *d) {
     Unit *u = l->unit;
     Term *name = arg(d, 0), *exports = arg(d, 1), **items;
@@ -1990,7 +2449,11 @@ static Step module_header(Pl *p, Load *l, Term *d) {
     for (PlSource *s = p->files; s; s = s->next)
         if (s != l->source && s->module == pl_name(name) && !s->partial) {
             if (!u->replaces) {
+                char *why = pl_raw(p->heap, strlen(s->origin) + sizeof("Already loaded from "));
+                strcat(strcpy(why, "Already loaded from "), s->origin);
                 pl_permission(p, "redefine", "module", name);
+                unify(p, arg(p->error, 1),
+                      binary(p, "context", pl_indicator(p, "module", 2), atom(p, why)));
                 return IN_TEXT;
             }
             pl_unload_source(p, s);
@@ -2012,9 +2475,10 @@ static Step module_header(Pl *p, Load *l, Term *d) {
         Atom *item = pl_capture_term(p, items[i], p->heap);
         bool operator = has(items[i], "op", 3);
         if (operator ? !pl_define_operators(p, u->module, item->expr.elems + 1)
-                     : !pl_export_predicate(p, u->module, item))
-            report(p, l->in);
-        else if (operator)
+                     : !pl_export_predicate(p, u->module, item)) {
+            complain(p, l->in);
+            p->load_status = 2;
+        } else if (operator)
             pl_export_operator(p, u->module, item);
     }
     return GOES_ON;
@@ -2035,8 +2499,9 @@ static void check_exports(Pl *p, const Unit *u) {
             pl_reserved(p, name, (unsigned)arity) ||
             pl_library_builtin(p, name, (unsigned)arity))
             continue;
-        fprintf(p->err, "%s: ERROR: exported procedure %s:%s/%d is not defined\n", u->origin,
-                u->module, name, (int)arity);
+        if (!pl_tell(p, "error", binary(p, "undefined_export", atom(p, u->module), pi)))
+            fprintf(p->err, "%s: ERROR: exported procedure %s:%s/%d is not defined\n", u->origin,
+                    u->module, name, (int)arity);
         p->load_status = 2;
     }
 }
@@ -2123,8 +2588,10 @@ static Step schedule_init(Pl *p, Load *l, Name module, Term *d) {
     if (!goal)
         return IN_SENTENCE;
     PlInit *item = pl_new_init(p, module, goal, when ? pl_name(when) : "after_load");
-    if (now)
-        await(p, l, AN_INITIALIZER, goal);
+    if (now) {
+        l->starts = item;
+        await(p, l, AN_INITIALIZER, p->text_flags.sandboxed ? unary(p, "$safely", goal) : goal);
+    }
     if (main)
         p->main_goal = item->goal;
     if (now || main || program || later)
@@ -2161,7 +2628,7 @@ static Step directive(Pl *p, Load *l, Term *d, bool query, const Vars *vars) {
             module = u->module;
     }
     const Declaration *what = declaring(p, d);
-    if (swi && has(d, "module", 2) && l->sentences == 1 && u == &l->own)
+    if (swi && has(d, "module", 2) && may_be_header(l))
         return module_header(p, l, d);
     if (swi && has(d, "encoding", 1)) {
         l->sentences = 0;
@@ -2176,16 +2643,25 @@ static Step directive(Pl *p, Load *l, Term *d, bool query, const Vars *vars) {
             pl_instantiation(p);
             return IN_TEXT;
         }
+        if (has(d, "meta_predicate", 1))
+            l->directive = pl_copy(p, &l->passing, d, false);
         ok = what                  ? declaration(p, u, module, x, what)
              : has(d, "table", 1) ? pl_table_declare(p, x, module, true)
                                    : meta_declaration(p, module, x);
-    } else if (has(d, "initialization", 1) || (swi && has(d, "initialization", 2)))
+    } else if (has(d, "initialization", 1) || (swi && has(d, "initialization", 2))) {
+        l->directive = pl_copy(p, &l->passing, d, false);
         return schedule_init(p, l, module, d);
+    }
     else if (swi && (has(d, "autoload", 1) || has(d, "autoload", 2)))
         return autoload_declaration(p, l->request, module, l->in->origin, d);
     else if (has(d, "include", 1) || has(d, "ensure_loaded", 1) ||
-             (swi && pl_tag(d) == FUNCTOR && pl_load_operation(pl_name(d), pl_arity(d))))
-        return request_files(p, l->request, module, l->in->origin, d);
+             (swi && pl_tag(d) == FUNCTOR && pl_load_operation(pl_name(d), pl_arity(d)))) {
+        l->directive = pl_copy(p, &l->passing, d, false);
+        Step step = request_files(p, l->request, module, l->in->origin, d);
+        if (step == GOES_ON)
+            p->loading->recorded = (l->image || l->record) && !p->loading->asked.include;
+        return step;
+    }
     else {
         if (p->strict && !has(d, "op", 3) && !has(d, "char_conversion", 2) &&
             !has(d, "set_prolog_flag", 2)) {
@@ -2205,8 +2681,8 @@ static Step directive(Pl *p, Load *l, Term *d, bool query, const Vars *vars) {
             Term *known = binary(p, "b_setval", atom(p, "$variable_names"), names);
             goal = binary(p, ",", binary(p, ":", atom(p, "system"), known), goal);
         }
+        l->directive = pl_copy(p, &l->passing, d, false);
         await(p, l, shown ? A_QUERY : A_DIRECTIVE, goal);
-        l->directive = l->request ? pl_copy(p, &l->passing, d, false) : d;
         return GOES_ON;
     }
     return ok ? GOES_ON : IN_SENTENCE;
@@ -2231,20 +2707,61 @@ static Step statement(Pl *p, Load *l, Term *t, const Vars *vars) {
         Term *queue = l->queue ? l->queue : nil(p);
         while (n--)
             queue = cons(p, items[n], queue);
-        l->queue = pl_copy(p, &l->passing, queue, false);
+        wait_in_line(p, l, queue, pl_variable_names(p, vars, false));
         return GOES_ON;
     }
+    /* A library is asked first, except about the header. */
+    bool header = has(t, ":-", 1) && has(arg(t, 0), "module", 2) && may_be_header(l);
+    if (p->text_flags.sandboxed && !l->permitted && !header) {
+        postpone(p, l, t, vars, NULL);
+        l->stated = l->permitted = true;
+        await(p, l, A_PERMISSION, binary(p, "$permitted", atom(p, module_name(u->module)), t));
+        return GOES_ON;
+    }
+    l->directive = NULL;
+    if (l->record && !l->said && !record_sentence(p, l, t, vars))
+        return IN_LOAD;
     bool query = !p->strict && has(t, "?-", 1), directs = has(t, ":-", 1);
     if (u->must_be_module && !u->is_module &&
         !(directs && (has(arg(t, 0), "module", 2) || has(arg(t, 0), "encoding", 1)))) {
         pl_domain(p, "module_header", t);
         return IN_TEXT;
     }
-    if (directs || query)
+    if (directs || query) {
+        l->permitted = false;
         return directive(p, l, arg(t, 0), query, vars);
-    if (!source_clause(p, u, t))
+    }
+    if (pl_swi(p) && has(t, ",", 2) && pl_tell(p, "error", atom(p, "cannot_redefine_comma"))) {
+        l->permitted = false;
+        p->load_status = 2;
+        return GOES_ON;
+    }
+    Term *warning = NULL;
+    bool said = l->said;
+    bool ok = source_clause(p, u, t, p->library_root ? &warning : NULL, &said);
+    if (said && !l->said) {
+        postpone(p, l, t, vars, NULL);
+        l->stated = l->said = true;
+        return GOES_ON;
+    }
+    l->said = l->permitted = false;
+    if (!ok)
         return pl_tag(t) == VARIABLE ? IN_TEXT : IN_SENTENCE;
     Term *notice = p->added && p->added->owner->watched ? pl_notice_of_addition(p) : NULL;
+    Term *odd = u->library || !p->library_root ? NULL : pl_clause_warnings(p, t, vars, p->style);
+    if (odd) {
+        Term *names = pl_variable_names(p, vars, false), *system = atom(p, "system");
+        Term *known = binary(p, "b_setval", atom(p, "$variable_names"), names);
+        Term *forget = binary(p, "b_setval", atom(p, "$variable_names"), nil(p));
+        Term *say = saying(p, "warning", binary(p, "compiler_warnings", pl_reference(p, p->added), odd));
+        Term *after = binary(p, ":", system, forget);
+        after = notice ? binary(p, ",", after, notice) : after;
+        notice = binary(p, ",", binary(p, ":", system, known), binary(p, ",", say, after));
+    }
+    if (warning) {
+        Term *say = saying(p, "warning", warning);
+        notice = notice ? binary(p, ",", say, notice) : say;
+    }
     if (notice)
         await(p, l, A_NOTICE, notice);
     return GOES_ON;
@@ -2262,10 +2779,14 @@ static Step finish_text(Pl *p, Load *l) {
         return IN_TEXT;
     }
     if (l->parts.count) {
+        Term *line = integer(p, l->parts.items[l->parts.count - 1].line);
         l->parts.count = 0;
-        pl_error(p, "conditional_compilation_error", "unterminated", atom(p, l->in->origin));
+        pl_error(p, "conditional_compilation_error", "unterminated",
+                 binary(p, ":", atom(p, l->in->origin), line));
         return IN_SENTENCE;
     }
+    if (l->record && !put_item(p, l, atom(p, "end")))
+        return IN_LOAD;
     pl_finish_reload(p);
     check_exports(p, u);
     leave_text(p, l);
@@ -2324,7 +2845,7 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
     Step step = GOES_ON;
     if (swi && vars && vars->quotations && !skipping(l))
         return expand(p, l, t, vars, place);
-    if ((swi && conditional(p, l, t, &step)) || skipping(l))
+    if (!l->image && ((swi && conditional(p, l, t, &step)) || skipping(l)))
         return step;
     Name module = u->module, name;
     unsigned arity;
@@ -2336,13 +2857,7 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
         return IN_SENTENCE;
     bool indexes = !a && unknown && pl_looks_for_indexes(p);
     if (a || indexes) {
-        Term *kept = functor(p, "$sentence", 3);
-        *pl_arg_slot(kept, 0) = t;
-        *pl_arg_slot(kept, 1) = pl_variable_names(p, vars, true);
-        *pl_arg_slot(kept, 2) = place ? place : nil(p);
-        l->postponed = pl_copy(p, &l->passing, kept, false);
-        l->sentence = arg(l->postponed, 0);
-        l->fresh = false;
+        postpone(p, l, t, vars, place);
         if (a)
             return request_files(p, l->request, importer(p, a, module), a->origin,
                                  autoload_request(p, a, name, arity));
@@ -2352,25 +2867,55 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
     }
     bool body = has(t, ":-", 1) || has(t, "-->", 2) || has(t, "==>", 2) || pl_split(p, t).body;
     bool ends = has(t, "end_of_file", 0) && u != &l->own;
-    if (p->library_root && !ends &&
+    if (p->library_root && !ends && !l->image &&
         (l->in->functional || rewrites(p, u, 0, body ? HOOKS : GOALS)))
         return expand(p, l, t, vars, place);
     return statement(p, l, t, vars);
+}
+/* The same for a quick load file. No expansion looks at its sentences again. */
+static Step read_image(Pl *p, Load *l) {
+    Term *item = next_item(p, l);
+    if (!item)
+        return IN_TEXT;
+    if (has(item, "at", 1) && is_atom(arg(item, 0)))
+        p->source_origin = l->in->origin = above(p, l, pl_name(arg(item, 0)));
+    else if (has(item, "s", 3) && pl_tag(arg(item, 0)) == INTEGER) {
+        p->source_line = l->in->term_line = l->in->at.line = (unsigned)pl_i64(arg(item, 0));
+        memcpy(l->at, (uint64_t[4]){0, p->source_line, 0, 0}, sizeof(l->at));
+        Vars vars = {0};
+        for (Term *names = arg(item, 2); pl_is_cell(p, names); names = arg(names, 1))
+            PUSH_TEMP(vars.items, vars.len, vars.cap,
+                      ((Variable){.name = pl_name(arg(arg(names, 0), 0)), .var = arg(arg(names, 0), 1)}));
+        ++l->sentences;
+        l->sentence = arg(item, 1);
+        l->fresh = true;
+        Step step = sentence(p, l, l->sentence, &vars, NULL);
+        pl_drop(vars.items);
+        return step;
+    } else if (has(item, "end", 0))
+        l->last = true;
+    else
+        return pl_error(p, "syntax_error", "quick_load_file", NULL) ? GOES_ON : IN_TEXT;
+    return GOES_ON;
 }
 /* Go on with a text until a goal is needed, or by one sentence. */
 static Step read_text(Pl *p, Load *l) {
     Unit *u = l->unit;
     Vars vars = {0};
     Step step = GOES_ON;
+    if (l->given_up) {
+        drop_loads(p, NULL);
+        return GOES_ON;
+    }
     if (l->postponed) {
-        Term *names = arg(l->postponed, 1), *place = arg(l->postponed, 2);
+        Term *kept = l->postponed, *place = arg(kept, 2), *quotations = arg(kept, 3);
+        bool stated = l->stated;
         l->postponed = NULL;
-        for (; pl_is_cell(p, names); names = arg(names, 1)) {
-            Term *pair = arg(names, 0);
-            PUSH_TEMP(vars.items, vars.len, vars.cap,
-                      ((Variable){.name = pl_name(arg(pair, 0)), .var = arg(pair, 1)}));
-        }
-        step = sentence(p, l, l->sentence, &vars, pl_is_nil(p, place) ? NULL : place);
+        l->stated = false;
+        named(p, arg(kept, 1), &vars);
+        vars.quotations = pl_is_nil(p, quotations) ? NULL : quotations;
+        step = stated ? statement(p, l, arg(kept, 0), &vars)
+                      : sentence(p, l, arg(kept, 0), &vars, pl_is_nil(p, place) ? NULL : place);
         pl_drop(vars.items);
         return step;
     }
@@ -2381,25 +2926,39 @@ static Step read_text(Pl *p, Load *l) {
     if (l->queue && pl_is_cell(p, l->queue)) {
         Term *cell = l->queue;
         l->queue = arg(cell, 1);
-        return statement(p, l, arg(cell, 0), NULL);
+        named(p, l->names, &vars);
+        step = statement(p, l, arg(cell, 0), &vars);
+        pl_drop(vars.items);
+        return step;
     }
-    l->queue = NULL;
+    l->queue = l->names = NULL;
     if (l->closing) {
         PlInit *next = u->first;
         if (next) {
             u->first = next->next;
-            l->goal = next->goal;
-            l->awaited = AN_INITIALIZER;
+            l->starts = next;
+            if (l->guarded)
+                await(p, l, AN_INITIALIZER, unary(p, "$safely", next->goal));
+            else {
+                l->goal = next->goal;
+                l->awaited = AN_INITIALIZER;
+            }
+        } else if (l->roots && !l->told) {
+            l->told = true;
+            await(p, l, A_NOTICE, functor3(p, "$quick_done", pl_stream_label(p, l->record),
+                                           atom(p, l->own.origin), l->from ? l->from : nil(p)));
         } else
             pop_load(p);
         return GOES_ON;
     }
     if (l->ended || l->last || (l->stream && !stream_open(l)))
         return finish_text(p, l);
-    l->sentence = NULL;
+    l->sentence = l->directive = NULL;
     l->provided = 0;
     if (l->passing.head)
         arena_reset(&l->passing, (ArenaMark){0});
+    if (l->image)
+        return read_image(p, l);
     /* The header of a library is read before its module is there. What the program
      * calls an operator is none for a library. */
     bool header = u->library && !u->is_module;
@@ -2428,7 +2987,12 @@ static Step read_text(Pl *p, Load *l) {
         ++l->sentences;
         l->sentence = t;
         l->fresh = true;
-        step = sentence(p, l, t, &vars, reading.place);
+        bool looks = pl_swi(p) && p->style & 2 && !u->library && !skipping(l);
+        Term *single = looks ? pl_single_names(p, &vars) : NULL;
+        if (single && pl_tell(p, "warning", binary(p, "singletons", t, single)))
+            postpone(p, l, t, &vars, reading.place);
+        else
+            step = sentence(p, l, t, &vars, reading.place);
     }
     pl_drop(vars.items);
     return step;
@@ -2444,6 +3008,12 @@ static Load *go_on(Pl *p, const Load *base) {
         Load *l = p->loading;
         if (l->awaited)
             return l;
+        if (l->notices) {
+            Term *say = l->notices;
+            l->notices = NULL;
+            await(p, l, A_NOTICE, say);
+            return l;
+        }
         Mark before = mark(p);
         ArenaMark scratch = arena_mark(&p->scratch), terms = arena_mark(&p->run.scan->terms);
         Input *at = l->reads ? l->in : asking_text(l->outer);
@@ -2473,24 +3043,43 @@ static void settle(Pl *p, const Load *base, int outcome) {
         }
     } else if (what == A_CONDITION) {
         if (outcome == 0)
-            l->parts.items[l->parts.count - 1] = READ;
-        else if (outcome == 2)
-            report(p, NULL);
-    } else if (outcome == 2) {
-        if (what == AN_INITIALIZER && pl_swi(p))
-            report(p, NULL);
-        else
+            l->parts.items[l->parts.count - 1].state = READ;
+        else if (outcome == 2) {
+            complain(p, NULL);
+            p->load_status = 2;
+        }
+    } else if (what == A_PERMISSION) {
+        if (outcome) {
+            if (outcome == 1)
+                pl_permission(p, "load", "sandboxed_sentence", arg(l->postponed, 0));
+            l->postponed = NULL;
+            l->stated = l->permitted = false;
             fail_load(p, base, IN_SENTENCE, NULL);
-    } else if (outcome == 1 && what != AN_INITIALIZER && what != A_NOTICE && what != AN_INDEX)
-        fprintf(p->err, "%s:%u: warning: directive failed\n", l->in->origin,
-                (unsigned)l->in->at.line);
+        }
+    } else if (what == AN_INITIALIZER && outcome && pl_swi(p)) {
+        const PlInit *init = l->starts;
+        Name module = init->module;
+        Term *goal = pl_strip_module(p, init->goal, &module);
+        Term *at = init->text ? binary(p, ":", atom(p, init->text), integer(p, init->line)) : atom(p, "-");
+        goal = binary(p, ":", atom(p, module_name(module)), goal);
+        if (outcome == 1) {
+            if (!pl_tell(p, "warning", binary(p, "initialization_failure", goal, at)))
+                fprintf(p->err, "%s: warning: initialization goal failed\n", l->in->origin);
+            p->load_status = p->load_status ? p->load_status : 1;
+        } else {
+            if (p->error != p->memory_error)
+                p->error = functor3(p, "initialization_error", goal, thrown(p->error), at);
+            complain(p, NULL);
+            p->load_status = 2;
+        }
+    } else if (outcome == 2)
+        fail_load(p, base, IN_SENTENCE, NULL);
     else if (outcome == 1 && what == AN_INITIALIZER) {
-        if (!p->load_status)
-            p->load_status = 1;
-        if (pl_swi(p))
-            fprintf(p->err, "%s: warning: initialization goal failed\n", l->in->origin);
-        else
-            drop_loads(p, base);
+        p->load_status = p->load_status ? p->load_status : 1;
+        drop_loads(p, base);
+    } else if (outcome == 1 && what != A_NOTICE && what != AN_INDEX) {
+        l->directive = what == AN_EXPANSION ? l->sentence : l->directive;
+        directive_failed(p, l);
     }
 }
 
@@ -2548,6 +3137,33 @@ bool pl_load_from(Pl *p, const PlCall *call) {
     p->loading->place = intern(p, path);
     return true;
 }
+/* '$quick_from'(+Load, +Stream, +Path, +Time): the text at PATH, which was written at
+ * this time, is read from a quick load file. '$quick_to'(+Load, +Stream): it goes to one. */
+bool pl_quick_from(Pl *p, const PlCall *call) {
+    const Load *base;
+    Atom *id = pl_value(p, call->args[0]);
+    bool from = call->signature->arity == 4;
+    Stream *s = pl_select_stream(p, call->args[1], from, -1);
+    Name path = s && from ? pl_system_text(p, call->args[2], 0, "atom") : "";
+    if (!s || !path || !pl_is_int64(id) || !resume_request(p, (uint64_t)id->ground.ival, &base))
+        return false;
+    Load *l = p->loading;
+    *(from ? &l->image : &l->record) = s;
+    if (!from)
+        return true;
+    const Atom *time = pl_value(p, call->args[3]);
+    double at = time->kind == ATOM_GROUNDED && time->ground.gkind == GV_FLOAT ? time->ground.fval : 0;
+    l->place = intern(p, path);
+    l->written.tv_sec = (time_t)at;
+    l->written.tv_nsec = (long)((at - (double)l->written.tv_sec) * 1e9);
+    return true;
+}
+/* compiling/0: a quick load file is being made. */
+bool pl_compiling(Pl *p, const PlCall *call) {
+    (void)call;
+    const Load *l = current_text(p);
+    return l && l->record;
+}
 /* '$load_goal'(+Load, -Goal): the next goal. Fails when none remains. */
 bool pl_load_next(Pl *p, Term *id, Term *goal) {
     const Load *base;
@@ -2572,13 +3188,12 @@ bool pl_load_outcome(Pl *p, Term *id, Term *outcome) {
     settle(p, base, raised ? 2 : !has(outcome, "true", 0));
     return !p->error;
 }
-/* '$load_terms'(+Load, +Sentences): what an expansion gives. */
-bool pl_load_terms(Pl *p, Term *id, Term *terms) {
+/* '$load_terms'(+Load, +Sentences, +Names): what an expansion gives. */
+bool pl_load_terms(Pl *p, Term *id, Term *terms, Term *names) {
     const Load *base;
     if (!resume_load(p, id, &base))
         return false;
-    Load *l = p->loading;
-    l->queue = pl_copy(p, &l->passing, terms, false);
+    wait_in_line(p, p->loading, terms, names);
     return true;
 }
 /* '$load_end'(+Load): forget it. */
@@ -2596,6 +3211,46 @@ bool pl_declare(Pl *p, const PlCall *call) {
 }
 bool pl_declare_meta(Pl *p, const PlCall *call) {
     return meta_declaration(p, NULL, call->args[0]);
+}
+/* Validate one entire signature before replacing an earlier one.
+ * The declaration can precede the definition and confers no answers. */
+bool pl_declare_mode(Pl *p, const PlCall *call) {
+    PlDeclared *open = pl_declared(p, call->args[0], call->module);
+    for (; next_declaration(p, &open, true); open = open->next) {
+        Atom *head = open->part;
+        if (cetta_term_is_nil(head, p->lists))
+            return false;
+        unsigned arity = 0;
+        Name name = pl_called(p, head, &arity);
+        if (!name)
+            return pl_atom_type(p, "callable", head);
+        char *modes = pl_raw(&p->scratch, arity + 1);
+        uint32_t outputs = 0;
+        for (unsigned i = 0; i < arity; ++i) {
+            Atom *field = pl_value(p, pl_part(p, head, i));
+            if (pl_has(field, "+", 0))
+                modes[i] = '+';
+            else if (pl_has(field, "?", 0))
+                modes[i] = '?';
+            else if (pl_has(field, "-", 0)) {
+                modes[i] = '-';
+                outputs |= pl_column(i);
+            } else if (field->kind == ATOM_SYMBOL || cetta_term_is_nil(field, p->lists))
+                return pl_atom_domain(p, "mode", field);
+            else
+                return pl_atom_type(p, "mode", field);
+        }
+        modes[arity] = 0;
+        Pred *pred = pl_definition(p, open->module, name, arity);
+        if (!pred)
+            return false;
+        DefinitionNote *note = note_for(p, pred);
+        note->mode_order = ++p->serial;
+        pred->modes = note->modes = intern(p, modes);
+        pred->outputs = note->outputs = outputs;
+        pred->columns_classified = false;
+    }
+    return !p->error;
 }
 /* initialization/1, and '$initialization'/2 for any time but now. */
 bool pl_initialization(Pl *p, Goal *g, Term *t) {
@@ -2632,8 +3287,11 @@ bool pl_load_clauses(Pl *p, Term *clauses) {
     if (!l || !pl_items(p, clauses, false, &items, &n))
         return false;
     bool ok = true;
-    for (size_t i = 0; ok && i < n; i++)
-        ok = source_clause(p, l->unit, items[i]);
+    for (size_t i = 0; ok && i < n; i++) {
+        bool said = false;
+        ok = source_clause(p, l->unit, items[i], NULL, &said) &&
+             (!said || source_clause(p, l->unit, items[i], NULL, &said));
+    }
     return ok;
 }
 /* '$load_defines'(+Module, +Name, +Arity): the text has clauses for it. */
@@ -2778,6 +3436,20 @@ int cetta_prolog_load(Pl *p, const char *path, const char *text) {
     CettaTermDomainScope scope = {0};
     int result = 2;
     if (p->symbols == g_symbols || cetta_term_domain_enter(p->domain, &scope)) {
+        if (file && pl_swi(p) && p->library_root && ends_with(path, ".qlf")) {
+            /* The file is no text. A text that asks for it is. */
+            fclose(file);
+            file = NULL;
+            if (p->argc && !p->program_file)
+                p->program_file = intern(p, pl_absolute_path(p, NULL, path));
+            char *ask = pl_raw(p->heap, 2 * strlen(path) + sizeof(":- load_files('',[]).")), *to = ask;
+            to = stpcpy(to, ":- load_files('");
+            for (const char *s = path; *s; *to++ = *s++)
+                if (*s == '\'' || *s == '\\')
+                    *to++ = '\\';
+            strcpy(to, "',[]).");
+            text = ask;
+        }
         open_program(p, file, path ? path : "<source>", text);
         result = drive(p);
     } else if (file)
@@ -2943,8 +3615,9 @@ static Autoload *declared_for(Pl *p, Name module, Name name, unsigned arity, boo
 /* What loads for a call of the predicate, which can be defined under another name in
  * the module that it is imported from, or that has promised it. What this module and
  * its bases declare comes first, and the library's list last. But a built-in comes
- * before what the program declares, unless it names this predicate. A call can also
- * name the module of a library that is not loaded yet. */
+ * before what the program declares, unless it names this predicate, and before other
+ * libraries that export it. A call can also name the module of a library that is not
+ * loaded yet. */
 static Autoload *provider(Pl *p, Name *module_in, Name *name_in, unsigned arity) {
     const Pred *pred = pl_lookup_procedure(p, *module_in, *name_in, arity);
     if (pred && !pred->defined) {
@@ -2960,6 +3633,8 @@ static Autoload *provider(Pl *p, Name *module_in, Name *name_in, unsigned arity)
         if (own || p->error)
             return own;
     }
+    if (!a && !p->error)
+        a = defining(p, name, arity);
     if (!a && !p->error)
         a = providing(p, catalog(p), NULL, name, arity, any);
     if (!a && !p->error)
@@ -3254,6 +3929,8 @@ int cetta_prolog_query(Pl *p, const char *text) {
     if (p->symbols != g_symbols && !cetta_term_domain_enter(p->domain, &scope))
         return 2;
     int status = read_query(p, &in, true);
+    if (!status && p->run.scan)
+        p->run.scan->observe_residue = true;
     cetta_term_domain_leave(&scope);
     return status;
 }
@@ -3285,7 +3962,12 @@ static int repl(Pl *p) {
     }
     return p->exit_code;
 }
-static int startup_goal(Pl *p, Term *goal) {
+static int startup_goal(Pl *p, Term *goal, const PlInit *init);
+static int library_goal(Pl *p, Name module, Term *goal) {
+    return startup_goal(p, pl_copy(p, &p->db, binary(p, ":", atom(p, module), goal), false), NULL);
+}
+/* Run a goal of the start. INIT tells which one it is to be called, if it does not succeed. */
+static int startup_goal(Pl *p, Term *goal, const PlInit *init) {
     cetta_prolog_close(p);
     PlGuard guard;
     pl_enter(p, &guard);
@@ -3296,24 +3978,33 @@ static int startup_goal(Pl *p, Term *goal) {
     } else
         rc = source_goal(p, pl_copy(p, p->heap, goal, false), false);
     pl_leave(&guard);
-    if (p->error)
+    bool told = !p->error && (rc != 1 || p->halt);
+    if (!told && init && init->text && pl_swi(p) && p->library_root && p->error != p->memory_error) {
+        Name module = init->module;
+        Term *plain = pl_strip_module(p, goal, &module);
+        Term *at = binary(p, ":", atom(p, init->text), integer(p, init->line));
+        at = binary(p, "@", binary(p, ":", atom(p, module_name(module)), plain), at);
+        Term *why = p->error ? thrown(p->error) : atom(p, "failed");
+        Term *say = pl_copy(p, &p->db, saying(p, "error", binary(p, "init_goal_failed", why, at)), false);
+        p->error = NULL;
+        startup_goal(p, say, NULL);
+    } else if (p->error)
         pl_diagnostic(p, NULL);
     return rc;
 }
 
-static int library_goal(Pl *p, Name module, Term *goal) {
-    return startup_goal(p, pl_copy(p, &p->db, binary(p, ":", atom(p, module), goal), false));
-}
-
-/* Both source entry points use the same library catalog. The list
- * module is available by qualification before any unqualified import. */
+/* Both source entry points use the same library catalog. Without the folder there are no
+ * libraries, and an error is then written as it is, because its text comes from one of them. */
 int pl_swi_libraries(Pl *p, const char *root) {
     char path[PATH_MAX + sizeof("/lib/prolog/")];
+    struct stat folder;
     if (!root || !*root)
         return 0;
     int n = snprintf(path, sizeof(path), "%s/lib/prolog/", root);
     if (n < 0 || (size_t)n >= sizeof(path))
         return 2;
+    if (stat(path, &folder) || !S_ISDIR(folder.st_mode))
+        return 0;
     SymbolId id = symbol_try_intern_cstr(p->symbols, path);
     if (!id)
         return 2;
@@ -3321,16 +4012,18 @@ int pl_swi_libraries(Pl *p, const char *root) {
     return 0;
 }
 
-/* The program ends with STATUS. In SWI-Prolog the goals of at_halt/1 run before. If
- * one of them cancels the end, that is asked for once more, with status 1. */
+/* The program ends with STATUS. In SWI-Prolog the goals of at_halt/1 run before, and
+ * other threads come to their end. If one of the goals cancels the end, that is asked
+ * for once more, with status 1. */
 static int end_program(Pl *p, int status) {
     Name module = intern(p, "system_halting");
     const Pred *hook = pl_own_pred(p, module, intern(p, "$run_at_halt"), 1);
-    if (!hook || !hook->defined || p->ends || (!p->halt && status == 3))
+    bool concerned = p->tasks || (hook && hook->defined);
+    if (!concerned || p->ends || (!p->halt && status == 3))
         return status;
     for (bool asked = p->halt;; asked = false, status = 1) {
         p->halt = false;
-        if (library_goal(p, module, unary(p, "$run_at_halt", integer(p, status))) != 1 || !asked)
+        if (library_goal(p, "system", unary(p, "$run_at_halt", integer(p, status))) != 1 || !asked)
             return status;
     }
 }
@@ -3341,6 +4034,8 @@ static int run_program(Pl *p, const char *file, const char *source, const char *
     char root[PATH_MAX];
     if (pl_swi(p) && cetta_library_root_for_exec_path(*p->argv, root, sizeof root))
         rc = pl_swi_libraries(p, root);
+    if (!rc && pl_swi(p) && !p->library_root)
+        fputs("warning: the folder lib/prolog of this installation is missing\n", stderr);
     if (!rc && (file || source))
         rc = cetta_prolog_load(p, file, source);
     /* In SWI-Prolog a program whose errors were passed over runs. The status
@@ -3361,14 +4056,17 @@ static int run_program(Pl *p, const char *file, const char *source, const char *
     }
     for (PlInit *i = p->inits; !rc && !p->halt && i; i = i->later)
         if (!strcmp(i->when, "program"))
-            rc = startup_goal(p, i->goal);
+            rc = startup_goal(p, i->goal, i);
     if (!rc && !p->halt && p->main_goal) {
-        rc = startup_goal(p, p->main_goal);
+        const PlInit *main = p->inits;
+        while (main && main->goal != p->main_goal)
+            main = main->later;
+        rc = startup_goal(p, p->main_goal, main);
         loaded = 0;
     }
     Term *goal = rc || p->halt ? NULL : pl_toplevel_goal(p);
     if (goal) {
-        rc = startup_goal(p, goal);
+        rc = startup_goal(p, goal, NULL);
         if (rc && !p->halt)
             rc = 1;
     } else if (!rc && !p->halt && p->prompts) {
@@ -3394,8 +4092,10 @@ int cetta_prolog_cli(int argc, char *const *argv, int first, const char *file, c
     /* Nobody else reads the input of this process. */
     p->user[PL_USER_INPUT]->input.direct = true;
     p->exclusive_writer = true;
-    if (pl_swi(p) && !cetta_parallel_worker_active())
+    if (pl_swi(p) && !cetta_parallel_worker_active()) {
         p->threading = PL_THREAD_ENABLED;
+        p->gc_thread = true;
+    }
     pl_set_buffering(p->user[PL_USER_OUTPUT]);
     p->argc = argc;
     p->argv = argv;

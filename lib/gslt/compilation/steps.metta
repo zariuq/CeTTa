@@ -518,7 +518,8 @@
                        (Choices $index)))
               ((LCons $labels LNil) (Registered $timed $index (gslt:str-map-build $labels))))))
           ($sites (gslt:branch-sites $checked $layer $first $options $ports)))
-     (if $timed (allowance:steps $prefix $sites)
+     (if $timed (allowance:steps $prefix $sites
+         (case $options (((Registered $_time $_index $_rows) True) ($_ordinary False))))
        (let* (($simple (and (== $first none)
                          (and (== (gslt:items-of-kind rewrite $items) LNil)
                               (== (gslt:items-of-kind equation $items) LNil))))

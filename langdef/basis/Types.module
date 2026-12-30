@@ -1,0 +1,130 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Quoting.module" as MQuoting
+import "TypeOf.module" as MTypeOf
+
+-- Declared functions. `(: f (-> Atom Number Bool))` says that a call `(f a b)`
+-- hands on `a` as it is written and the value of `b`:
+--
+--    kinds((Lit (Symbol "f")), (Cons a (Cons b (Nil))), (Written (Evaluated (NoKinds))))
+--
+-- The fact is about the name with so many operands. What a variable holds is
+-- applied to values, so `(let $g f ($g (+ 1 2) 3))` evaluates both. In `((f a) b)`
+-- the declaration goes on. A function without a declaration takes values, see
+-- `GivenValues` in Expressions.module.
+--
+-- With the result type `Atom` the answer is the body as it is written, as if it
+-- stood under `quote`.
+--
+-- The type says too that the value of `b` is a number and the result a truth value.
+-- Otherwise the call has no answer. With several declarations, `Either s1 s2`, one
+-- of them has to fit, and it does not matter how many do. The equations of such a
+-- function are for `body`, and there is one inference for `call`:
+--
+--    checked((Lit (Symbol "f")), (Skips (Needs Number (Gives Bool))), us, v)
+--    |- call((Lit (Symbol "f")), us, v)
+--
+-- `Atom` and `%Undefined%` are no checks. A value has the types that `get-type`
+-- finds, and if t is none of them, t can still be its kind, `Expression` or
+-- `Symbol`.
+Module Types {
+  Theory DeclaredOperandsOf(k: MQuoting.QuotingOf) {
+    k
+    Terms {
+      NoKinds . |- "nokinds" : Kinds;
+      Evaluated . ks:Kinds |- "evaluated" ks : Kinds;
+      Written . ks:Kinds |- "written" ks : Kinds;
+    }
+    Judgments {
+      by(Kinds, TermList) -> (TermList);
+      after(TermList, Kinds) -> (Kinds);
+    }
+    Inferences {
+      GivenByKind . h:Term, ks:Kinds, ts:TermList, us:TermList |
+        kinds(h, ts, ks), by(ks, ts, us) |- given(h, ts, us);
+      KindsGoOn . h:Term, as:TermList, ts:TermList, bs:TermList, ks:Kinds, rest:Kinds |
+        joined(as, ts, bs), kinds(h, bs, ks), after(as, ks, rest)
+        |- kinds((Expr (Cons h as)), ts, rest);
+      AfterNone . ks:Kinds |- after((Nil), ks, ks);
+      AfterValue . t:Term, ts:TermList, ks:Kinds, rest:Kinds |
+        after(ts, ks, rest) |- after((Cons t ts), (Evaluated ks), rest);
+      AfterWritten . t:Term, ts:TermList, ks:Kinds, rest:Kinds |
+        after(ts, ks, rest) |- after((Cons t ts), (Written ks), rest);
+      ByNone . |- by((NoKinds), (Nil), (Nil));
+      ByValue . ks:Kinds, t:Term, ts:TermList, u:Term, us:TermList |
+        value(t, u), by(ks, ts, us)
+        |- by((Evaluated ks), (Cons t ts), (Cons u us));
+      ByWriting . ks:Kinds, t:Term, ts:TermList, u:Term, us:TermList |
+        unevaluated(t, u), by(ks, ts, us)
+        |- by((Written ks), (Cons t ts), (Cons u us));
+    }
+  }
+
+  Theory CheckedCallsOf(e: MExpr.CallsOf) {
+    e
+    Types { Signature; }
+    Terms {
+      Gives . r:Term |- "gives" r : Signature;
+      GivesAny . |- "givesany" : Signature;
+      Needs . t:Term, s:Signature |- "needs" t s : Signature;
+      Skips . s:Signature |- "skips" s : Signature;
+      Either . a:Signature, b:Signature |- "either" a b : Signature;
+    }
+    Judgments {
+      hasType(Term, Term);
+      accepts(Signature, TermList);
+      agrees(Signature, TermList, Term);
+      body(Term, TermList) -> (Term);
+      checked(Term, Signature, TermList) -> (Term);
+    }
+    Inferences {
+      AcceptsAll . r:Term |- accepts((Gives r), (Nil));
+      AcceptsAny . |- accepts((GivesAny), (Nil));
+      AcceptsUnseen . s:Signature, u:Term, us:TermList |
+        accepts(s, us) |- accepts((Skips s), (Cons (Quote u) us));
+      AcceptsNext . t:Term, s:Signature, u:Term, us:TermList |
+        hasType(u, t), accepts(s, us) |- accepts((Needs t s), (Cons (Quote u) us));
+      AcceptsFirst . a:Signature, b:Signature, us:TermList |
+        accepts(a, us) |- accepts((Either a b), us);
+      AcceptsSecond . a:Signature, b:Signature, us:TermList |
+        accepts(b, us) |- accepts((Either a b), us);
+      AgreesResult . r:Term, v:Term | hasType(v, r) |- agrees((Gives r), (Nil), v);
+      AgreesAny . v:Term |- agrees((GivesAny), (Nil), v);
+      AgreesUnseen . s:Signature, u:Term, us:TermList, v:Term |
+        agrees(s, us, v) |- agrees((Skips s), (Cons (Quote u) us), v);
+      AgreesNext . t:Term, s:Signature, u:Term, us:TermList, v:Term |
+        hasType(u, t), agrees(s, us, v)
+        |- agrees((Needs t s), (Cons (Quote u) us), v);
+      AgreesFirst . a:Signature, b:Signature, us:TermList, v:Term |
+        agrees(a, us, v) |- agrees((Either a b), us, v);
+      AgreesSecond . a:Signature, b:Signature, us:TermList, v:Term |
+        agrees(b, us, v) |- agrees((Either a b), us, v);
+      Checked . f:Term, s:Signature, us:TermList, v:Term |
+        once accepts(s, us), body(f, us, v), once agrees(s, us, v)
+        |- checked(f, s, us, v);
+    }
+  }
+
+  Theory HeldTypesOf(c: CheckedCallsOf, to: MTypeOf.TypeOfCoreOf) {
+    { c \/ to }
+    Judgments {
+      ofType(Term, Term);
+    }
+    Inferences {
+      OfType . v:Term, t:Term | typeOf(v, t) |- ofType(v, t);
+      TypeHolds . v:Term, t:Term | once ofType(v, t) |- hasType(v, t);
+      KindHolds . v:Term, t:Term |
+        not ofType(v, t), metaType(v, t) |- hasType(v, t);
+    }
+  }
+
+  Theory Types() {
+    let v = VCore.Value() in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(VCore.Quoted(v), VCore.TermLists(v)))) in (
+      DeclaredOperandsOf(MQuoting.QuotingOf(e, MRetVal.ReturnValueOf(v), VCore.Truth(v))) \/ CheckedCallsOf(e)
+    ))
+  }
+  theory Types()
+}

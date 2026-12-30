@@ -3,6 +3,8 @@
 ;   (module NAME FILES... OPTIONS...)
 ;     (prefix P)          what the files write before the module's names; NAME
 ;     (exports NAMES...)  what an importer gets; all of the module's names
+;       Explicitly listing receive also lets extended profiles send two
+;       closed data operands to that entry and obtain one closed answer.
 ;     (open NAMES...)     what a program may give further equations; none
 ;   (own FILE WORDS...)   words of FILE that it uses without defining them
 ;
@@ -16,6 +18,8 @@
 (module system system)
 (module fs fs)
 (module json json)
+(module code-index code-index (exports read))
+(module receiver receiver (exports ask))
 
 ; Families and functions that the checker knows
 (module identity relay_identity)
@@ -35,7 +39,10 @@
 (module stream relay_stream)
 
 ; Judgments about them
-(module mathematics relay_math (prefix math))
+(module mathematics relay_math (prefix math)
+        (exports document freeze stamp question reviewer review compare-records recheck
+                 pointwise agreement replay-agreement carry carry-all fibre-law respects
+                 observer batch estimate break-even priced-batch row-claim replay-batch replay-calls receive))
 (module algebra relay_math_algebra)
 (module rewrite relay_math_rewrite)
 (module level relay_levels)
@@ -51,7 +58,8 @@
 
 ; Functions given by equations, and their proofs
 (module equations relay_equations (prefix eqs))
-(module develop relay_develop (prefix dev) (exports develop by-cases by-term by-family by-symmetry))
+(module develop relay_develop (prefix dev)
+        (exports develop by-cases by-term by-refl auto by-family by-symmetry equation-scope))
 (module affine relay_equation_method relay_equation_contract
                relay_equation_observation (prefix aff))
 (module demand relay_equation_demand)
@@ -112,7 +120,9 @@
 (module race relay_race)
 (module coherence relay_coherence (prefix qc))
 (module recall relay_recall)
-(module learn relay_learn)
+(module learn relay_learn
+        (exports study slice snoc dot clear rows solve solve-order exact order formed next
+                 advance extend forecast check discover search fit affine generate))
 (module skill relay_skill)
 
 ; Graphs and sets
@@ -131,6 +141,7 @@
 (module modal relay_modal
               (exports frontier targets articles for-target some every build uniform
                        closed? diamond box forward-box image check))
+(module oslf-evidence relay_oslf_evidence (exports propose check replay))
 (module syntax relay_formation relay_syntax
                (exports identity describe scheme prove replay fold folder checker ports goals watch bodies revision))
 (module derive relay_displayed
@@ -149,8 +160,9 @@
                            layer replay-layer carry-layer prepare-layer retain-layer method-body model align))
 (module cuts relay_exclusions (exports begin via gap revise))
 (module reasons relay_reasons (exports search carry value-claim retain))
-(module article relay_article)
-(module checker relay_checker (exports open image check infer))
+(module article relay_article
+                (exports rules read usage excluding size expand question certify export publish derive receive))
+(module checker relay_checker (exports open image check infer receive))
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
@@ -195,7 +207,7 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
-(module guest gslt_source relay_guest relay_guest_fields relay_guest_grammar relay_guest_paths (exports book compile compile-checked compile-proofs declarations open paths scoped program equation invoke project readings replies))
+(module guest gslt_source relay_guest relay_guest_fields relay_guest_grammar relay_guest_paths (exports book compile compile-checked compile-proofs declarations open paths scoped program equation invoke project readings replies frontier visit))
 (module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))
@@ -206,8 +218,11 @@
 (module tcalc tcalc)
 (module dk_source dk_source relay_dedukti (prefix dk))
 (module lib_lean lib_lean relay_lean_evidence (prefix lean))
+(module lean-terms relay_lean_terms (prefix out) (exports proposition extend receiver from-module))
 (module megalodon megalodon (prefix mg))
 (module holkernel holkernel (prefix hol))
+(module hol-beta relay_hol_beta (prefix beta) (exports step check))
+(module let-laws relay_let_laws (prefix law) (exports meaning prove check receive))
 (module mm0kernel mm0kernel (prefix mm0))
 
 ; Equality between the terms of a clause.

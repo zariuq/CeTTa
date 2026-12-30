@@ -1471,7 +1471,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
 /* The first words of what is neither an atom, nor a rule, nor a setting. */
 static const char *const unwritten_words[] = {
     "mode", "host-rel", "infer", "admit", "rewrite", "equation", "context", "congruence", "collection", "native-binder",
-    "object-signature", "result-sort", "telescope", "relation-table", "relation-step", "collection-members", "binary-digits",
+    "object-signature", "result-sort", "telescope", "relation-table", "relation-facts", "relation-step", "collection-members", "binary-digits",
     "compute", "canonical", "under", "presentations", NULL};
 
 static bool begins_with(const Sexp *form, const char *const *words) {

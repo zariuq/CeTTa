@@ -436,6 +436,23 @@
    (let (Conditions $inputs $checks)
         (scheme:premise (Signature $kind $ks $ops (scheme:inputs-of $js) $outer) $parameters $free $bound $site $call)
      (Conditions (absent $inputs) $checks)))
+(= (scheme:premise $sig $parameters $free $bound $site (onceof $call))
+   (let (Conditions $inner $checks) (scheme:premise $sig $parameters $free $bound $site $call)
+     (Conditions (onceof $inner) $checks)))
+(= (scheme:premise $sig $parameters $free $bound $site (collecting $xs $x $call))
+   (let* (($elem (LVar (collect-elem $site) 0))
+          ($bag (apply HashBag (LCons $elem LNil)))
+          ($xs-check
+            (case (gslt:lookup-type $free $xs)
+              (((some scheme:undeclared) (LCons (scheme:placed $xs $bag) LNil))
+               ((some $t) (LCons (same $t $bag) LNil))
+               (none (LCons (gslt:bad "undeclared collection in collect" $xs) LNil)))))
+          ($used-check
+            (if (gslt:member $x (undeclared:premise-names (LCons $call LNil))) LNil
+                (LCons (gslt:bad "the element variable of collect must occur in its judgment" $x) LNil)))
+          ((Conditions $goal $checks)
+            (scheme:premise $sig $parameters (LCons ($x $elem) $free) $bound $site $call)))
+     (Conditions (collecting $xs $x $goal) (gslt:append $xs-check (gslt:append $used-check $checks)))))
 (= (scheme:inputs-of LNil) LNil)
 (= (scheme:inputs-of (LCons (djudgment $j $ports $inputs $observation) $rest))
    (LCons (djudgment $j (condition:first-ports $inputs $ports) $inputs $observation) (scheme:inputs-of $rest)))
@@ -474,6 +491,8 @@
 (= (scheme:fill-premise $s (assuming $fact $ps))
    (assuming (scheme:fill-premise $s $fact) (scheme:fill-premises $s $ps)))
 (= (scheme:fill-premise $s (absent $call)) (absent (scheme:fill-premise $s $call)))
+(= (scheme:fill-premise $s (onceof $call)) (onceof (scheme:fill-premise $s $call)))
+(= (scheme:fill-premise $s (collecting $xs $x $call)) (collecting $xs $x (scheme:fill-premise $s $call)))
 (= (scheme:fill-premise $s (proving $op $a $b $x $y))
    (proving $op $a $b (scheme:fill $s $x) (scheme:fill $s $y)))
 

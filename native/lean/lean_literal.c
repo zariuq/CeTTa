@@ -972,16 +972,17 @@ const char *lean_blocked_nat(LeanKernel *k, LeanTerm call, LeanTerm claimed) {
     return why;
 }
 
-/* Before allocating, bound every result in bits by the remaining work.
- * Charge the rounded-up packed size in bytes against the cumulative
- * budget, independent of the integer backend. One unit for zero bits
- * covers the constant result x^0. Check before multiplying and round
- * by division so neither the bit count nor the ceiling can overflow. */
+/* Before allocating, charge the packed size of the result in bytes,
+ * independent of the integer backend, against the remaining work. One
+ * unit for zero bits covers the constant result x^0. Check before
+ * multiplying and round by division so neither the bit count nor the
+ * ceiling can overflow. */
 static bool output_fits(LeanKernel *k, uint64_t bits, uint64_t scale, uint64_t extra) {
-    if (!k->remaining || extra > k->remaining || (scale && bits > (k->remaining-extra)/scale))
-        return lean_give_up(k, LEAN_TOO_LARGE, "literal work");
-    uint64_t bound = bits * scale + extra;
+    bool counted = !scale || bits <= (UINT64_MAX - extra) / scale;
+    uint64_t bound = counted ? bits * scale + extra : 0;
     uint64_t cost = bound ? 1 + (bound - 1) / 8 : 1;
+    if (!counted || cost > k->remaining)
+        return lean_give_up(k, LEAN_TOO_LARGE, "literal work");
     k->remaining -= cost;
     k->work += cost;
     return true;

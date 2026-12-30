@@ -1,7 +1,7 @@
 :- module(lazy_lists, [lazy_list/2, lazy_list/3, lazy_list_materialize/1, lazy_list_length/2,
                        lazy_get_codes/4, lazy_read_terms/4, lazy_read_lines/4,
                        lazy_findall/3, lazy_findall/4, lazy_engine_next/4,
-                       lazy_list_iterator/4]).
+                       lazy_list_iterator/4, lazy_message_queue/4]).
 :- autoload(library(error)).
 :- autoload(library(lists), [append/3]).
 :- autoload(library(option), [option/3, select_option/4]).
@@ -43,13 +43,15 @@ lazy_get_codes(Stream, Max, Codes, Rest) :-
     string_length(Text, N), ( N < Max -> Rest = [] ; true ),
     string_codes(Text, Read), append(Read, Rest, Codes).
 lazy_read_terms(Stream, Options, Terms, Rest) :-
-    select_option(chunk(Max), Options, Reading, 10), must_be(positive_integer, Max),
+    select_option(chunk(Max), Options, Reading, 10), number_of_elements(Max),
     chunk(Max, Stream, term(Reading), Terms, Rest).
 lazy_read_lines(Stream, Options, Lines, Rest) :-
     option(chunk(Max), Options, 10), must_be(positive_integer, Max),
     option(as(Type), Options, string), must_be(oneof([atom,string,codes,chars]), Type),
     chunk(Max, Stream, line(Type), Lines, Rest).
-chunk(0, _, _, Rest, Rest) :- !.
+number_of_elements(N) :-
+    must_be(integer, N), ( N >= 0 -> true ; domain_error(not_less_than_zero, N) ).
+chunk(0, _, _, Xs, Rest) :- !, Xs = Rest.
 chunk(N, Stream, What, Xs, Rest) :-
     take(What, Stream, X),
     ( X == end_of_file -> Xs = [], Rest = [] ; Xs = [X|Ys], N1 is N-1, chunk(N1, Stream, What, Ys, Rest) ).
@@ -61,13 +63,26 @@ text(atom, Text, Atom) :- atom_string(Atom, Text).
 text(codes, Text, Codes) :- string_codes(Text, Codes).
 text(chars, Text, Chars) :- string_chars(Text, Chars).
 
+/* The messages of a queue. The list ends when none comes in time, by the options of
+ * thread_get_message/3, which can include chunk(Max). */
+lazy_message_queue(Queue, Options, Messages, Rest) :-
+    select_option(chunk(Max), Options, Getting, 1), number_of_elements(Max),
+    messages(Max, Queue, Getting, Messages, Rest).
+messages(0, _, _, Xs, Rest) :- !, Xs = Rest.
+messages(N, Queue, Options, Xs, Rest) :-
+    (   thread_get_message(Queue, X, Options)
+    ->  Xs = [X|Ys], N1 is N-1, messages(N1, Queue, Options, Ys, Rest)
+    ;   Xs = [], Rest = []
+    ).
+
 /* The answers of a goal that runs in an engine, Max at a time. */
 lazy_findall(Template, Goal, Answers) :- lazy_findall(1, Template, Goal, Answers).
 lazy_findall(Max, Template, Goal, Answers) :-
     engine_create(Template, Goal, Engine), lazy_list(lazy_engine_next(Engine, Max), Answers).
-lazy_engine_next(_, 0, Rest, Rest) :- !.
-lazy_engine_next(Engine, N, Xs, Rest) :-
-    (   engine_next(Engine, X) -> Xs = [X|Ys], N1 is N-1, lazy_engine_next(Engine, N1, Ys, Rest)
+lazy_engine_next(Engine, Max, Xs, Rest) :- number_of_elements(Max), answers(Max, Engine, Xs, Rest).
+answers(0, _, Xs, Rest) :- !, Xs = Rest.
+answers(N, Engine, Xs, Rest) :-
+    (   engine_next(Engine, X) -> Xs = [X|Ys], N1 is N-1, answers(N1, Engine, Ys, Rest)
     ;   Xs = [], Rest = []
     ).
 

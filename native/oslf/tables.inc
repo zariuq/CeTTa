@@ -94,10 +94,16 @@ static bool complement_rows(Graph *g, External *r, size_t index, const char *val
 static bool close_relation(Graph *g, char *line) {
     char *save=NULL;
     const char *name=strtok_r(line," \t",&save), *opposite=strtok_r(NULL," \t",&save);
-    if (!name || !opposite || strtok_r(NULL," \t",&save) || same(name,opposite) ||
-        same(name,"eq") || same(opposite,"eq")) return fail(g,"expected closed Relation Complement");
+    if (!name || strtok_r(NULL," \t",&save) || same(name,opposite) ||
+        same(name,"eq") || same(opposite,"eq")) return fail(g,"expected closed Relation [Complement]");
     Oslf *o=g->o;
     External *r=relation_named(&o->guest,name), *other=relation_named(&o->guest,opposite);
+    if (!opposite) {
+        if (!r || provider_taken(o,r) || r->negative || r->closed)
+            return fail(g,"unknown, supplied or duplicate relation closure");
+        r->closed=r->supplied=true;
+        return true;
+    }
     if (!r && !other) return fail(g,"an empty table needs a relation signature");
     if (!r) r=table_signature(o,name,other->sorts,other->arity);
     if (!other) other=table_signature(o,opposite,r->sorts,r->arity);
@@ -161,7 +167,8 @@ static bool install_providers(Graph *g) {
             for (size_t i=0;i<c->arity;++i) fprintf(out," %zu",i);
             fprintf(out,") (to %s %zu))\n",quote(arena,r->sorts[c->arity]),c->arity);
         } else if (r->supplied && r->declared) {
-            fprintf(out,"(relation-table %s (sorts%s)",quote(arena,r->name),r->types);
+            fprintf(out,"(%s %s (sorts%s)",r->closed || r->negative?"relation-table":"relation-facts",
+                    quote(arena,r->name),r->types);
             for (Tuple *row=r->first;row;row=row->next) fprintf(out," (tuple%s)",row->values);
             fputs(")\n",out);
         }

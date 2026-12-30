@@ -5,6 +5,32 @@ from cetta import CettaError, Engine, Symbol
 
 
 class PrologTests(unittest.TestCase):
+    def test_hidden_obligations_and_private_witnesses(self):
+        for language in ("he", "petta"):
+            with self.subTest(language=language), Engine(language=language) as engine:
+                api = engine.library("lib_prolog", "prolog")
+                db = api.open(Symbol("swi")).one()
+
+                def row(goal):
+                    one, = api.answers(db, engine.parse(goal), Symbol("ok")).one().to_python()
+                    return one
+
+                plain = (Symbol("prolog:answer"), Symbol("ok"))
+                self.assertEqual(row("(, (dif $x ban) (, (dif $x 1) garbage_collect))"), plain)
+                self.assertEqual(row("(, (freeze $x true) (= $x 2))"), plain)
+                unresolved = row("(, (dif $x ban) undefined)")
+                self.assertEqual(unresolved[0], Symbol("prolog:conditional"))
+                self.assertEqual(unresolved[2], ())
+                self.assertEqual(unresolved[3], (Symbol(":"), Symbol("system"), Symbol("undefined")))
+                combined = row("(, (dif $x ban) (, (freeze $x fail) garbage_collect))")
+                self.assertEqual(combined[0], Symbol("prolog:conditional"))
+                _, different, (_, frozen, _) = combined[2]
+                self.assertEqual(different[0], Symbol("dif"))
+                self.assertEqual(frozen[0], Symbol("freeze"))
+                self.assertEqual(different[1], frozen[1])
+                self.assertEqual(row("true"), plain)
+                self.assertTrue(api.close(db).one().as_bool())
+
     def test_scoped_restriction_outlives_both_owners(self):
         for language in ("he", "petta"):
             with self.subTest(language=language), Engine(language=language) as engine:

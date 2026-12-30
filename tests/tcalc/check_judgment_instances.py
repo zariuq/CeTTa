@@ -303,13 +303,23 @@ def check_equation_instances(binary, work, evaluate):
     pair = evaluate("two-scopes", laws, f'(query open ("A") {atom})\n(query ok ("A"))')
     assert [s for s in pair if s.startswith("(queried ")] == [
         "(queried open answered)", "(queried ok incomplete)"], pair
-    # In a closed signature no constructor returns V and the caller
-    # supplied no V. The open reading cannot settle that same question.
+    # Both equations require V. The complete signature supplies no
+    # constructor of V, and neither endpoint contributes a name of V.
+    # Even a recursive constructor V -> V cannot supply the first value.
     assert laws.count("(object-signature)") == 1
-    refused = evaluate("no-inhabitant", laws, closed)
-    assert refused[-1].startswith("(proof refused "), refused
-    pending = evaluate("open-domain", laws.replace("(object-signature)", ""), closed)
-    assert pending[-1].startswith("(proof unfinished "), pending
+    cycle = compile_laws("cycle", text.replace("Terms {", 'Terms { Loop . v:V |- "loop" v : V;'))
+    for label, source in (("no-inhabitant", laws), ("recursive-only", cycle)):
+        [answer] = evaluate(label, source, closed)
+        assert answer.startswith("(proof refused "), (label, answer)
+
+    # Dropping the completeness declaration or interrupting the search
+    # removes the grounds for refusal. Keep both controls on the same goal.
+    for label, source, budget in (
+        ("open-signature", laws.replace("(object-signature)", ""), 14000),
+        ("short-budget", laws, 10),
+    ):
+        [pending] = evaluate(label, source, closed, budget)
+        assert pending.startswith("(proof unfinished "), (label, pending)
 
     # A name hidden in an intermediate endpoint is subject to the same
     # rule, even when neither equation needs a separate inhabitant proof.

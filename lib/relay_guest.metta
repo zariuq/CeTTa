@@ -1040,6 +1040,30 @@
    (case $packet
      (((Goal $page $text) (guest:receive $image $text $budget Goals))
       ($other $other))))
+; Retain the same receiver-prepared question between state expansions.
+; No outcome is final evidence while another alternative remains open.
+(= (guest:frontier $image $packet $budget)
+   (guest:frontier $image $packet $budget Outcomes))
+
+(= (guest:frontier $image $packet $budget $mode)
+   (case $packet
+     (((Goal $page $text)
+        (if (not (guest:quota $budget)) (Outside budget)
+          (if (== $budget 0) (Pending budget)
+            (if (and (compiler:is "string" $image) (compiler:is "string" $text))
+              (if (or (== $mode Outcomes) (== $mode Probes))
+                (transform:frontier (str:concat $image $text) $budget $mode)
+                (Outside observation))
+              (Outside document)))))
+      ($other $other))))
+
+(= (guest:visit $reader $advances)
+   (if (not (guest:quota $advances)) (Outside advances)
+     (case (take $reader 1 $advances)
+       (((Page ($trace) complete) (guest:reading-report $trace Goals))
+        ((Page ($trace) incomplete) (guest:reading-report $trace Goals))
+        ($other $other)))))
+
 (= (guest:receive $image $job $budget $view)
    (if (not (theory:budget $budget)) (Outside budget)
      (if (== $budget 0) (Pending budget)
@@ -1080,10 +1104,10 @@
    (foldl-atom $docs none $hit ($k $v) (if (== $key $k) (some $v) $hit)))
 (= (gslt:import-path $docs $key $file)
    (if (== (guest:lookup $docs $file) none) none (some $file)))
-(= (gslt:parse-module-file (Documents $parser $docs) $key)
+(= (gslt:parse-module-file (Documents $parser $docs) $key $env)
    (let (some $text) (guest:lookup $docs $key)
      (case (guest:parse $parser $text)
-       (((gslt:parsed-document $module $blocks) (gslt:parsed $module))
+       (((gslt:parsed-document $module $blocks) (gslt:parsed $module $env))
         ($bad $bad)))))
 (= (gslt:open-prepared-language $language) (gslt:prepare-language $language))
 (= (gslt:ref-rules-of $id $label) (gslt:bad "foreign index" $label))
@@ -1149,6 +1173,9 @@
         ((CompileProofs $entry) (guest:projection $env $scope $module $entry Proofs))
         ((Places $entry) (guest:projection $env $scope $module $entry Places))
         ((Declarations $entry) (guest:projection $env $scope $module $entry Inspect))
+        ((Presentation $entry) (guest:projection $env $scope $module $entry Presentation))
+        ((Firings $entry) (guest:projection $env $scope $module $entry Execute))
+        ((Firings $entry Proofs) (guest:projection $env $scope $module $entry Proofs))
         ((Route $name $entry $links)
          (guest:route (fn key (guest:projection $env $scope $module key Station)) $name $entry $links))
         ((Prepare $entry) (guest:service (guest:build $env $scope $module $entry) Prepare))
@@ -1385,7 +1412,8 @@
          (case (gslt:program-presentation $name $value () $blocks)
            (((Presentation $lang $named)
              (case $role
-               ((Inspect (article:table $lang $named False))
+               ((Presentation (Presented $name $lang $named))
+                (Inspect (article:table $lang $named False))
                 (Execute (gslt:compile-declarations $lang $named LNil))
                 (Checked (gslt:checked-declarations $lang $named LNil))
                 (Proofs (gslt:transform-with-proofs $name $value check-proof))

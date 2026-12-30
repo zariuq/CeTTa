@@ -1,0 +1,375 @@
+-- Renamed positive and adversarial negative variants for all remaining op-codes
+-- (beyond Branch/Failure/OrderedChoice/Sequence/Invoke in BranchVariants.module)
+-- plus Goal 4 modules (`Collect`, `FirstSuccess`, `Handle`, `SpaceCommit`).
+Module OpCodeVariants {
+  -- 1. ReturnValue: positive renamed & negative (evaluates inner val instead of returning self)
+  Theory RenamedReturnValue() {
+    Types { Atom; Expr; }
+    Terms { QuoteVal . a:Atom |- "q" a : Expr; }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences { RetSelf . a:Atom |- run((QuoteVal a), (QuoteVal a)); }
+  }
+  Theory BadReturnValue() {
+    Types { Atom; Expr; }
+    Terms { QuoteVal . a:Atom |- "q" a : Expr; Dummy . |- "d" : Expr; }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences { RetWrong . a:Atom |- run((QuoteVal a), (Dummy)); }
+  }
+
+  -- 2. Construct: positive renamed & negative (missing `not callable` guard!)
+  Theory RenamedConstruct() {
+    Types { Expr; Exprs; }
+    Terms {
+      End . |- "end" : Exprs;
+      Pair . h:Expr, t:Exprs |- "pair" h t : Exprs;
+      Tuple . head:Expr, kids:Exprs |- "tuple" head kids : Expr;
+    }
+    Judgments {
+      run(Expr) -> (Expr);
+      isFn(Expr);
+      runKids(Exprs) -> (Exprs);
+    }
+    Inferences {
+      KidsEnd . |- runKids((End), (End));
+      KidsPair . a:Expr, as:Exprs, v:Expr, vs:Exprs |
+        run(a, v), runKids(as, vs)
+        |- runKids((Pair a as), (Pair v vs));
+      MakeTuple . h:Expr, ks:Exprs, vs:Exprs |
+        not isFn(h), runKids(ks, vs)
+        |- run((Tuple h ks), (Tuple h vs));
+    }
+  }
+  Theory BadConstructNoGuard() {
+    Types { Expr; Exprs; }
+    Terms {
+      End . |- "end" : Exprs;
+      Pair . h:Expr, t:Exprs |- "pair" h t : Exprs;
+      Tuple . head:Expr, kids:Exprs |- "tuple" head kids : Expr;
+    }
+    Judgments {
+      run(Expr) -> (Expr);
+      runKids(Exprs) -> (Exprs);
+    }
+    Inferences {
+      KidsEnd . |- runKids((End), (End));
+      KidsPair . a:Expr, as:Exprs, v:Expr, vs:Exprs |
+        run(a, v), runKids(as, vs)
+        |- runKids((Pair a as), (Pair v vs));
+      MakeTuple . h:Expr, ks:Exprs, vs:Exprs |
+        runKids(ks, vs)
+        |- run((Tuple h ks), (Tuple h vs));
+    }
+  }
+
+  -- 3. SequenceMany: positive renamed PeTTa (held `(Hold u)`) & negative (lazy / HE raw `u`)
+  Theory RenamedSequenceMany() {
+    Types { Expr; Tel; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      Final . b:Expr |- "final" b : Tel;
+      More . rhs:Expr, ^y.tail:[Expr -> Tel] |- "more" rhs y tail : Tel;
+      Chain . t:Tel |- "chain" t : Expr;
+    }
+    Judgments {
+      run(Expr) -> (Expr);
+      runTel(Tel) -> (Expr);
+    }
+    Inferences {
+      HoldVal . a:Expr |- run((Hold a), a);
+      TelStep . rhs:Expr, tail:Expr -> Tel, u:Expr, out:Expr |
+        run(rhs, u), runTel(?tail[(Hold u)], out)
+        |- runTel((More rhs ^y.?tail[y]), out);
+      TelDone . b:Expr, out:Expr |
+        run(b, out)
+        |- runTel((Final b), out);
+      ChainRun . t:Tel, out:Expr |
+        runTel(t, out)
+        |- run((Chain t), out);
+    }
+  }
+  Theory BadSequenceManyLazy() {
+    Types { Expr; Tel; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      Final . b:Expr |- "final" b : Tel;
+      More . rhs:Expr, ^y.tail:[Expr -> Tel] |- "more" rhs y tail : Tel;
+      Chain . t:Tel |- "chain" t : Expr;
+    }
+    Judgments {
+      run(Expr) -> (Expr);
+      runTel(Tel) -> (Expr);
+    }
+    Inferences {
+      HoldVal . a:Expr |- run((Hold a), a);
+      TelStep . rhs:Expr, tail:Expr -> Tel, out:Expr |
+        runTel(?tail[rhs], out)
+        |- runTel((More rhs ^y.?tail[y]), out);
+      TelDone . b:Expr, out:Expr |
+        run(b, out)
+        |- runTel((Final b), out);
+      ChainRun . t:Tel, out:Expr |
+        runTel(t, out)
+        |- run((Chain t), out);
+    }
+  }
+
+  -- 4. Force: positive renamed & negative (single eval instead of double)
+  Theory RenamedForce() {
+    Types { Code; }
+    Terms { Run . x:Code |- "run" x : Code; }
+    Judgments { ev(Code) -> (Code); }
+    Inferences { DoRun . x:Code, c:Code, r:Code | ev(x, c), ev(c, r) |- ev((Run x), r); }
+  }
+  Theory BadForceOnceOnly() {
+    Types { Code; }
+    Terms { Run . x:Code |- "run" x : Code; }
+    Judgments { ev(Code) -> (Code); }
+    Inferences { DoRun . x:Code, r:Code | ev(x, r) |- ev((Run x), r); }
+  }
+
+  -- 5. ReturnScope: positive renamed & negative (evaluates Return payload!)
+  Theory RenamedReturnScope() {
+    Types { Expr; }
+    Terms {
+      Fn . b:Expr |- "fn" b : Expr;
+      Ret . x:Expr |- "ret" x : Expr;
+      ErrNoRet . b:Expr, g:Expr |- "err-nr" b g : Expr;
+    }
+    Judgments {
+      ev(Expr) -> (Expr);
+      retTag(Expr);
+    }
+    Inferences {
+      FnMiss . b:Expr, g:Expr | ev(b, g), not retTag(g) |- ev((Fn b), (ErrNoRet b g));
+      FnHit . b:Expr, x:Expr | ev(b, (Ret x)) |- ev((Fn b), x);
+      TagRet . x:Expr |- retTag((Ret x));
+      RetVal . x:Expr |- ev((Ret x), (Ret x));
+    }
+  }
+  Theory BadReturnScopeEvalsPayload() {
+    Types { Expr; }
+    Terms {
+      Fn . b:Expr |- "fn" b : Expr;
+      Ret . x:Expr |- "ret" x : Expr;
+      ErrNoRet . b:Expr, g:Expr |- "err-nr" b g : Expr;
+    }
+    Judgments {
+      ev(Expr) -> (Expr);
+      retTag(Expr);
+    }
+    Inferences {
+      FnMiss . b:Expr, g:Expr | ev(b, g), not retTag(g) |- ev((Fn b), (ErrNoRet b g));
+      FnHit . b:Expr, x:Expr, y:Expr | ev(b, (Ret x)), ev(x, y) |- ev((Fn b), y);
+      TagRet . x:Expr |- retTag((Ret x));
+      RetVal . x:Expr |- ev((Ret x), (Ret x));
+    }
+  }
+
+  -- 6. SequenceFirst / SequenceLast: negative exchanged (first vs last)
+  Theory BadProg1SkipsRest() {
+    Types { Term; TermList; }
+    Terms {
+      Nil . |- "nil" : TermList;
+      Cons . x:Term, xs:TermList |- "cons" x xs : TermList;
+      Prog1 . xs:TermList |- "prog1" xs : Term;
+    }
+    Judgments { value(Term) -> (Term); }
+    Inferences {
+      Prog1OnlyFirst . first:Term, rest:TermList, v:Term |
+        value(first, v)
+        |- value((Prog1 (Cons first rest)), v);
+    }
+  }
+
+  -- 7. MatchBranches: positive renamed PeTTa (held `(Hold u)` + swapped `/=` & `==`)
+  --    and negative (drops `/=` guard so arms overlap!)
+  Theory RenamedMatchBranchesSym() {
+    Types { Expr; Cls; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      EndCls . |- "end-cls" : Cls;
+      EqCls . p:Expr, b:Expr, r:Cls |- "eq-cls" p b r : Cls;
+      VarCls . ^y.b:[Expr -> Expr], r:Cls |- "var-cls" y b r : Cls;
+      NilCls . b:Expr, r:Cls |- "nil-cls" b r : Cls;
+      Switch . s:Expr, cs:Cls |- "switch" s cs : Expr;
+    }
+    Judgments {
+      ev(Expr) -> (Expr);
+      tryCls(Expr, Cls) -> (Expr);
+      tryEmpty(Cls) -> (Expr);
+    }
+    Inferences {
+      HoldVal . a:Expr |- ev((Hold a), a);
+      HitEq . u:Expr, p:Expr, b:Expr, r:Cls, v:Expr |
+        [Expr] p == u, ev(b, v)
+        |- tryCls(u, (EqCls p b r), v);
+      MissEq . u:Expr, p:Expr, b:Expr, r:Cls, v:Expr |
+        [Expr] p /= u, tryCls(u, r, v)
+        |- tryCls(u, (EqCls p b r), v);
+      HitVar . u:Expr, b:Expr -> Expr, r:Cls, v:Expr |
+        ev(?b[(Hold u)], v)
+        |- tryCls(u, (VarCls ^y.?b[y] r), v);
+      SkipNil . u:Expr, b:Expr, r:Cls, v:Expr |
+        tryCls(u, r, v)
+        |- tryCls(u, (NilCls b r), v);
+      OnNil . b:Expr, r:Cls, v:Expr |
+        ev(b, v)
+        |- tryEmpty((NilCls b r), v);
+      SkipEqOnNil . p:Expr, b:Expr, r:Cls, v:Expr |
+        tryEmpty(r, v)
+        |- tryEmpty((EqCls p b r), v);
+      SkipVarOnNil . b:Expr -> Expr, r:Cls, v:Expr |
+        tryEmpty(r, v)
+        |- tryEmpty((VarCls ^y.?b[y] r), v);
+      SwVal . s:Expr, cs:Cls, u:Expr, v:Expr |
+        ev(s, u), tryCls(u, cs, v)
+        |- ev((Switch s cs), v);
+      SwEmpty . s:Expr, cs:Cls, v:Expr |
+        not ev(s), tryEmpty(cs, v)
+        |- ev((Switch s cs), v);
+    }
+  }
+  Theory BadMatchBranchesOverlap() {
+    Types { Expr; Cls; }
+    Terms {
+      Hold . a:Expr |- "hold" a : Expr;
+      EndCls . |- "end-cls" : Cls;
+      EqCls . p:Expr, b:Expr, r:Cls |- "eq-cls" p b r : Cls;
+      VarCls . ^y.b:[Expr -> Expr], r:Cls |- "var-cls" y b r : Cls;
+      NilCls . b:Expr, r:Cls |- "nil-cls" b r : Cls;
+      Switch . s:Expr, cs:Cls |- "switch" s cs : Expr;
+    }
+    Judgments {
+      ev(Expr) -> (Expr);
+      tryCls(Expr, Cls) -> (Expr);
+      tryEmpty(Cls) -> (Expr);
+    }
+    Inferences {
+      HoldVal . a:Expr |- ev((Hold a), a);
+      HitEq . u:Expr, p:Expr, b:Expr, r:Cls, v:Expr |
+        [Expr] u == p, ev(b, v)
+        |- tryCls(u, (EqCls p b r), v);
+      -- Missing `[Expr] u /= p` guard: falls through even when matched!
+      MissEq . u:Expr, p:Expr, b:Expr, r:Cls, v:Expr |
+        tryCls(u, r, v)
+        |- tryCls(u, (EqCls p b r), v);
+      HitVar . u:Expr, b:Expr -> Expr, r:Cls, v:Expr |
+        ev(?b[(Hold u)], v)
+        |- tryCls(u, (VarCls ^y.?b[y] r), v);
+      SkipNil . u:Expr, b:Expr, r:Cls, v:Expr |
+        tryCls(u, r, v)
+        |- tryCls(u, (NilCls b r), v);
+      OnNil . b:Expr, r:Cls, v:Expr |
+        ev(b, v)
+        |- tryEmpty((NilCls b r), v);
+      SkipEqOnNil . p:Expr, b:Expr, r:Cls, v:Expr |
+        tryEmpty(r, v)
+        |- tryEmpty((EqCls p b r), v);
+      SkipVarOnNil . b:Expr -> Expr, r:Cls, v:Expr |
+        tryEmpty(r, v)
+        |- tryEmpty((VarCls ^y.?b[y] r), v);
+      SwVal . s:Expr, cs:Cls, u:Expr, v:Expr |
+        ev(s, u), tryCls(u, cs, v)
+        |- ev((Switch s cs), v);
+      SwEmpty . s:Expr, cs:Cls, v:Expr |
+        not ev(s), tryEmpty(cs, v)
+        |- ev((Switch s cs), v);
+    }
+  }
+
+  -- 8. Collect & FirstSuccess: renamed positives & swapped negatives!
+  Theory RenamedCollect() {
+    Types { Expr; }
+    Terms {
+      Multiset . ys:HashBag(Expr) |- "{" ys sep(",") "}" : Expr;
+      Gather . e:Expr |- "gather" e : Expr;
+    }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences {
+      GatherAll . e:Expr, bag:HashBag(Expr) |
+        collect(bag, elem, run(e, elem))
+        |- run((Gather e), (Multiset {...bag}));
+    }
+  }
+  Theory BadCollectUsesOnce() {
+    Types { Expr; }
+    Terms {
+      Multiset . ys:HashBag(Expr) |- "{" ys sep(",") "}" : Expr;
+      Gather . e:Expr |- "gather" e : Expr;
+    }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences {
+      GatherOne . e:Expr, elem:Expr |
+        once run(e, elem)
+        |- run((Gather e), (Multiset {elem}));
+    }
+  }
+
+  Theory RenamedFirstSuccess() {
+    Types { Expr; }
+    Terms { First . e:Expr |- "first" e : Expr; }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences { TakeOne . e:Expr, out:Expr | once run(e, out) |- run((First e), out); }
+  }
+  Theory BadFirstSuccessDropsOnce() {
+    Types { Expr; }
+    Terms { First . e:Expr |- "first" e : Expr; }
+    Judgments { run(Expr) -> (Expr); }
+    Inferences { TakeAll . e:Expr, out:Expr | run(e, out) |- run((First e), out); }
+  }
+
+  -- 9. SpaceCommit: bag-order-swapped atomic commit matches; non-removing take rejected!
+  Theory SwappedBagCommit() {
+    Types { Fact; BagStore; Op; }
+    Terms {
+      Mem . xs:HashBag(Fact) |- "mem" "{" xs sep(",") "}" : BagStore;
+      Tx . r:Fact, t:Fact, a:Fact, m:Fact |- "tx" r t a m : Op;
+    }
+    Judgments {
+      hasFact(BagStore, Fact);
+      stepTx(BagStore, Op) -> (BagStore);
+    }
+    Inferences {
+      HasHit . p:Fact, rest:HashBag(Fact) |- hasFact((Mem {p, ...rest}), p);
+      -- Notice `{t, r, ...rest}` and `{m, r, ...rest}` have swapped bag element order!
+      TxAtom . r:Fact, t:Fact, a:Fact, m:Fact, rest:HashBag(Fact) |
+        not hasFact((Mem {t, r, ...rest}), a)
+        |- stepTx((Mem {t, r, ...rest}), (Tx r t a m), (Mem {m, r, ...rest}));
+    }
+  }
+  Theory BasisTxOnly() {
+    Types { Term; Store; Action; }
+    Terms {
+      Store . facts:HashBag(Term) |- "store" "{" facts sep(",") "}" : Store;
+      Commit . r:Term, t:Term, a:Term, m:Term |- "commit" r t a m : Action;
+    }
+    Judgments {
+      inStore(Store, Term);
+      commit(Store, Action) -> (Store);
+    }
+    Inferences {
+      InStoreHit . p:Term, rest:HashBag(Term) |- inStore((Store {p, ...rest}), p);
+      CommitAtom . r:Term, t:Term, a:Term, m:Term, rest:HashBag(Term) |
+        not inStore((Store {r, t, ...rest}), a)
+        |- commit((Store {r, t, ...rest}), (Commit r t a m), (Store {r, m, ...rest}));
+    }
+  }
+  Theory BadTxKeepsTaken() {
+    Types { Fact; BagStore; Op; }
+    Terms {
+      Mem . xs:HashBag(Fact) |- "mem" "{" xs sep(",") "}" : BagStore;
+      Tx . r:Fact, t:Fact, a:Fact, m:Fact |- "tx" r t a m : Op;
+    }
+    Judgments {
+      hasFact(BagStore, Fact);
+      stepTx(BagStore, Op) -> (BagStore);
+    }
+    Inferences {
+      HasHit . p:Fact, rest:HashBag(Fact) |- hasFact((Mem {p, ...rest}), p);
+      -- Bug: leaves `t` in the store instead of taking it!
+      TxLeak . r:Fact, t:Fact, a:Fact, m:Fact, rest:HashBag(Fact) |
+        not hasFact((Mem {r, t, ...rest}), a)
+        |- stepTx((Mem {r, t, ...rest}), (Tx r t a m), (Mem {r, t, m, ...rest}));
+    }
+  }
+}

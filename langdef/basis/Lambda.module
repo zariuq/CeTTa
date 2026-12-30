@@ -1,0 +1,196 @@
+import "ValueCore.module" as VCore
+import "Invoke.module" as MInvoke
+import "Expressions.module" as MExpr
+import "ReturnValue.module" as MRetVal
+import "Listing.module" as MListing
+import "ListHigherOrder.module" as MLHO
+
+-- Higher-order lambdas (`|->`), aggregate/universal quantifiers (`foldall`,
+-- `forall`), bag-equivalent `hyperpose`, and binder-form list combinators
+-- (`map-atom`, `filter-atom`, `foldl-atom` with native HO binders):
+-- - `LambdaOf`: 0-ary and multi-arity capture-avoiding lambdas (`Lambda`) that
+--   mint a fresh identity (`LamName`, via open judgment `made(TermList) ->
+--   (LamName)`) on each evaluation into a closure value (`Closure(LamName,
+--   Arity, LamBody)`). Thus each closure equals itself and no other, matching
+--   PeTTa (`(let $f (|-> ($x) $x) (== $f $f)) -> True`, `(== (|-> ($x) $x)
+--   (|-> ($x) $x)) -> False`), while participating natively in
+--   `Expressions.arity`, `Expressions.apply`, and `Expressions.Partial`.
+-- - `QuantifiersOf`:
+--   * `foldall`: evaluates `agg` and `init`, collects all answers of `gen` as a
+--     bag, picks one listing via `once listed`, and folds `(agg elem acc)` via
+--     `foldallList` (matching PeTTa's `(agg elem acc)` argument order). Each step
+--     runs `foldallStepHit` (`once apply(f, [x, acc])`) with plain `J` / `not J`
+--     branching so a failing aggregator step skips cleanly and leaves `acc`
+--     unchanged (matching PeTTa's `foldall/4`), while evaluating `f(x, acc)` at
+--     most once per item. Because bag enumeration order is left open by `listed`,
+--     output uniqueness across runs holds whenever `agg` left-commutes
+--     (`agg(x, agg(y, acc)) = agg(y, agg(x, acc))`) or `gen` has at most one
+--     answer; for non-commuting updates on >=2 distinct answers, every bag
+--     permutation is a legal result.
+--   * `forall`: evaluates `pred` to `p` once and uses plain `forallFailHit` /
+--     `not forallFailHit` (`once forallFails`, where each item checks
+--     `not predHit(p, u)`), sharing both `value(pred, p)` and `forallFailHit`
+--     as single questions via `case` on `Empty` so `gen` short-circuits at the
+--     first counterexample and each item short-circuits at its first `(True)`.
+-- - `HyperposeOf`: `hyperpose` on literal lists and dynamic expression values
+--   (evaluating each element expression via `value`, matching PeTTa).
+-- - `ScopedListOpsOf`: native HO binder forms `(map-atom xs $x body)`,
+--   `(filter-atom xs $x pred)`, and `(foldl-atom xs init $acc $x body)`
+--   delegating directly through `call` to `ListHigherOrderOf` (`MapAtom`,
+--   `FilterAtom`, `FoldlAtom`) via `LambdaOf.Closure`, so they share identical
+--   semantics AND unfold directly to native host calls once closures unfold.
+Module Lambda {
+  Theory LambdaOf(e: MExpr.CallsOf) {
+    e
+    Types { LamBody; LamName; }
+    Terms {
+      LamNow  . body:Term |- "lam-now" body : LamBody;
+      LamBind . ^x.rest:[Term -> LamBody] |- "lam-bind" x rest : LamBody;
+      Lambda  . n:Arity, lam:LamBody |- "lambda" n lam : Term;
+      Closure . name:LamName, n:Arity, lam:LamBody |- "closure" name n lam : Term;
+    }
+    Judgments {
+      made(TermList) -> (LamName);
+      applyLam(LamBody, TermList) -> (Term);
+    }
+    Inferences {
+      LambdaMakes . name:LamName, n:Arity, lam:LamBody |
+        made((Nil), name)
+        |- value((Lambda n lam), (Closure name n lam));
+      ValueClosure . name:LamName, n:Arity, lam:LamBody |-
+        value((Closure name n lam), (Closure name n lam));
+      ArityClosure . name:LamName, n:Arity, lam:LamBody |-
+        arity((Closure name n lam), n);
+
+      ApplyLamNow  . body:Term, v:Term |
+        value(body, v)
+        |- applyLam((LamNow body), (Nil), v);
+      ApplyLamBind . rest:Term -> LamBody, u:Term, us:TermList, v:Term |
+        applyLam(?rest[(Quote u)], us, v)
+        |- applyLam((LamBind ^x.?rest[x]), (Cons (Quote u) us), v);
+
+      CallClosure . name:LamName, n:Arity, lam:LamBody, qs:TermList, v:Term |
+        applyLam(lam, qs, v)
+        |- call((Closure name n lam), qs, v);
+    }
+  }
+
+  Theory QuantifiersOf(l: MListing.ListingOf, ho: MLHO.ListHigherOrderOf) {
+    { l \/ ho }
+    Terms {
+      Foldall . agg:Term, gen:Term, init:Term |- "foldall" agg gen init : Term;
+      Forall  . gen:Term, pred:Term |- "forall" gen pred : Term;
+    }
+    Judgments {
+      foldallStepTry(Term, Term, Term) -> (Term);
+      foldallStepHit(Term, Term, Term) -> (Term);
+      foldallStep(Term, Term, Term) -> (Term);
+      foldallList(Term, Term, TermList) -> (Term);
+      forallFails(Term, Term);
+      forallFailHit(Term, Term);
+    }
+    Inferences {
+      FoldallStepTryRule . f:Term, x:Term, acc:Term, acc1:Term |
+        apply(f, (Cons x (Cons acc (Nil))), acc1)
+        |- foldallStepTry(f, x, acc, acc1);
+      FoldallStepHitRule . f:Term, x:Term, acc:Term, acc1:Term |
+        once foldallStepTry(f, x, acc, acc1)
+        |- foldallStepHit(f, x, acc, acc1);
+      FoldallStepYes . f:Term, x:Term, acc:Term, acc1:Term |
+        foldallStepHit(f, x, acc, acc1)
+        |- foldallStep(f, x, acc, acc1);
+      FoldallStepSkip . f:Term, x:Term, acc:Term |
+        not foldallStepHit(f, x, acc)
+        |- foldallStep(f, x, acc, acc);
+
+      FoldallNil  . f:Term, acc:Term |- foldallList(f, acc, (Nil), acc);
+      FoldallCons . f:Term, acc:Term, x:Term, xs:TermList, acc1:Term, out:Term |
+        foldallStep(f, x, acc, acc1), foldallList(f, acc1, xs, out)
+        |- foldallList(f, acc, (Cons x xs), out);
+
+      FoldallEval . agg:Term, gen:Term, init:Term, f:Term, z:Term, vs:HashBag(Term), ts:TermList, out:Term |
+        value(agg, f), value(init, z),
+        collect(vs, v, value(gen, v)), once listed(vs, ts),
+        foldallList((Handed f), z, ts, out)
+        |- value((Foldall agg gen init), out);
+
+      ForallCounterexample . gen:Term, p:Term, u:Term |
+        value(gen, u), not predHit((Handed p), u)
+        |- forallFails(gen, p);
+      ForallFailOne . gen:Term, p:Term |
+        once forallFails(gen, p)
+        |- forallFailHit(gen, p);
+      ForallEvalNo . gen:Term, pred:Term, p:Term |
+        value(pred, p), forallFailHit(gen, p)
+        |- value((Forall gen pred), (False));
+      ForallEvalYes . gen:Term, pred:Term, p:Term |
+        value(pred, p), not forallFailHit(gen, p)
+        |- value((Forall gen pred), (True));
+    }
+  }
+
+  Theory HyperposeOf(l: MListing.ListingOf) {
+    l
+    Terms {
+      Hyperpose     . xs:TermList |- "hyperpose" xs : Term;
+      HyperposeList . t:Term      |- "hyperpose-list" t : Term;
+    }
+    Inferences {
+      HyperposeHere . x:Term, xs:TermList, v:Term |
+        value(x, v)
+        |- value((Hyperpose (Cons x xs)), v);
+      HyperposeRest . x:Term, xs:TermList, v:Term |
+        value((Hyperpose xs), v)
+        |- value((Hyperpose (Cons x xs)), v);
+      HyperposeVal . t:Term, ts:TermList, e:Term, v:Term |
+        value(t, (Expr ts)), member(ts, e), value(e, v)
+        |- value((HyperposeList t), v);
+    }
+  }
+
+  Theory ScopedListOpsOf(lam: LambdaOf, ho: MLHO.ListHigherOrderOf) {
+    { lam \/ ho }
+    Terms {
+      MapScope    . xs:Term, ^x.body:[Term -> Term] |- "map-scope" xs x body : Term;
+      FilterScope . xs:Term, ^x.pred:[Term -> Term] |- "filter-scope" xs x pred : Term;
+      FoldlScope  . xs:Term, init:Term, ^acc.step:[Term -> LamBody] |- "foldl-scope" xs init acc step : Term;
+    }
+    Inferences {
+      EvalMapScope . xs:Term, body:Term -> Term, l:Term, f:Term, out:Term |
+        value(xs, l),
+        value((Lambda (Operand (NoMore)) (LamBind ^x.(LamNow ?body[x]))), f),
+        call((Lit (MapAtom)), (Cons (Quote l) (Cons (Quote f) (Nil))), out)
+        |- value((MapScope xs ^x.?body[x]), out);
+
+      EvalFilterScope . xs:Term, pred:Term -> Term, l:Term, f:Term, out:Term |
+        value(xs, l),
+        value((Lambda (Operand (NoMore)) (LamBind ^x.(LamNow ?pred[x]))), f),
+        call((Lit (FilterAtom)), (Cons (Quote l) (Cons (Quote f) (Nil))), out)
+        |- value((FilterScope xs ^x.?pred[x]), out);
+
+      EvalFoldlScope . xs:Term, init:Term, step:Term -> LamBody, l:Term, z:Term, f:Term, out:Term |
+        value(xs, l), value(init, z),
+        value((Lambda (Operand (Operand (NoMore))) (LamBind ^a.?step[a])), f),
+        call((Lit (FoldlAtom)), (Cons (Quote l) (Cons (Quote z) (Cons (Quote f) (Nil)))), out)
+        |- value((FoldlScope xs init ^a.?step[a]), out);
+    }
+  }
+
+  Theory LambdaAllOf(e: MExpr.CallsOf, l: MListing.ListingOf, ho: MLHO.ListHigherOrderOf) {
+    let lam = LambdaOf(e) in
+      { lam \/ QuantifiersOf(l, ho) \/ HyperposeOf(l) \/ ScopedListOpsOf(lam, ho) }
+  }
+
+  Theory Lambda() {
+    let v = VCore.Value() in (
+    let q = VCore.Quoted(v) in (
+    let e = MExpr.ExpressionsOf(MInvoke.InvokeOf(VCore.QuotedLists(q, VCore.TermLists(v)))) in (
+    let r = MRetVal.ReturnValueOf(v) in (
+    let t = VCore.Truth(v) in (
+    let l = MListing.ListingOf(e) in (
+    let ho = MLHO.ListHigherOrderOf(e, r, t) in
+      LambdaAllOf(e, l, ho)))))))
+  }
+
+  theory Lambda()
+}

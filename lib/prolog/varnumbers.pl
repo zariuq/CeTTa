@@ -1,5 +1,5 @@
-/* What numbervars/3 did to a term is undone in a copy of it. */
-:- module(varnumbers, [varnumbers/2, varnumbers/3, max_var_number/3, varnumbers_names/3]).
+/* What numbervars/1 and numbervars/3, which are built-ins, did to a term is undone in a copy of it. */
+:- module(varnumbers, [numbervars/1, varnumbers/2, varnumbers/3, max_var_number/3, varnumbers_names/3]).
 :- autoload(library(error), [domain_error/2]).
 
 /* varnumbers(+Term, +Start, -Copy): '$VAR'(N) becomes a variable where N is an integer from Start on.

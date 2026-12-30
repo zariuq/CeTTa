@@ -106,8 +106,8 @@ static TcTerm normalize_application(TcTerms *terms, const TcTerm *items, uint32_
  * selection keeps the carrier's head. A nested carrier may itself
  * erase a singleton or share this unit, so its written head need
  * not survive the match. */
-static bool selects_one(const TcTerms *terms, const ProgramView *program,
-                        TcTerm pattern, const TcCollectionLaw *law) {
+bool tc_selects_one(const TcTerms *terms, const ProgramView *program,
+                    TcTerm pattern, const TcCollectionLaw *law) {
     for (;;) {
         if (pattern == law->unit) return false;
         TcKind kind = tc_kind(terms, pattern);
@@ -149,7 +149,7 @@ static bool other_carrier(const TcTerms *terms, const ProgramView *program,
 
 TcMemberMode tc_member_mode(const TcTerms *terms, const ProgramView *program,
                             TcTerm field, const TcCollectionLaw *law) {
-    if (!law || (!law->flatten && !law->unit) || selects_one(terms, program, field, law)) return TC_FIXED_MEMBER;
+    if (!law || (!law->flatten && !law->unit) || tc_selects_one(terms, program, field, law)) return TC_FIXED_MEMBER;
     if (!law->flatten) return TC_OPTIONAL_MEMBER;
     return other_carrier(terms, program, field, law) ? TC_NESTED_MEMBER : TC_MEMBER_GROUP;
 }
@@ -262,7 +262,7 @@ TcDecision tc_collection_pattern(const TcTerms *terms, const ProgramView *progra
  * the whole remaining search, including choices in nested carriers. */
 static bool advance(TcCollectionSearch *search) {
     while (search->length) {
-        TcCollectionChoice *choice = &search->choice[search->length - 1];
+        TcCollectionChoice *choice = &search->choice[search->base + search->length - 1];
         if (++choice->index < choice->count) return true;
         --search->length;
     }
@@ -272,12 +272,14 @@ static bool advance(TcCollectionSearch *search) {
 static bool choose(TcCollectionSearch *search, size_t at, size_t count, size_t *index) {
     if (count == 1) { *index = 0; return true; }
     if (at == search->length) {
-        TcCollectionChoice *choices = grow(search->choice, &search->capacity, at + 1, sizeof(*choices));
+        if (at >= SIZE_MAX - search->base) return false;
+        TcCollectionChoice *choices = grow(search->choice, &search->capacity,
+                                           search->base + at + 1, sizeof(*choices));
         if (!choices) return false;
         search->choice = choices;
-        search->choice[search->length++] = (TcCollectionChoice){0, count};
+        search->choice[search->base + search->length++] = (TcCollectionChoice){0, count};
     }
-    *index = search->choice[at].index;
+    *index = search->choice[search->base + at].index;
     return true;
 }
 
@@ -307,7 +309,7 @@ TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search) {
     if (!fields) return 0;
     fields[0] = tc_symbol(terms, "choose", 6);
     for (size_t i = 0; i < search->length; ++i)
-        fields[i + 1] = tc_integer(terms, (int64_t)search->choice[i].index);
+        fields[i + 1] = tc_integer(terms, (int64_t)search->choice[search->base + i].index);
     TcTerm choices = tc_expression(terms, fields, (uint32_t)(search->length + 1));
     free(fields);
     return choices;
@@ -612,7 +614,7 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
          * width determines this field's share in a vector or bag. */
         if (nested && !has_rest && known == left && left == end - i && kind != TC_SET) {
             uint32_t j = i + 1;
-            while (j < end && selects_one(terms, program, tc_item(terms, pattern, j), law)) ++j;
+            while (j < end && tc_selects_one(terms, program, tc_item(terms, pattern, j), law)) ++j;
             if (j == end) flexible = false;
         }
         size_t selected = 0;
@@ -1375,14 +1377,22 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     return status;
 }
 
+TcDecision tc_collection_try(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
+                             TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
+                             TcTerm *view, uint64_t *remaining) {
+    if (search->advance && !advance(search)) return TC_DECIDED_DECLINED;
+    TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, NULL, remaining);
+    search->advance = status != TC_DECIDED_INTERRUPTED;
+    return status;
+}
+
 TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
                               TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
                               TcTerm *view, uint64_t *remaining) {
-    while (!search->advance || advance(search)) {
-        TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, NULL, remaining);
-        search->advance = status != TC_DECIDED_INTERRUPTED;
+    do {
+        TcDecision status = tc_collection_try(terms, search, pattern, subject, program, opened, openings, view, remaining);
         if (status != TC_DECIDED_DECLINED) return status;
-    }
+    } while (search->length);
     return TC_DECIDED_DECLINED;
 }
 

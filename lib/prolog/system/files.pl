@@ -19,6 +19,7 @@ chdir(Directory) :- '$chdir'(Directory).
 /* absolute_file_name(+File, -Path): the first of the places that an alias has for
  * File where there is a file or a directory, or else the first of them all. */
 absolute_file_name(File, Path) :-
+    complete(File),
     (   atomic(File)
     ->  ( is_absolute_file_name(File) -> true ; true ),
         '$absolute_path'('', File, Whole), Path = Whole
@@ -33,9 +34,13 @@ absolute_file_name(File, Path) :-
 absolute_file_name(File, Options, Path) :-
     is_list(Options), \+ is_list(Path), !,
     absolute_file_name(File, Path, Options).
-absolute_file_name(File, Path, Options) :-
-    ( is_list(Options) -> true ; domain_error(options, Options) ),
+absolute_file_name(File, Path, Options0) :-
+    ( is_list(Options0) -> Options = Options0
+    ; is_dict(Options0) -> '$options'(Options0, Options)
+    ; domain_error(options, Options0)
+    ),
     options_have_values(Options),
+    complete(File),
     option(access(Access), Options, none), access(Access),
     choice(file_errors, [error, fail], Options, Errors),
     choice(solutions, [first, all], Options, Solutions),
@@ -43,6 +48,7 @@ absolute_file_name(File, Path, Options) :-
     ( option(extensions(Extensions), Options) -> must_be(list, Extensions), atoms(Extensions)
     ; type_extensions(Type, Extensions) ),
     ( atomic(File), option(expand(Expand), Options) -> must_be(boolean, Expand), expand_file_name(File, Files)
+    ; File == [] -> Files = ['']
     ; Files = [File] ),
     Wanted = wanted(Extensions, Type, Access),
     member(One, Files),
@@ -50,6 +56,9 @@ absolute_file_name(File, Path, Options) :-
     ; file(One, Wanted, Options, Path) -> true
     ; Errors == error, existence_error(source_sink, File) ),
     ( Solutions == all -> true ; ! ).
+
+/* A term with a variable is no file, but it can be one that is not known yet. */
+complete(File) :- ( compound(File), \+ ground(File) -> instantiation_error(File) ; true ).
 
 options_have_values([]).
 options_have_values([Option|Options]) :-
@@ -76,7 +85,6 @@ type_extensions(Type, Extensions) :-
     append(Found, [''], Extensions).
 type_extensions(Type, _) :- domain_error(file_type, Type).
 
-extension_of(source, Extension) :- !, extension_of(prolog, Extension).
 extension_of(Type, Extension) :- user:prolog_file_type(Extension, Type).
 
 atoms([]).
@@ -127,9 +135,10 @@ extended([Extension|Extensions], Name, Seen, File) :-
     ; File = Next
     ; extended(Extensions, Name, [Next|Seen], File) ).
 
-fits(directory, Access, File) :- !, exists_directory(File), access_file(File, Access).
+% For a registered scheme these are observable calls. Test access first.
+fits(directory, Access, File) :- !, access_file(File, Access), exists_directory(File).
 fits([], none, _) :- !.
-fits(_, Access, File) :- \+ exists_directory(File), access_file(File, Access).
+fits(_, Access, File) :- access_file(File, Access), \+ exists_directory(File).
 
 /* With the flag verbose_file_search each place where a file could be is told. */
 told(File, Name, wanted(Extensions, Type, Access), Path) :-
@@ -178,7 +187,7 @@ expanded(File, Whole, Used, Name) :-
     ;   atomic_list_concat([Directory, Text], /, Name)
     ).
 expanded(File, _, _, _) :- is_list(File), File \== [], !, fail.
-expanded(File, _, _, File) :- atomic(File), !.
+expanded(File, _, _, Name) :- atomic(File), File \== [], !, Name = File.
 expanded(File, _, _, Name) :- path_text(File, Name).
 
 path_text(Path, _) :- var(Path), !, instantiation_error(Path).
@@ -216,9 +225,9 @@ exists_source(Source, Path) :-
     absolute_file_name(Source, Path, [file_type(prolog), access(read), file_errors(fail)]).
 
 /* tmp_file_stream(-File, -Stream, +Options) or (+Encoding, -File, -Stream). */
-tmp_file_stream(File, Stream, Options) :-
+tmp_file_stream(File, Stream, Options0) :-
     var(File), !,
-    must_be(list, Options),
+    '$options'(Options0, Options),
     option(encoding(Encoding), Options, utf8), option(extension(Extension), Options, ''),
     temporary_stream(Encoding, Extension, File, Stream).
 tmp_file_stream(Encoding, File, Stream) :- temporary_stream(Encoding, '', File, Stream).

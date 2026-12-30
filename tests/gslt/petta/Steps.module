@@ -1,0 +1,44 @@
+-- Rewrites and judgments that ask each other.
+Module Steps {
+  Theory Steps() {
+    Types { S; T; }
+    Terms {
+      A . |- "a" : S;
+      B . |- "b" : S;
+      C . |- "c" : S;
+      Two . x:S, y:S |- "two" x y : S;
+      Box . x:S |- "box" x : T;
+    }
+    Judgments { good(S); leads(S) -> (S); opens(T) -> (S); far(S) -> (S); stuck(S); }
+    Inferences {
+      GoodA . |- good((A));
+      Leads . x:S, y:S | [S] x ~> y |- leads(x, y);
+      Opens . x:S, y:S | [S] x ~> y, good(y) |- opens((Box x), y);
+      Far . x:S, y:S | [S] x ~>* y |- far(x, y);
+      Stuck . x:S | not leads(x) |- stuck(x);
+    }
+    Rewrites {
+      BA . |- (B) ~> (A);
+      CB . |- (C) ~> (B);
+      First . x:S, y:S, z:S | x ~> z |- (Two x y) ~> (Two z y);
+      Dropped . x:S | good(x) |- (Two x (C)) ~> x;
+    }
+  }
+  -- What only the program can answer that uses this: judgments without
+  -- inferences, also where terms have laws and below a binder.
+  Theory Outside() {
+    Types { S; }
+    Terms {
+      A . |- "a" : S;
+      B . |- "b" : S;
+      Bag . xs:HashBag(S) |- "bag" xs : S;
+      Lam . ^x.s:[S -> S] |- "lam" x s : S;
+    }
+    Judgments { asked(S) -> (S); known(S); twice(S) -> (S); body(S) -> (S); closed(S); }
+    Inferences {
+      Twice . x:S, y:S | asked(x, y), known(y) |- twice(x, (Bag {y, y}));
+      Body . s:S -> S, t:S -> S | fresh x:S in { asked(?s[x], ?t[x]) } |- body((Lam ^x.?s[x]), (Lam ^x.?t[x]));
+    }
+  }
+  theory Steps()
+}

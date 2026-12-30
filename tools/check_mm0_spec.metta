@@ -5,7 +5,8 @@
 ;
 ; PROGRAM is the compiled definition, langdef/mm0/MM0Logic.module (theory MM0) as a program of Transform. For each pair
 ; of files there is one line with the verdict (lib/mm0_spec_session.metta says what its parts mean). The exit status is
-; that of the worst line:
+; that of the worst line. For an accepted pair, output string directives
+; add (output-bytes ((BYTE ...) ...)) to the verdict in declaration order.
 ;   0   the proof file proves the specification
 ;   1   something is wrong: in the specification, in the proof file, or they do not agree
 ;   2   nothing is known: a proof was left undecided or met a limit, or something was not read here
